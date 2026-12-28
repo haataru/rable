@@ -17,6 +17,18 @@ const SH_NAMES: &[u8] = b"\0.text\0.rela.text\0.symtab\0.strtab\0.shstrtab\0.not
 const R_X86_64_PC32: u64 = 2;
 const CALL_ADDEND: i64 = -4;
 
+/// Exact nominal owner and lender wire roles for Text/loan object catalogs.
+/// ELF itself cannot carry these source types; the retained typed catalog does.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct TypedOwnerWire {
+    pub(super) shape: u16,
+    pub(super) utf8: bool,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct TypedLoanWire {
+    pub(super) shape: u16,
+    pub(super) exclusive: bool,
+}
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Word {
     U8,
@@ -48,6 +60,14 @@ pub(super) enum Word {
     HeapMapLookupPair,
     HeapSetInsertPair,
     HeapSetPresencePair,
+    TypedOwnerTake(TypedOwnerWire),
+    TypedOwnerResult {
+        owner: TypedOwnerWire,
+        transfer: bool,
+    },
+    TypedLoan(TypedLoanWire),
+    TypedLoanToken(TypedLoanWire),
+    TypedLoanPair(TypedLoanWire, TypedLoanWire),
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct Signature {
@@ -214,6 +234,26 @@ pub(super) const CHECKED_COMPANION_IMPORT: usize = 56;
 // sealed typed Mutation flavor can use this fixed existing runtime helper.
 pub(super) const TYPED_TRUNCATE_TAIL_IMPORT: usize = 72;
 pub(super) const TYPED_TRUNCATE_TAIL_NAME: &str = "rable_buffer_truncate_tail";
+// 72 remains the existing mutation truncate import. Keep these profiles
+// disjoint from that role and later heap/nested catalogs.
+pub(super) const TYPED_UTF8_IMPORT: usize = 74;
+pub(super) const TYPED_APPEND_IMPORT: usize = 75;
+pub(super) const TYPED_UTF8_NAME: &str = "rable_buffer_utf8_valid";
+pub(super) const TYPED_APPEND_NAME: &str = "rable_buffer_append_from";
+/// Original terminator site (no operation ID), admitted only for UTF8 call.
+pub(super) const TYPED_TERMINATOR_SITE: usize = usize::MAX;
+pub(super) fn typed_utf8_signature() -> Signature {
+    Signature {
+        params: vec![Word::BufferHandle],
+        result: Word::Bool,
+    }
+}
+pub(super) fn typed_append_signature() -> Signature {
+    Signature {
+        params: vec![Word::BufferHandle, Word::BufferHandle, Word::U64, Word::U64],
+        result: Word::StatusOrError,
+    }
+}
 pub(super) fn typed_truncate_tail_signature() -> Signature {
     Signature {
         params: vec![Word::BufferHandle, Word::U64, Word::U64],
@@ -315,7 +355,40 @@ pub(super) enum Flavor {
     HeapAssociative {
         entry_id: usize,
         set: bool,
+    },
+    /// Four independently admitted Text/loan source profiles. Hidden loan
+    /// token returns are distinct from source Unit and owner-result words.
+    TypedTextGraph {
+        entry_id: usize,
+    },
+    TypedTextAppendGraph {
+        entry_id: usize,
+    },
+    TypedScopedLoanGraph {
+        entry_id: usize,
+    },
+    TypedScopedPairGraph {
+        entry_id: usize,
+    },
+}
+impl Flavor {
+    fn text_loan(self) -> bool {
+        matches!(
+            self,
+            Self::TypedTextGraph { .. }
+                | Self::TypedTextAppendGraph { .. }
+                | Self::TypedScopedLoanGraph { .. }
+                | Self::TypedScopedPairGraph { .. }
+        )
     }
+    fn repeated_typed_runtime(self) -> bool {
+        self.text_loan()
+            || matches!(
+                self,
+                Self::TypedVectorGraph { .. } | Self::TypedMutationGraph { .. }
+            )
+    }
+}
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct RelocText<'a> {
     pub(super) text: &'a [u8],
@@ -373,6 +446,7 @@ impl RelocObject {
 
 fn bounds(input: RelocText<'_>) -> Result<(), String> {
     let catalog_limit = match input.flavor {
+        flavor if flavor.text_loan() => 76,
         Flavor::HeapAssociative { .. } => 87,
         Flavor::TypedMutationGraph { .. } => 73,
         Flavor::ResourceGraph { .. } | Flavor::TypedVectorGraph { .. } => 72,
@@ -527,6 +601,68 @@ fn bounds(input: RelocText<'_>) -> Result<(), String> {
                 {
                     return Err("O0 exact nested wrapper call differs".into());
                 }
+            }
+        }
+        Flavor::TypedTextGraph { entry_id }
+        | Flavor::TypedTextAppendGraph { entry_id }
+        | Flavor::TypedScopedLoanGraph { entry_id }
+        | Flavor::TypedScopedPairGraph { entry_id } => {
+            let text = matches!(
+                input.flavor,
+                Flavor::TypedTextGraph { .. } | Flavor::TypedTextAppendGraph { .. }
+            );
+            let append = matches!(input.flavor, Flavor::TypedTextAppendGraph { .. });
+            let single = matches!(input.flavor, Flavor::TypedScopedLoanGraph { .. });
+            if exports.len() != 1
+                || exports[0].id != entry_id
+                || !exports[0].signature.params.is_empty()
+                || exports[0].signature.result != Word::U8
+                || input.definitions[0].id != entry_id
+                || imports.is_empty()
+            {
+                return Err("O0 fixed typed Text/loan entry catalog differs".into());
+            }
+            for d in input.definitions.iter().filter(|d| d.id != entry_id) {
+                let valid = match d.signature.result {
+                    Word::TypedOwnerResult { owner, transfer } if text && owner.shape < 64 => {
+                        if transfer {
+                            d.signature.params == [Word::TypedOwnerTake(owner)]
+                        } else {
+                            d.signature.params.is_empty()
+                        }
+                    }
+                    Word::TypedLoanToken(l) if single && l.shape < 64 => {
+                        d.signature.params == [Word::TypedLoan(l)]
+                    }
+                    Word::TypedLoanPair(a, b)
+                        if !text && !single && a.shape < 64 && b.shape < 64 =>
+                    {
+                        d.signature.params == [Word::TypedLoan(a), Word::TypedLoan(b)]
+                    }
+                    _ => false,
+                };
+                if !valid {
+                    return Err(
+                        "O0 exact typed Text/loan helper source and hidden return ABI differs"
+                            .into(),
+                    );
+                }
+            }
+            for i in input.imports {
+                let valid = if i.id == TYPED_UTF8_IMPORT {
+                    text && i.signature == typed_utf8_signature()
+                } else if i.id == TYPED_APPEND_IMPORT {
+                    append && i.signature == typed_append_signature()
+                } else {
+                    RuntimeImport::from_graph_id(i.id)
+                        .is_some_and(|r| r != RuntimeImport::Write && r.signature() == i.signature)
+                };
+                if !valid {
+                    return Err("O0 exact typed Text/loan fixed runtime import differs".into());
+                }
+            }
+            if append && !imports.contains_key(&TYPED_APPEND_IMPORT) {
+                return Err("O0 typed TextAppend graph missing its fixed append import".into());
             }
         }
         Flavor::ResourceGraph { entry_id }
@@ -739,7 +875,13 @@ fn bounds(input: RelocText<'_>) -> Result<(), String> {
         };
         if target != &c.signature
             || c.block >= 256
-            || c.statement >= 4096
+            || (c.statement >= 4096
+                && !(input.flavor.text_loan()
+                    && c.statement == TYPED_TERMINATOR_SITE
+                    && c.callee == TYPED_UTF8_IMPORT))
+            || (input.flavor.text_loan()
+                && c.callee == TYPED_UTF8_IMPORT
+                && c.statement != TYPED_TERMINATOR_SITE)
             || !logical.insert((
                 c.caller,
                 c.block,
@@ -749,20 +891,13 @@ fn bounds(input: RelocText<'_>) -> Result<(), String> {
                     Flavor::RuntimeMain { .. }
                         | Flavor::ResourceGraph { .. }
                         | Flavor::NestedMixedGraph
-                ) || (matches!(
-                    input.flavor,
-                    Flavor::TypedVectorGraph { .. } | Flavor::TypedMutationGraph { .. }
-                ) && imports.contains_key(&c.callee))
+                ) || (input.flavor.repeated_typed_runtime() && imports.contains_key(&c.callee))
                 {
                     c.callee
                 } else {
                     usize::MAX
                 },
-                if matches!(
-                    input.flavor,
-                    Flavor::TypedVectorGraph { .. } | Flavor::TypedMutationGraph { .. }
-                ) && imports.contains_key(&c.callee)
-                {
+                if input.flavor.repeated_typed_runtime() && imports.contains_key(&c.callee) {
                     c.opcode_offset
                 } else {
                     0
@@ -828,10 +963,20 @@ fn name(id: usize, global: bool, flavor: Flavor) -> String {
     }
     if let Flavor::ResourceGraph { entry_id }
     | Flavor::TypedVectorGraph { entry_id }
-    | Flavor::TypedMutationGraph { entry_id } = flavor
+    | Flavor::TypedMutationGraph { entry_id }
+    | Flavor::TypedTextGraph { entry_id }
+    | Flavor::TypedTextAppendGraph { entry_id }
+    | Flavor::TypedScopedLoanGraph { entry_id }
+    | Flavor::TypedScopedPairGraph { entry_id } = flavor
     {
         if id == entry_id {
             return "rable_main".into();
+        }
+        if flavor.text_loan() && id == TYPED_UTF8_IMPORT {
+            return TYPED_UTF8_NAME.into();
+        }
+        if flavor.text_loan() && id == TYPED_APPEND_IMPORT {
+            return TYPED_APPEND_NAME.into();
         }
         if matches!(flavor, Flavor::TypedMutationGraph { .. }) && id == TYPED_TRUNCATE_TAIL_IMPORT {
             return TYPED_TRUNCATE_TAIL_NAME.into();

@@ -553,3 +553,37 @@ fn private_text_native_gate_rejects_wrong_descriptor_and_incomplete_without_laun
         .source = u16::MAX;
     assert!(NativeReady::new(&retained).is_err());
 }
+
+// Model-only adapter reuses exactly the old fixed source and literal oracle.
+// This does not construct or expose a physical NativeReady token.
+pub(super) fn own_text_cases() -> [(String, u8, usize); 3] {
+    [
+        ExactFixture::Valid,
+        ExactFixture::Invalid,
+        ExactFixture::Recovered,
+    ]
+    .map(|kind| (kind.source(), kind.normal(), kind.growth()))
+}
+pub(super) fn own_text_literal(
+    plan: &PreparedComposedTextMachineLayout<'_>,
+    desc: &TextTypedFixturePlan,
+    case: usize,
+    s: &[A],
+    actual: &TextTypedObservation,
+) -> Result<()> {
+    let kind = [
+        ExactFixture::Valid,
+        ExactFixture::Invalid,
+        ExactFixture::Recovered,
+    ]
+    .get(case)
+    .copied()
+    .ok_or("own text case outside original fixed catalog")?;
+    if lower(&kind.source()) != *plan.graph().verified_module().module() {
+        return Err("own text exact fixed source differs".into());
+    }
+    if compare_case(plan, desc, s, kind, |_| Ok(actual.clone()))?.is_none() {
+        return Err("own text literal complete observation reached exhausted source".into());
+    }
+    Ok(())
+}

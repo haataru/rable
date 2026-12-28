@@ -1377,3 +1377,8 @@ pub(super) fn graph_frame(
         max_growth_responses: narrow(plan.max_growth_responses())?,
     })
 }
+
+#[cfg(test)]
+pub(crate) use composed_text_fixture::{
+    compare_own_append, compare_own_text, own_append_sources, own_text_sources,
+};

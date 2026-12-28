@@ -326,6 +326,9 @@ fn project(emission: &TypedVectorEmission<'_, '_>) -> R<View> {
                     });
                     (callee, signature(target.abi())?)
                 }
+                Target::Append { .. } | Target::LoanCall { .. } => {
+                    return Err(err("Text/loan capture outside this separate profile"));
+                }
             };
             view.calls.push(CallSite {
                 caller: id,
