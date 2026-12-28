@@ -284,9 +284,8 @@ fn one(fixed: &Fixed, index: usize, expected: (u8, Option<u8>)) -> Result<(), St
     }
     Ok(())
 }
-#[test]
-#[ignore = "explicit fixed own byte stdio native run only after complete linked-model preflight"]
-fn private_own_o0_byte_stdio_fixed_native_opt_in() {
+type Expected = (u8, Option<u8>);
+fn preflight() -> Vec<(Fixed, Vec<Expected>)> {
     // The entire retained-image model catalog is verified before physical
     // execution is permitted for either fixture. These exact retained bytes,
     // not a re-link/rebuild, are subsequently staged to read-only descriptors.
@@ -308,6 +307,21 @@ fn private_own_o0_byte_stdio_fixed_native_opt_in() {
         }
         preflight.push((Fixed::stage(bytes).unwrap(), expected));
     }
+    preflight
+}
+#[test]
+fn private_own_o0_byte_stdio_fixed_native_preflight_no_launch() {
+    let preflight = preflight();
+    assert_eq!(preflight.len(), 2);
+    for (fixed, expected) in &preflight {
+        assert_eq!(expected.len(), CASES.len());
+        fixed.check(0o400).unwrap();
+    }
+}
+#[test]
+#[ignore = "explicit fixed own byte stdio native run only after complete linked-model preflight"]
+fn private_own_o0_byte_stdio_fixed_native_opt_in() {
+    let preflight = preflight();
     for (fixed, expected) in &preflight {
         for (index, want) in expected.iter().copied().enumerate() {
             one(fixed, index, want).unwrap();
