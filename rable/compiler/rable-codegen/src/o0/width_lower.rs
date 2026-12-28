@@ -377,6 +377,54 @@ impl Planner<'_> {
     }
 }
 
+/// Reuse exactly the scalar expression planner in a separate aggregate
+/// frame. Scalar local IDs are still original MIR IDs, not flattened stack
+/// offsets; prevalidate every expression local against its actual type so
+/// a non-scalar local can never be mistaken for a scalar placeholder.
+/// Scratch indices remain relative to one evaluational expression bank.
+pub(super) fn plan_projection_free_scalar(
+    source: &Function,
+    expr: &Expr,
+    adjacent: Option<(GuardSite, &Expr)>,
+) -> Result<(Vec<Action>, usize), String> {
+    fn original_locals(source: &Function, e: &Expr, depth: usize) -> Result<(), String> {
+        if depth > MAX_DEPTH {
+            return Err(error("expression depth budget"));
+        }
+        word(&e.ty)?;
+        match &e.kind {
+            ExprKind::Int(_) | ExprKind::Bool(_) => Ok(()),
+            ExprKind::Local(id) => {
+                if source.locals.get(*id).map(|local| &local.ty) != Some(&e.ty) {
+                    return Err(error("original scalar local identity differs"));
+                }
+                Ok(())
+            }
+            ExprKind::Unary(_, x) | ExprKind::Cast(x) => original_locals(source, x, depth + 1),
+            ExprKind::Binary(_, a, b) => {
+                original_locals(source, a, depth + 1)?;
+                original_locals(source, b, depth + 1)
+            }
+            _ => Err(error("scalar expression requires materialized projections")),
+        }
+    }
+    original_locals(source, expr, 0)?;
+    let locals = source
+        .locals
+        .iter()
+        .map(|local| word(&local.ty).unwrap_or(WordKind::Bool))
+        .collect::<Vec<_>>();
+    let mut planner = Planner {
+        locals: &locals,
+        scratch: 0,
+        actions: 0,
+    };
+    let ops = planner.value(
+        expr,
+        adjacent.map(|(site, predicate)| Adjacent { site, predicate }),
+    )?;
+    Ok((ops, planner.scratch))
+}
 fn edges(tail: &Tail) -> Vec<BlockId> {
     match tail {
         Tail::Jump(to) => vec![*to],

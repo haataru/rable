@@ -3,6 +3,8 @@
 mod abi;
 mod asm;
 mod call_lower;
+mod copy_abi;
+mod copy_lower;
 mod direct;
 mod direct_abi;
 mod direct_smoke;
@@ -14,6 +16,7 @@ mod lower;
 mod object;
 mod validate;
 mod width;
+mod width_abi;
 mod width_emit;
 mod width_lower;
 mod width_validate;
