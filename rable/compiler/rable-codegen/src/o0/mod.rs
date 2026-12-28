@@ -21,6 +21,7 @@ mod implicit_byte_owner_source_effects;
 mod implicit_byte_owner_threshold;
 mod implicit_byte_owner_threshold_link;
 mod implicit_file_owner;
+mod implicit_file_owner_reloc;
 mod lower;
 mod object;
 mod reloc_object;
