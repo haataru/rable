@@ -1802,3 +1802,6 @@ fn private_set_linker_rejects_map_mode_oversized_return_and_replaced_original_wi
 #[cfg(test)]
 #[path = "heap_map_iterator_fixture.rs"]
 mod iterator;
+
+#[cfg(test)]
+pub(crate) use iterator::{check_own_iterator_linked, own_iterator_source};

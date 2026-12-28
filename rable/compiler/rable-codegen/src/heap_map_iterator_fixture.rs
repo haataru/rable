@@ -1076,3 +1076,25 @@ fn private_map_iterator_peer_reserve_native_after_exact_gate() {
         1
     );
 }
+
+/// Test-only source witness and linked-shape bridge for the separate own O0
+/// caller. No old emitter output, runtime bytes, or Ready conversion.
+pub(crate) fn own_iterator_source(case: usize) -> Result<VerifiedMapIterator, String> {
+    let kind = match case {
+        0 => FixedIterator::Collision,
+        1 => FixedIterator::Peer,
+        _ => return Err("outside fixed iterator catalog".into()),
+    };
+    let proof = prepare_fixed(kind)?;
+    check_fixed_literal_nexts(kind, &proof);
+    Ok(proof)
+}
+pub(crate) fn check_own_iterator_linked(
+    body: &[u8],
+    plan: &HeapMapIteratorPlan,
+    bytes: &[u8],
+) -> Result<(), String> {
+    check_mode_marker(bytes)?;
+    bind_captured_main(body, &plan.sites, bytes, true)?;
+    bind_calls(bytes, plan)
+}

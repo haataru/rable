@@ -1001,3 +1001,13 @@ fn private_buffer_elf_observes_normal_and_denied_growth() {
 
 #[cfg(test)]
 mod file_preparation;
+
+#[cfg(test)]
+pub(super) fn validate_own_iterator_runtime(runtime: &[u8]) -> Result<(), String> {
+    validate_object_mode(
+        runtime,
+        &BTreeSet::new(),
+        &iterator_exports(),
+        ObjectMode::Iterator,
+    )
+}

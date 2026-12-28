@@ -48,6 +48,10 @@ pub(super) enum Word {
     HeapMapLookupPair,
     HeapSetInsertPair,
     HeapSetPresencePair,
+    HeapCursorToken,
+    HeapCursorOutputPair,
+    HeapCursorPresence,
+    HeapCursorEndStatus,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct Signature {
@@ -209,6 +213,50 @@ impl HeapRuntimeImport {
     }
 }
 
+/// Separate borrowed cursor wire catalog. The sole output pointer is the
+/// source-owned adjacent two-word Next result bank, never an arbitrary pointer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum HeapIteratorImport {
+    Begin,
+    Next,
+    End,
+}
+impl HeapIteratorImport {
+    pub(super) const ALL: [Self; 3] = [Self::Begin, Self::Next, Self::End];
+    pub(super) fn id(self) -> usize {
+        87 + self as usize
+    }
+    fn from_id(id: usize) -> Option<Self> {
+        Self::ALL.into_iter().find(|r| r.id() == id)
+    }
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Begin => "rable_map_iter_begin",
+            Self::Next => "rable_map_iter_next",
+            Self::End => "rable_map_iter_end",
+        }
+    }
+    pub(super) fn signature(self) -> Signature {
+        use Word::*;
+        let (params, result) = match self {
+            Self::Begin => (vec![HeapHandle], HeapCursorToken),
+            Self::Next => (
+                vec![HeapCursorToken, HeapCursorOutputPair],
+                HeapCursorPresence,
+            ),
+            Self::End => (vec![HeapCursorToken], HeapCursorEndStatus),
+        };
+        Signature { params, result }
+    }
+}
+fn iterator_wire(id: usize) -> Option<Signature> {
+    if let Some(rt) = HeapIteratorImport::from_id(id) {
+        Some(rt.signature())
+    } else {
+        HeapRuntimeImport::from_id(id)?.signature(false)
+    }
+}
+
 pub(super) const CHECKED_COMPANION_IMPORT: usize = 56;
 
 /// The exact source declaration ID plus its bound machine extent. A producer
@@ -280,6 +328,9 @@ pub(super) enum Flavor {
         entry_id: usize,
     },
     /// A single original narrow heap Map or distinct Set caller.
+    HeapIterator {
+        entry_id: usize,
+    },
     HeapAssociative {
         entry_id: usize,
         set: bool,
@@ -341,7 +392,9 @@ impl RelocObject {
 }
 
 fn bounds(input: RelocText<'_>) -> Result<(), String> {
-    let catalog_limit = if matches!(input.flavor, Flavor::HeapAssociative { .. }) {
+    let catalog_limit = if matches!(input.flavor, Flavor::HeapIterator { .. }) {
+        90
+    } else if matches!(input.flavor, Flavor::HeapAssociative { .. }) {
         87
     } else if matches!(
         input.flavor,
@@ -446,6 +499,35 @@ fn bounds(input: RelocText<'_>) -> Result<(), String> {
                 if runtime == RuntimeImport::Write || i.signature != runtime.signature() {
                     return Err("O0 resource graph fixed runtime role ABI differs".into());
                 }
+            }
+        }
+        Flavor::HeapIterator { entry_id } => {
+            if entry_id != 0
+                || input.definitions.len() != 1
+                || exports.len() != 1
+                || exports[0].id != entry_id
+                || !exports[0].signature.params.is_empty()
+                || !matches!(
+                    exports[0].signature.result,
+                    Word::U8 | Word::U64 | Word::Bool | Word::I16
+                )
+                || imports.is_empty()
+                || input.calls.len() > 64
+                || HeapIteratorImport::ALL
+                    .iter()
+                    .any(|r| !imports.contains_key(&r.id()))
+                || input
+                    .imports
+                    .iter()
+                    .any(|i| iterator_wire(i.id).as_ref() != Some(&i.signature))
+                || input.calls.iter().any(|c| {
+                    c.caller != entry_id
+                        || c.block != 0
+                        || c.statement >= 64
+                        || !imports.contains_key(&c.callee)
+                })
+            {
+                return Err("O0 fixed borrowed iterator entry/import/site geometry differs".into());
             }
         }
         Flavor::HeapAssociative { entry_id, set } => {
@@ -647,6 +729,17 @@ fn bounds(input: RelocText<'_>) -> Result<(), String> {
 }
 
 fn name(id: usize, global: bool, flavor: Flavor) -> String {
+    if let Flavor::HeapIterator { entry_id } = flavor {
+        if id == entry_id {
+            return "rable_main".into();
+        }
+        if let Some(runtime) = HeapIteratorImport::from_id(id) {
+            return runtime.name().into();
+        }
+        if let Some(runtime) = HeapRuntimeImport::from_id(id) {
+            return runtime.name().into();
+        }
+    }
     if let Flavor::HeapAssociative { entry_id, .. } = flavor {
         if id == entry_id {
             return "rable_main".into();
