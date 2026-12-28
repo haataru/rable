@@ -257,7 +257,7 @@ fn plan<'a>(evidence: Evidence<'a>) -> R<FoldAbi<'a>> {
     let a = evidence.fold();
     let source = a.acquisition();
     file_validator::check(source).map_err(|why| format!("{why:?}"))?;
-    if source.path != b"input.txt"
+    if source.path.as_slice() != b"input.txt"
         || source.limit > 4096
         || a.bounds().max_file_reads != source.limit + 1
         || a.bounds().max_snapshot_reads != source.limit
@@ -312,7 +312,12 @@ fn plan<'a>(evidence: Evidence<'a>) -> R<FoldAbi<'a>> {
         .collect::<R<Vec<_>>>()?;
     let frame = frame(&evidence)?;
     let mut calls = Vec::new();
-    let mut add_call = |role, source_index, f: &'a Function, result, chunk: bool| -> R<()> {
+    let mut add_call = |role: Role,
+                        source_index: usize,
+                        f: &'a Function,
+                        result: Option<Region>,
+                        chunk: bool|
+     -> R<()> {
         let program = if role == Role::Format {
             let Evidence::Report(r) = &evidence else {
                 return Err(err("formatter absent"));
@@ -524,6 +529,62 @@ pub(super) fn next_chunk(snapshot: &[u8], offset: usize) -> R<Option<[u64; 3]>> 
     ]))
 }
 
+/// Report-only exact one-byte progress protocol; no subsequent request
+/// after ordinary write failure and no speculative inactive byte read.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct ReportProgress {
+    words: [u64; 3],
+    application: u8,
+    written: usize,
+    failed: bool,
+}
+impl ReportProgress {
+    pub(super) fn new(
+        format: &Call<'_>,
+        sentinel: u64,
+        words: [u64; 3],
+        application: u64,
+    ) -> R<Self> {
+        if format.role != Role::Format || application > 127 {
+            return Err(err("report formatter or application status differs"));
+        }
+        format.check_return(sentinel, &words)?;
+        Ok(Self {
+            words,
+            application: application as u8,
+            written: 0,
+            failed: false,
+        })
+    }
+    pub(super) fn next(&self) -> Option<u8> {
+        if self.failed || self.written >= self.words[2] as usize {
+            None
+        } else {
+            Some(self.words[self.written / 8].to_le_bytes()[self.written % 8])
+        }
+    }
+    pub(super) fn reply(&mut self, byte: u8, raw: u64) -> R<()> {
+        if self.next() != Some(byte) {
+            return Err(err("write outside exact active report byte"));
+        }
+        match raw {
+            0 => self.written += 1,
+            u64::MAX => self.failed = true,
+            _ => return Err(err("unknown full-word write reply")),
+        }
+        Ok(())
+    }
+    pub(super) fn completion(&self) -> Option<(u8, usize)> {
+        if self.failed {
+            Some((136, self.written))
+        } else if self.written == self.words[2] as usize {
+            Some((self.application, self.written))
+        } else {
+            None
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -639,6 +700,22 @@ struct State {count:u64, check:u64, tag:i8, small:i16, medium:i32, wide:i64, top
         assert!(call.check_return(0, &[0, 0, 16]).is_ok());
         assert!(call.check_return(0, &[0, 0, 17]).is_err());
         assert!(call.check_return(1, &[0, 0, 0]).is_err());
+        let mut progress = ReportProgress::new(call, 0, [0x6261, 0, 2], 42).unwrap();
+        assert_eq!(progress.next(), Some(97));
+        assert!(progress.reply(98, 0).is_err());
+        progress.reply(97, 0).unwrap();
+        assert_eq!(progress.completion(), None);
+        assert!(progress.reply(98, 2).is_err());
+        progress.reply(98, u64::MAX).unwrap();
+        assert_eq!(progress.completion(), Some((136, 1)));
+        assert_eq!(progress.next(), None);
+        assert!(progress.reply(98, 0).is_err());
+        assert_eq!(
+            ReportProgress::new(call, 0, [0, 0, 0], 42)
+                .unwrap()
+                .completion(),
+            Some((42, 0))
+        );
         let p = view.fold().acquisition();
         let i = &p.ids;
         let mut roles = vec![0; p.locals.len()];
