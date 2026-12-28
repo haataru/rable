@@ -342,10 +342,10 @@ impl<'p> Candidate<'p> {
                     .try_into()
                     .map_err(|_| err("linked displacement"))?,
             );
-            let next = main
+            let continuation = main
                 .checked_add(next as u64)
                 .ok_or_else(|| err("linked continuation overflow"))?;
-            if next.checked_add_signed(i64::from(disp)) != Some(target) {
+            if continuation.checked_add_signed(i64::from(disp)) != Some(target) {
                 return Err(err("linked actual target differs"));
             }
             masked[opcode + 1..next].fill(0);
