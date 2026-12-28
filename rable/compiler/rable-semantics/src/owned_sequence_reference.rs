@@ -8,8 +8,10 @@ use rable_mir::{LocalId, Ty};
 
 mod module;
 pub use module::{
-    ModuleArgument, ModuleCompletion, ModuleEvent, ModuleLoanBinding, ModuleLoanPlace,
-    ModuleRejected, ModuleReport, ModuleResult, ModuleSite, ModuleSnapshot, ModuleStep, run_module,
+    CanonicalSequenceCall, CanonicalSequenceMissing, CanonicalSequenceOwner,
+    CanonicalSequenceReport, ModuleArgument, ModuleCompletion, ModuleEvent, ModuleLoanBinding,
+    ModuleLoanPlace, ModuleRejected, ModuleReport, ModuleResult, ModuleSite, ModuleSnapshot,
+    ModuleStep, run_canonical_module, run_module,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
