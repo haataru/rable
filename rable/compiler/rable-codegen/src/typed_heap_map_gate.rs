@@ -794,3 +794,9 @@ fn typed_selected_public_rejects_mixed_false_and_changed_artifact_without_launch
     assert!(matched.publish(&out2).is_err());
     assert!(!out2.exists());
 }
+
+#[cfg(all(test, unix))]
+#[path = "typed_map_own_model.rs"]
+mod own_typed_model;
+#[cfg(all(test, unix))]
+pub(crate) use own_typed_model::{check_own_fixed_typed_map, own_typed_map_catalog};

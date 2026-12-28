@@ -20,6 +20,8 @@ mod validate;
 mod wide_map_abi;
 mod wide_map_emit;
 mod wide_map_reloc;
+#[cfg(unix)]
+mod wide_map_validate;
 mod width;
 mod width_emit;
 mod width_fixed_smoke;
