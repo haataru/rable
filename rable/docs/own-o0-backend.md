@@ -117,9 +117,13 @@ comparison, with this own native emission path implemented from scratch.
 `3dadc571` passed 19 targeted tests and strict formatting/Clippy. Actual
 own-emitted instructions matched the original verified MIR and the existing
 backend for eight fixed scalar sources, including full 298 versus low status
-42, `u64::MAX`, and distinct equal-result programs. This is a private,
-model-only foundation. It is not complete O0, cannot yet replace the default,
-and has no native host acceptance or public CLI in this checkpoint.
+42, `u64::MAX`, and distinct equal-result programs. The separate fixed native smoke at `7f1ebc4d` also passed its original
+same-image preflight and exactly eight controlled Linux runs, normal exit
+bytes `[42, 42, 255, 42, 42, 42, 1, 0]`. All original inode/byte checks and
+mode restoration passed; no baseline image ran. The full values remain
+model evidence, not wider physical process observations. This is a private
+bounded foundation, not complete O0, a replacement for the default, or a
+public CLI. No additional host execution is implied by integrating the smoke.
 
 The completion criterion for replacing Cranelift is **every currently admitted
 native Rable source and every existing public native route has an own O0
@@ -128,6 +132,8 @@ rejection is not an excuse to widen admission, and an old accepted program
 must not become unsupported simply to claim parity. Inventory the actual
 public entry points and all private runtime/object builders feeding those
 routes; update this inventory whenever a new route lands before cutover.
+The detailed implementation inventory and parity matrix is maintained in
+[own-o0-cranelift-parity.md](own-o0-cranelift-parity.md).
 
 | Required parity area | Existing behavior that must remain available |
 | --- | --- |
