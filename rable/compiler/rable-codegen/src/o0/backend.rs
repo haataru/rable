@@ -143,24 +143,24 @@ impl ModelledExecutable {
 /// image and a checked scalar call is not a process status projection.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum VerifiedObjectRoute {
-    SelectedClosed,
-    SelectedDirect,
-    SelectedCheckedScalar,
+    ClosedEntry,
+    DirectEntry,
+    CheckedScalar,
 }
 
 #[derive(Debug)]
 enum ModelledObject {
-    SelectedClosed {
+    ClosedEntry {
         artifact: freestanding_object::Candidate,
         entry: String,
         observed: ElfObservation,
     },
-    SelectedDirect {
+    DirectEntry {
         artifact: freestanding_object::DirectCandidate,
         entry: String,
         observed: O0MachineObservation,
     },
-    SelectedCheckedScalar {
+    CheckedScalar {
         artifact: scalar_wide_object::Candidate,
         entry: String,
         words: Vec<u64>,
@@ -178,28 +178,28 @@ impl ModelledObject {
         words: &[u64],
     ) -> Result<Self, String> {
         let modelled = match route {
-            VerifiedObjectRoute::SelectedClosed if words.is_empty() => {
+            VerifiedObjectRoute::ClosedEntry if words.is_empty() => {
                 let artifact = freestanding_object::Candidate::build(proof, entry)?;
                 let observed = artifact.observe(proof, entry)?;
-                Self::SelectedClosed {
+                Self::ClosedEntry {
                     artifact,
                     entry: entry.to_owned(),
                     observed,
                 }
             }
-            VerifiedObjectRoute::SelectedDirect if words.is_empty() => {
+            VerifiedObjectRoute::DirectEntry if words.is_empty() => {
                 let artifact = freestanding_object::DirectCandidate::build(proof, entry)?;
                 let observed = artifact.observe(proof, entry)?;
-                Self::SelectedDirect {
+                Self::DirectEntry {
                     artifact,
                     entry: entry.to_owned(),
                     observed,
                 }
             }
-            VerifiedObjectRoute::SelectedCheckedScalar => {
+            VerifiedObjectRoute::CheckedScalar => {
                 let artifact = scalar_wide_object::Candidate::build(proof, entry)?;
                 let observed = artifact.observe(proof, entry, words)?;
-                Self::SelectedCheckedScalar {
+                Self::CheckedScalar {
                     artifact,
                     entry: entry.to_owned(),
                     words: words.to_vec(),
@@ -214,9 +214,9 @@ impl ModelledObject {
 
     fn bytes(&self) -> &[u8] {
         match self {
-            Self::SelectedClosed { artifact, .. } => artifact.bytes(),
-            Self::SelectedDirect { artifact, .. } => artifact.bytes(),
-            Self::SelectedCheckedScalar { artifact, .. } => artifact.bytes(),
+            Self::ClosedEntry { artifact, .. } => artifact.bytes(),
+            Self::DirectEntry { artifact, .. } => artifact.bytes(),
+            Self::CheckedScalar { artifact, .. } => artifact.bytes(),
         }
     }
 
@@ -229,29 +229,29 @@ impl ModelledObject {
     ) -> Result<(), String> {
         match (self, route) {
             (
-                Self::SelectedClosed {
+                Self::ClosedEntry {
                     artifact,
                     entry: original,
                     ..
                 },
-                VerifiedObjectRoute::SelectedClosed,
+                VerifiedObjectRoute::ClosedEntry,
             ) if original == entry && words.is_empty() => artifact.check_binding(proof, entry),
             (
-                Self::SelectedDirect {
+                Self::DirectEntry {
                     artifact,
                     entry: original,
                     ..
                 },
-                VerifiedObjectRoute::SelectedDirect,
+                VerifiedObjectRoute::DirectEntry,
             ) if original == entry && words.is_empty() => artifact.check_binding(proof, entry),
             (
-                Self::SelectedCheckedScalar {
+                Self::CheckedScalar {
                     artifact,
                     entry: original,
                     words: retained,
                     ..
                 },
-                VerifiedObjectRoute::SelectedCheckedScalar,
+                VerifiedObjectRoute::CheckedScalar,
             ) if original == entry && retained == words => artifact.check_binding(proof, entry),
             _ => Err("private O0 object route, selected entry or modeled words differ".into()),
         }
@@ -259,20 +259,20 @@ impl ModelledObject {
 
     fn closed_observation(&self) -> Option<&ElfObservation> {
         match self {
-            Self::SelectedClosed { observed, .. } => Some(observed),
-            Self::SelectedDirect { observed, .. } => Some(&observed.elf),
-            Self::SelectedCheckedScalar { .. } => None,
+            Self::ClosedEntry { observed, .. } => Some(observed),
+            Self::DirectEntry { observed, .. } => Some(&observed.elf),
+            Self::CheckedScalar { .. } => None,
         }
     }
     fn checked_observation(&self) -> Option<&ScalarObservation> {
-        if let Self::SelectedCheckedScalar { observed, .. } = self {
+        if let Self::CheckedScalar { observed, .. } = self {
             Some(observed)
         } else {
             None
         }
     }
     fn direct_observation(&self) -> Option<&O0MachineObservation> {
-        if let Self::SelectedDirect { observed, .. } = self {
+        if let Self::DirectEntry { observed, .. } = self {
             Some(observed)
         } else {
             None
@@ -357,41 +357,39 @@ mod tests {
         use VerifiedObjectRoute::*;
         let closed =
             proof("#[verified] #[total] fn selected()->u64 ensures{result==298}{return 298;}");
-        let model = ModelledObject::compile(&closed, SelectedClosed, "selected", &[]).unwrap();
+        let model = ModelledObject::compile(&closed, ClosedEntry, "selected", &[]).unwrap();
         assert_eq!(model.closed_observation().unwrap().exit_arg, 298);
         assert!(model.checked_observation().is_none());
         assert!(
             model
-                .check_binding(&closed, SelectedDirect, "selected", &[])
+                .check_binding(&closed, DirectEntry, "selected", &[])
                 .is_err()
         );
         assert!(
             model
-                .check_binding(&closed, SelectedClosed, "missing", &[])
+                .check_binding(&closed, ClosedEntry, "missing", &[])
                 .is_err()
         );
-        assert!(ModelledObject::compile(&closed, SelectedClosed, "selected", &[1]).is_err());
+        assert!(ModelledObject::compile(&closed, ClosedEntry, "selected", &[1]).is_err());
         // ET_REL, not ET_EXEC; the modeled ELF test caller is not this artifact.
         assert_eq!(&model.bytes()[16..18], &1u16.to_le_bytes());
         let selected = proof(
             "#[verified] #[total] fn identity(x:u64)->u64 ensures{result==x}{return x;} #[verified] #[total] fn selected()->u64 ensures{result==298}{return identity(298);}",
         );
-        let model = ModelledObject::compile(&selected, SelectedDirect, "selected", &[]).unwrap();
+        let model = ModelledObject::compile(&selected, DirectEntry, "selected", &[]).unwrap();
         assert_eq!(model.closed_observation().unwrap().exit_arg, 298);
         assert_eq!(model.direct_observation().unwrap().max_depth, 2);
         assert!(
             model
-                .check_binding(&selected, SelectedDirect, "selected", &[])
+                .check_binding(&selected, DirectEntry, "selected", &[])
                 .is_ok()
         );
-        assert!(ModelledObject::compile(&selected, SelectedClosed, "selected", &[]).is_err());
+        assert!(ModelledObject::compile(&selected, ClosedEntry, "selected", &[]).is_err());
         let checked =
             proof("#[verified] #[total] fn selected(x:i8)->i8 ensures{result==x}{return x;}");
         let valid =
-            ModelledObject::compile(&checked, SelectedCheckedScalar, "selected", &[u64::MAX])
-                .unwrap();
-        let invalid =
-            ModelledObject::compile(&checked, SelectedCheckedScalar, "selected", &[255]).unwrap();
+            ModelledObject::compile(&checked, CheckedScalar, "selected", &[u64::MAX]).unwrap();
+        let invalid = ModelledObject::compile(&checked, CheckedScalar, "selected", &[255]).unwrap();
         assert_eq!(
             valid.checked_observation(),
             Some(&ScalarObservation {
@@ -410,10 +408,10 @@ mod tests {
         assert_eq!(valid.bytes(), invalid.bytes());
         assert!(
             valid
-                .check_binding(&checked, SelectedCheckedScalar, "selected", &[255])
+                .check_binding(&checked, CheckedScalar, "selected", &[255])
                 .is_err()
         );
-        assert!(ModelledObject::compile(&checked, SelectedCheckedScalar, "selected", &[]).is_err());
+        assert!(ModelledObject::compile(&checked, CheckedScalar, "selected", &[]).is_err());
     }
 
     #[test]
