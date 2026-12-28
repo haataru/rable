@@ -1,0 +1,498 @@
+//! Independent validation of private finite-width single-main emission.
+//! Expected guard identities/operations are projected from original MIR,
+//! not from lowering or assembler action lists. All ELF is decoded as data.
+use super::width_emit::WidthEmission;
+use super::width_lower::GuardSite;
+use super::word_width::WordKind;
+use rable_logic::VerifiedProgram;
+use rable_mir::{BinOp, CheckKind, Expr, ExprKind, Statement, Terminator, Ty, UnOp};
+use rable_semantics::{
+    ElfObservation, Outcome, Value, WidthGuardKind, WidthGuardPlan, WidthGuardRegion,
+    check_closed_o0_width_guards, compare_model_return, execute, model_linux_elf,
+};
+use std::collections::BTreeMap;
+const TEXT: usize = 193;
+const FUEL: u64 = 100_000;
+
+fn bounds(t: &Ty) -> Result<(i128, i128), String> {
+    t.integer_bounds()
+        .ok_or("width guard expected integer sort".into())
+}
+fn expected_guard(e: &Expr) -> Result<Option<(CheckKind, WidthGuardKind)>, String> {
+    use WidthGuardKind::*;
+    let (check, g) = match &e.kind {
+        ExprKind::Binary(op, a, _) => match op {
+            BinOp::Add => (CheckKind::Overflow, Add),
+            BinOp::Sub => (CheckKind::Overflow, Sub),
+            BinOp::Mul => (CheckKind::Overflow, Mul),
+            BinOp::Div | BinOp::Rem => (
+                CheckKind::Division,
+                Division {
+                    signed: a.ty.is_signed_integer(),
+                    min: bounds(&a.ty)?.0 as u64,
+                    remainder: *op == BinOp::Rem,
+                },
+            ),
+            BinOp::Shl | BinOp::Shr => (
+                CheckKind::Shift,
+                Shift {
+                    bits: a.ty.integer_width().ok_or("width shift type missing")?,
+                    left: *op == BinOp::Shl,
+                    signed: a.ty.is_signed_integer(),
+                },
+            ),
+            _ => return Ok(None),
+        },
+        ExprKind::Unary(UnOp::Neg, a) => (
+            CheckKind::Overflow,
+            Neg {
+                min: bounds(&a.ty)?.0 as u64,
+            },
+        ),
+        ExprKind::Cast(a) => {
+            let (lo, hi) = bounds(&a.ty)?;
+            let (min, max) = bounds(&e.ty)?;
+            (
+                CheckKind::Overflow,
+                Cast {
+                    source_signed: a.ty.is_signed_integer(),
+                    lower: (min > lo).then_some(min as u64),
+                    upper: (max < hi).then_some(max as u64),
+                },
+            )
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some((check, g)))
+}
+fn guard_witness(
+    proof: &VerifiedProgram,
+    emission: &WidthEmission,
+) -> Result<WidthGuardPlan, String> {
+    let [f] = proof.program().functions.as_slice() else {
+        return Err("width original root is not closed single function".into());
+    };
+    if f.name != "main"
+        || !f.params.is_empty()
+        || !f.verified
+        || !f.total
+        || f.entry >= f.blocks.len()
+        || f.requires
+            .iter()
+            .any(|e| e.ty != Ty::Bool || e.kind != ExprKind::Bool(true))
+        || f.blocks.len() != emission.block_offsets.len()
+        || WordKind::from_ty(&f.ret).map_err(|why| format!("width original result: {why:?}"))?
+            != emission.result
+        || (emission.frame_bytes as usize) < f.locals.len() * 8
+    {
+        return Err("width original root/result/frame differs".into());
+    }
+    let mut checks = BTreeMap::new();
+    let mut guards = BTreeMap::new();
+    let mut discover = |site: Option<GuardSite>, expr: &Expr| -> Result<(), String> {
+        if let Some((check, g)) = expected_guard(expr)? {
+            let site = site.ok_or("guarded original expression lacks adjacent source check")?;
+            if site.kind != check
+                || guards
+                    .insert((site.block, site.statement), (site, g))
+                    .is_some()
+            {
+                return Err("original guard kind/identity reused or differs".into());
+            }
+        }
+        Ok(())
+    };
+    for (block, b) in f.blocks.iter().enumerate() {
+        let at = emission.block_offsets[block];
+        if proof.block_unreachable(&f.name, block) {
+            if emission.bytes.get(at..at.saturating_add(2)) != Some(&[0x0f, 0x0b][..]) {
+                return Err("width proof-excluded source block must emit exact UD2".into());
+            }
+            continue;
+        }
+        let mut adjacent = None;
+        for (statement, s) in b.statements.iter().enumerate() {
+            match s {
+                Statement::Check { id, kind, .. } => {
+                    let site = GuardSite {
+                        block,
+                        statement,
+                        id: *id,
+                        kind: *kind,
+                    };
+                    if !proof.check_proved(&f.name, *id)
+                        || checks.insert((block, statement), site).is_some()
+                    {
+                        return Err("width original check missing exact proof".into());
+                    }
+                    adjacent = Some(site);
+                }
+                Statement::Assign { value, .. } => discover(adjacent.take(), value)?,
+                Statement::Call { .. } => return Err("width original calls not admitted".into()),
+            }
+        }
+        match &b.terminator {
+            Terminator::Return(e) | Terminator::Branch { condition: e, .. } => {
+                discover(adjacent.take(), e)?
+            }
+            _ => {}
+        }
+    }
+    let mut blocks = emission.block_offsets.clone();
+    blocks.push(emission.trap_offset.unwrap_or(emission.bytes.len()));
+    if blocks.windows(2).any(|p| p[0] >= p[1])
+        || blocks.last().is_none_or(|&n| n > emission.bytes.len())
+    {
+        return Err("width block witness order/extent differs".into());
+    }
+    let mut machine_checks = BTreeMap::new();
+    for c in &emission.check_sites {
+        let key = (c.site.block, c.site.statement);
+        if checks.remove(&key) != Some(c.site)
+            || c.offset < blocks[c.site.block]
+            || c.offset > blocks[c.site.block + 1]
+            || machine_checks.insert(key, c.offset).is_some()
+        {
+            return Err("width check-site metadata differs from exact original statement".into());
+        }
+    }
+    if !checks.is_empty() {
+        return Err("width exact original check not represented".into());
+    }
+    let mut regions = vec![];
+    for g in &emission.guards {
+        let key = (g.site.block, g.site.statement);
+        let (site, kind) = guards
+            .remove(&key)
+            .ok_or("width extra guarded machine action")?;
+        let runtime = match kind {
+            WidthGuardKind::Add | WidthGuardKind::Sub | WidthGuardKind::Mul => false,
+            WidthGuardKind::Cast { lower, upper, .. } => lower.is_some() || upper.is_some(),
+            _ => true,
+        };
+        if g.site != site
+            || g.machine_guard != runtime
+            || g.start < blocks[g.site.block]
+            || g.end > blocks[g.site.block + 1]
+            || g.start > g.end
+            || machine_checks.get(&key).is_none_or(|&at| at > g.start)
+        {
+            return Err(
+                "width guarded action metadata not exact adjacent original source check".into(),
+            );
+        }
+        regions.push(WidthGuardRegion {
+            start: g.start,
+            end: g.end,
+            kind,
+        });
+    }
+    if !guards.is_empty() {
+        return Err("width original guarded operation has no actual region".into());
+    }
+    Ok(WidthGuardPlan {
+        frame_bytes: emission.frame_bytes as usize,
+        block_offsets: emission.block_offsets.clone(),
+        trap_offset: emission.trap_offset,
+        guards: regions,
+    })
+}
+
+// Deliberately independent canonical source-word oracle: no normalization of
+// an observed word, and no use of emitter's Width/WordKind arithmetic.
+fn canonical_return(value: &Value) -> Result<u64, String> {
+    Ok(match value {
+        Value::I8(v) => *v as u64,
+        Value::I16(v) => *v as u64,
+        Value::I32(v) => *v as u64,
+        Value::I64(v) => *v as u64,
+        Value::U8(v) => u64::from(*v),
+        Value::U16(v) => u64::from(*v),
+        Value::U32(v) => u64::from(*v),
+        Value::U64(v) => *v,
+        Value::Bool(v) => u64::from(*v),
+        _ => return Err("width original did not return admitted scalar".into()),
+    })
+}
+fn compare_image(
+    proof: &VerifiedProgram,
+    bytes: &[u8],
+    plan: &WidthGuardPlan,
+) -> Result<ElfObservation, String> {
+    check_closed_o0_width_guards(bytes, plan)?;
+    let original = execute(proof.program(), "main", &[], FUEL);
+    let Outcome::Returned(ref value) = original else {
+        return Err("width original source did not return (inconclusive)".into());
+    };
+    let expected = canonical_return(value)?;
+    let actual = model_linux_elf(bytes, FUEL)?;
+    compare_model_return(&original, &actual)?;
+    if actual.exit_arg != expected || actual.exit != expected as u8 {
+        return Err("width full canonical source/native word differs".into());
+    }
+    Ok(actual)
+}
+/// Private validation seam. The enclosing artifact must bind exact original
+/// verified MIR and immutable emitted text before using this observation.
+pub(super) fn validate_emission(
+    proof: &VerifiedProgram,
+    bytes: &[u8],
+    emission: &WidthEmission,
+) -> Result<ElfObservation, String> {
+    if bytes.get(TEXT..) != Some(emission.bytes.as_slice()) {
+        return Err("width retained ELF/emission bytes differ".into());
+    }
+    let plan = guard_witness(proof, emission)?;
+    compare_image(proof, bytes, &plan)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::o0::{Text, image, width_emit::emit_width};
+    use std::{fs, os::unix::fs::PermissionsExt};
+    fn maybe_proof(src: &str) -> Option<VerifiedProgram> {
+        let ast = rable_syntax::parse(src).ok()?;
+        let mir = rable_mir::lower(&ast).ok()?;
+        rable_logic::verify(&mir).verified
+    }
+    fn proof(src: &str) -> VerifiedProgram {
+        maybe_proof(src).unwrap_or_else(|| panic!("fixed width original rejected: {src}"))
+    }
+    fn candidate(p: &VerifiedProgram) -> (WidthEmission, Vec<u8>) {
+        let e = emit_width(p).unwrap();
+        let elf = image(&Text::new(e.bytes.clone(), 0).unwrap()).unwrap();
+        (e, elf)
+    }
+    fn baseline(p: &VerifiedProgram, want: u64) -> ElfObservation {
+        let dir = tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap();
+        let path = dir.path().join("width-baseline-model-only");
+        crate::emit_elf(p, &path).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
+        let bytes = fs::read(&path).unwrap();
+        let actual = model_linux_elf(&bytes, FUEL).unwrap();
+        assert_eq!((actual.exit_arg, actual.exit), (want, want as u8));
+        assert_eq!(fs::read(path).unwrap(), bytes);
+        actual
+    }
+    fn accepted(source: &str, want: u64) {
+        let p = proof(source);
+        let (e, elf) = candidate(&p);
+        let a = validate_emission(&p, &elf, &e).unwrap_or_else(|why| panic!("{source}: {why}"));
+        assert_eq!((a.exit_arg, a.exit), (want, want as u8), "{source}");
+        let old = baseline(&p, want);
+        assert_eq!((a.exit_arg, a.exit), (old.exit_arg, old.exit));
+    }
+    #[test]
+    fn all_eight_widths_and_bool_canonical_endpoints_match_source_and_old_backend() {
+        let literals = [
+            ("i8", "-128", (-128i64) as u64),
+            ("i8", "127", 127),
+            ("i16", "-32768", (-32768i64) as u64),
+            ("i16", "32767", 32767),
+            ("i32", "-2147483648", (-2147483648i64) as u64),
+            ("i32", "2147483647", 2147483647),
+            ("i64", "-9223372036854775808", i64::MIN as u64),
+            ("i64", "9223372036854775807", i64::MAX as u64),
+            ("u8", "255", 255),
+            ("u16", "65535", 65535),
+            ("u32", "4294967295", u32::MAX as u64),
+            ("u64", "18446744073709551615", u64::MAX),
+        ];
+        for (ty, lit, want) in literals {
+            accepted(
+                &format!(
+                    "#[verified] #[total] fn main()->{ty} ensures{{result=={lit}}}{{return {lit};}}"
+                ),
+                want,
+            );
+        }
+        accepted(
+            "#[verified] #[total] fn main()->bool ensures{result==true}{return true;}",
+            1,
+        );
+        accepted(
+            "#[verified] #[total] fn main()->bool ensures{result==false}{return false;}",
+            0,
+        );
+    }
+    const SHR: &str = "#[verified] #[total] fn main()->i8 ensures{result==-4}{let a:i8=-8;let c:u64=1;return a>>c;}";
+    #[test]
+    fn signed_and_unsigned_guarded_operations_match_full_source_word() {
+        for (src, want) in [
+            (SHR, (-4i64) as u64),
+            (
+                "#[verified] #[total] fn main()->u8 ensures{result==0}{let a:u8=128;let c:u64=1;return a<<c;}",
+                0,
+            ),
+            (
+                "#[verified] #[total] fn main()->i64 ensures{result==-1}{let a:i64=-9223372036854775808;let c:u64=63;return a>>c;}",
+                u64::MAX,
+            ),
+            (
+                "#[verified] #[total] fn main()->u16 ensures{result==1}{let a:u16=65535;let c:u64=15;return a>>c;}",
+                1,
+            ),
+            (
+                "#[verified] #[total] fn main()->i16 ensures{result==-2}{let a:i16=-7;let b:i16=3;return a/b;}",
+                (-2i64) as u64,
+            ),
+            (
+                "#[verified] #[total] fn main()->i32 ensures{result==-1}{let a:i32=-7;let b:i32=3;return a%b;}",
+                u64::MAX,
+            ),
+            (
+                "#[verified] #[total] fn main()->u64 ensures{result==6148914691236517205}{let a:u64=18446744073709551615;let b:u64=3;return a/b;}",
+                6148914691236517205,
+            ),
+            (
+                "#[verified] #[total] fn main()->u8 ensures{result==255}{let a:i16=255;return cast::<u8>(a);}",
+                255,
+            ),
+            (
+                "#[verified] #[total] fn main()->i8 ensures{result==-128}{let a:i16=-128;return cast::<i8>(a);}",
+                (-128i64) as u64,
+            ),
+            (
+                "#[verified] #[total] fn main()->i8 ensures{result==127}{let a:u16=127;return cast::<i8>(a);}",
+                127,
+            ),
+            (
+                "#[verified] #[total] fn main()->i16 ensures{result==-1}{let a:i8=0;let b:i8=~a;return cast::<i16>(b);}",
+                u64::MAX,
+            ),
+            (
+                "#[verified] #[total] fn main()->i8 ensures{result==127}{let a:i8=-127;return -a;}",
+                127,
+            ),
+            (
+                "#[verified] #[total] fn main()->u16 ensures{result==65535}{let a:u16=65534;return a+1;}",
+                65535,
+            ),
+            (
+                "#[verified] #[total] fn main()->i16 ensures{result==-32768}{let a:i16=-16384;return a*2;}",
+                (-32768i64) as u64,
+            ),
+            (
+                "#[verified] #[total] fn main()->bool ensures{result==true}{let a:i8=-1;let b:i8=0;return a<b;}",
+                1,
+            ),
+            (
+                "#[verified] #[total] fn main()->bool ensures{result==true}{let a:u64=18446744073709551615;let b:u64=1;return a>b;}",
+                1,
+            ),
+        ] {
+            accepted(src, want);
+        }
+    }
+    #[test]
+    fn wrong_sign_same_low_byte_and_bypassed_guards_are_rejected() {
+        let p = proof(SHR);
+        let (e, elf) = candidate(&p);
+        let plan = guard_witness(&p, &e).unwrap();
+        let expected = validate_emission(&p, &elf, &e).unwrap();
+        // Logical and arithmetic shifts of this sign-extended word leave
+        // the SAME observable low byte while the full sign differs.
+        let mut wrong_sign = elf.clone();
+        let pos = wrong_sign[TEXT..]
+            .windows(3)
+            .position(|w| w == [0x48, 0xd3, 0xf8])
+            .unwrap()
+            + TEXT;
+        wrong_sign[pos + 2] = 0xe8;
+        let wrong_model = model_linux_elf(&wrong_sign, FUEL).unwrap();
+        assert_eq!(wrong_model.exit, expected.exit);
+        assert_ne!(wrong_model.exit_arg, expected.exit_arg);
+        assert!(compare_image(&p, &wrong_sign, &plan).is_err());
+        // Bypass a live full-width count check by modifying its destination.
+        // A valid source count still yields the same answer, but the branch
+        // no longer leads to the exact independently required guard trap.
+        let mut wrong_guard = elf.clone();
+        let pos = wrong_guard[TEXT..]
+            .windows(2)
+            .position(|w| w == [0x0f, 0x83])
+            .unwrap()
+            + TEXT;
+        wrong_guard[pos + 2..pos + 6].fill(0);
+        assert_eq!(
+            model_linux_elf(&wrong_guard, FUEL).unwrap().exit_arg,
+            expected.exit_arg
+        );
+        assert!(compare_image(&p, &wrong_guard, &plan).is_err());
+        let p2 = proof("#[verified] #[total] fn main()->i8 ensures{result==-1}{return -1;}");
+        let (e2, elf2) = candidate(&p2);
+        let plan2 = guard_witness(&p2, &e2).unwrap();
+        let mut noncanonical = elf2.clone();
+        let pos = noncanonical[TEXT..]
+            .windows(10)
+            .position(|w| {
+                w[0] == 0x48 && (0xb8..=0xb9).contains(&w[1]) && w[2..] == u64::MAX.to_le_bytes()
+            })
+            .unwrap()
+            + TEXT;
+        noncanonical[pos + 9] = 0;
+        let mutated = model_linux_elf(&noncanonical, FUEL).unwrap();
+        assert_eq!(mutated.exit, 255);
+        assert_ne!(mutated.exit_arg, u64::MAX);
+        assert!(compare_image(&p2, &noncanonical, &plan2).is_err());
+        validate_emission(&p, &elf, &e).unwrap();
+        validate_emission(&p2, &elf2, &e2).unwrap();
+        // Loosening a checked narrowing cast's source bound changes no
+        // value in this valid case. Exact source-derived guard still rejects.
+        let cast = proof(
+            "#[verified] #[total] fn main()->i8 ensures{result==-128}{let a:i16=-128;return cast::<i8>(a);}",
+        );
+        let (ce, ci) = candidate(&cast);
+        let cp = guard_witness(&cast, &ce).unwrap();
+        let mut bad = ci.clone();
+        let at = bad[TEXT..]
+            .windows(10)
+            .position(|w| w[..2] == [0x48, 0xb9] && w[2..] == ((-128i64) as u64).to_le_bytes())
+            .unwrap()
+            + TEXT;
+        bad[at + 2] = 0x7f;
+        assert_eq!(
+            model_linux_elf(&bad, FUEL).unwrap().exit_arg,
+            (-128i64) as u64
+        );
+        assert!(compare_image(&cast, &bad, &cp).is_err());
+        // The narrow signed MIN/-1 branch is NOT executed for divisor 3.
+        // Its altered minimum must nevertheless fail independent decoding.
+        let div = proof(
+            "#[verified] #[total] fn main()->i16 ensures{result==-2}{let a:i16=-7;let b:i16=3;return a/b;}",
+        );
+        let (de, di) = candidate(&div);
+        let dp = guard_witness(&div, &de).unwrap();
+        let mut bad = di.clone();
+        let at = bad[TEXT..]
+            .windows(10)
+            .position(|w| w[..2] == [0x48, 0xb9] && w[2..] == ((-32768i64) as u64).to_le_bytes())
+            .unwrap()
+            + TEXT;
+        bad[at + 2] = 1;
+        assert_eq!(
+            model_linux_elf(&bad, FUEL).unwrap().exit_arg,
+            (-2i64) as u64
+        );
+        assert!(compare_image(&div, &bad, &dp).is_err());
+    }
+    #[test]
+    fn invalid_source_width_operations_never_acquire_emission() {
+        for src in [
+            "#[verified] #[total] fn main()->u8 {let a:u8=128;let c:u64=8;return a<<c;}",
+            "#[verified] #[total] fn main()->i8 {let a:i8=-128;let b:i8=-1;return a/b;}",
+            "#[verified] #[total] fn main()->u16 {let a:u16=10;let b:u16=0;return a/b;}",
+            "#[verified] #[total] fn main()->u8 {let a:i16=-1;return cast::<u8>(a);}",
+        ] {
+            if let Some(p) = maybe_proof(src) {
+                assert!(
+                    emit_width(&p).is_err(),
+                    "invalid original became width emission: {src}"
+                );
+            }
+        }
+    }
+}

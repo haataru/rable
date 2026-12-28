@@ -11,6 +11,11 @@ pub use o0_calls::{
     O0CallEvent, O0CallSiteId, O0MachineCall, O0MachineFunction, O0MachineObservation,
     O0MachinePlan, O0WordKind, model_closed_o0_calls_elf,
 };
+mod o0_width;
+#[doc(hidden)]
+pub use o0_width::{
+    WidthCompare, WidthGuardKind, WidthGuardPlan, WidthGuardRegion, check_closed_o0_width_guards,
+};
 mod closed_heap_map;
 pub use closed_heap_map::{
     HeapMapEvent, HeapMapIteratorCursor, HeapMapIteratorMissingResponse, HeapMapIteratorModelRun,
