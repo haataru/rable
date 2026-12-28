@@ -6,7 +6,7 @@ use rable_logic::VerifiedProgram;
 use rable_mir::{Place, Program, Statement, Terminator};
 use std::collections::{BTreeMap, BTreeSet};
 
-const MAX_FUNCTIONS: usize = 64;
+const MAX_FUNCTIONS: usize = 16;
 const MAX_CALL_SITES: usize = 4096;
 const MAX_DEPTH: usize = 8;
 const MAX_CHAIN_BYTES: usize = 32 * 1024;
@@ -43,10 +43,7 @@ impl DirectText {
         entries: Vec<FunctionEntry>,
         calls: Vec<DirectCallSite>,
     ) -> Result<Self, String> {
-        if !(2..=MAX_FUNCTIONS).contains(&entries.len())
-            || calls.is_empty()
-            || calls.len() > MAX_CALL_SITES
-        {
+        if !(2..=MAX_FUNCTIONS).contains(&entries.len()) || calls.len() > MAX_CALL_SITES {
             return Err("direct O0 function/site catalog outside private bounds".into());
         }
         Ok(Self {
@@ -189,7 +186,7 @@ impl DirectText {
                 }
             }
         }
-        if expected.len() != self.calls.len() || expected.is_empty() {
+        if expected.len() != self.calls.len() {
             return Err("direct O0 missing/extra nondead emitted call site".into());
         }
         let mut offsets = BTreeSet::new();
