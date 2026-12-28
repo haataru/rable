@@ -347,6 +347,7 @@ pub(crate) struct CanonicalMixedWatch {
     return_events: Vec<CanonicalNestedResourceReturnObservation>,
     choices: usize,
     runtime_frame: Option<Vec<Option<u8>>>,
+    nested_runtime_saved: Option<[u64; 5]>,
 }
 fn owner_slots(watch: &Watch, cpu: &Cpu<'_>, frame: &Active) -> Result<Vec<(u16, u64)>, String> {
     let desc = &watch.frames[&frame.function];
@@ -394,6 +395,27 @@ fn active_roles(watch: &Watch, cpu: &Cpu<'_>) -> Result<Vec<CanonicalNestedRole>
         }
     }
     Ok(out)
+}
+// Every downward call starts with fresh private scratch. The actual
+// return word at entry_sp and the whole live caller remain untouched.
+fn forget_nested_scratch(stack: &mut BTreeMap<u64, u8>, entry_sp: u64) {
+    stack.retain(|&addr, _| addr >= entry_sp);
+}
+// Status/identity tests can branch forward over their rejecting trap, but
+// no re-entry, skipped store, loop or cross-frame control is a commit.
+fn forward_result_step(
+    call: u32,
+    store: u32,
+    current: u32,
+    next: Option<u32>,
+) -> Result<(), String> {
+    let lo = call
+        .checked_add(5)
+        .ok_or("nested result call offset overflow")?;
+    if !(lo..store).contains(&current) || next.is_none_or(|n| n <= current || n > store) {
+        return err("nested result bounces or escapes before exact commit");
+    }
+    Ok(())
 }
 fn caller_bytes(cpu: &Cpu<'_>, base: u64, top: u64) -> Vec<Option<u8>> {
     (base..top).map(|a| cpu.stack.get(&a).copied()).collect()
@@ -541,13 +563,25 @@ impl CanonicalMixedWatch {
         };
         let parent = self.base.stack.iter().rev().nth(1).map(|p| p.base);
         if self.base.runtime.is_some() {
+            if self
+                .base
+                .functions
+                .values()
+                .chain(self.wrappers.values())
+                .chain(self.pure_ranges.values())
+                .any(|&(lo, hi)| (lo..hi).contains(&i.ip()))
+            {
+                return err(
+                    "nested runtime escaped into resource/ordinary code before exact return",
+                );
+            }
             mem(cpu)?.nested_resource_suspended(Some(f.base))?;
             return clear_guard(cpu);
         }
         mem(cpu)?.nested_resource_suspended(parent)?;
         let floor = f
             .base
-            .checked_sub(8)
+            .checked_sub(if i.mnemonic() == M::Call { 8 } else { 0 })
             .filter(|a| *a >= STACK_LOW)
             .ok_or("nested resource frame floor")?;
         // Return address read is permitted only at the actual RET. The
@@ -685,6 +719,7 @@ impl CanonicalMixedWatch {
             || f.prologue != 3
             || f.closing != 0
             || self.base.runtime.is_some()
+            || off < p.edge.site.offset.saturating_add(5)
             || off > p.edge.site.result_store
             || matches!(i.mnemonic(), M::Call | M::Ret | M::Syscall)
         {
@@ -712,6 +747,12 @@ impl CanonicalMixedWatch {
             .ok_or("nested resource result PC absent")?;
         let masks = exact_role_mask(cpu, f.activation)?;
         if off != p.edge.site.result_store {
+            forward_result_step(
+                p.edge.site.offset,
+                p.edge.site.result_store,
+                off,
+                self.offset(f.function, cpu.ip),
+            )?;
             if masks.iter().any(|&v| v != 0) {
                 return err("nested resource result changed unrelated role");
             }
@@ -958,6 +999,7 @@ impl CanonicalMixedWatch {
             if self.base.runtime.is_some()
                 || cpu.reg(R::RSP)? != p.caller_base
                 || cpu.reg(R::RBP)? != p.caller_rbp
+                || (self.nested && off < source.site.offset.saturating_add(5))
                 || off > source.site.result_store
                 || i.mnemonic() == M::Call
                 || i.mnemonic() == M::Syscall
@@ -1040,6 +1082,14 @@ impl CanonicalMixedWatch {
                 .ok_or("mixed caller PC absent")?;
             let masks = exact_role_mask(cpu, f.activation)?;
             if at != source.site.result_store {
+                if self.nested {
+                    forward_result_step(
+                        source.site.offset,
+                        source.site.result_store,
+                        at,
+                        self.offset(f.function, cpu.ip),
+                    )?;
+                }
                 if masks.iter().any(|&v| v != 0) {
                     return err("mixed uncommitted scalar result changed unrelated role");
                 }
@@ -1231,6 +1281,14 @@ impl CanonicalMixedWatch {
         }
         self.base.entered(cpu, i)?;
         if self.nested {
+            if self.base.stack.len() == old_depth + 1 {
+                let fresh = self
+                    .base
+                    .stack
+                    .last()
+                    .ok_or("nested actual new frame absent")?;
+                forget_nested_scratch(&mut cpu.stack, fresh.entry_sp);
+            }
             if let Some((function, activation)) = old_top {
                 if self.base.stack.len() == old_depth + 1 {
                     self.record_resource_edge(function, activation, i)?;
@@ -1243,6 +1301,17 @@ impl CanonicalMixedWatch {
             }
         }
         if !was_runtime && self.base.runtime.is_some() {
+            if self.nested {
+                let runtime = self
+                    .base
+                    .runtime
+                    .as_ref()
+                    .ok_or("nested runtime entry absent")?;
+                forget_nested_scratch(&mut cpu.stack, runtime.entry_sp);
+                if self.nested_runtime_saved.replace(saved(cpu)?).is_some() {
+                    return err("nested duplicate runtime callee-save audit");
+                }
+            }
             let f = self
                 .base
                 .stack
@@ -1260,6 +1329,9 @@ impl CanonicalMixedWatch {
                 .ok_or("mixed runtime memory absent")?
                 .begin_mixed_static_audit()?;
         } else if was_runtime && self.base.runtime.is_none() {
+            if self.nested && self.nested_runtime_saved.take() != Some(saved(cpu)?) {
+                return err("nested runtime exact callee-saved restoration differs");
+            }
             let f = self
                 .base
                 .stack
@@ -1452,6 +1524,7 @@ fn run_mixed(
         missing: None,
         choices: choices.len(),
         runtime_frame: None,
+        nested_runtime_saved: None,
         resource_edges: BTreeMap::new(),
         returned_resource: None,
         return_events: vec![],
@@ -1480,6 +1553,7 @@ fn run_mixed(
     if watch.pending.is_some()
         || watch.missing.is_some()
         || watch.runtime_frame.is_some()
+        || watch.nested_runtime_saved.is_some()
         || watch.returned_resource.is_some()
         || !watch.resource_edges.is_empty()
         || watch.base.returned != Some(elf.exit_arg)
@@ -1996,6 +2070,18 @@ mod nested_tests {
         let mut bad = good;
         bad.helpers[0].calls = vec![0];
         assert!(check(&bad).is_err());
+    }
+    #[test]
+    fn exact_nested_fresh_stack_and_forward_result_commit() {
+        let mut stack = BTreeMap::from([(90, 3), (95, 7), (100, 12), (107, 15), (108, 23)]);
+        forget_nested_scratch(&mut stack, 100);
+        assert_eq!(stack, BTreeMap::from([(100, 12), (107, 15), (108, 23)]));
+        assert!(forward_result_step(10, 30, 15, Some(20)).is_ok());
+        assert!(forward_result_step(10, 30, 20, Some(30)).is_ok());
+        assert!(forward_result_step(10, 30, 14, Some(20)).is_err());
+        assert!(forward_result_step(10, 30, 20, Some(19)).is_err());
+        assert!(forward_result_step(10, 30, 20, Some(31)).is_err());
+        assert!(forward_result_step(10, 30, 20, None).is_err());
     }
     #[test]
     fn suspended_stack_extent_denies_reads_and_same_value_writes() {
