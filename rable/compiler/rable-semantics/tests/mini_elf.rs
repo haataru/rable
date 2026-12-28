@@ -338,3 +338,250 @@ fn pack_preserves_every_little_endian_word() {
         Outcome::Returned(Value::Array(expect)),
     );
 }
+
+const SOURCE_ROOT: &str = r#"
+mod outcome;
+mod mini_ast;
+mod mini_lexer;
+mod mini_compile;
+mod mini_elf;
+mod mini_native;
+use crate::mini_native::PreparedElf;
+use crate::mini_native::OutputWord;
+use crate::mini_native::prepare_source;
+use crate::mini_native::word_at;
+#[verified] #[total]
+fn prepare(src:[u64;8],used:u64)->PreparedElf {return prepare_source(src,used);}
+#[verified] #[total]
+fn output(p:PreparedElf,index:u64)->OutputWord {return word_at(p,index);}
+"#;
+
+fn source_mir() -> rable_mir::Program {
+    let units = [
+        ("", SOURCE_ROOT),
+        ("outcome", include_str!("../../../library/outcome.rb")),
+        ("mini_ast", include_str!("../../../library/mini_ast.rb")),
+        ("mini_lexer", include_str!("../../../library/mini_lexer.rb")),
+        (
+            "mini_compile",
+            include_str!("../../../library/mini_compile.rb"),
+        ),
+        ("mini_elf", include_str!("../../../library/mini_elf.rb")),
+        (
+            "mini_native",
+            include_str!("../../../library/mini_native.rb"),
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, (name, source))| RawModuleUnit {
+        path: if name.is_empty() {
+            vec![]
+        } else {
+            vec![name.into()]
+        },
+        file: parse_project_module(source).unwrap_or_else(|e| panic!("{name}: {e:?}")),
+        offset: i * 100_000,
+    })
+    .collect();
+    rable_mir::lower(&resolve_project_modules(units).unwrap()).unwrap()
+}
+
+fn prepare_source(p: &rable_mir::Program, src: &[u8], reported: u64, pad: u8) -> Value {
+    let mut bytes = [pad; 64];
+    bytes[..src.len()].copy_from_slice(src);
+    let input = Value::Array(
+        bytes
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|w| Value::U64(u64::from_le_bytes(*w)))
+            .collect(),
+    );
+    let result = execute(p, "prepare", &[input, Value::U64(reported)], 3_000_000);
+    let Outcome::Returned(v @ Value::Record { .. }) = result else {
+        panic!("{result:?}")
+    };
+    v
+}
+
+fn output_word(p: &rable_mir::Program, prepared: &Value, index: u64) -> (u64, u64, u8, u8) {
+    let result = execute(
+        p,
+        "output",
+        &[prepared.clone(), Value::U64(index)],
+        1_000_000,
+    );
+    let Outcome::Returned(Value::Record { fields, .. }) = result else {
+        panic!("{result:?}")
+    };
+    let [
+        Value::U64(bits),
+        Value::U64(total),
+        Value::U8(src),
+        Value::U8(target),
+    ] = fields.as_slice()
+    else {
+        panic!("{fields:?}")
+    };
+    (*bits, *total, *src, *target)
+}
+
+fn prepared_image(p: &rable_mir::Program, prepared: &Value) -> Vec<u8> {
+    let Value::Record { fields, .. } = prepared else {
+        panic!("prepared shape")
+    };
+    let [
+        Value::Array(code),
+        Value::U64(used),
+        Value::U64(total),
+        Value::U8(src),
+        Value::U8(target),
+    ] = fields.as_slice()
+    else {
+        panic!("{fields:?}")
+    };
+    assert_eq!((*src, *target), (0, 0));
+    assert_eq!(code.len(), 4);
+    assert_eq!(*total, 184 + used * 4);
+    let mut out = Vec::new();
+    for index in 0..total / 8 {
+        let (bits, n, src, target) = output_word(p, prepared, index);
+        assert_eq!((n, src, target), (*total, 0, 0));
+        out.extend(bits.to_le_bytes());
+    }
+    for i in [*total / 8, 39, u64::MAX] {
+        assert_eq!(output_word(p, prepared, i), (0, *total, 0, 0));
+    }
+    out
+}
+
+#[test]
+fn same_rable_runtime_source_compiler_and_target_emitter_produce_actual_elf_bytes() {
+    let p = source_mir();
+    // Independent literal grammar/postfix cases, not a host source compiler.
+    type Case = (&'static [u8], &'static [(u8, u8)], u64);
+    let cases: &[Case] = &[
+        (b"return 42;", &[(1, 42), (7, 0)], 42),
+        (b"return 6*7;", &[(1, 6), (1, 7), (5, 0), (7, 0)], 42),
+        (
+            b"let a=7;return a*6;",
+            &[(1, 7), (6, 0), (2, 0), (1, 6), (5, 0), (7, 0)],
+            42,
+        ),
+        (b"return 0-1;", &[(1, 0), (1, 1), (4, 0), (7, 0)], u64::MAX),
+        (
+            b"return 0-1*255;",
+            &[(1, 0), (1, 1), (4, 0), (1, 255), (5, 0), (7, 0)],
+            0u64.wrapping_sub(255),
+        ),
+        (
+            b"let d=255;let b=5;return d-b;",
+            &[
+                (1, 255),
+                (6, 3),
+                (1, 5),
+                (6, 1),
+                (2, 3),
+                (2, 1),
+                (4, 0),
+                (7, 0),
+            ],
+            250,
+        ),
+        (
+            b" return 001 + 025 ;\r\n",
+            &[(1, 1), (1, 25), (3, 0), (7, 0)],
+            26,
+        ),
+        (
+            b"return 1+2*3;",
+            &[(1, 1), (1, 2), (3, 0), (1, 3), (5, 0), (7, 0)],
+            9,
+        ),
+    ];
+    let mut images = Vec::new();
+    for &(source, wanted, full) in cases {
+        let prepared = prepare_source(&p, source, source.len() as u64, 0);
+        // Same immutable source-derived value used for every output word.
+        let image = prepared_image(&p, &prepared);
+        let padded = prepare_source(&p, source, source.len() as u64, 0xa5);
+        assert_eq!(padded, prepared);
+        let (observed, decoded) = decode(text(&image));
+        assert_eq!(decoded, wanted, "{source:?}");
+        assert_eq!(observed, full, "{source:?}");
+        assert_eq!(observed, reference(wanted));
+        images.push(image);
+    }
+    assert_ne!(images[0], images[1]);
+    assert_ne!(images[1], images[2]);
+}
+
+#[test]
+fn runtime_source_diagnostics_and_corrupt_prepared_values_cannot_emit_partial_elf() {
+    let p = source_mir();
+    let cases: &[(&[u8], u8)] = &[
+        (b"", 1),
+        (b"return;", 1),
+        (b"return a;", 2),
+        (b"let a=1;let a=2;return a;", 3),
+        (b"return 1+2+3+4+5+6+7+8+9;", 4),
+        (b"return 256;", 5),
+        (b"return 1\x00;", 5),
+        (b"return 1", 1),
+    ];
+    for &(source, error) in cases {
+        let prepared = prepare_source(&p, source, source.len() as u64, 0xa5);
+        let Value::Record { fields, .. } = &prepared else {
+            panic!("prepared shape")
+        };
+        let [
+            Value::Array(code),
+            Value::U64(used),
+            Value::U64(total),
+            Value::U8(src),
+            Value::U8(target),
+        ] = fields.as_slice()
+        else {
+            panic!("{fields:?}")
+        };
+        assert_eq!(
+            (*used, *total, *src, *target),
+            (0, 0, error, 0),
+            "{source:?}"
+        );
+        assert!(code.iter().all(|w| *w == Value::U64(0)));
+        for index in [0, 12, 22, 23, 39, u64::MAX] {
+            assert_eq!(output_word(&p, &prepared, index), (0, 0, error, 0));
+        }
+    }
+    let too_long = prepare_source(&p, &[], u64::MAX, 0);
+    assert_eq!(output_word(&p, &too_long, 0), (0, 0, 6, 0));
+    let good = prepare_source(&p, b"return 42;", 10, 0);
+    let mut wrong_extent = good.clone();
+    let Value::Record { fields, .. } = &mut wrong_extent else {
+        panic!("prepared shape")
+    };
+    fields[2] = Value::U64(208);
+    for index in [0, 23, 39, u64::MAX] {
+        assert_eq!(output_word(&p, &wrong_extent, index), (0, 0, 0, 6));
+    }
+    let mut invalid_code = good.clone();
+    let Value::Record { fields, .. } = &mut invalid_code else {
+        panic!("prepared shape")
+    };
+    fields[0] = Value::Array(vec![
+        Value::U64(0),
+        Value::U64(0),
+        Value::U64(0),
+        Value::U64(0),
+    ]);
+    assert_eq!(output_word(&p, &invalid_code, 0), (0, 0, 0, 2));
+    let mut two_errors = good;
+    let Value::Record { fields, .. } = &mut two_errors else {
+        panic!("prepared shape")
+    };
+    fields[3] = Value::U8(2);
+    fields[4] = Value::U8(3);
+    assert_eq!(output_word(&p, &two_errors, 0), (0, 0, 0, 6));
+}
