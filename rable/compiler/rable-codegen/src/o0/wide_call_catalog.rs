@@ -27,7 +27,7 @@ pub(super) struct WideSite<'p> {
 pub(super) struct WideCallCatalog<'p> {
     proof: &'p VerifiedProgram,
     entry: usize,
-    frames: Vec<WideFrame<'p>>,
+    frames: BTreeMap<usize, WideFrame<'p>>,
     sites: Vec<WideSite<'p>>,
     max_depth: usize,
     max_chain_bytes: usize,
@@ -36,7 +36,7 @@ pub(super) struct WideCallCatalog<'p> {
 fn visit(
     id: usize,
     adjacency: &[BTreeSet<usize>],
-    frames: &[WideFrame<'_>],
+    frames: &BTreeMap<usize, WideFrame<'_>>,
     active: &mut BTreeSet<usize>,
     visited: &mut BTreeMap<usize, (usize, usize)>,
 ) -> Result<(usize, usize), String> {
@@ -55,7 +55,9 @@ fn visit(
     }
     active.remove(&id);
     let depth = child_depth + 1;
-    let bytes = frames[id]
+    let bytes = frames
+        .get(&id)
+        .ok_or_else(|| err("missing closure frame"))?
         .activation_bytes()
         .checked_add(child_bytes)
         .ok_or_else(|| err("activation chain extent overflow"))?;
@@ -64,6 +66,54 @@ fn visit(
     }
     visited.insert(id, (depth, bytes));
     Ok((depth, bytes))
+}
+
+/// Exact original IDs from stored calls, including proof-dead sites.
+/// This only selects the closure; build still independently validates
+/// frame shape, source calls, guards, acyclicity and chain limits.
+pub(super) fn selected_ids(
+    proof: &VerifiedProgram,
+    entry: usize,
+) -> Result<BTreeSet<usize>, String> {
+    let source = &proof.program().functions;
+    if source.is_empty() || source.len() > MAX_FUNCTIONS || entry >= source.len() {
+        return Err(err("selected original function extent"));
+    }
+    let mut names = BTreeMap::new();
+    for (id, function) in source.iter().enumerate() {
+        if names.insert(function.name.as_str(), id).is_some() {
+            return Err(err("duplicate original function identity"));
+        }
+    }
+    let mut result = BTreeSet::new();
+    let mut queue = vec![entry];
+    while let Some(id) = queue.pop() {
+        if !result.insert(id) {
+            continue;
+        }
+        let function = &source[id];
+        if function.name == "main" || function.blocks.len() > super::MAX_BLOCKS {
+            return Err(err(
+                "selected closure includes main or out-of-bound block shape",
+            ));
+        }
+        let mut count = 0usize;
+        for block in &function.blocks {
+            count = count
+                .checked_add(block.statements.len())
+                .filter(|&n| n <= super::MAX_STATEMENTS)
+                .ok_or_else(|| err("selected statement extent"))?;
+            for statement in &block.statements {
+                if let Statement::Call { function: name, .. } = statement {
+                    let callee = *names
+                        .get(name.as_str())
+                        .ok_or_else(|| err("selected source callee absent"))?;
+                    queue.push(callee);
+                }
+            }
+        }
+    }
+    Ok(result)
 }
 
 impl<'p> WideCallCatalog<'p> {
@@ -89,10 +139,40 @@ impl<'p> WideCallCatalog<'p> {
         if !functions[entry].params.is_empty() {
             return Err(err("original main must be parameterless"));
         }
+        let scratch = scratch_words.iter().copied().enumerate().collect();
+        Self::build(proof, entry, &scratch)
+    }
+
+    pub(super) fn from_selected_proof(
+        proof: &'p VerifiedProgram,
+        entry: usize,
+        scratch: &BTreeMap<usize, usize>,
+    ) -> Result<Self, String> {
+        if !scratch.keys().copied().eq(selected_ids(proof, entry)?) {
+            return Err(err("selected scratch table does not match stored closure"));
+        }
+        Self::build(proof, entry, scratch)
+    }
+
+    fn build(
+        proof: &'p VerifiedProgram,
+        entry: usize,
+        scratch: &BTreeMap<usize, usize>,
+    ) -> Result<Self, String> {
+        let functions = &proof.program().functions;
+        let mut names = BTreeMap::new();
+        for (i, f) in functions.iter().enumerate() {
+            if names.insert(f.name.as_str(), i).is_some() {
+                return Err(err("duplicate original function identity"));
+            }
+        }
         let mut adjacency = vec![BTreeSet::new(); functions.len()];
         let mut staged = vec![0usize; functions.len()];
         let mut stored = Vec::new();
-        for (caller, function) in functions.iter().enumerate() {
+        for &caller in scratch.keys() {
+            let function = functions
+                .get(caller)
+                .ok_or_else(|| err("closure source absent"))?;
             if function.blocks.len() > super::MAX_BLOCKS || function.entry >= function.blocks.len()
             {
                 return Err(err("original function block extent"));
@@ -113,7 +193,11 @@ impl<'p> WideCallCatalog<'p> {
                             let callee = *names
                                 .get(name.as_str())
                                 .ok_or_else(|| err("stored call target absent"))?;
-                            if callee == entry || args.len() > 6 || stored.len() == MAX_CALL_SITES {
+                            if callee == entry
+                                || !scratch.contains_key(&callee)
+                                || args.len() > 6
+                                || stored.len() == MAX_CALL_SITES
+                            {
                                 return Err(err("stored call root, arity or site bound"));
                             }
                             // Include proof-dead calls, not just emitted ones.
@@ -150,9 +234,10 @@ impl<'p> WideCallCatalog<'p> {
                 }
             }
         }
-        let frames = (0..functions.len())
-            .map(|i| WideFrame::from_proof(proof, i, scratch_words[i], staged[i]))
-            .collect::<Result<Vec<_>, _>>()?;
+        let frames = scratch
+            .iter()
+            .map(|(&id, &words)| Ok((id, WideFrame::from_proof(proof, id, words, staged[id])?)))
+            .collect::<Result<BTreeMap<_, _>, String>>()?;
         let mut visited = BTreeMap::new();
         let (max_depth, max_chain_bytes) = visit(
             entry,
@@ -161,7 +246,7 @@ impl<'p> WideCallCatalog<'p> {
             &mut BTreeSet::new(),
             &mut visited,
         )?;
-        if visited.len() != functions.len() {
+        if visited.len() != scratch.len() {
             return Err(err(
                 "stored graph does not close over all original functions",
             ));
@@ -169,7 +254,7 @@ impl<'p> WideCallCatalog<'p> {
         let sites = stored
             .into_iter()
             .map(|(caller, block, statement, callee)| {
-                let call = WideCall::new(&frames[caller], &frames[callee], block, statement)?;
+                let call = WideCall::new(&frames[&caller], &frames[&callee], block, statement)?;
                 if !std::ptr::eq(call.caller, &functions[caller])
                     || !std::ptr::eq(call.callee, &functions[callee])
                 {
@@ -199,7 +284,7 @@ impl<'p> WideCallCatalog<'p> {
         self.entry
     }
     pub(super) fn frame(&self, id: usize) -> Option<&WideFrame<'p>> {
-        self.frames.get(id)
+        self.frames.get(&id)
     }
     pub(super) fn sites(&self) -> &[WideSite<'p>] {
         &self.sites

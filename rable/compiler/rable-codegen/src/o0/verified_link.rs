@@ -150,7 +150,7 @@ struct Site {
     import: usize,
 }
 #[derive(Debug)]
-struct RuntimeCatalog<'r, 'p, 's> {
+pub(super) struct RuntimeCatalog<'r, 'p, 's> {
     proof: &'r VerifiedCanonicalResource<'p, 's>,
     entry: usize,
     frame: CanonicalFramePlan,
@@ -184,7 +184,7 @@ fn live_blocks(frame: &CanonicalFramePlan) -> Result<BTreeSet<usize>, String> {
     Ok(live)
 }
 impl<'r, 'p, 's> RuntimeCatalog<'r, 'p, 's> {
-    fn prepare(proof: &'r VerifiedCanonicalResource<'p, 's>) -> Result<Self, String> {
+    pub(super) fn prepare(proof: &'r VerifiedCanonicalResource<'p, 's>) -> Result<Self, String> {
         let source = proof.graph();
         if source.source() != crate::canonical_mixed_native::MIXED_SOURCE
             || !std::ptr::eq(source, proof.pure().graph())
@@ -365,7 +365,7 @@ impl<'r, 'p, 's> RuntimeCatalog<'r, 'p, 's> {
     /// valid relocations, so this is not a native artifact/admission token.
     /// Existing role capture, runtime bytes and linked-image history observer
     /// remain mandatory and are deliberately not called from this method.
-    fn prepare_pending_object(
+    pub(super) fn prepare_pending_object(
         &self,
         text: &[u8],
         calls: &[CallSite],

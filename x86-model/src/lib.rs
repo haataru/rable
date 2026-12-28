@@ -15,10 +15,16 @@ pub use o0_copy::{
     model_closed_o0_copy_elf,
 };
 mod o0_calls;
+mod o0_selected_companion;
 #[doc(hidden)]
 pub use o0_calls::{
     O0CallEvent, O0CallSiteId, O0MachineCall, O0MachineFunction, O0MachineObservation,
     O0MachinePlan, O0WordKind, model_closed_o0_calls_elf,
+};
+#[doc(hidden)]
+pub use o0_selected_companion::{
+    SelectedCompanionBody, SelectedCompanionCall, SelectedCompanionWrapper,
+    check_selected_companion_body, check_selected_companion_wrapper,
 };
 mod o0_loop;
 

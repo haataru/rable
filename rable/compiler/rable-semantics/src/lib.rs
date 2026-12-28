@@ -321,3 +321,9 @@ pub fn execute_closed_o0_wide_calls(
 
 #[doc(hidden)]
 pub use rable_x86_model::{WideCallFunction, WideCallTail, model_closed_o0_wide_calls_elf};
+
+#[doc(hidden)]
+pub use rable_x86_model::{
+    SelectedCompanionBody, SelectedCompanionCall, SelectedCompanionWrapper,
+    check_selected_companion_body, check_selected_companion_wrapper,
+};

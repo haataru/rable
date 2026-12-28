@@ -2,8 +2,8 @@
 //! original source function/check/site identities across independently linked
 //! frames; no default/public backend selection, fallback or host execution.
 use super::{
-    asm::{Condition, FunctionId, Register, link_functions},
-    wide_call_catalog::WideCallCatalog,
+    asm::{Condition, FunctionId, Register, RelocatableFunction, link_functions},
+    wide_call_catalog::{WideCallCatalog, selected_ids},
     width_emit::{CheckSite, Emitter, GuardEmission},
     width_lower::{
         Action, Adjacent, GuardSite, Planner, Tail, edges, validate_action_guards,
@@ -426,20 +426,56 @@ pub(super) fn emit_wide_direct(proof: &VerifiedProgram) -> Result<WideDirectEmis
         return Err(err("expected bounded multi-function original"));
     }
     let bodies = (0..count)
-        .map(|id| plan_body(proof, id))
-        .collect::<Result<Vec<_>, _>>()?;
+        .map(|id| Ok((id, plan_body(proof, id)?)))
+        .collect::<Result<BTreeMap<_, _>, String>>()?;
     let scratch = bodies
-        .iter()
+        .values()
         .map(|body| body.scratch_words)
         .collect::<Vec<_>>();
     let abi = WideCallCatalog::from_proof(proof, &scratch)?;
+    let raw = emit_raw(proof, &bodies, &abi)?;
+    finish_link(raw, abi.entry())
+}
+
+/// Untouched per-function text and retained original source call/check
+/// witnesses. Only the exact internally reconstructed plan can create this.
+#[derive(Debug)]
+pub(super) struct RawWideEmission {
+    pub(super) functions: Vec<RelocatableFunction>,
+    pub(super) metadata: BTreeMap<usize, WideFunction>,
+    pub(super) calls: BTreeMap<(usize, usize), WideLinkedSite>,
+    pub(super) max_depth: usize,
+    pub(super) max_chain_bytes: usize,
+}
+
+pub(super) fn emit_selected_wide(
+    proof: &VerifiedProgram,
+    entry: usize,
+) -> Result<RawWideEmission, String> {
+    let bodies = selected_ids(proof, entry)?
+        .into_iter()
+        .map(|id| Ok((id, plan_body(proof, id)?)))
+        .collect::<Result<BTreeMap<_, _>, String>>()?;
+    let scratch = bodies
+        .iter()
+        .map(|(&id, body)| (id, body.scratch_words))
+        .collect();
+    let abi = WideCallCatalog::from_selected_proof(proof, entry, &scratch)?;
+    emit_raw(proof, &bodies, &abi)
+}
+
+fn emit_raw(
+    proof: &VerifiedProgram,
+    bodies: &BTreeMap<usize, BodyPlan<'_>>,
+    abi: &WideCallCatalog<'_>,
+) -> Result<RawWideEmission, String> {
     if !std::ptr::eq(abi.proof(), proof) {
         return Err(err("ABI original proof differs"));
     }
     let mut relocatable = Vec::new();
     let mut metadata = BTreeMap::new();
     let mut local_sites = BTreeMap::new();
-    for (id, body) in bodies.iter().enumerate() {
+    for (&id, body) in bodies {
         let frame = abi.frame(id).ok_or_else(|| err("exact frame absent"))?;
         if !std::ptr::eq(frame.source(), body.source)
             || frame.local_words() != body.locals.len()
@@ -646,7 +682,24 @@ pub(super) fn emit_wide_direct(proof: &VerifiedProgram) -> Result<WideDirectEmis
     if local_sites.len() != expected_live {
         return Err(err("live/dead source call count differs"));
     }
-    let (bytes, ranges, linked_sites) = link_functions(relocatable, FunctionId::new(abi.entry()))
+    Ok(RawWideEmission {
+        functions: relocatable,
+        metadata,
+        calls: local_sites,
+        max_depth: abi.max_depth(),
+        max_chain_bytes: abi.max_chain_bytes(),
+    })
+}
+
+fn finish_link(raw: RawWideEmission, entry: usize) -> Result<WideDirectEmission, String> {
+    let RawWideEmission {
+        functions: relocatable,
+        mut metadata,
+        calls: mut local_sites,
+        max_depth,
+        max_chain_bytes,
+    } = raw;
+    let (bytes, ranges, linked_sites) = link_functions(relocatable, FunctionId::new(entry))
         .map_err(asm_err)?
         .into_parts();
     let mut functions = Vec::new();
@@ -682,11 +735,11 @@ pub(super) fn emit_wide_direct(proof: &VerifiedProgram) -> Result<WideDirectEmis
     }
     Ok(WideDirectEmission {
         bytes,
-        entry: abi.entry(),
+        entry,
         functions,
         calls,
-        max_depth: abi.max_depth(),
-        max_chain_bytes: abi.max_chain_bytes(),
+        max_depth,
+        max_chain_bytes,
     })
 }
 

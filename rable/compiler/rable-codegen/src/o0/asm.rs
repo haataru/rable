@@ -8,12 +8,14 @@ use std::fmt;
 
 #[path = "asm/copy_stack.rs"]
 mod copy_stack;
+#[path = "asm/mixed.rs"]
+pub(super) mod mixed;
+#[path = "asm/resource.rs"]
+pub(super) mod resource;
 pub(super) use copy_stack::{
     CellWidth, DispatchArm, DispatchSite, FrameRegion, IndexSign, IndexedProjection, RawCell,
 };
 
-#[path = "asm/resource.rs"]
-pub(super) mod resource;
 #[path = "asm/widths.rs"]
 mod widths;
 pub(super) use widths::{DivisionResult, IntegerWidth, ShiftDirection, Signedness};
@@ -149,6 +151,20 @@ pub(super) struct RelocatableFunction {
     text: Vec<u8>,
     frame: FrameLayout,
     calls: Vec<CallSite>,
+}
+impl RelocatableFunction {
+    pub(super) fn identity(&self) -> FunctionId {
+        self.identity
+    }
+    pub(super) fn bytes(&self) -> &[u8] {
+        &self.text
+    }
+    pub(super) fn frame(&self) -> FrameLayout {
+        self.frame
+    }
+    pub(super) fn call_sites(&self) -> &[CallSite] {
+        &self.calls
+    }
 }
 
 impl RelocatableFunction {

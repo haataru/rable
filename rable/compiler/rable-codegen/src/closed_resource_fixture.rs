@@ -34,6 +34,13 @@ mod graph;
 #[path = "closed_resource_mixed_fixture.rs"]
 mod mixed;
 #[cfg(test)]
+pub(crate) use graph::compare_canonical_mixed_history;
+#[cfg(test)]
+pub(crate) use mixed::{
+    bind_mixed_direct_call, bind_ordinary_functions, compiled_catalog, fixed_pure_site,
+    ordinary_role, scalar_argument, scalar_role,
+};
+#[cfg(test)]
 #[path = "closed_resource_nested_mixed_fixture.rs"]
 mod nested_mixed;
 pub use graph::{ClosedResourceArtifactReport, build_closed_resource_elf};
