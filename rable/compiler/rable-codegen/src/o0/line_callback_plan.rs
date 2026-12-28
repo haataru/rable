@@ -459,6 +459,58 @@ pub(super) fn prepare(source: Source<'_>) -> R<Plan<'_>> {
         blockers,
     })
 }
+/// Sealed first scalar line callback: no aggregate, unsupported contract or
+/// cyclic CFG enters the specialized emitter. Old selected/main admission is
+/// intentionally not widened. A real line source proof is the only constructor.
+#[derive(Debug)]
+pub(super) struct ScalarLine<'p> {
+    plan: Plan<'p>,
+}
+impl<'p> ScalarLine<'p> {
+    pub(super) fn new(source: Source<'p>) -> R<Self> {
+        let plan = prepare(source)?;
+        if plan.frames.len() > 16
+            || plan
+                .blockers
+                .iter()
+                .any(|b| !matches!(b, Blocker::ParameterizedRoot | Blocker::RequiresGuard(_)))
+        {
+            return Err(err(
+                "original line callback requires unsupported aggregate/control/contract parity",
+            ));
+        }
+        Ok(Self { plan })
+    }
+    pub(super) fn plan(&self) -> &Plan<'p> {
+        &self.plan
+    }
+    pub(super) fn frame(&self, id: usize) -> R<&Frame<'p>> {
+        self.plan
+            .frames
+            .get(&id)
+            .ok_or_else(|| err("selected scalar line frame absent"))
+    }
+    pub(super) fn scratch_words(&self, id: usize) -> R<usize> {
+        fn scratch(p: &Predicate) -> usize {
+            match p {
+                Predicate::Compare { lhs, rhs, .. } => 1.max(scratch(lhs)).max(1 + scratch(rhs)),
+                Predicate::And(a, b) | Predicate::Or(a, b) => scratch(a).max(scratch(b)),
+                Predicate::Not(a) => scratch(a),
+                _ => 0,
+            }
+        }
+        self.frame(id)?
+            .contracts
+            .iter()
+            .map(|c| {
+                c.predicate
+                    .as_ref()
+                    .map(scratch)
+                    .ok_or_else(|| err("missing exact contract predicate"))
+            })
+            .try_fold(0usize, |n, s| Ok(n.max(s?)))
+    }
+}
 #[derive(Debug, Eq, PartialEq)]
 pub(super) struct Observation<'a> {
     pub(super) input: LineObservation<'a>,

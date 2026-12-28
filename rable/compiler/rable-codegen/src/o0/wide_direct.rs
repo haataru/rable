@@ -3,6 +3,8 @@
 //! frames; no default/public backend selection, fallback or host execution.
 use super::{
     asm::{Condition, FunctionId, Register, RelocatableFunction, link_functions},
+    line_callback_plan::ScalarLine,
+    line_contract_emit::{ContractEmission, guard_entry},
     wide_call_catalog::{WideCallCatalog, selected_ids},
     width_emit::{CheckSite, Emitter, GuardEmission},
     width_lower::{
@@ -51,11 +53,25 @@ struct BodyPlan<'p> {
 /// No source body or action plan can be supplied by a caller. The shared
 /// exact expression planner reconstructs each original checked predicate.
 fn plan_body(proof: &VerifiedProgram, function: usize) -> Result<BodyPlan<'_>, String> {
+    plan_body_mode(proof, function, None)
+}
+fn plan_body_mode<'p>(
+    proof: &'p VerifiedProgram,
+    function: usize,
+    line: Option<&ScalarLine<'p>>,
+) -> Result<BodyPlan<'p>, String> {
     let source = proof
         .program()
         .functions
         .get(function)
         .ok_or_else(|| err("original function absent"))?;
+    if let Some(line) = line {
+        if !std::ptr::eq(proof, line.plan().ordinary)
+            || !std::ptr::eq(source, line.frame(function)?.source)
+        {
+            return Err(err("exact selected line source frame differs"));
+        }
+    }
     if !source.verified
         || !source.total
         || source.params.len() > 6
@@ -63,10 +79,11 @@ fn plan_body(proof: &VerifiedProgram, function: usize) -> Result<BodyPlan<'_>, S
         || source.blocks.is_empty()
         || source.blocks.len() > super::MAX_BLOCKS
         || source.entry >= source.blocks.len()
-        || source
-            .requires
-            .iter()
-            .any(|e| e.ty != Ty::Bool || e.kind != ExprKind::Bool(true))
+        || (line.is_none()
+            && source
+                .requires
+                .iter()
+                .any(|e| e.ty != Ty::Bool || e.kind != ExprKind::Bool(true)))
     {
         return Err(err(
             "original direct function shape outside closed scalar subset",
@@ -199,7 +216,11 @@ fn plan_body(proof: &VerifiedProgram, function: usize) -> Result<BodyPlan<'_>, S
             BodyBlock { steps, tail }
         });
     }
-    let scratch_words = p.scratch;
+    let scratch_words = if let Some(line) = line {
+        p.scratch.max(line.scratch_words(function)?)
+    } else {
+        p.scratch
+    };
     if locals
         .len()
         .checked_add(scratch_words)
@@ -469,12 +490,37 @@ fn emit_raw(
     bodies: &BTreeMap<usize, BodyPlan<'_>>,
     abi: &WideCallCatalog<'_>,
 ) -> Result<RawWideEmission, String> {
+    Ok(emit_raw_mode(proof, bodies, abi, None)?.0)
+}
+pub(super) fn emit_line_scalar(
+    line: &ScalarLine<'_>,
+) -> Result<(RawWideEmission, BTreeMap<usize, ContractEmission>), String> {
+    let plan = line.plan();
+    let bodies = plan
+        .frames
+        .keys()
+        .map(|&id| Ok((id, plan_body_mode(plan.ordinary, id, Some(line))?)))
+        .collect::<Result<BTreeMap<_, _>, String>>()?;
+    let scratch = bodies
+        .iter()
+        .map(|(&id, b)| (id, b.scratch_words))
+        .collect();
+    let abi = WideCallCatalog::from_line(line, &scratch)?;
+    emit_raw_mode(plan.ordinary, &bodies, &abi, Some(line))
+}
+fn emit_raw_mode(
+    proof: &VerifiedProgram,
+    bodies: &BTreeMap<usize, BodyPlan<'_>>,
+    abi: &WideCallCatalog<'_>,
+    line: Option<&ScalarLine<'_>>,
+) -> Result<(RawWideEmission, BTreeMap<usize, ContractEmission>), String> {
     if !std::ptr::eq(abi.proof(), proof) {
         return Err(err("ABI original proof differs"));
     }
     let mut relocatable = Vec::new();
     let mut metadata = BTreeMap::new();
     let mut local_sites = BTreeMap::new();
+    let mut contracts = BTreeMap::new();
     for (&id, body) in bodies {
         let frame = abi.frame(id).ok_or_else(|| err("exact frame absent"))?;
         if !std::ptr::eq(frame.source(), body.source)
@@ -509,6 +555,15 @@ fn emit_raw(
                     Register::sysv_argument(i).map_err(asm_err)?,
                 )
                 .map_err(asm_err)?;
+        }
+        if let Some(line) = line {
+            let guard = guard_entry(&mut emit, line, id, frame)?;
+            if guard.function != id
+                || guard.end != emit.a.position()
+                || contracts.insert(id, guard).is_some()
+            {
+                return Err(err("line ingress source guard extent differs"));
+            }
         }
         emit.a.jmp(labels[body.source.entry]).map_err(asm_err)?;
         let mut block_offsets = Vec::new();
@@ -682,13 +737,16 @@ fn emit_raw(
     if local_sites.len() != expected_live {
         return Err(err("live/dead source call count differs"));
     }
-    Ok(RawWideEmission {
-        functions: relocatable,
-        metadata,
-        calls: local_sites,
-        max_depth: abi.max_depth(),
-        max_chain_bytes: abi.max_chain_bytes(),
-    })
+    Ok((
+        RawWideEmission {
+            functions: relocatable,
+            metadata,
+            calls: local_sites,
+            max_depth: abi.max_depth(),
+            max_chain_bytes: abi.max_chain_bytes(),
+        },
+        contracts,
+    ))
 }
 
 fn finish_link(raw: RawWideEmission, entry: usize) -> Result<WideDirectEmission, String> {
