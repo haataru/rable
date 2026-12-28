@@ -2,8 +2,14 @@
 //! authority. Emits original named fold and formatter bodies only; caller,
 //! object linkage, independent model and native execution are separate gates.
 use super::{
-    asm::{Condition, FrameRegion, FunctionId, Register as G, RelocatableFunction, StackSlot},
-    copy_call_abi::{CopyCallFrame, ReturnKind, SiteResult, WirePosition},
+    asm::{
+        Condition, FrameRegion, FunctionId, Register as G, RelocatableFunction, StackSlot,
+        stack_copy::{StackIngressCapture, StackInstallCapture},
+    },
+    copy_call_abi::{
+        CopyCallFrame, ReturnKind, SiteResult, WirePosition,
+        stack_packet::{Ingress as PacketIngress, Packet},
+    },
     copy_emit::{mark_lanes, scalar_guard},
     copy_lower::{
         Fill, Region,
@@ -31,6 +37,18 @@ fn err(s: &str) -> String {
 fn asm<T>(r: Result<T, super::asm::AsmError>) -> R<T> {
     r.map_err(|why| err(&why.to_string()))
 }
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Mode {
+    Registers,
+    Stack12,
+}
+#[derive(Debug, Eq, PartialEq)]
+pub(super) struct StackCallCapture {
+    pub(super) ordinal: usize,
+    pub(super) stack_start: usize,
+    pub(super) registers_start: usize,
+    pub(super) installs: Vec<StackInstallCapture>,
+}
 #[derive(Debug)]
 pub(super) struct FrameEmission {
     pub(super) identity: fc::Identity,
@@ -46,6 +64,8 @@ pub(super) struct FrameEmission {
     pub(super) calls: Vec<CallCapture>,
     pub(super) returns: Vec<ReturnCapture>,
     pub(super) edges: Vec<LoopEdge>,
+    pub(super) stack_ingress: Vec<StackIngressCapture>,
+    pub(super) stack_calls: Vec<StackCallCapture>,
 }
 #[derive(Debug)]
 pub(super) struct FoldEmission<'p> {
@@ -142,6 +162,9 @@ struct Machine<'a, 'p> {
     frame: &'a CopyCallFrame<'p>,
     body: &'a FoldBody<'p>,
     stage: FrameRegion,
+    mode: Mode,
+    stack_ingress: Vec<StackIngressCapture>,
+    stack_calls: Vec<StackCallCapture>,
     stages: Vec<StageCapture>,
     calls: Vec<CallCapture>,
     returns: Vec<ReturnCapture>,
@@ -155,22 +178,38 @@ impl<'a, 'p> Machine<'a, 'p> {
             None
         };
         let mut formal_stores = Vec::new();
-        // First selected closure uses only register words. No stack ingress
-        // guessed for unsupported future signatures.
-        for param in self.frame.parameters() {
-            for lane in &param.lanes {
-                let WirePosition::Register(position) = lane.position else {
-                    return Err(err("selected first body does not admit stack arguments"));
-                };
-                if position != lane.ordinal {
-                    return Err(err("formal ordinal/register differs"));
+        // Preserve actual incoming register packet first, including the
+        // separately spilled hidden result pointer, before using scratch.
+        let packet = PacketIngress::from_frame(self.frame)?;
+        if self.mode == Mode::Registers && !packet.stack_ordinals.is_empty() {
+            return Err(err("stack formal outside register-only fold emitter"));
+        }
+        for p in self.frame.parameters() {
+            for lane in &p.lanes {
+                if let WirePosition::Register(position) = lane.position {
+                    if position != lane.ordinal {
+                        return Err(err("formal register ordinal differs"));
+                    }
+                    let at = self.scalar.position();
+                    asm(self
+                        .scalar
+                        .a
+                        .store(lane.received_in, asm(G::sysv_argument(position))?))?;
+                    formal_stores.push((lane.ordinal, lane.received_in, at));
                 }
-                let at = self.scalar.position();
-                asm(self
-                    .scalar
-                    .a
-                    .store(lane.received_in, asm(G::sysv_argument(position))?))?;
-                formal_stores.push((lane.ordinal, lane.received_in, at));
+            }
+        }
+        if self.mode == Mode::Stack12 {
+            for &ordinal in &packet.stack_ordinals {
+                let lane = packet.lane(ordinal)?;
+                let cap = self.scalar.a.spill_stack_formal(
+                    self.frame,
+                    lane.formal,
+                    lane.projection,
+                    ordinal,
+                )?;
+                formal_stores.push((ordinal, lane.home, cap.store));
+                self.stack_ingress.push(cap);
             }
         }
         Ok(Ingress {
@@ -186,6 +225,19 @@ impl<'a, 'p> Machine<'a, 'p> {
         adjacent: &mut Option<GuardSite>,
     ) -> R<(FrameRegion, StageCapture)> {
         let region = asm(self.stage.subregion(0, v.shape().word_count()))?;
+        self.fill_at(v, site, adjacent, region)
+    }
+    fn fill_at(
+        &mut self,
+        v: &FoldValue<'_>,
+        site: StageSite,
+        adjacent: &mut Option<GuardSite>,
+        region: FrameRegion,
+    ) -> R<(FrameRegion, StageCapture)> {
+        if region.word_count() != v.shape().word_count() {
+            return Err(err("scoped exact aggregate stage region differs"));
+        }
+
         let start = self.scalar.position();
         let mut captures = vec![];
         let (bounds, len_roots) = match v {
@@ -281,6 +333,35 @@ impl<'a, 'p> Machine<'a, 'p> {
                     self.scalar.record_guard(bound, start, false);
                 }
                 (bounds.clone(), vec![])
+            }
+            FoldValue::Construct { shape, parts, .. } => {
+                let mut cursor = 0;
+                let mut all_bounds = vec![];
+                let mut all_len = vec![];
+                for (offset, part) in parts {
+                    if *offset != cursor {
+                        return Err(err("scoped constructor stage field order"));
+                    }
+                    let dst = asm(region.subregion(*offset, part.shape().word_count()))?;
+                    let (_, sub) = self.fill_at(part, site, &mut None, dst)?;
+                    if sub.words != part.shape().word_count()
+                        || sub.first_word != dst.first_word()
+                        || !sub.destination.is_empty()
+                    {
+                        return Err(err("scoped constructor stage subregion differs"));
+                    }
+                    for mut f in sub.fills {
+                        f.to += *offset;
+                        captures.push(f);
+                    }
+                    all_bounds.extend(sub.bounds);
+                    all_len.extend(sub.len_roots);
+                    cursor += part.shape().word_count();
+                }
+                if cursor != shape.word_count() {
+                    return Err(err("scoped constructor full value not staged"));
+                }
+                (all_bounds, all_len)
             }
             FoldValue::Projected { scalar, shape } => {
                 if shape.word_count() != 1 || shape.lanes() != [scalar.kind] {
@@ -380,7 +461,7 @@ impl<'a, 'p> Machine<'a, 'p> {
             || site.callee != callee
             || site.destination != destination.local
             || site.arguments.len() != actuals.len()
-            || site.wire_words > 6
+            || site.wire_words > if self.mode == Mode::Registers { 6 } else { 12 }
         {
             return Err(err(
                 "selected actual call identity/first register envelope differs",
@@ -427,8 +508,63 @@ impl<'a, 'p> Machine<'a, 'p> {
                 "selected exact contiguous wire ordinal inventory differs",
             ));
         }
+        let stack_start = self.scalar.position();
+        let mut installs = vec![];
+        if self.mode == Mode::Stack12 {
+            let callee_frame = plan
+                .abi
+                .frames
+                .get(&callee)
+                .ok_or_else(|| err("scoped stack callee frame absent"))?;
+            let packet = Packet::from_site(self.frame, callee_frame, site)?;
+            if packet.wire_words != site.wire_words
+                || !std::ptr::eq(
+                    packet.source,
+                    &self.body.source.blocks[site.block].statements[site.statement],
+                )
+                || packet
+                    .register_install
+                    .iter()
+                    .copied()
+                    .ne(0..site.wire_words.min(6))
+                || packet.transfers.iter().any(|t| {
+                    wire_slots
+                        .get(t.incoming.ordinal)
+                        .is_none_or(|(_, slot)| *slot != t.stage)
+                })
+            {
+                return Err(err("scoped exact original stack call packet differs"));
+            }
+            match (&site.result, &packet.hidden, packet.scalar) {
+                (SiteResult::Hidden(h), Some(r), None)
+                    if h.base == r.base
+                        && h.buffer == r.buffer
+                        && h.destination == r.destination
+                        && h.capture == r.capture => {}
+                (SiteResult::Scalar { kind, destination }, None, Some((k, d)))
+                    if *kind == k && *destination == d => {}
+                _ => return Err(err("scoped exact stack result packet differs")),
+            }
+            for ordinal in packet.stack_install {
+                installs.push(self.scalar.a.install_copy_stack_word(
+                    self.frame,
+                    callee_frame,
+                    site,
+                    ordinal,
+                )?);
+            }
+        }
+        let registers_start = self.scalar.position();
+        if !installs.is_empty() {
+            self.stack_calls.push(StackCallCapture {
+                ordinal,
+                stack_start,
+                registers_start,
+                installs,
+            });
+        }
         let mut wires = Vec::new();
-        for (i, slot) in wire_slots {
+        for (i, slot) in wire_slots.into_iter().take(6) {
             let reg = asm(G::sysv_argument(i))?;
             let start = self.scalar.position();
             asm(self.scalar.a.load(reg, slot))?;
@@ -534,7 +670,7 @@ impl<'a, 'p> Machine<'a, 'p> {
         Ok(())
     }
 }
-fn emit_body<'p>(plan: &Plan<'p>, identity: fc::Identity) -> R<FrameEmission> {
+fn emit_body<'p>(plan: &Plan<'p>, identity: fc::Identity, mode: Mode) -> R<FrameEmission> {
     let (source_graph, graph) = match identity.namespace {
         fc::Namespace::Fold => (&plan.original.fold, &plan.fold),
         fc::Namespace::Formatter => (
@@ -547,9 +683,17 @@ fn emit_body<'p>(plan: &Plan<'p>, identity: fc::Identity) -> R<FrameEmission> {
                 .ok_or_else(|| err("scoped formatter body absent"))?,
         ),
     };
-    if !graph.abi.stack_arguments.is_empty() {
+    if mode == Mode::Registers && !graph.abi.stack_arguments.is_empty() {
         return Err(err(
             "scoped stack argument encoding not admitted in first FileFold machine subset",
+        ));
+    }
+    if mode == Mode::Stack12
+        && (source_graph.frames.values().any(|f| f.wire_words > 12)
+            || source_graph.calls.iter().any(|c| c.wire_words > 12))
+    {
+        return Err(err(
+            "scoped FileFold stack tier exceeds exact 12-wire bound",
         ));
     }
     let body = &graph.bodies[&identity.source];
@@ -571,6 +715,9 @@ fn emit_body<'p>(plan: &Plan<'p>, identity: fc::Identity) -> R<FrameEmission> {
         frame,
         body,
         stage,
+        mode,
+        stack_ingress: vec![],
+        stack_calls: vec![],
         stages: vec![],
         calls: vec![],
         returns: vec![],
@@ -726,21 +873,40 @@ fn emit_body<'p>(plan: &Plan<'p>, identity: fc::Identity) -> R<FrameEmission> {
         calls: m.calls,
         returns: m.returns,
         edges,
+        stack_ingress: m.stack_ingress,
+        stack_calls: m.stack_calls,
     })
 }
+/// Dedicated original FileFold bounded stack route. Never relax the
+/// existing register-only entry; no general scalar/external pointer route.
+pub(super) fn emit_stacked_fold(source: fc::Source<'_>) -> R<FoldEmission<'_>> {
+    emit_mode(source, Mode::Stack12)
+}
 pub(super) fn emit(source: fc::Source<'_>) -> R<FoldEmission<'_>> {
+    emit_mode(source, Mode::Registers)
+}
+fn emit_mode(source: fc::Source<'_>, mode: Mode) -> R<FoldEmission<'_>> {
     let plan = fold::prepare(source)?;
+    if mode == Mode::Stack12
+        && plan.fold.abi.stack_arguments.is_empty()
+        && plan
+            .formatter
+            .as_ref()
+            .is_none_or(|f| f.abi.stack_arguments.is_empty())
+    {
+        return Err(err("no original stacked FileFold callback in exact source"));
+    }
     let fold = plan
         .original
         .fold
         .frames
         .values()
-        .map(|f| emit_body(&plan, f.identity))
+        .map(|f| emit_body(&plan, f.identity, mode))
         .collect::<R<Vec<_>>>()?;
     let formatter = if let Some(g) = &plan.original.formatter {
         g.frames
             .values()
-            .map(|f| emit_body(&plan, f.identity))
+            .map(|f| emit_body(&plan, f.identity, mode))
             .collect::<R<Vec<_>>>()?
     } else {
         vec![]
@@ -898,5 +1064,140 @@ mod tests {
                     .all(|s| s.store >= ret.capture_end && s.end <= ret.return_start)
             );
         }
+    }
+    // Use the exact pre-existing eight-state FileFold model fixture, not a
+    // newly fabricated source program. Fixture is intentionally private.
+    fn eight_source() -> &'static str {
+        include_str!("../byte_buffer/file_fold_model_cases.rs")
+            .split_once("pub(super) const SOURCE: &str = r#\"")
+            .unwrap()
+            .1
+            .split_once("\"#;")
+            .unwrap()
+            .0
+    }
+    #[test]
+    fn exact_original_eight_state_fold_stack12_full_word_bytes() {
+        let pure = lower_standalone(&rable_syntax::parse(eight_source()).unwrap()).unwrap();
+        let p = verify_fixed_file_fold(&pure, 4096).unwrap();
+        assert!(emit(fc::Source::Fold(&p)).is_err());
+        let e = emit_stacked_fold(fc::Source::Fold(&p)).unwrap();
+        let roots = e.plan.original.fold_abi().roots();
+        let step = e
+            .fold
+            .iter()
+            .find(|f| f.identity.source == roots.step)
+            .unwrap();
+        let finish = e
+            .fold
+            .iter()
+            .find(|f| f.identity.source == roots.finish)
+            .unwrap();
+        assert_eq!(
+            step.stack_ingress
+                .iter()
+                .map(|l| l.ordinal)
+                .collect::<Vec<_>>(),
+            (6..12).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            finish
+                .stack_ingress
+                .iter()
+                .map(|l| l.ordinal)
+                .collect::<Vec<_>>(),
+            [6, 7]
+        );
+        assert!(step.returns.iter().all(|r| r.stores.len() == 8));
+        let mut installed = 0;
+        for f in &e.fold {
+            let frame = &e.plan.fold.abi.frames[&f.identity.source];
+            let ingress = PacketIngress::from_frame(frame).unwrap();
+            let text = f.function.bytes();
+            for c in &f.stack_ingress {
+                let lane = ingress.lane(c.ordinal).unwrap();
+                assert_eq!(
+                    (c.formal, c.projection, c.kind, c.home),
+                    (lane.formal, lane.projection, lane.kind, lane.home)
+                );
+                assert_eq!(c.incoming_offset, 16 + 8 * (c.ordinal - 6));
+                assert_eq!(c.store, c.load + 7);
+                assert_eq!(c.end, c.store + 7);
+                assert_eq!(&text[c.load..c.load + 3], &[0x48, 0x8b, 0x85]);
+                assert_eq!(
+                    &text[c.load + 3..c.store],
+                    &(c.incoming_offset as i32).to_le_bytes()
+                );
+                assert_eq!(&text[c.store..c.store + 3], &[0x48, 0x89, 0x85]);
+                assert_eq!(
+                    &text[c.store + 3..c.end],
+                    &c.home.displacement().to_le_bytes()
+                );
+                assert!(c.end <= f.contracts.start);
+            }
+            for c in &f.stack_calls {
+                let site = &e.plan.fold.abi.sites[c.ordinal];
+                let call = f.calls.iter().find(|a| a.ordinal == c.ordinal).unwrap();
+                assert_eq!(c.stack_start, call.stage_complete);
+                assert_eq!(c.installs.len(), site.wire_words - 6);
+                assert_eq!(call.wires.len(), 6);
+                let mut cursor = c.stack_start;
+                for (i, w) in c.installs.iter().enumerate() {
+                    assert_eq!(w.ordinal, 6 + i);
+                    let packet =
+                        Packet::from_site(frame, &e.plan.fold.abi.frames[&site.callee], site)
+                            .unwrap();
+                    assert_eq!(
+                        w.kind,
+                        packet
+                            .transfers
+                            .iter()
+                            .find(|t| t.incoming.ordinal == w.ordinal)
+                            .unwrap()
+                            .incoming
+                            .kind
+                    );
+                    assert_eq!(w.load, cursor);
+                    assert_eq!(w.store, w.load + 7);
+                    assert_eq!(w.end, w.store + 7);
+                    assert_eq!(w.stage, frame.staging(w.ordinal).unwrap());
+                    assert_eq!(w.outgoing, frame.outgoing_word(w.ordinal).unwrap());
+                    assert_eq!(w.caller_rsp_offset, 8 * i);
+                    assert_eq!(&text[w.load..w.load + 3], &[0x48, 0x8b, 0x85]);
+                    assert_eq!(
+                        &text[w.load + 3..w.store],
+                        &w.stage.displacement().to_le_bytes()
+                    );
+                    assert_eq!(&text[w.store..w.store + 3], &[0x48, 0x89, 0x85]);
+                    assert_eq!(
+                        &text[w.store + 3..w.end],
+                        &w.outgoing.displacement().to_le_bytes()
+                    );
+                    cursor = w.end;
+                    installed += 1;
+                }
+                assert_eq!(cursor, c.registers_start);
+                assert_eq!(call.wires[0].start, c.registers_start);
+                assert_eq!(call.wires.last().unwrap().end, call.opcode);
+            }
+        }
+        assert!(
+            installed >= 6,
+            "original stored stacked internal call exercised"
+        );
+        let frame = &e.plan.fold.abi.frames[&roots.step];
+        let lane = PacketIngress::from_frame(frame).unwrap().lane(11).unwrap();
+        let mut a = super::super::asm::Assembler::new();
+        a.prologue(frame.layout()).unwrap();
+        let at = a.position();
+        assert!(
+            a.spill_stack_formal(frame, lane.formal, lane.projection + 1, 11)
+                .is_err()
+        );
+        assert!(
+            a.spill_stack_formal(frame, lane.formal, lane.projection, 13)
+                .is_err()
+        );
+        assert_eq!(a.position(), at);
     }
 }
