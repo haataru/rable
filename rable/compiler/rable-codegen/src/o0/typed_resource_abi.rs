@@ -15,7 +15,9 @@ use rable_logic::{
 };
 use rable_mir::{Ty, owned_sequence as ir};
 use rable_semantics::TypedGraphShape;
-use std::{collections::BTreeSet, ops::Range};
+use std::collections::BTreeSet;
+#[cfg(test)]
+use std::ops::Range;
 
 const CAP: u64 = 64;
 const FIXED_PRIVATE_WORDS: usize = 8; // four ABI stages, two Take/loan snapshots, two scratch
@@ -26,10 +28,45 @@ fn err(reason: &str) -> String {
 #[derive(Clone, Copy, Debug)]
 pub(super) enum TypedProfile<'a> {
     Vector(&'a PreparedComposedTypedMachineLayout<'a>),
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "shared typed ABI match retains test-only effect profile"
+        )
+    )]
     Mutation(&'a PreparedComposedMutationMachineLayout<'a>),
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "shared typed ABI match retains test-only effect profile"
+        )
+    )]
     Text(&'a PreparedComposedTextMachineLayout<'a>),
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "shared typed ABI match retains test-only effect profile"
+        )
+    )]
     TextAppend(&'a PreparedComposedTextAppendLayout<'a>),
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "shared typed ABI match retains test-only effect profile"
+        )
+    )]
     Loan(&'a PreparedScopedLoanMachineLayout<'a>),
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "shared typed ABI match retains test-only effect profile"
+        )
+    )]
     Pair(&'a PreparedScopedPairMachineLayout<'a>),
 }
 macro_rules! profile_access {
@@ -123,6 +160,7 @@ pub(super) enum TypedPrimitive {
     Append,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg(test)]
 pub(super) enum PrimitiveResult {
     Token(u64),
     Extent(u64),
@@ -154,6 +192,7 @@ impl PrimitiveSpec {
     }
     /// Representation checks only. The exact observer independently checks
     /// token liveness, source packet, allocation histories and actual writes.
+    #[cfg(test)]
     pub(super) fn args(self, words: &[u64]) -> Result<(), String> {
         if words.len() != self.signature().1 {
             return Err(err("runtime argument arity differs"));
@@ -190,6 +229,7 @@ impl PrimitiveSpec {
             _ => Ok(()),
         }
     }
+    #[cfg(test)]
     pub(super) fn result(self, raw: u64) -> Result<PrimitiveResult, String> {
         use TypedPrimitive::*;
         Ok(match self.operation {
@@ -206,6 +246,7 @@ impl PrimitiveSpec {
         })
     }
 }
+#[cfg(test)]
 fn token(raw: u64) -> Result<u64, String> {
     if raw == 0 || raw > i64::MAX as u64 {
         return Err(err("opaque token not positive signed runtime handle"));
@@ -270,6 +311,7 @@ impl<'a> Shape<'a> {
     pub(super) fn observer(&self) -> &TypedGraphShape {
         &self.observer
     }
+    #[cfg(test)]
     pub(super) fn encode(&self, value: &ir::Value) -> Result<Vec<u8>, String> {
         self.layout
             .encode_copy_bytes(value)
@@ -288,6 +330,7 @@ impl<'a> Shape<'a> {
     }
     /// Valid at source operation boundaries, not at each individual byte
     /// push within an already prechecked complete-element transaction.
+    #[cfg(test)]
     pub(super) fn storage_counts(&self, len: u64, cap: u64) -> Result<(u64, u64), String> {
         let stride = self.layout.stride();
         if len > cap
@@ -300,10 +343,12 @@ impl<'a> Shape<'a> {
         }
         Ok((len / stride, cap / stride))
     }
+    #[cfg(test)]
     pub(super) fn push_fits(&self, len: u64, cap: u64) -> Result<bool, String> {
         self.storage_counts(len, cap)?;
         Ok(len + self.layout.stride() <= cap)
     }
+    #[cfg(test)]
     pub(super) fn read_range(&self, index: u64, len: u64, cap: u64) -> Result<Range<u64>, String> {
         let (initialized, _) = self.storage_counts(len, cap)?;
         self.layout
@@ -738,6 +783,7 @@ impl Role {
     /// Exact normal owner transfer, not a byte-width cast or Text retag.
     /// Actual allocation/ownership coverage remains the existing observer's
     /// job; this checks actual supplied machine role words.
+    #[cfg(test)]
     pub(super) fn observe_move(
         self,
         dest: Role,
@@ -762,6 +808,7 @@ impl Role {
 }
 
 #[derive(Clone, Copy, Debug)]
+#[cfg(test)]
 pub(super) struct ObservedRetag<'b> {
     pub(super) bytes: &'b [u8],
     pub(super) validation: Option<u64>,
@@ -1077,6 +1124,7 @@ impl<'a> TypedFrame<'a> {
     /// Actual observed ingress/return pair words; source Unit does not grant
     /// a zero result convention for a private loan-token return. The caller
     /// lender must be vacant while the holder is live and restored exactly.
+    #[cfg(test)]
     pub(super) fn observe_loan_return(
         &self,
         received: &[u64],
@@ -1113,6 +1161,7 @@ impl<'a> TypedFrame<'a> {
     /// This helper validates observed serialized prefix/flavor/role words for
     /// an exact existing conversion site. It does NOT prove that a UTF-8
     /// helper ran; the unchanged Text observer must bind the actual call.
+    #[cfg(test)]
     pub(super) fn observe_text_conversion(
         &self,
         at: rable_logic::TextMachineSite,
@@ -1269,7 +1318,7 @@ impl<'a> TypedResourceAbi<'a> {
         self.profile.layout(id)
     }
     pub(super) fn shape(&self, id: usize) -> Option<&Shape<'a>> {
-        self.shapes.get(id)
+        self.shapes.get(id).filter(|shape| shape.id == id)
     }
     pub(super) fn frames(&self) -> &[TypedFrame<'a>] {
         &self.frames
@@ -1282,6 +1331,7 @@ impl<'a> TypedResourceAbi<'a> {
     }
     /// Exact TextAppend source roles and token arguments, not actual runtime
     /// evaluation. None means bounded concatenation refused before runtime.
+    #[cfg(test)]
     pub(super) fn append_packet(
         &self,
         site: rable_logic::TextMachineSite,

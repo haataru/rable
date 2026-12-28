@@ -6,6 +6,7 @@ license.workspace = true
 [features]
 default = []
 own-o0-experimental = []
+own-o0-effects-experimental = ["own-o0-experimental"]
 
 [dependencies]
 rable-mir = { path = "../rable-mir" }

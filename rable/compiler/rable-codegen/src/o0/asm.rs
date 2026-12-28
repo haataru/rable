@@ -27,11 +27,13 @@ pub(super) mod nested_mixed;
 #[path = "asm/resource.rs"]
 pub(super) mod resource;
 #[cfg(test)]
-pub(super) use copy_stack::{CellWidth, DispatchArm, RawCell};
+pub(super) use copy_stack::DispatchArm;
+#[cfg(any(test, feature = "own-o0-effects-experimental"))]
+pub(super) use copy_stack::{CellWidth, RawCell};
 #[cfg(any(test, feature = "own-o0-experimental"))]
 pub(super) use copy_stack::{DispatchSite, FrameRegion, IndexSign, IndexedProjection};
 
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-effects-experimental"))]
 #[path = "asm/typed_resource.rs"]
 pub(super) mod typed_resource;
 #[path = "asm/widths.rs"]

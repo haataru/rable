@@ -1131,6 +1131,7 @@ pub(in super::super) fn emit_typed_vector_frame<'a, 'g>(
 
 /// Separate exact text / scoped-loan route. Existing vector entry retains
 /// its original scope (no implicit widening or profile fallback).
+#[cfg(test)]
 pub(in super::super) fn emit_typed_text_loan_frame<'a, 'g>(
     abi: &'a TypedResourceAbi<'g>,
     id: usize,
@@ -1211,12 +1212,41 @@ fn emit_selected_frame<'a, 'g>(
             .blocks
             .get(id)
             .ok_or_else(|| err("scheduled block absent"))?;
-        if !b.emit || b.id != id {
+        let original = frame
+            .source()
+            .blocks
+            .get(id)
+            .ok_or_else(|| err("original block absent"))?;
+        let original_byte = frame
+            .body()
+            .blocks
+            .get(id)
+            .ok_or_else(|| err("original byte block absent"))?;
+        if !b.emit
+            || b.id != id
+            || !std::ptr::eq(b.source_exit, &original.exit)
+            || !std::ptr::eq(b.byte_exit, &original_byte.exit)
+            || b.instructions.len() != original.ops.len()
+            || b.instructions.len() != original_byte.instructions.len()
+        {
             return Err(err("source schedule differs"));
         }
         e.block = id;
         asm(e.body.bind(e.labels[&id]))?;
         for i in &b.instructions {
+            if !original
+                .ops
+                .get(i.ordinal)
+                .is_some_and(|op| std::ptr::eq(i.source, op))
+                || !original_byte
+                    .instructions
+                    .get(i.ordinal)
+                    .is_some_and(|op| std::ptr::eq(i.byte, op))
+            {
+                return Err(err(
+                    "original typed source/byte instruction identity differs",
+                ));
+            }
             e.local(i)?;
         }
         e.exit(b)?;

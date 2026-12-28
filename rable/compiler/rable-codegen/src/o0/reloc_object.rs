@@ -32,12 +32,54 @@ pub(super) struct TypedLoanWire {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Word {
     U8,
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "shared exact relocation signature catalog for test-only producers"
+        )
+    )]
     U16,
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "shared exact relocation signature catalog for test-only producers"
+        )
+    )]
     U32,
     U64,
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "shared exact relocation signature catalog for test-only producers"
+        )
+    )]
     I8,
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "shared exact relocation signature catalog for test-only producers"
+        )
+    )]
     I16,
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "shared exact relocation signature catalog for test-only producers"
+        )
+    )]
     I32,
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "shared exact relocation signature catalog for test-only producers"
+        )
+    )]
     I64,
     Bool,
     // Runtime machine-wire roles; never a source Copy word or pointer.
@@ -48,8 +90,22 @@ pub(super) enum Word {
     CountOrError,
     TakeOwner,
     SharedLoan,
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "shared exact relocation signature catalog for test-only producers"
+        )
+    )]
     ExclusiveLoan,
     OwnedResult,
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "shared exact relocation signature catalog for test-only producers"
+        )
+    )]
     UnitResult,
     // Closed collection runtime wires, not source scalar kinds.
     HeapHandle,
@@ -61,12 +117,33 @@ pub(super) enum Word {
     HeapSetInsertPair,
     HeapSetPresencePair,
     TypedOwnerTake(TypedOwnerWire),
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "shared exact relocation signature catalog for test-only producers"
+        )
+    )]
     TypedOwnerResult {
         owner: TypedOwnerWire,
         transfer: bool,
     },
     TypedLoan(TypedLoanWire),
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "shared exact relocation signature catalog for test-only producers"
+        )
+    )]
     TypedLoanToken(TypedLoanWire),
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "shared exact relocation signature catalog for test-only producers"
+        )
+    )]
     TypedLoanPair(TypedLoanWire, TypedLoanWire),
     HeapCursorToken,
     HeapCursorOutputPair,
@@ -365,14 +442,33 @@ pub(super) struct CallSite {
 pub(super) enum Flavor {
     /// Existing closed freestanding shape: one fixed `rable_entry` export,
     /// no imports and only direct calls to defined local functions.
-    Closed {
-        entry_id: usize,
-    },
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "shared exact relocation validator retains test-only flavor constructors"
+        )
+    )]
+    Closed { entry_id: usize },
     /// Explicit internal companion part, no process entry. Exports/imports
     /// use only canonical ID-derived companion names, not arbitrary strings.
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "shared exact relocation validator retains test-only flavor constructors"
+        )
+    )]
     Companion,
     /// Original checked wrapper, status in RAX, declared scalar value in RDX;
     /// local body has the same source signature with only RAX as result.
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "shared exact relocation validator retains test-only flavor constructors"
+        )
+    )]
     CheckedScalar {
         wrapper_id: usize,
         source_id: usize,
@@ -382,63 +478,135 @@ pub(super) enum Flavor {
     /// base-runtime or checked-companion imports. No arbitrary symbol names.
     /// One checked wrapper and its original verified ordinary call closure.
     /// All definitions local except the existing checked scalar export.
-    CheckedScalarClosure {
-        wrapper_id: usize,
-        source_id: usize,
-    },
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "shared exact relocation validator retains test-only flavor constructors"
+        )
+    )]
+    CheckedScalarClosure { wrapper_id: usize, source_id: usize },
     /// Original byte-stdio entry, exactly one Read, checked Callback and Write.
     /// Checked callback also returns full status in RAX, independently bound by caller.
-    ByteStdioMain {
-        entry_id: usize,
-    },
-    RuntimeMain {
-        entry_id: usize,
-    },
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "shared exact relocation validator retains test-only flavor constructors"
+        )
+    )]
+    ByteStdioMain { entry_id: usize },
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "shared exact relocation validator retains test-only flavor constructors"
+        )
+    )]
+    RuntimeMain { entry_id: usize },
     /// Original bounded resource graph source IDs 0..64 and disjoint fixed
     /// runtime import IDs 64..72. Only root exported, helpers local.
-    ResourceGraph {
-        entry_id: usize,
-    },
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "shared exact relocation validator retains test-only flavor constructors"
+        )
+    )]
+    ResourceGraph { entry_id: usize },
     /// Original packed Vector graph. Same fixed symbols, owner-only helpers.
     /// Repeated runtime calls in a source op are distinguished by exact E8
     /// offset; lane/ordinal authority belongs to the sealed typed adapter.
-    TypedVectorGraph {
-        entry_id: usize,
-    },
+    TypedVectorGraph { entry_id: usize },
     /// Original packed mutation graph, separate typed exit sidecar and fixed
     /// write/truncate helper imports, never a Vector admission.
-    TypedMutationGraph {
-        entry_id: usize,
-    },
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "shared exact relocation validator retains test-only flavor constructors"
+        )
+    )]
+    TypedMutationGraph { entry_id: usize },
     /// First exact nested mixed source: three resource function definitions,
     /// fixed runtime imports and two distinct checked pure roots.
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "shared exact relocation validator retains test-only flavor constructors"
+        )
+    )]
     NestedMixedGraph,
     /// First exact nested ordinary union: two selected source bodies and
     /// two checked wrappers, global identities 0 and 2, no imports.
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "shared exact relocation validator retains test-only flavor constructors"
+        )
+    )]
     NestedCheckedScalar,
     /// A single original narrow heap Map or distinct Set caller.
-    HeapIterator {
-        entry_id: usize,
-    },
-    HeapAssociative {
-        entry_id: usize,
-        set: bool,
-    },
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "shared exact relocation validator retains test-only flavor constructors"
+        )
+    )]
+    HeapIterator { entry_id: usize },
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "shared exact relocation validator retains test-only flavor constructors"
+        )
+    )]
+    HeapAssociative { entry_id: usize, set: bool },
     /// Four independently admitted Text/loan source profiles. Hidden loan
     /// token returns are distinct from source Unit and owner-result words.
-    TypedTextGraph {
-        entry_id: usize,
-    },
-    TypedTextAppendGraph {
-        entry_id: usize,
-    },
-    TypedScopedLoanGraph {
-        entry_id: usize,
-    },
-    TypedScopedPairGraph {
-        entry_id: usize,
-    },
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "shared exact relocation validator retains test-only flavor constructors"
+        )
+    )]
+    TypedTextGraph { entry_id: usize },
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "shared exact relocation validator retains test-only flavor constructors"
+        )
+    )]
+    TypedTextAppendGraph { entry_id: usize },
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "shared exact relocation validator retains test-only flavor constructors"
+        )
+    )]
+    TypedScopedLoanGraph { entry_id: usize },
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "shared exact relocation validator retains test-only flavor constructors"
+        )
+    )]
+    TypedScopedPairGraph { entry_id: usize },
     /// Original tiered/typed Map only. Typed owner kinds remain in caller proof metadata; runtime imports use the unchanged full-word wire ABI.
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "shared exact relocation validator retains test-only flavor constructors"
+        )
+    )]
     HeapWideMap {
         entry_id: usize,
         typed: bool,

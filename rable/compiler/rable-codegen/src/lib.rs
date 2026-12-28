@@ -21,6 +21,14 @@ mod o0;
 ))]
 pub use o0::experimental::{OwnO0Artifact, OwnO0Error, OwnO0Route, compile_experimental_own_o0};
 #[cfg(all(
+    feature = "own-o0-effects-experimental",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::experimental_effect::{
+    OwnO0EffectObject, OwnO0EffectObjectRoute, compile_experimental_own_effect_object,
+};
+#[cfg(all(
     feature = "own-o0-experimental",
     target_os = "linux",
     target_arch = "x86_64"
