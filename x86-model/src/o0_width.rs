@@ -145,7 +145,11 @@ fn trap_conditions(
 fn bound(region: &[Instruction], j: usize, constant: u64, value: R, temp: R) -> bool {
     j >= 2 && imm(&region[j - 2], temp, constant) && regs(&region[j - 1], M::Cmp, value, temp)
 }
-fn guard(region: &[Instruction], kind: WidthGuardKind, trap: Option<u64>) -> Result<(), String> {
+pub(super) fn guard(
+    region: &[Instruction],
+    kind: WidthGuardKind,
+    trap: Option<u64>,
+) -> Result<(), String> {
     use WidthCompare::*;
     let jumps = trap_conditions(region, trap)?;
     let branches = region

@@ -250,3 +250,6 @@ pub fn execute_closed_o0_wide_calls(
     machine::execute_closed_o0_wide_calls(program, fuel)
         .map_err(|why| format!("O0 wide source trace incomplete: {why:?}"))
 }
+
+#[doc(hidden)]
+pub use rable_x86_model::{WideCallFunction, WideCallTail, model_closed_o0_wide_calls_elf};

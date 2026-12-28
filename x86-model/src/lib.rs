@@ -2028,3 +2028,6 @@ mod heap_map_sign_conditions {
         }
     }
 }
+
+#[doc(hidden)]
+pub use o0_calls::{WideCallFunction, WideCallTail, model_closed_o0_wide_calls_elf};
