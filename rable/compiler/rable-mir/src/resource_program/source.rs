@@ -125,13 +125,12 @@ struct Signature {
     names: BTreeMap<String, LocalId>,
     result: ResultMode,
 }
-fn signature(f: &ast::Function) -> R<Signature> {
+fn signature(f: &ast::Function, canonical: bool) -> R<Signature> {
     need(
         f.verified
-            && !f.total
             && !f.is_generic()
-            && f.decreases.is_none()
-            && f.effects == [ast::Effect::Alloc],
+            && ((!f.total && f.decreases.is_none() && f.effects == [ast::Effect::Alloc])
+                || (canonical && f.effects.is_empty())),
         f.span,
         "resource functions require #[verified], no generics/totality, exactly effects [Alloc]",
     )?;
@@ -163,6 +162,16 @@ fn signature(f: &ast::Function) -> R<Signature> {
         });
     }
     let result = result_mode(&f.ret, f.span)?;
+    if f.effects.is_empty() {
+        need(
+            params
+                .iter()
+                .all(|p| matches!(p.mode, ParamMode::Scalar(_)))
+                && matches!(result, ResultMode::Scalar(_)),
+            f.span,
+            "canonical ordinary boundary requires scalar-only parameters and scalar return",
+        )?;
+    }
     need(
         !f.ensures.is_empty(),
         f.span,
@@ -753,7 +762,7 @@ fn reserved(name: &str) -> bool {
     )
 }
 
-fn lower(program: &ast::Program) -> R<ResourceProgram> {
+fn project(program: &ast::Program, canonical: bool) -> R<CanonicalResourceBodies> {
     let span = program
         .functions
         .first()
@@ -775,14 +784,31 @@ fn lower(program: &ast::Program) -> R<ResourceProgram> {
             f.span,
             "duplicate or reserved resource function name",
         )?;
-        signatures.push(signature(f)?);
+        signatures.push(signature(f, canonical)?);
     }
     let entry = *names
         .get("main")
         .ok_or_else(|| error(span, "resource program requires main"))?;
+    need(
+        program.functions[entry].effects == [ast::Effect::Alloc],
+        program.functions[entry].span,
+        "canonical resource entry must declare exactly effects [Alloc]",
+    )?;
     let mut functions = Vec::new();
     let mut locations = Vec::new();
     for (f, sig) in program.functions.iter().zip(&signatures) {
+        if f.effects.is_empty() {
+            // The ordinary body and its contracts are deliberately not
+            // lowered into a resource function. The canonical module
+            // separately retains and checks their actual ordinary MIR.
+            functions.push(CanonicalBody::Pure(CanonicalPureSignature {
+                name: f.name.clone(),
+                params: sig.params.clone(),
+                result: sig.result,
+            }));
+            locations.push((f.span, vec![]));
+            continue;
+        }
         let (requires, ensures, return_origin) = contracts::lower_contracts(f, sig)?;
         let mut b = Builder::new(sig, &signatures, &names);
         b.body(&f.body)?;
@@ -804,7 +830,7 @@ fn lower(program: &ast::Program) -> R<ResourceProgram> {
                 exit: d.exit.expect("terminated").0,
             })
             .collect();
-        functions.push(ResourceFunction {
+        functions.push(CanonicalBody::Resource(ResourceFunction {
             name: f.name.clone(),
             params: sig.params.clone(),
             locals: b.locals,
@@ -814,11 +840,11 @@ fn lower(program: &ast::Program) -> R<ResourceProgram> {
             blocks,
             requires,
             ensures,
-        });
+        }));
         locations.push((f.span, spans));
     }
-    let result = ResourceProgram { functions, entry };
-    check(&result).map_err(|d| {
+    let result = CanonicalResourceBodies { functions, entry };
+    super::check::check_canonical(&result).map_err(|d| {
         let at = d
             .function
             .and_then(|id| locations.get(id))
@@ -835,5 +861,29 @@ fn lower(program: &ast::Program) -> R<ResourceProgram> {
 }
 /// Staged source lowering only; no proof, execution or CLI admission.
 pub fn lower_source(program: &ast::Program) -> Result<ResourceProgram, Vec<SourceDiagnostic>> {
-    lower(program).map_err(|d| vec![d])
+    let checked = project(program, false).map_err(|d| vec![d])?;
+    // The historical route has already required exact [Alloc] for every
+    // declaration. It cannot admit ordinary boundary signatures.
+    let functions = checked
+        .functions
+        .into_iter()
+        .map(|body| match body {
+            CanonicalBody::Resource(body) => body,
+            CanonicalBody::Pure(_) => unreachable!("strict resource route excludes pure functions"),
+        })
+        .collect();
+    Ok(ResourceProgram {
+        functions,
+        entry: checked.entry,
+    })
+}
+
+/// Resource-only projection of an exact canonical AST. Global function
+/// indices are retained in every Call, including calls to ordinary scalar
+/// signatures. Pure bodies must be lowered and verified by the caller in
+/// ordinary MIR from the same AST; this function grants no such authority.
+pub fn lower_canonical_resource_bodies(
+    program: &ast::Program,
+) -> Result<CanonicalResourceBodies, Vec<SourceDiagnostic>> {
+    project(program, true).map_err(|d| vec![d])
 }

@@ -1,0 +1,120 @@
+# Rable self-sufficiency roadmap: from mixed program to bootstrap
+
+Baseline: public associative profile commit `c59b1186`; independently accepted
+private borrowed Map cursor candidate `185a189b` (local model/native evidence,
+CI status deliberately not asserted here). This document tracks functional
+acceptance, not LOC, test-count percentages or a promise of production safety.
+No code, design or implementation from another verifying compiler is used.
+
+## Completed capabilities (bounded, verified scope)
+
+- Ordinary typed MIR, scalar/Copy records/arrays, nonrecursive calls, contracts,
+  inductive loop conditions, generic specialization and static trait subsets.
+  The existing Cranelift backend emits native Linux x86-64 ELF and freestanding
+  objects; canonical MIR artifacts and independent concrete machine observations
+  exist. This is not yet a self-hosted or independently proved compiler backend.
+- Separate resource and typed sequence profiles support owner transfer,
+  call-scoped loans, allocation denial and cleanup. Dynamic `String` and
+  `Vec<T>` cover explicitly admitted shape/operation profiles; arbitrary nested
+  owning fields, automatic drop and cross-domain function composition are not
+  thereby admitted.
+- Public bounded Map/Set support includes explicit type/tier selection and
+  complete finite histories. Private typed Map cursors have two fixed real
+  Linux observations; they are not a public iterator API or general lifetimes.
+- Public bounded stdin line/stream and file fold/report profiles run real
+  applications. Their protocols, file acquisition, partial writes and state
+  transfer are separately modeled. General runtime paths, argument parsing,
+  arbitrary read/write composition and effects remain separate tasks.
+- Reproducible locked/offline package rehearsals passed on the fixed local
+  environment. No official release, independent security audit or broad
+  external reproducibility claim is implied.
+
+## The architectural blocker
+
+The ordinary `rable_mir::Program` (`lower/mod.rs`, `artifact.rs`) rejects every
+nonempty effect. `ResourceProgram`, `owned_sequence::SequenceModule`,
+`heap_map_graph::{Graph,TypedGraph,SetGraph,MapIteratorGraph}`, `byte_buffer`,
+`stream_loop`, `bulk_stream_loop`, `file_prefix_composite`, `pure_file_fold`,
+`file_validator`, line/stream ABI and ownership-specific proof gates each have
+real independent semantics but remain separate admissions. `rable build`
+selects one explicit profile (or the default closed ordinary verified entry).
+No `auto` may try unrelated profiles until one passes; this would not prove
+composition, effect preservation, ABI validity or safe ownership.
+
+First integration is **one exact source snapshot, one resolved declaration
+catalog, one explicit call graph**, with disjoint representations where their
+semantics differ. Stable global declaration IDs identify ordinary pure MIR
+functions and effectful typed resource CFGs. Source effect declarations decide
+the representation; the constructor never changes effects, creates a fake
+helper body, strips source obligations or accepts an externally supplied graph.
+Old profile-specific validators remain unchanged at their public entry points.
+The first private structural `CanonicalProgram` admits one standalone module,
+parameterless Alloc main, ordinary total/verified immutable scalar helpers
+(u8/u64/bool ABI) and global-ID direct calls. A resource-to-pure call retains
+its actual operands/destination and the ordinary helper is lowered by the
+existing full MIR, not reduced to the resource subset. Existing resource flow
+checks must use exact pure signatures as external scalar edges; a pure call
+cannot mint/consume owners or silently be modeled as a fabricated constant
+body. Resource-only structural work bounds do not establish total mixed
+execution cost. Reconstruction is source binding, not proof admission.
+
+## Acceptance gates, in dependency order
+
+| Gate | State at start of bootstrap work | Required evidence |
+| --- | --- | --- |
+| C1. Canonical mixed source/entry/call graph | **Locally accepted** `dea0f196` (70 targeted checks) | One retained source, declaration and call identity, real resource-to-ordinary-helper call, exact typed structural owner/cleanup checks; old profiles unchanged; no public/native route. |
+| C2. Mixed proof and semantic interpreter | Ordinary proof and metered MIR call **locally accepted** `7eec4dfc` (167 targeted checks); closed resource composition pending | Admit ordinary helper via existing verifier, interpret actual pure MIR at exact dynamic arguments; independently check resource capacities/ownership/denial/contracts/return and complete call trace. False contract and changed source/target denied, no fake postcondition assumptions. |
+| C3. Mixed native execution | Pending | Exact pure/helper object ABI, independently decoded call+return, same retained ELF/typed owner effect trace and complete finite histories; only fixed source normal Linux tests after gate. Keep general publication separately gated. |
+| C4. Runtime source input/output | Pending | Typed read and create-new output capabilities with bounded runtime path/bytes, partial read/write, EOF, no-progress and errors; explicit cleanup, no callbacks on failed acquisition. Source-independent executable and model/actual observations. |
+| C5. AST, identifiers, symbol table and errors | In progress independently | Runtime input, bounded typed record nodes/IDs, lex/parse/type/resolve exact malformed/duplicate/unknown diagnostics. No recursive owner requirement for first bounded arena; checked capacities and source spans. |
+| C6. Mini compiler implemented in Rable | In progress independently | Tokenize, parse, build AST/symbol table, typecheck a documented subset, generate actual bytecode/output in Rable; one compiler binary handles distinct runtime sources without rebuilding or a host parser. Independent oracle and typed errors. |
+| C7. Own native backend for the mini language | Pending | Explicit narrow instruction/relocation/ELF layout in Rable; exact independent decoded object and code model, no dependence on Cranelift for this output stage; reject unsupported language rather than delegate to Rust/Cranelift. |
+| C8. Bootstrap subset self-reproduction | Pending | Define a Rable subset sufficient to implement lexer/parser/resolution/typed MIR/own backend; stage0 existing compiler builds stage1, stage1 compiles the same actual source to stage2, independent semantic corpus and reproducible equivalent bytes under pinned environment. |
+| C9. Broader self-hosting | Pending | Grow subset towards all required compiler functionality, generic/owning data, real files, module resolution, verified effect/ABI boundaries, independent proof-checker strategy. Self-hosting does not automatically prove compiler correctness. |
+
+## First concrete end-to-end program
+
+Do not start by porting the whole Rust compiler. A small real compiler should
+accept distinct runtime source strings/files (not source passed to its own
+build-time code generator), parse a documented tiny grammar, own its nodes and
+symbol table, discriminate malformed input/duplicate or unknown identifiers
+and unsupported operations, and emit deterministic executable bytecode or
+output bytes. Then grow that output into an actual small ELF with a separately
+modeled own backend. The first release-quality gate requires:
+
+1. Same exact compiler binary on valid and invalid sources, varied symbol names,
+   constants and operations; no precomputed host AST or canned output.
+2. Typed AST nodes and name resolution bound to source byte spans. Explicit
+   finite limits, no out-of-range ID or uninitialized node; allocation failure
+   and malformed input are defined errors.
+3. Independent semantic oracle for the mini language, comparing source/AST
+   meaning to its generated code; false source/compiler contracts fail closed.
+4. Exact output bytes and no-clobber creation, complete read/write and cleanup
+   modeled independently; controlled native observation only for fixed sources.
+5. A separately built executable whose behavior agrees with the mini source,
+   not a Python/C adapter or externally delegated compiler. Keep raw target
+   instructions distinct from arbitrary host execution authority.
+
+The first mixed call fixture deliberately uses ordinary multiplication behind a
+resource-owned Vec entry, even though multiplication is outside the resource
+arithmetic subset. It must route `score(count)` to exactly the ordinary verified
+helper and preserve ownership of the live vector until explicit drop. Normal
+return 73, allocation-denial return 0. The ordinary helper is now independently
+admitted and interpreted at dynamic typed values, with exact consumed fuel and
+full-width return. This does not yet establish those outcomes for the whole
+resource-owned program or its native machine code; C2/C3 remain open.
+
+## Parallel ownership during this cycle
+
+- Canonical source/entry, call graph and integration/CI: central track.
+- Resource-side mixed CFG and owner flow: resource track.
+- Ordinary helper ABI and native gate: code-generation track.
+- Runtime byte/file capability and precise errors: I/O track.
+- Typed runtime AST and symbols: AST track.
+- Mini-language parser/compiler and independent expected semantics: application
+  track.
+
+Merge only tested exact changes; preserve source/proof/decoded/native evidence
+separately. Tests and independent model observations are evidence, not features
+by themselves. No profile widening or official release before explicitly
+meeting its functional gate.

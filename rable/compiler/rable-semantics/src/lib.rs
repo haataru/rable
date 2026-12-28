@@ -180,3 +180,26 @@ pub fn execute(program: &Program, entry: &str, args: &[Value], fuel: u64) -> Out
         Err(machine::Stop::Trap(reason)) => Outcome::Trapped(reason),
     }
 }
+
+/// Concrete observation of a successful ordinary MIR invocation, including the
+/// exact consumed interpreter steps. No result or usable remaining budget is
+/// reported for a trap or incomplete invocation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MeteredOutcome {
+    Returned { value: Value, used_fuel: u64 },
+    Trapped(String),
+    StepLimit,
+}
+
+pub fn execute_metered(
+    program: &Program,
+    entry: &str,
+    args: &[Value],
+    fuel: u64,
+) -> MeteredOutcome {
+    match machine::execute_metered(program, entry, args, fuel) {
+        Ok((value, used_fuel)) => MeteredOutcome::Returned { value, used_fuel },
+        Err(machine::Stop::Limit) => MeteredOutcome::StepLimit,
+        Err(machine::Stop::Trap(reason)) => MeteredOutcome::Trapped(reason),
+    }
+}

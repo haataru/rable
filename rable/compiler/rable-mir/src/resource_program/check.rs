@@ -19,6 +19,64 @@ fn diag(
 fn require(ok: bool, issue: Issue) -> R<()> {
     if ok { Ok(()) } else { Err(issue) }
 }
+/// Read-only call packet catalog. The canonical mixed graph contributes
+/// only a scalar signature for an ordinary pure function, never a body.
+struct CallSignature<'a> {
+    name: &'a str,
+    params: &'a [ResourceParam],
+    result: ResultMode,
+    return_origin: Option<ReturnOrigin>,
+}
+trait Catalog {
+    fn len(&self) -> usize;
+    fn entry(&self) -> usize;
+    fn body(&self, id: usize) -> Option<&ResourceFunction>;
+    fn signature(&self, id: usize) -> Option<CallSignature<'_>>;
+}
+fn signature(f: &ResourceFunction) -> CallSignature<'_> {
+    CallSignature {
+        name: &f.name,
+        params: &f.params,
+        result: f.result,
+        return_origin: f.return_origin,
+    }
+}
+impl Catalog for ResourceProgram {
+    fn len(&self) -> usize {
+        self.functions.len()
+    }
+    fn entry(&self) -> usize {
+        self.entry
+    }
+    fn body(&self, id: usize) -> Option<&ResourceFunction> {
+        self.functions.get(id)
+    }
+    fn signature(&self, id: usize) -> Option<CallSignature<'_>> {
+        self.body(id).map(signature)
+    }
+}
+impl Catalog for CanonicalResourceBodies {
+    fn len(&self) -> usize {
+        self.len()
+    }
+    fn entry(&self) -> usize {
+        self.entry()
+    }
+    fn body(&self, id: usize) -> Option<&ResourceFunction> {
+        self.body(id)
+    }
+    fn signature(&self, id: usize) -> Option<CallSignature<'_>> {
+        Some(match self.functions.get(id)? {
+            CanonicalBody::Resource(f) => signature(f),
+            CanonicalBody::Pure(f) => CallSignature {
+                name: &f.name,
+                params: &f.params,
+                result: f.result,
+                return_origin: None,
+            },
+        })
+    }
+}
 impl ResourceFunction {
     fn local(&self, id: LocalId) -> R<ResourceLocal> {
         self.locals.get(id).copied().ok_or(Issue::InvalidLocal)
@@ -163,7 +221,7 @@ impl ResourceFunction {
         };
         require(e.ty == ty, Issue::InvalidContract)
     }
-    fn check_op(&self, p: &ResourceProgram, op: &ResourceOp) -> R<Option<LocalId>> {
+    fn check_op(&self, p: &impl Catalog, op: &ResourceOp) -> R<Option<LocalId>> {
         use LocalKind as L;
         use ScalarType as T;
         let written = match op {
@@ -233,10 +291,10 @@ impl ResourceFunction {
                 None
             }
             ResourceOp::Call { callee, args, dest } => {
-                let f = p.functions.get(*callee).ok_or(Issue::InvalidFunction)?;
+                let f = p.signature(*callee).ok_or(Issue::InvalidFunction)?;
                 require(args.len() == f.params.len(), Issue::InvalidParameter)?;
                 let mut origins = BTreeMap::<LocalId, bool>::new();
-                for (arg, param) in args.iter().zip(&f.params) {
+                for (arg, param) in args.iter().zip(f.params) {
                     let exclusive = match (arg, param.mode) {
                         (CallArg::Scalar(o), ParamMode::Scalar(t)) => {
                             self.scalar_operand(*o, t)?;
@@ -315,8 +373,10 @@ fn successors(exit: ResourceExit) -> [Option<BlockId>; 2] {
         }
     }
 }
-fn preflight(p: &ResourceProgram, id: usize) -> Checked<Vec<BlockId>> {
-    let f = &p.functions[id];
+fn preflight(p: &impl Catalog, id: usize) -> Checked<Vec<BlockId>> {
+    let f = p
+        .body(id)
+        .ok_or_else(|| diag(Some(id), None, None, Issue::InvalidFunction))?;
     let setup = |issue| diag(Some(id), None, None, issue);
     require(
         !f.name.is_empty()
@@ -458,7 +518,7 @@ impl Flow {
     }
     fn apply(
         &mut self,
-        p: &ResourceProgram,
+        p: &impl Catalog,
         f: &ResourceFunction,
         op: &ResourceOp,
         origin: Origin,
@@ -517,10 +577,10 @@ impl Flow {
                 ref args,
                 dest,
             } => {
-                let callee_f = &p.functions[callee];
+                let callee_f = p.signature(callee).ok_or(Issue::InvalidFunction)?;
                 let demand = bounds[callee].ok_or(Issue::Cycle)?;
                 let mut taken = BTreeMap::new();
-                for (&arg, param) in args.iter().zip(&callee_f.params) {
+                for (&arg, param) in args.iter().zip(callee_f.params) {
                     match arg {
                         CallArg::Scalar(o) => self.read(o)?,
                         CallArg::Take(id) => {
@@ -585,12 +645,14 @@ impl Flow {
     }
 }
 fn check_flow(
-    p: &ResourceProgram,
+    p: &impl Catalog,
     id: usize,
     order: &[BlockId],
     bounds: &[Option<ResourceBounds>],
 ) -> Checked<ResourceBounds> {
-    let f = &p.functions[id];
+    let f = p
+        .body(id)
+        .ok_or_else(|| diag(Some(id), None, None, Issue::InvalidFunction))?;
     let setup = |issue| diag(Some(id), None, None, issue);
     let mut work = f.blocks.len();
     let mut depth = 1usize;
@@ -667,15 +729,26 @@ fn check_flow(
 /// capacities, indexing, numeric overflow, allocation-response contracts and
 /// other logical obligations still require independent proof.
 pub fn check(p: &ResourceProgram) -> Checked<CheckedResources> {
+    Ok(CheckedResources {
+        functions: check_catalog(p)?
+            .into_iter()
+            .map(|b| b.expect("legacy catalog contains only resource bodies"))
+            .collect(),
+    })
+}
+
+/// Check resource-only ownership shape through exact scalar boundary
+/// signatures. Pure body work/termination/contracts are not checked here,
+/// so no legacy CheckedResources or aggregate execution bound is returned.
+pub(super) fn check_canonical(p: &CanonicalResourceBodies) -> Checked<()> {
+    check_catalog(p).map(|_| ())
+}
+
+fn check_catalog(p: &impl Catalog) -> Checked<Vec<Option<ResourceBounds>>> {
     let setup = |issue| diag(None, None, None, issue);
-    require(
-        !p.functions.is_empty() && p.functions.len() <= MAX_FUNCTIONS,
-        Issue::Limit,
-    )
-    .map_err(setup)?;
+    require(p.len() > 0 && p.len() <= MAX_FUNCTIONS, Issue::Limit).map_err(setup)?;
     let entry = p
-        .functions
-        .get(p.entry)
+        .body(p.entry())
         .ok_or_else(|| setup(Issue::InvalidEntry))?;
     require(
         entry.name == "main" && entry.params.is_empty() && entry.result != ResultMode::Owner,
@@ -684,41 +757,69 @@ pub fn check(p: &ResourceProgram) -> Checked<CheckedResources> {
     .map_err(setup)?;
     let mut names = BTreeSet::new();
     let mut orders = Vec::new();
-    for (id, f) in p.functions.iter().enumerate() {
-        require(names.insert(&f.name), Issue::InvalidFunction).map_err(setup)?;
-        orders.push(preflight(p, id)?);
+    for id in 0..p.len() {
+        let f = p
+            .signature(id)
+            .ok_or_else(|| setup(Issue::InvalidFunction))?;
+        require(names.insert(f.name), Issue::InvalidFunction).map_err(setup)?;
+        if p.body(id).is_some() {
+            orders.push(Some(preflight(p, id)?));
+        } else {
+            // Pure calls may neither consume nor lend an owner; ordinary
+            // body validation is a separate canonical MIR obligation.
+            require(
+                f.return_origin.is_none()
+                    && matches!(f.result, ResultMode::Scalar(_))
+                    && f.params.len() <= MAX_PARAMS
+                    && f.params.iter().enumerate().all(|(i, param)| {
+                        param.local == i && matches!(param.mode, ParamMode::Scalar(_))
+                    }),
+                Issue::InvalidParameter,
+            )
+            .map_err(setup)?;
+            orders.push(None);
+        }
     }
-    // Postorder by actual internal call edges, including statically present
-    // unreachable calls. Bounded function count makes recursion finite here.
-    fn visit(p: &ResourceProgram, id: usize, state: &mut [u8], order: &mut Vec<usize>) -> R<()> {
-        match state[id] {
+    // Postorder by actual resource call edges, including statically present
+    // unreachable calls. Pure signatures are leaves of the ownership graph,
+    // not synthetic resource functions.
+    fn visit(p: &impl Catalog, id: usize, state: &mut [u8], order: &mut Vec<usize>) -> R<()> {
+        match state.get(id).copied().ok_or(Issue::InvalidFunction)? {
             1 => return Err(Issue::Cycle),
             2 => return Ok(()),
             _ => (),
         }
         state[id] = 1;
-        for op in p.functions[id].blocks.iter().flat_map(|b| &b.ops) {
-            if let ResourceOp::Call { callee, .. } = op {
-                visit(p, *callee, state, order)?;
+        if let Some(body) = p.body(id) {
+            for op in body.blocks.iter().flat_map(|b| &b.ops) {
+                if let ResourceOp::Call { callee, .. } = op {
+                    visit(p, *callee, state, order)?;
+                }
             }
         }
         state[id] = 2;
         order.push(id);
         Ok(())
     }
-    let mut state = vec![0; p.functions.len()];
+    let mut state = vec![0; p.len()];
     let mut order = Vec::new();
-    for id in 0..p.functions.len() {
+    for id in 0..p.len() {
         visit(p, id, &mut state, &mut order).map_err(setup)?;
     }
-    let mut bounds = vec![None; p.functions.len()];
+    let mut bounds = vec![None; p.len()];
     for id in order {
-        bounds[id] = Some(check_flow(p, id, &orders[id], &bounds)?);
+        bounds[id] = Some(if let Some(order) = &orders[id] {
+            check_flow(p, id, order, &bounds)?
+        } else {
+            // Only abstract resource demand: no owner transfer, no resource
+            // frame, no resource instructions. Actual ordinary compute
+            // cost and call depth are not included or exposed by this gate.
+            ResourceBounds {
+                peak_owners: 0,
+                depth: 0,
+                work: 0,
+            }
+        });
     }
-    Ok(CheckedResources {
-        functions: bounds
-            .into_iter()
-            .map(|b| b.expect("all functions checked"))
-            .collect(),
-    })
+    Ok(bounds)
 }
