@@ -300,7 +300,8 @@ pub fn model_closed_path_image_elf(
             callback.as_ref().map(|(c, sp)| (c, *sp)),
             handoff_sp,
             &mut info_factory,
-        )?;
+        )
+        .map_err(|why| format!("{} at {pc:#x} ({:?}): {why}", frame.name, i.code()))?;
         if i.mnemonic() == M::Call {
             let call = catalog
                 .direct_calls()
@@ -414,7 +415,7 @@ pub fn model_closed_path_image_elf(
                 .tail_transfers()
                 .iter()
                 .find(|t| t.instruction == pc && t.caller == frame.name);
-            if cpu.step(&i)?.is_some() {
+            if cpu.step(&i).map_err(|why| format!("{} at {pc:#x} ({:?}): {why}", frame.name, i.code()))?.is_some() {
                 return err("unexpected decoded path exit");
             }
             if let Some(t) = tail {
