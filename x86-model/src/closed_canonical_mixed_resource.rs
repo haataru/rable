@@ -321,6 +321,8 @@ struct PureFrame {
     caller_mir: Option<u16>,
 }
 struct Pending {
+    site: usize,
+    roles_before: Vec<CanonicalNestedRole>,
     observation: MixedPureCallObservation,
     frames: Vec<PureFrame>,
     caller_base: u64,
@@ -333,12 +335,16 @@ struct Pending {
 }
 pub(crate) struct CanonicalMixedWatch {
     base: Watch,
-    plan: CanonicalMixedResourcePlan,
-    wrapper: (u64, u64),
+    plan: CanonicalNestedResourcePlan,
+    wrappers: BTreeMap<u16, (u64, u64)>,
+    nested: bool,
     pure_ranges: BTreeMap<u16, (u64, u64)>,
     pending: Option<Pending>,
-    observed: Option<MixedPureCallObservation>,
-    missing: Option<CanonicalMixedMissingResponse>,
+    observed: Vec<CanonicalNestedPureObservation>,
+    missing: Option<CanonicalNestedMissingResponse>,
+    resource_edges: BTreeMap<u64, ActiveResourceEdge>,
+    returned_resource: Option<ReturnedResource>,
+    return_events: Vec<CanonicalNestedResourceReturnObservation>,
     choices: usize,
     runtime_frame: Option<Vec<Option<u8>>>,
 }
@@ -350,6 +356,40 @@ fn owner_slots(watch: &Watch, cpu: &Cpu<'_>, frame: &Active) -> Result<Vec<(u16,
             let raw = Watch::slot(cpu, frame, s as u16)?;
             if raw != 0 {
                 out.push((s as u16, watch.handle(raw)?.id));
+            }
+        }
+    }
+    Ok(out)
+}
+#[derive(Clone, Copy)]
+struct ActiveResourceEdge {
+    caller_activation: u64,
+    callee_activation: u64,
+    caller: u16,
+    callee: u16,
+    site: CanonicalNestedResourceReturnSite,
+}
+struct ReturnedResource {
+    edge: ActiveResourceEdge,
+    result: ResourceGraphValue,
+    raw: u64,
+    event_index: usize,
+}
+fn active_roles(watch: &Watch, cpu: &Cpu<'_>) -> Result<Vec<CanonicalNestedRole>, String> {
+    let mut out = vec![];
+    for f in &watch.stack {
+        for (slot, &kind) in watch.frames[&f.function].roles.iter().enumerate() {
+            if kind.handle() {
+                let raw = Watch::slot(cpu, f, slot as u16)?;
+                if raw != 0 {
+                    out.push(CanonicalNestedRole {
+                        activation: f.activation,
+                        function: f.function,
+                        slot: slot as u16,
+                        kind,
+                        identity: watch.handle(raw)?.id,
+                    });
+                }
             }
         }
     }
@@ -397,47 +437,82 @@ impl CanonicalMixedWatch {
             .find(|h| h.mir_index == id)
             .ok_or("mixed local helper unknown".into())
     }
-    fn main_offset(&self, ip: u64) -> Option<u32> {
-        u32::try_from(ip.checked_sub(self.main_entry())?).ok()
+    fn offset(&self, caller: u16, ip: u64) -> Option<u32> {
+        let (lo, hi) = self.base.functions[&caller];
+        if !(lo..hi).contains(&ip) {
+            return None;
+        }
+        u32::try_from(ip.checked_sub(lo)?).ok()
+    }
+    fn pure_site(&self, ip: u64) -> Option<usize> {
+        let f = self.base.stack.last()?;
+        let offset = self.offset(f.function, ip)?;
+        self.plan
+            .pure
+            .iter()
+            .position(|q| q.caller == f.function && q.site.offset == offset)
+    }
+    fn wrapper(&self, site: usize) -> (u64, u64) {
+        self.wrappers[&self.plan.pure[site].site.callee_global]
     }
     pub(crate) fn validate_entries(&self, image: &Image<'_>) -> Result<(), String> {
         self.base.validate_entries(image)?;
-        let main = self.main_entry();
-        for r in std::iter::once(self.wrapper).chain(self.pure_ranges.values().copied()) {
+        for r in self
+            .wrappers
+            .values()
+            .copied()
+            .chain(self.pure_ranges.values().copied())
+        {
             image.instr(r.0)?;
             if r.0 == image.entry || r.0 >= r.1 {
                 return err("mixed ordinary function entry differs");
             }
         }
-        let call = image.instr(main + u64::from(self.plan.pure.offset))?;
-        let store = image.instr(main + u64::from(self.plan.pure.result_store))?;
-        if !direct(&call, self.wrapper.0)
-            || store.mnemonic() != M::Mov
-            || store.op0_kind() != K::Memory
-            || store.memory_size().size() != 8
-        {
-            return err("mixed pure call/result-store decoded capture differs");
+        for (index, q) in self.plan.pure.iter().enumerate() {
+            let main = self.base.functions[&q.caller].0;
+            let p = &q.site;
+            let call = image.instr(main + u64::from(p.offset))?;
+            let store = image.instr(main + u64::from(p.result_store))?;
+            if !direct(&call, self.wrapper(index).0) || !capture_full_store(&store) {
+                return err("mixed pure call/result-store decoded capture differs");
+            }
+        }
+        for r in &self.plan.returns {
+            let main = self.base.functions[&r.caller].0;
+            let store = image.instr(main + u64::from(r.result_store))?;
+            if !capture_full_store(&store) {
+                return err("nested resource return result-store decoded capture differs");
+            }
         }
         Ok(())
     }
-    fn verify_outer(&self, cpu: &Cpu<'_>, i: &Instruction) -> Result<Vec<u64>, String> {
+    fn verify_outer(
+        &self,
+        cpu: &Cpu<'_>,
+        i: &Instruction,
+        index: usize,
+    ) -> Result<Vec<u64>, String> {
         let f = self
             .base
             .stack
             .last()
             .ok_or("mixed pure call outside resource frame")?;
-        let p = &self.plan.pure;
-        if self.base.stack.len() != 1
-            || self.base.runtime.is_some()
-            || self.observed.is_some()
+        let q = &self.plan.pure[index];
+        let p = &q.site;
+        if self.base.runtime.is_some()
             || self.pending.is_some()
-            || f.function != self.plan.frame.function
+            || self.returned_resource.is_some()
+            || self
+                .observed
+                .iter()
+                .any(|o| o.call.activation == f.activation && o.call.offset == p.offset)
+            || f.function != q.caller
             || f.prologue != 3
             || f.closing != 0
             || cpu.reg(R::RSP)? != f.base
             || cpu.reg(R::RBP)? != f.rbp
-            || !direct(i, self.wrapper.0)
-            || self.main_offset(i.ip()) != Some(p.offset)
+            || !direct(i, self.wrapper(index).0)
+            || self.offset(f.function, i.ip()) != Some(p.offset)
         {
             return err("mixed exact direct outer boundary differs");
         }
@@ -456,6 +531,226 @@ impl CanonicalMixedWatch {
         }
         Ok(args)
     }
+    /// Resource bodies themselves have stack-only authority; only an
+    /// exact admitted ABI/runtime call may access modeled heap/static
+    /// memory. Suspended caller frames are inaccessible even to runtime.
+    fn arm_resource_scope(&self, cpu: &Cpu<'_>, i: &Instruction) -> Result<(), String> {
+        let Some(f) = self.base.stack.last() else {
+            mem(cpu)?.nested_resource_suspended(None)?;
+            return clear_guard(cpu);
+        };
+        let parent = self.base.stack.iter().rev().nth(1).map(|p| p.base);
+        if self.base.runtime.is_some() {
+            mem(cpu)?.nested_resource_suspended(Some(f.base))?;
+            return clear_guard(cpu);
+        }
+        mem(cpu)?.nested_resource_suspended(parent)?;
+        let floor = f
+            .base
+            .checked_sub(8)
+            .filter(|a| *a >= STACK_LOW)
+            .ok_or("nested resource frame floor")?;
+        // Return address read is permitted only at the actual RET. The
+        // engine independently checks frame prologue, epilogue and saves.
+        let top = if f.prologue < 3 || f.closing != 0 {
+            f.entry_sp
+        } else {
+            f.rbp
+        };
+        set_guard(cpu, floor, top, i.mnemonic() == M::Ret)
+    }
+    fn record_resource_edge(
+        &mut self,
+        caller: u16,
+        activation: u64,
+        i: &Instruction,
+    ) -> Result<(), String> {
+        let offset = self
+            .offset(caller, i.ip())
+            .ok_or("nested resource call offset absent")?;
+        let child = self
+            .base
+            .stack
+            .last()
+            .ok_or("nested actual callee absent")?;
+        let actual = self.base.frames[&caller]
+            .calls
+            .iter()
+            .find(|c| c.offset == offset)
+            .ok_or("nested actual call descriptor absent")?;
+        if actual.target != ResourceGraphTarget::Function(child.function) {
+            return err("nested resource actual callee target differs");
+        }
+        let Some(site) = self
+            .plan
+            .returns
+            .iter()
+            .find(|r| r.caller == caller && r.offset == offset)
+            .copied()
+        else {
+            if self.base.frames[&child.function].result == ResourceGraphResult::Unit {
+                return Ok(());
+            }
+            return err("nested resource missing exact return store plan");
+        };
+        let edge = ActiveResourceEdge {
+            caller_activation: activation,
+            callee_activation: child.activation,
+            caller,
+            callee: child.function,
+            site,
+        };
+        if self.resource_edges.insert(child.activation, edge).is_some() {
+            return err("nested resource activation already has a return edge");
+        }
+        Ok(())
+    }
+    fn prepare_resource_store(
+        &mut self,
+        cpu: &mut Cpu<'_>,
+        child: u16,
+        activation: u64,
+    ) -> Result<(), String> {
+        let Some(edge) = self.resource_edges.remove(&activation) else {
+            if self.base.stack.is_empty()
+                || self.base.frames[&child].result == ResourceGraphResult::Unit
+            {
+                return Ok(());
+            }
+            return err("nested resource returning activation without bound edge");
+        };
+        let f = self
+            .base
+            .stack
+            .last()
+            .ok_or("nested resource returning caller absent")?;
+        let raw = cpu.reg(R::RAX)?;
+        let event_index = self
+            .base
+            .events
+            .len()
+            .checked_sub(1)
+            .ok_or("nested resource return event absent")?;
+        let Some(ResourceGraphEvent::Return {
+            activation: seen,
+            function,
+            result,
+            ..
+        }) = self.base.events.last()
+        else {
+            return err("nested actual resource return observation absent");
+        };
+        if *seen != activation
+            || *function != child
+            || edge.callee != child
+            || f.function != edge.caller
+            || f.activation != edge.caller_activation
+            || self.returned_resource.is_some()
+            || self
+                .base
+                .normalized_result(self.base.frames[&child].result, raw)?
+                != *result
+        {
+            return err("nested actual resource return value/activation differs");
+        }
+        let tracker = cpu
+            .resource_frames
+            .iter_mut()
+            .find(|r| r.activation == f.activation)
+            .ok_or("nested resource caller return tracker absent")?;
+        tracker.recent = Some(vec![0; tracker.fresh.len()]);
+        self.returned_resource = Some(ReturnedResource {
+            edge,
+            result: *result,
+            raw,
+            event_index,
+        });
+        Ok(())
+    }
+    fn before_resource_store(&self, cpu: &Cpu<'_>, i: &Instruction) -> Result<(), String> {
+        let p = self
+            .returned_resource
+            .as_ref()
+            .ok_or("nested pending resource store absent")?;
+        let f = self
+            .base
+            .stack
+            .last()
+            .ok_or("nested pending resource caller absent")?;
+        let off = self
+            .offset(f.function, i.ip())
+            .ok_or("nested resource result PC outside caller")?;
+        if f.activation != p.edge.caller_activation
+            || f.function != p.edge.caller
+            || f.prologue != 3
+            || f.closing != 0
+            || self.base.runtime.is_some()
+            || off > p.edge.site.result_store
+            || matches!(i.mnemonic(), M::Call | M::Ret | M::Syscall)
+        {
+            return err("nested uncommitted resource result escaped exact caller");
+        }
+        if off == p.edge.site.result_store
+            && (!capture_full_store(i) || cpu.addr(i)? != f.slot + 8 * u64::from(p.edge.site.dest))
+        {
+            return err("nested actual resource return store address differs");
+        }
+        Ok(())
+    }
+    fn after_resource_store(&mut self, cpu: &mut Cpu<'_>, i: &Instruction) -> Result<(), String> {
+        let p = self
+            .returned_resource
+            .take()
+            .ok_or("nested resource result absent")?;
+        let f = self
+            .base
+            .stack
+            .last()
+            .ok_or("nested resource result caller absent")?;
+        let off = self
+            .offset(f.function, i.ip())
+            .ok_or("nested resource result PC absent")?;
+        let masks = exact_role_mask(cpu, f.activation)?;
+        if off != p.edge.site.result_store {
+            if masks.iter().any(|&v| v != 0) {
+                return err("nested resource result changed unrelated role");
+            }
+            self.returned_resource = Some(p);
+            return Ok(());
+        }
+        if masks.iter().enumerate().any(|(idx, &mask)| {
+            mask != if idx == usize::from(p.edge.site.dest) {
+                255
+            } else {
+                0
+            }
+        }) || Watch::slot(cpu, f, p.edge.site.dest)? != p.raw
+        {
+            return err("nested resource return did not store exact full word");
+        }
+        let tracker = cpu
+            .resource_frames
+            .iter_mut()
+            .find(|r| r.activation == f.activation)
+            .ok_or("nested resource result tracker absent")?;
+        tracker.recent = None;
+        self.base.boundary(cpu, f, &BTreeSet::new())?;
+        self.base.verify_maps(cpu, None)?;
+        if self.return_events.len() >= MAX_EVENTS {
+            return err("nested resource return observation bound");
+        }
+        self.return_events
+            .push(CanonicalNestedResourceReturnObservation {
+                event_index: p.event_index,
+                caller_activation: p.edge.caller_activation,
+                callee_activation: p.edge.callee_activation,
+                caller: p.edge.caller,
+                callee: p.edge.callee,
+                site: p.edge.site,
+                result: p.result,
+            });
+        Ok(())
+    }
     fn validate_missing(&mut self, cpu: &Cpu<'_>) -> Result<(), String> {
         let used = mem(cpu)?.resource_consumed()?;
         if cpu.reg(R::RAX)? != 9 || used != self.choices {
@@ -472,7 +767,8 @@ impl CanonicalMixedWatch {
             .as_ref()
             .ok_or("mixed missing primitive absent")?;
         let offset = self
-            .main_offset(
+            .offset(
+                f.function,
                 r.return_ip
                     .checked_sub(5)
                     .ok_or("mixed missing return offset")?,
@@ -482,7 +778,8 @@ impl CanonicalMixedWatch {
             .plan
             .reserves
             .iter()
-            .find(|s| s.offset == offset)
+            .find(|s| s.caller == f.function && s.site.offset == offset)
+            .map(|s| &s.site)
             .ok_or("mixed missing reserve site absent")?;
         let target = r.arg.ok_or("mixed missing target absent")?;
         let raw = r.token.ok_or("mixed missing owner absent")?;
@@ -509,16 +806,19 @@ impl CanonicalMixedWatch {
             return err("mixed missing exact allocation prefix differs");
         }
         self.base.verify_maps(cpu, None)?;
-        self.missing = Some(CanonicalMixedMissingResponse {
+        self.missing = Some(CanonicalNestedMissingResponse {
             events: self.base.events.clone(),
             pure: self.observed.clone(),
+            returns: self.return_events.clone(),
+            activation: f.activation,
+            function: f.function,
             allocations_consumed: used,
             retired: self.base.retired.clone(),
             site,
             owner: h.id,
             target,
             state: self.base.snapshot(),
-            owners: owner_slots(&self.base, cpu, f)?,
+            roles: active_roles(&self.base, cpu)?,
         });
         err(MISSING)
     }
@@ -540,9 +840,17 @@ impl CanonicalMixedWatch {
             }
             return Ok(());
         }
-        if self.base.runtime.is_none() && self.main_offset(i.ip()) == Some(self.plan.pure.offset) {
-            self.verify_outer(cpu, i)?;
+        if self.nested {
+            self.arm_resource_scope(cpu, i)?;
+        }
+        if self.base.runtime.is_none()
+            && let Some(index) = self.pure_site(i.ip())
+        {
+            self.verify_outer(cpu, i, index)?;
             return Ok(());
+        }
+        if self.returned_resource.is_some() {
+            self.before_resource_store(cpu, i)?;
         }
         self.base.before(cpu, i)?;
         if i.mnemonic() == M::Syscall && cpu.reg(R::RAX)? == 60 && cpu.reg(R::RDI)? > 255 {
@@ -553,16 +861,21 @@ impl CanonicalMixedWatch {
         }
         Ok(())
     }
-    fn enter_outer(&mut self, cpu: &mut Cpu<'_>, i: &Instruction) -> Result<(), String> {
+    fn enter_outer(
+        &mut self,
+        cpu: &mut Cpu<'_>,
+        i: &Instruction,
+        index: usize,
+    ) -> Result<(), String> {
         // The CALL itself was verified before execution. Its only effect is
         // the return word below the exact resource caller stack.
         let f = self.base.stack.last().ok_or("mixed caller absent")?;
-        let p = &self.plan.pure;
+        let p = &self.plan.pure[index].site;
         let entry_sp = f
             .base
             .checked_sub(8)
             .ok_or("mixed caller stack underflow")?;
-        if cpu.ip != self.wrapper.0
+        if cpu.ip != self.wrapper(index).0
             || cpu.reg(R::RSP)? != entry_sp
             || known_word(cpu, entry_sp)? != i.next_ip()
             || cpu.reg(R::RBP)? != f.rbp
@@ -598,6 +911,8 @@ impl CanonicalMixedWatch {
             .retain(|&addr, _| !(floor..entry_sp).contains(&addr));
         set_guard(cpu, floor, entry_sp, false)?;
         self.pending = Some(Pending {
+            site: index,
+            roles_before: active_roles(&self.base, cpu)?,
             observation: MixedPureCallObservation {
                 event_index: self.base.events.len(),
                 activation: f.activation,
@@ -634,26 +949,27 @@ impl CanonicalMixedWatch {
 impl CanonicalMixedWatch {
     fn before_pending(&self, cpu: &Cpu<'_>, i: &Instruction) -> Result<(), String> {
         let p = self.pending.as_ref().ok_or("mixed pending absent")?;
+        let source = &self.plan.pure[p.site];
         if p.await_store {
             let f = self.base.stack.last().ok_or("mixed result caller absent")?;
             let off = self
-                .main_offset(i.ip())
+                .offset(f.function, i.ip())
                 .ok_or("mixed result store outside caller")?;
             if self.base.runtime.is_some()
                 || cpu.reg(R::RSP)? != p.caller_base
                 || cpu.reg(R::RBP)? != p.caller_rbp
-                || off > self.plan.pure.result_store
+                || off > source.site.result_store
                 || i.mnemonic() == M::Call
                 || i.mnemonic() == M::Syscall
                 || i.mnemonic() == M::Ret
             {
                 return err("mixed uncommitted pure result escaped caller");
             }
-            if off == self.plan.pure.result_store
+            if off == source.site.result_store
                 && (i.mnemonic() != M::Mov
                     || i.op0_kind() != K::Memory
                     || i.memory_size().size() != 8
-                    || cpu.addr(i)? != f.slot + 8 * u64::from(self.plan.pure.dest))
+                    || cpu.addr(i)? != f.slot + 8 * u64::from(source.site.dest))
             {
                 return err("mixed result actual destination store differs");
             }
@@ -661,7 +977,7 @@ impl CanonicalMixedWatch {
         }
         let f = p.frames.last().ok_or("mixed pure frame absent")?;
         let range = match f.mir {
-            None => self.wrapper,
+            None => self.wrapper(p.site),
             Some(id) => *self
                 .pure_ranges
                 .get(&id)
@@ -695,7 +1011,7 @@ impl CanonicalMixedWatch {
                 if !self.helper(caller)?.calls.contains(&id) {
                     return err("mixed pure nested edge not allowed");
                 }
-            } else if id != self.plan.entry_mir
+            } else if id != source.entry_mir
                 || p.wrapper_calls != 0
                 || args != p.observation.arguments
             {
@@ -716,11 +1032,14 @@ impl CanonicalMixedWatch {
     }
     fn after_pending(&mut self, cpu: &mut Cpu<'_>, i: &Instruction) -> Result<(), String> {
         let mut p = self.pending.take().ok_or("mixed pending absent")?;
+        let source = &self.plan.pure[p.site];
         if p.await_store {
             let f = self.base.stack.last().ok_or("mixed result frame absent")?;
-            let at = self.main_offset(i.ip()).ok_or("mixed caller PC absent")?;
+            let at = self
+                .offset(f.function, i.ip())
+                .ok_or("mixed caller PC absent")?;
             let masks = exact_role_mask(cpu, f.activation)?;
-            if at != self.plan.pure.result_store {
+            if at != source.site.result_store {
                 if masks.iter().any(|&v| v != 0) {
                     return err("mixed uncommitted scalar result changed unrelated role");
                 }
@@ -728,12 +1047,12 @@ impl CanonicalMixedWatch {
                 return Ok(());
             }
             if masks.iter().enumerate().any(|(idx, &mask)| {
-                mask != if idx == usize::from(self.plan.pure.dest) {
+                mask != if idx == usize::from(source.site.dest) {
                     255
                 } else {
                     0
                 }
-            }) || Watch::slot(cpu, f, self.plan.pure.dest)? != p.observation.result
+            }) || Watch::slot(cpu, f, source.site.dest)? != p.observation.result
             {
                 return err("mixed result store failed exact full-word binding");
             }
@@ -759,7 +1078,18 @@ impl CanonicalMixedWatch {
             {
                 return err("mixed pure result changed resource ownership");
             }
-            self.observed = Some(p.observation);
+            let roles_after = active_roles(&self.base, cpu)?;
+            if roles_after != p.roles_before {
+                return err("mixed pure changed active owner/loan identity");
+            }
+            if self.observed.len() >= MAX_EVENTS {
+                return err("mixed pure observation budget exceeded");
+            }
+            self.observed.push(CanonicalNestedPureObservation {
+                call: p.observation,
+                roles_before: p.roles_before,
+                roles_after,
+            });
             return Ok(());
         }
         p.observation.instructions = p
@@ -830,13 +1160,13 @@ impl CanonicalMixedWatch {
                 if !p.frames.is_empty()
                     || p.wrapper_calls != 1
                     || p.observation.nested.last().is_none_or(|body| {
-                        body.mir_index != self.plan.entry_mir
+                        body.mir_index != source.entry_mir
                             || body.caller_mir.is_some()
                             || body.arguments != p.observation.arguments
                             || cpu.reg(R::RDX).ok() != Some(body.result)
                     })
                     || cpu.reg(R::RAX)? != 0
-                    || !self.plan.pure.result.canonical(cpu.reg(R::RDX)?)
+                    || !source.site.result.canonical(cpu.reg(R::RDX)?)
                     || cpu.reg(R::RSP)? != p.caller_base
                     || cpu.reg(R::RBP)? != p.caller_rbp
                 {
@@ -879,8 +1209,12 @@ impl CanonicalMixedWatch {
         if self.pending.is_some() {
             return self.after_pending(cpu, i);
         }
-        let start =
-            cpu.ip == self.wrapper.0 && self.main_offset(i.ip()) == Some(self.plan.pure.offset);
+        let start = self
+            .pure_site(i.ip())
+            .filter(|&n| cpu.ip == self.wrapper(n).0);
+        let old_depth = self.base.stack.len();
+        let old_top = self.base.stack.last().map(|f| (f.function, f.activation));
+        let ordinary_return = self.returned_resource.is_some();
         // Existing resource observer observes only its own frames/primitives.
         let was_runtime = self.base.runtime.is_some();
         if was_runtime {
@@ -896,6 +1230,18 @@ impl CanonicalMixedWatch {
             }
         }
         self.base.entered(cpu, i)?;
+        if self.nested {
+            if let Some((function, activation)) = old_top {
+                if self.base.stack.len() == old_depth + 1 {
+                    self.record_resource_edge(function, activation, i)?;
+                } else if self.base.stack.len() + 1 == old_depth {
+                    self.prepare_resource_store(cpu, function, activation)?;
+                }
+            }
+            if ordinary_return {
+                self.after_resource_store(cpu, i)?;
+            }
+        }
         if !was_runtime && self.base.runtime.is_some() {
             let f = self
                 .base
@@ -933,8 +1279,8 @@ impl CanonicalMixedWatch {
                 .ok_or("mixed runtime memory absent")?
                 .finish_mixed_static_audit()?;
         }
-        if start {
-            self.enter_outer(cpu, i)?;
+        if let Some(index) = start {
+            self.enter_outer(cpu, i, index)?;
         }
         Ok(())
     }
@@ -949,24 +1295,111 @@ pub fn model_closed_canonical_resource_elf_checked(
     plan: &CanonicalMixedResourcePlan,
     choices: &[ResourceFixtureAllocation],
 ) -> Result<CanonicalMixedResourceRun, String> {
-    if bytes.len() > 16 * 1024 * 1024 || fuel == 0 || fuel > 5_000_000 || choices.len() > 3 {
-        return err("mixed resource model work bound");
-    }
+    mixed_bounds(bytes, fuel, choices)?;
     validate_closure(plan)?;
     let entry = plan.frame.function;
-    let (frames, functions, primitives) = graph::catalog_mixed_u64(bytes, &plan.frame)?;
-    let main = functions[&entry];
+    let catalog = graph::catalog_mixed_u64(bytes, &plan.frame)?;
+    let main = catalog.1[&entry];
     if u64::from(plan.pure.offset) + 5 > main.1 - main.0
         || u64::from(plan.pure.result_store) >= main.1 - main.0
     {
         return err("mixed call/store offsets outside resource main");
     }
+    let plan = CanonicalNestedResourcePlan {
+        entry,
+        frames: vec![plan.frame.clone()],
+        pure: vec![CanonicalNestedPureSite {
+            caller: entry,
+            site: plan.pure.clone(),
+            entry_mir: plan.entry_mir,
+        }],
+        helpers: plan.helpers.clone(),
+        reserves: plan
+            .reserves
+            .iter()
+            .map(|&site| CanonicalNestedReserveSite {
+                caller: entry,
+                site,
+            })
+            .collect(),
+        returns: vec![],
+    };
+    Ok(
+        match run_mixed(bytes, fuel, &plan, choices, catalog, false)? {
+            CanonicalNestedResourceRun::Complete(o) => {
+                CanonicalMixedResourceRun::Complete(CanonicalMixedResourceObservation {
+                    resource: o.resource,
+                    pure: o.pure.into_iter().next().map(|p| p.call),
+                })
+            }
+            CanonicalNestedResourceRun::MissingResponse(m) => {
+                CanonicalMixedResourceRun::MissingResponse(CanonicalMixedMissingResponse {
+                    events: m.events,
+                    pure: m.pure.into_iter().next().map(|p| p.call),
+                    allocations_consumed: m.allocations_consumed,
+                    retired: m.retired,
+                    site: m.site,
+                    owner: m.owner,
+                    target: m.target,
+                    state: m.state,
+                    owners: m
+                        .roles
+                        .into_iter()
+                        .filter(|r| r.kind == ResourceFixtureRole::Owner)
+                        .map(|r| (r.slot, r.identity))
+                        .collect(),
+                })
+            }
+        },
+    )
+}
+/// Private separate nested model; no host execution or artifact publication.
+#[doc(hidden)]
+pub fn model_closed_canonical_nested_resource_elf_checked(
+    bytes: &[u8],
+    fuel: u64,
+    plan: &CanonicalNestedResourcePlan,
+    choices: &[ResourceFixtureAllocation],
+) -> Result<CanonicalNestedResourceRun, String> {
+    mixed_bounds(bytes, fuel, choices)?;
+    let catalog = graph::catalog_nested_mixed_u64(bytes, plan.entry, &plan.frames)?;
+    validate_nested_plan(plan, &catalog.0, &catalog.1)?;
+    run_mixed(bytes, fuel, plan, choices, catalog, true)
+}
+fn mixed_bounds(
+    bytes: &[u8],
+    fuel: u64,
+    choices: &[ResourceFixtureAllocation],
+) -> Result<(), String> {
+    if bytes.len() > 16 * 1024 * 1024 || fuel == 0 || fuel > 5_000_000 || choices.len() > 3 {
+        return err("mixed resource model work bound");
+    }
+    Ok(())
+}
+fn run_mixed(
+    bytes: &[u8],
+    fuel: u64,
+    plan: &CanonicalNestedResourcePlan,
+    choices: &[ResourceFixtureAllocation],
+    catalog: graph::GraphCatalog,
+    nested: bool,
+) -> Result<CanonicalNestedResourceRun, String> {
+    mixed_bounds(bytes, fuel, choices)?;
+    let (frames, functions, primitives) = catalog;
+    let entry = plan.entry;
     let mut names: Vec<Vec<u8>> = plan
         .helpers
         .iter()
         .map(|h| format!("rable_fn_{}\0", h.mir_index).into_bytes())
         .collect();
-    names.push(b"rable_entry_scalar\0".to_vec());
+    let globals: BTreeSet<_> = plan.pure.iter().map(|s| s.site.callee_global).collect();
+    for &global in &globals {
+        names.push(if nested {
+            format!("rable_entry_scalar_{global}\0").into_bytes()
+        } else {
+            b"rable_entry_scalar\0".to_vec()
+        });
+    }
     let refs: Vec<_> = names.iter().map(Vec::as_slice).collect();
     let ranges = bounded_resource_symbols(bytes, &refs, plan.helpers.len())?;
     if ranges.iter().any(|&(lo, hi)| {
@@ -977,7 +1410,10 @@ pub fn model_closed_canonical_resource_elf_checked(
     }) {
         return err("mixed resource/ordinary symbol extent overlap");
     }
-    let wrapper = *ranges.last().ok_or("mixed scalar wrapper absent")?;
+    let wrappers = globals
+        .into_iter()
+        .zip(ranges[plan.helpers.len()..].iter().copied())
+        .collect();
     let pure_ranges = plan
         .helpers
         .iter()
@@ -1008,13 +1444,17 @@ pub fn model_closed_canonical_resource_elf_checked(
     let mut watch = CanonicalMixedWatch {
         base,
         plan: plan.clone(),
-        wrapper,
+        wrappers,
+        nested,
         pure_ranges,
         pending: None,
-        observed: None,
+        observed: vec![],
         missing: None,
         choices: choices.len(),
         runtime_frame: None,
+        resource_edges: BTreeMap::new(),
+        returned_resource: None,
+        return_events: vec![],
     };
     let run = model_observed(
         bytes,
@@ -1033,13 +1473,15 @@ pub fn model_closed_canonical_resource_elf_checked(
                 .missing
                 .take()
                 .ok_or("mixed missing response without exact prefix")?;
-            return Ok(CanonicalMixedResourceRun::MissingResponse(m));
+            return Ok(CanonicalNestedResourceRun::MissingResponse(m));
         }
         Err(e) => return Err(e),
     };
     if watch.pending.is_some()
         || watch.missing.is_some()
         || watch.runtime_frame.is_some()
+        || watch.returned_resource.is_some()
+        || !watch.resource_edges.is_empty()
         || watch.base.returned != Some(elf.exit_arg)
         || elf.exit_arg > 255
         || u64::from(elf.exit) != elf.exit_arg
@@ -1054,8 +1496,8 @@ pub fn model_closed_canonical_resource_elf_checked(
         .len()
         .checked_sub(consumed)
         .ok_or("mixed response consumption exceeds schedule")?;
-    Ok(CanonicalMixedResourceRun::Complete(
-        CanonicalMixedResourceObservation {
+    Ok(CanonicalNestedResourceRun::Complete(
+        CanonicalNestedResourceObservation {
             resource: ResourceGraphObservation {
                 elf,
                 events: watch.base.events,
@@ -1064,8 +1506,509 @@ pub fn model_closed_canonical_resource_elf_checked(
                 retired: watch.base.retired,
             },
             pure: watch.observed,
+            returns: watch.return_events,
         },
     ))
+}
+/// Private multi-frame plan. Numeric wrapper symbols are derived from
+/// callee-global identities, not supplied by the caller.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CanonicalNestedResourcePlan {
+    pub entry: u16,
+    pub frames: Vec<ResourceGraphFrame>,
+    pub pure: Vec<CanonicalNestedPureSite>,
+    pub helpers: Vec<MixedPureFunction>,
+    pub reserves: Vec<CanonicalNestedReserveSite>,
+    pub returns: Vec<CanonicalNestedResourceReturnSite>,
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CanonicalNestedPureSite {
+    pub caller: u16,
+    pub site: MixedPureCallSite,
+    pub entry_mir: u16,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CanonicalNestedReserveSite {
+    pub caller: u16,
+    pub site: MixedReserveSite,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CanonicalNestedResourceReturnSite {
+    pub caller: u16,
+    pub offset: u32,
+    pub dest: u16,
+    pub result_store: u32,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CanonicalNestedRole {
+    pub activation: u64,
+    pub function: u16,
+    pub slot: u16,
+    pub kind: ResourceFixtureRole,
+    pub identity: u64,
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CanonicalNestedPureObservation {
+    pub call: MixedPureCallObservation,
+    pub roles_before: Vec<CanonicalNestedRole>,
+    pub roles_after: Vec<CanonicalNestedRole>,
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CanonicalNestedResourceReturnObservation {
+    pub event_index: usize,
+    pub caller_activation: u64,
+    pub callee_activation: u64,
+    pub caller: u16,
+    pub callee: u16,
+    pub site: CanonicalNestedResourceReturnSite,
+    pub result: ResourceGraphValue,
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CanonicalNestedResourceObservation {
+    pub resource: ResourceGraphObservation,
+    pub pure: Vec<CanonicalNestedPureObservation>,
+    pub returns: Vec<CanonicalNestedResourceReturnObservation>,
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CanonicalNestedMissingResponse {
+    pub events: Vec<ResourceGraphEvent>,
+    pub pure: Vec<CanonicalNestedPureObservation>,
+    pub returns: Vec<CanonicalNestedResourceReturnObservation>,
+    pub allocations_consumed: usize,
+    pub retired: Vec<u64>,
+    pub activation: u64,
+    pub function: u16,
+    pub site: MixedReserveSite,
+    pub owner: u64,
+    pub target: u64,
+    pub state: Vec<ResourceFixtureSnapshot>,
+    pub roles: Vec<CanonicalNestedRole>,
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CanonicalNestedResourceRun {
+    Complete(CanonicalNestedResourceObservation),
+    MissingResponse(CanonicalNestedMissingResponse),
+}
+const MAX_NESTED_PURE_SITES: usize = 16;
+fn validate_nested_plan(
+    plan: &CanonicalNestedResourcePlan,
+    frames: &BTreeMap<u16, ResourceGraphFrame>,
+    functions: &BTreeMap<u16, (u64, u64)>,
+) -> Result<(), String> {
+    if frames.len() < 2
+        || frames.len() > MAX_DEPTH
+        || plan.pure.len() < 2
+        || plan.pure.len() > MAX_NESTED_PURE_SITES
+        || plan.helpers.is_empty()
+        || plan.helpers.len() > MAX_PURE_FUNCTIONS
+        || plan.reserves.len() > 3
+        || plan.returns.len() > MAX_EVENTS
+    {
+        return err("nested mixed plan bounds differ");
+    }
+    let root = frames.get(&plan.entry).ok_or("nested mixed entry absent")?;
+    if root.result != ResourceGraphResult::Scalar(ResourceFixtureRole::U64)
+        || !root.parameter_slots.is_empty()
+    {
+        return err("nested mixed closed u64 root differs");
+    }
+    // First tier: direct Take/Owner and Shared/read-only edges. Exclusive
+    // lending and forwarding remain separate verified profiles.
+    for frame in frames.values() {
+        if frame.roles.contains(&ResourceFixtureRole::Exclusive)
+            || frame.roles.iter().enumerate().any(|(slot, &role)| {
+                role == ResourceFixtureRole::Shared
+                    && !frame.parameter_slots.contains(&(slot as u16))
+            })
+            || (frame.result == ResourceGraphResult::Owner
+                && !matches!(
+                    frame.return_origin,
+                    Some(ResourceGraphReturnOrigin::TransferParam(_))
+                ))
+        {
+            return err("nested mixed first-tier owner/loan signature differs");
+        }
+    }
+    let mut local = BTreeMap::new();
+    let mut globals = BTreeSet::new();
+    for h in &plan.helpers {
+        if frames.contains_key(&h.global)
+            || h.global >= 64
+            || h.mir_index >= 64
+            || local.insert(h.mir_index, h).is_some()
+            || !globals.insert(h.global)
+            || h.params.len() > 2
+            || h.params.iter().any(|&r| !scalar(r))
+            || !scalar(h.result)
+            || h.calls.len() > MAX_PURE_FUNCTIONS
+            || h.calls.iter().copied().collect::<BTreeSet<_>>().len() != h.calls.len()
+        {
+            return err("nested mixed helper identity/ABI differs");
+        }
+    }
+    fn visit(
+        id: u16,
+        local: &BTreeMap<u16, &MixedPureFunction>,
+        active: &mut BTreeSet<u16>,
+        done: &mut BTreeSet<u16>,
+    ) -> Result<(), String> {
+        if active.len() >= MAX_PURE_FUNCTIONS || !active.insert(id) {
+            return err("nested mixed helper recursion/depth");
+        }
+        let h = local.get(&id).ok_or("nested mixed helper edge absent")?;
+        for &c in &h.calls {
+            visit(c, local, active, done)?;
+        }
+        active.remove(&id);
+        done.insert(id);
+        Ok(())
+    }
+    let mut source_sites = BTreeSet::new();
+    let mut machine_sites = BTreeSet::new();
+    let mut machine_stores = BTreeSet::new();
+    let mut reachable = BTreeSet::new();
+    for q in &plan.pure {
+        let f = frames
+            .get(&q.caller)
+            .ok_or("nested mixed pure caller absent")?;
+        let (lo, hi) = functions[&q.caller];
+        let p = &q.site;
+        let h = local
+            .get(&q.entry_mir)
+            .ok_or("nested mixed pure entry absent")?;
+        if p.callee_global != h.global
+            || p.params != h.params
+            || p.result != h.result
+            || p.arguments.len() != p.params.len()
+            || f.role(p.dest)? != p.result
+            || !source_sites.insert((q.caller, p.block, p.instruction))
+            || !machine_sites.insert((q.caller, p.offset))
+            || !machine_stores.insert((q.caller, p.result_store))
+            || u64::from(p.offset) + 5 > u64::from(p.result_store)
+            || u64::from(p.result_store) >= hi - lo
+        {
+            return err("nested mixed exact pure site/ABI differs");
+        }
+        for (&arg, &role) in p.arguments.iter().zip(&p.params) {
+            if !match arg {
+                ResourceFixtureArgument::ScalarSlot(slot) => f.role(slot)? == role,
+                ResourceFixtureArgument::ScalarLiteral(raw) => role.canonical(raw),
+                _ => false,
+            } {
+                return err("nested mixed exact pure scalar operand differs");
+            }
+        }
+        visit(q.entry_mir, &local, &mut BTreeSet::new(), &mut reachable)?;
+    }
+    if reachable.len() != local.len() {
+        return err("nested mixed unused ordinary definition");
+    }
+    let mut reserve_sites = BTreeSet::new();
+    for r in &plan.reserves {
+        let f = frames
+            .get(&r.caller)
+            .ok_or("nested mixed reserve caller absent")?;
+        let s = &r.site;
+        let actual = f
+            .calls
+            .iter()
+            .find(|c| c.offset == s.offset)
+            .ok_or("nested mixed reserve call absent")?;
+        if !reserve_sites.insert((r.caller, s.offset))
+            || actual.target != ResourceGraphTarget::Primitive(ResourceFixturePrimitive::Grow)
+            || actual.owner != Some(s.owner)
+            || actual.block != s.block
+            || actual.instruction != s.instruction
+            || f.role(s.owner)? != ResourceFixtureRole::Owner
+            || f.role(s.success)? != ResourceFixtureRole::Bool
+        {
+            return err("nested mixed exact reserve role/site differs");
+        }
+    }
+    let mut return_sites = BTreeSet::new();
+    for r in &plan.returns {
+        let f = frames
+            .get(&r.caller)
+            .ok_or("nested mixed return caller absent")?;
+        let (lo, hi) = functions[&r.caller];
+        let actual = f
+            .calls
+            .iter()
+            .find(|c| c.offset == r.offset)
+            .ok_or("nested mixed return actual call absent")?;
+        let ResourceGraphTarget::Function(callee) = actual.target else {
+            return err("nested mixed return must bind resource function");
+        };
+        let result = frames[&callee].result;
+        if !return_sites.insert((r.caller, r.offset))
+            || !machine_stores.insert((r.caller, r.result_store))
+            || u64::from(r.offset) + 5 > u64::from(r.result_store)
+            || u64::from(r.result_store) >= hi - lo
+            || !match result {
+                ResourceGraphResult::Owner => {
+                    actual.owner_result == Some(r.dest)
+                        && f.role(r.dest)? == ResourceFixtureRole::Owner
+                }
+                ResourceGraphResult::Scalar(role) => {
+                    actual.owner_result.is_none() && f.role(r.dest)? == role
+                }
+                ResourceGraphResult::Unit => false,
+            }
+        {
+            return err("nested mixed exact return result/site differs");
+        }
+    }
+    for f in frames.values() {
+        for c in &f.calls {
+            if source_sites.contains(&(f.function, c.block, c.instruction))
+                || !machine_sites.insert((f.function, c.offset))
+                || match c.target {
+                    ResourceGraphTarget::Function(k) => {
+                        (frames[&k].result != ResourceGraphResult::Unit)
+                            != return_sites.contains(&(f.function, c.offset))
+                    }
+                    ResourceGraphTarget::Primitive(ResourceFixturePrimitive::Grow) => {
+                        !reserve_sites.contains(&(f.function, c.offset))
+                    }
+                    _ => false,
+                }
+            {
+                return err("nested mixed source/call catalog coverage differs");
+            }
+        }
+    }
+    if machine_sites.iter().any(|&(f, c)| {
+        machine_stores.iter().any(|&(g, s)| {
+            f == g && u64::from(c) <= u64::from(s) && u64::from(s) < u64::from(c) + 5
+        })
+    }) || machine_sites.iter().any(|&(f, c)| {
+        machine_sites
+            .iter()
+            .any(|&(g, d)| f == g && c < d && u64::from(d) < u64::from(c) + 5)
+    }) {
+        return err("nested mixed actual call/store ranges overlap");
+    }
+    Ok(())
+}
+#[cfg(test)]
+mod nested_tests {
+    use super::*;
+    fn plan() -> CanonicalNestedResourcePlan {
+        let scalar = ResourceFixtureRole::U64;
+        let owner = ResourceFixtureRole::Owner;
+        let bool_role = ResourceFixtureRole::Bool;
+        let root = ResourceGraphFrame {
+            function: 4,
+            frame_size: 64,
+            slot_offset: 0,
+            slot_words: 5,
+            roles: vec![owner, owner, scalar, bool_role, scalar],
+            parameter_slots: vec![],
+            result: ResourceGraphResult::Scalar(scalar),
+            return_owner: None,
+            return_origin: None,
+            calls: vec![
+                ResourceGraphSite {
+                    offset: 10,
+                    target: ResourceGraphTarget::Function(1),
+                    owner: None,
+                    block: 0,
+                    instruction: 1,
+                    arguments: vec![ResourceFixtureArgument::Take(0)],
+                    owner_result: Some(1),
+                },
+                ResourceGraphSite {
+                    offset: 40,
+                    target: ResourceGraphTarget::Function(3),
+                    owner: None,
+                    block: 0,
+                    instruction: 2,
+                    arguments: vec![ResourceFixtureArgument::Share(1)],
+                    owner_result: None,
+                },
+            ],
+        };
+        let enrich = ResourceGraphFrame {
+            function: 1,
+            frame_size: 48,
+            slot_offset: 0,
+            slot_words: 4,
+            roles: vec![owner, scalar, bool_role, bool_role],
+            parameter_slots: vec![0],
+            result: ResourceGraphResult::Owner,
+            return_owner: Some(0),
+            return_origin: Some(ResourceGraphReturnOrigin::TransferParam(0)),
+            calls: vec![
+                ResourceGraphSite {
+                    offset: 40,
+                    target: ResourceGraphTarget::Primitive(ResourceFixturePrimitive::Cap),
+                    owner: Some(0),
+                    block: 1,
+                    instruction: 2,
+                    arguments: vec![],
+                    owner_result: None,
+                },
+                ResourceGraphSite {
+                    offset: 50,
+                    target: ResourceGraphTarget::Primitive(ResourceFixturePrimitive::Grow),
+                    owner: Some(0),
+                    block: 1,
+                    instruction: 2,
+                    arguments: vec![],
+                    owner_result: None,
+                },
+            ],
+        };
+        let inspect = ResourceGraphFrame {
+            function: 3,
+            frame_size: 16,
+            slot_offset: 0,
+            slot_words: 2,
+            roles: vec![ResourceFixtureRole::Shared, scalar],
+            parameter_slots: vec![0],
+            result: ResourceGraphResult::Scalar(scalar),
+            return_owner: None,
+            return_origin: None,
+            calls: vec![],
+        };
+        let score = MixedPureFunction {
+            global: 0,
+            mir_index: 0,
+            params: vec![scalar],
+            result: scalar,
+            calls: vec![],
+        };
+        let invert = MixedPureFunction {
+            global: 2,
+            mir_index: 2,
+            params: vec![bool_role],
+            result: bool_role,
+            calls: vec![],
+        };
+        let pure = vec![
+            CanonicalNestedPureSite {
+                caller: 1,
+                entry_mir: 0,
+                site: MixedPureCallSite {
+                    offset: 10,
+                    result_store: 20,
+                    callee_global: 0,
+                    block: 0,
+                    instruction: 1,
+                    arguments: vec![ResourceFixtureArgument::ScalarSlot(1)],
+                    dest: 1,
+                    params: vec![scalar],
+                    result: scalar,
+                },
+            },
+            CanonicalNestedPureSite {
+                caller: 1,
+                entry_mir: 2,
+                site: MixedPureCallSite {
+                    offset: 70,
+                    result_store: 80,
+                    callee_global: 2,
+                    block: 1,
+                    instruction: 3,
+                    arguments: vec![ResourceFixtureArgument::ScalarSlot(2)],
+                    dest: 3,
+                    params: vec![bool_role],
+                    result: bool_role,
+                },
+            },
+            CanonicalNestedPureSite {
+                caller: 4,
+                entry_mir: 0,
+                site: MixedPureCallSite {
+                    offset: 70,
+                    result_store: 80,
+                    callee_global: 0,
+                    block: 0,
+                    instruction: 3,
+                    arguments: vec![ResourceFixtureArgument::ScalarSlot(2)],
+                    dest: 4,
+                    params: vec![scalar],
+                    result: scalar,
+                },
+            },
+        ];
+        CanonicalNestedResourcePlan {
+            entry: 4,
+            frames: vec![root, enrich, inspect],
+            pure,
+            helpers: vec![score, invert],
+            reserves: vec![CanonicalNestedReserveSite {
+                caller: 1,
+                site: MixedReserveSite {
+                    offset: 50,
+                    block: 1,
+                    instruction: 2,
+                    owner: 0,
+                    success: 2,
+                },
+            }],
+            returns: vec![
+                CanonicalNestedResourceReturnSite {
+                    caller: 4,
+                    offset: 10,
+                    dest: 1,
+                    result_store: 20,
+                },
+                CanonicalNestedResourceReturnSite {
+                    caller: 4,
+                    offset: 40,
+                    dest: 2,
+                    result_store: 50,
+                },
+            ],
+        }
+    }
+    fn check(p: &CanonicalNestedResourcePlan) -> Result<(), String> {
+        let frames = p.frames.iter().cloned().map(|f| (f.function, f)).collect();
+        let functions = p.frames.iter().map(|f| (f.function, (100, 200))).collect();
+        validate_nested_plan(p, &frames, &functions)
+    }
+    #[test]
+    fn exact_nested_plan_binds_caller_return_and_pure_site() {
+        let good = plan();
+        check(&good).unwrap();
+        let mut bad = good.clone();
+        bad.returns[1].dest = 3;
+        assert!(check(&bad).is_err());
+        let mut bad = good.clone();
+        bad.returns.remove(0);
+        assert!(check(&bad).is_err());
+        let mut bad = good.clone();
+        bad.pure[0].caller = 4;
+        assert!(check(&bad).is_err());
+        let mut bad = good.clone();
+        bad.pure[2].entry_mir = 2;
+        assert!(check(&bad).is_err());
+        let mut bad = good.clone();
+        bad.reserves[0].caller = 4;
+        assert!(check(&bad).is_err());
+        let mut bad = good.clone();
+        bad.pure[0].site.result_store = 42;
+        assert!(check(&bad).is_err());
+        let mut bad = good.clone();
+        bad.frames[2].roles[0] = ResourceFixtureRole::Exclusive;
+        assert!(check(&bad).is_err());
+        let mut bad = good;
+        bad.helpers[0].calls = vec![0];
+        assert!(check(&bad).is_err());
+    }
+    #[test]
+    fn suspended_stack_extent_denies_reads_and_same_value_writes() {
+        let m = byte_memory::Memory::new_resource_fixture(&[]).unwrap();
+        let parent = super::super::super::STACK_TOP - 128;
+        m.nested_resource_suspended(Some(parent)).unwrap();
+        assert!(m.check_mixed_access(parent - 8, 8, true).is_ok());
+        assert!(m.check_mixed_access(parent, 8, true).is_err());
+        assert!(m.check_mixed_access(parent - 4, 8, false).is_err());
+        assert!(m.check_mixed_access(parent, 8, false).is_err());
+        m.nested_resource_suspended(None).unwrap();
+        assert!(m.check_mixed_access(parent, 8, true).is_ok());
+    }
 }
 #[cfg(test)]
 mod tests {
