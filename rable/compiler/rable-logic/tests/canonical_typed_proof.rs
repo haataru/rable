@@ -73,10 +73,8 @@ fn typed_canonical_two_growth_tree_retains_pure_call_in_intermediate_short_histo
 #[test]
 fn false_pure_and_resource_contracts_cannot_issue_typed_canonical_proof() {
     let ordinary = RECORD.replace(
-        "ensures{result==0||result==73}
-{if n==1",
-        "ensures{result==5}
-{if n==1",
+        "fn score(n:u64)->u64 ensures{result==0||result==73}",
+        "fn score(n:u64)->u64 ensures{result==5}",
     );
     assert_ne!(ordinary, RECORD);
     let graph = lower_typed_source(&ordinary).unwrap();
