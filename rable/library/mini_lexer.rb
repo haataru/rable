@@ -45,26 +45,30 @@ fn octet(src:[u64;8],i:u64)->u8
 { return cast::<u8>((src[i>>3] >> ((i&7)<<3))&255); }
 #[verified]
 #[total]
-fn word_bytes(src:[u64;8],start:u64,end:u64)->[u8;6]
-    requires { start<end && end<=64 }
-    ensures { result[0]==cast::<u8>((src[start>>3] >> ((start&7)<<3))&255) }
-    ensures { end-start<2 || result[1]==cast::<u8>((src[(start+1)>>3] >> (((start+1)&7)<<3))&255) }
-    ensures { end-start<3 || result[2]==cast::<u8>((src[(start+2)>>3] >> (((start+2)&7)<<3))&255) }
-    ensures { end-start<4 || result[3]==cast::<u8>((src[(start+3)>>3] >> (((start+3)&7)<<3))&255) }
-    ensures { end-start<5 || result[4]==cast::<u8>((src[(start+4)>>3] >> (((start+4)&7)<<3))&255) }
-    ensures { end-start<6 || result[5]==cast::<u8>((src[(start+5)>>3] >> (((start+5)&7)<<3))&255) }
-    ensures { forall k:u64 in 0..6 { k<end-start || result[k]==0 } }
+fn word_octet(src:[u64;8],start:u64,end:u64,i:u64)->u8
+    requires { start<end && end<=64 && i<6 }
+    ensures { i>=end-start || result==cast::<u8>((src[(start+i)>>3] >> (((start+i)&7)<<3))&255) }
+    ensures { i<end-start || result==0 }
 {
-    let mut b:[u8;6]=[0,0,0,0,0,0];
-    b[0]=octet(src,start);
-    if end-start>=2 {b[1]=octet(src,start+1);}
-    if end-start>=3 {b[2]=octet(src,start+2);}
-    if end-start>=4 {b[3]=octet(src,start+3);}
-    if end-start>=5 {b[4]=octet(src,start+4);}
-    if end-start>=6 {b[5]=octet(src,start+5);}
-    return b;
+    if i>=end-start {return 0;}
+    return octet(src,start+i);
 }
 
+#[verified]
+#[total]
+fn word_bytes(src:[u64;8],start:u64,end:u64)->[u8;6]
+    requires { start<end && end<=64 }
+    ensures { forall k:u64 in 0..6 { k>=end-start || result[k]==cast::<u8>((src[(start+k)>>3] >> (((start+k)&7)<<3))&255) } }
+    ensures { forall k:u64 in 0..6 { k<end-start || result[k]==0 } }
+{
+    let b0=word_octet(src,start,end,0);
+    let b1=word_octet(src,start,end,1);
+    let b2=word_octet(src,start,end,2);
+    let b3=word_octet(src,start,end,3);
+    let b4=word_octet(src,start,end,4);
+    let b5=word_octet(src,start,end,5);
+    return [b0,b1,b2,b3,b4,b5];
+}
 #[verified]
 #[total]
 fn classify_word(b:[u8;6],length:u64)->u8
