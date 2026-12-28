@@ -62,8 +62,8 @@ execution cost. Reconstruction is source binding, not proof admission.
 
 | Gate | State at start of bootstrap work | Required evidence |
 | --- | --- | --- |
-| C1. Canonical mixed source/entry/call graph | In progress | One retained source, declaration and call identity, real resource-to-ordinary-helper call, exact typed structural owner/cleanup checks; old profiles unchanged; no public/native route. |
-| C2. Mixed proof and semantic interpreter | Pending | Admit ordinary helper via existing verifier, interpret actual pure MIR at exact dynamic arguments; independently check resource capacities/ownership/denial/contracts/return and complete call trace. False contract and changed source/target denied, no fake postcondition assumptions. |
+| C1. Canonical mixed source/entry/call graph | **Locally accepted** `dea0f196` (70 targeted checks) | One retained source, declaration and call identity, real resource-to-ordinary-helper call, exact typed structural owner/cleanup checks; old profiles unchanged; no public/native route. |
+| C2. Mixed proof and semantic interpreter | Ordinary proof and metered MIR call **locally accepted** `7eec4dfc` (167 targeted checks); closed resource composition pending | Admit ordinary helper via existing verifier, interpret actual pure MIR at exact dynamic arguments; independently check resource capacities/ownership/denial/contracts/return and complete call trace. False contract and changed source/target denied, no fake postcondition assumptions. |
 | C3. Mixed native execution | Pending | Exact pure/helper object ABI, independently decoded call+return, same retained ELF/typed owner effect trace and complete finite histories; only fixed source normal Linux tests after gate. Keep general publication separately gated. |
 | C4. Runtime source input/output | Pending | Typed read and create-new output capabilities with bounded runtime path/bytes, partial read/write, EOF, no-progress and errors; explicit cleanup, no callbacks on failed acquisition. Source-independent executable and model/actual observations. |
 | C5. AST, identifiers, symbol table and errors | In progress independently | Runtime input, bounded typed record nodes/IDs, lex/parse/type/resolve exact malformed/duplicate/unknown diagnostics. No recursive owner requirement for first bounded arena; checked capacities and source spans. |
@@ -99,8 +99,10 @@ The first mixed call fixture deliberately uses ordinary multiplication behind a
 resource-owned Vec entry, even though multiplication is outside the resource
 arithmetic subset. It must route `score(count)` to exactly the ordinary verified
 helper and preserve ownership of the live vector until explicit drop. Normal
-return 73, allocation-denial return 0; until C2/C3 are met this is a structural
-source acceptance fixture, not an observed program or a proved result.
+return 73, allocation-denial return 0. The ordinary helper is now independently
+admitted and interpreted at dynamic typed values, with exact consumed fuel and
+full-width return. This does not yet establish those outcomes for the whole
+resource-owned program or its native machine code; C2/C3 remain open.
 
 ## Parallel ownership during this cycle
 
