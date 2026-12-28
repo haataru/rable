@@ -141,7 +141,7 @@ impl<'p> WideCallCatalog<'p> {
             return Err(err("original main must be parameterless"));
         }
         let scratch = scratch_words.iter().copied().enumerate().collect();
-        Self::build(proof, entry, &scratch)
+        Self::build(proof, entry, &scratch, false)
     }
 
     #[cfg(test)]
@@ -153,14 +153,27 @@ impl<'p> WideCallCatalog<'p> {
         if !scratch.keys().copied().eq(selected_ids(proof, entry)?) {
             return Err(err("selected scratch table does not match stored closure"));
         }
-        Self::build(proof, entry, scratch)
+        Self::build(proof, entry, scratch, false)
     }
 
-    fn build(
+    #[cfg(test)]
+    pub(super) fn from_selected_stack8_proof(
         proof: &'p VerifiedProgram,
         entry: usize,
         scratch: &BTreeMap<usize, usize>,
     ) -> Result<Self, String> {
+        if !scratch.keys().copied().eq(selected_ids(proof, entry)?) {
+            return Err(err("selected stack8 scratch table differs"));
+        }
+        Self::build(proof, entry, scratch, true)
+    }
+    fn build(
+        proof: &'p VerifiedProgram,
+        entry: usize,
+        scratch: &BTreeMap<usize, usize>,
+        stack8: bool,
+    ) -> Result<Self, String> {
+        let limit = if stack8 { 8 } else { 6 };
         let functions = &proof.program().functions;
         let mut names = BTreeMap::new();
         for (i, f) in functions.iter().enumerate() {
@@ -197,7 +210,7 @@ impl<'p> WideCallCatalog<'p> {
                                 .ok_or_else(|| err("stored call target absent"))?;
                             if callee == entry
                                 || !scratch.contains_key(&callee)
-                                || args.len() > 6
+                                || args.len() > limit
                                 || stored.len() == MAX_CALL_SITES
                             {
                                 return Err(err("stored call root, arity or site bound"));
@@ -238,7 +251,14 @@ impl<'p> WideCallCatalog<'p> {
         }
         let frames = scratch
             .iter()
-            .map(|(&id, &words)| Ok((id, WideFrame::from_proof(proof, id, words, staged[id])?)))
+            .map(|(&id, &words)| {
+                let frame = if stack8 {
+                    WideFrame::new_for_transport(&functions[id], words, staged[id], true)?
+                } else {
+                    WideFrame::from_proof(proof, id, words, staged[id])?
+                };
+                Ok((id, frame))
+            })
             .collect::<Result<BTreeMap<_, _>, String>>()?;
         let mut visited = BTreeMap::new();
         let (max_depth, max_chain_bytes) = visit(

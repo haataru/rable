@@ -357,17 +357,34 @@ fn header(bytes: &[u8]) -> Result<(), String> {
     }
     Ok(())
 }
-fn slots(f: &O0MachineFunction) -> Result<usize, String> {
+fn slots(f: &O0MachineFunction, stack8: bool) -> Result<usize, String> {
     let n = f
         .locals
         .len()
         .checked_add(f.scratch_words)
         .and_then(|n| n.checked_add(f.staging_words))
         .ok_or("O0 slot count overflow")?;
-    if n > 256 || f.staging_words > 6 || f.frame_bytes != (n * 8).next_multiple_of(16) {
+    let limit = if stack8 { 8 } else { 6 };
+    let outgoing = f.staging_words.saturating_sub(6);
+    let extent = n.checked_add(outgoing).ok_or("O0 outgoing extent")?;
+    if extent > 256 || f.staging_words > limit || f.frame_bytes != (extent * 8).next_multiple_of(16)
+    {
         return err("O0 exact frame geometry differs");
     }
     Ok(n)
+}
+fn outgoing_slot(f: &O0MachineFunction, ordinal: usize, stack8: bool) -> Result<usize, String> {
+    let n = slots(f, stack8)?;
+    if !stack8 || ordinal < 6 || ordinal >= f.staging_words {
+        return err("O0 outgoing stack ordinal outside reserved bank");
+    }
+    let slot = (f.frame_bytes / 8)
+        .checked_sub(1 + ordinal - 6)
+        .ok_or("O0 outgoing stack underflow")?;
+    if slot < n {
+        return err("O0 outgoing stack bank aliases staging");
+    }
+    Ok(slot)
 }
 fn data_reg(r: R) -> bool {
     matches!(
@@ -426,6 +443,10 @@ struct Catalog<'a> {
     instructions: BTreeMap<u64, Instruction>,
     calls: BTreeMap<u64, O0CallSiteId>,
     prologue: BTreeMap<usize, u64>,
+    stack8: bool,
+    ingress: BTreeMap<u64, usize>,
+    outgoing: BTreeMap<u64, (usize, usize)>,
+    transport_interior: BTreeSet<u64>,
 }
 fn catalog<'a>(
     bytes: &[u8],
@@ -433,8 +454,13 @@ fn catalog<'a>(
     plan: &'a O0MachinePlan,
     wide: bool,
     selected_ids: Option<&[usize]>,
+    stack8: bool,
 ) -> Result<Catalog<'a>, String> {
     header(bytes)?;
+    if stack8 && (!wide || selected_ids.is_none()) {
+        return err("stack8 only selected wide observer");
+    }
+    let limit = if stack8 { 8 } else { 6 };
     let total = bytes.len() - HEADER - START;
     if !(2..=16).contains(&plan.functions.len()) || plan.calls.len() > 4096 || image.entry != BASE {
         return err("O0 call catalog bounds");
@@ -444,6 +470,10 @@ fn catalog<'a>(
         instructions: BTreeMap::new(),
         calls: BTreeMap::new(),
         prologue: BTreeMap::new(),
+        stack8,
+        ingress: BTreeMap::new(),
+        outgoing: BTreeMap::new(),
+        transport_interior: BTreeSet::new(),
     };
     // Closed ordinary observers retain the identical contiguous source ID
     // catalog. Only the distinct selected-wide data-model entry supplies a
@@ -469,7 +499,7 @@ fn catalog<'a>(
     }
     let mut edge = 0;
     for f in &plan.functions {
-        let n = slots(f)?;
+        let n = slots(f, stack8)?;
         if !wide
             && f.locals
                 .iter()
@@ -482,7 +512,7 @@ fn catalog<'a>(
         if f.start != edge
             || f.end <= f.start
             || f.end > total
-            || f.parameters.len() > 6
+            || f.parameters.len() > limit
             || f.parameters
                 .iter()
                 .any(|&p| p >= f.locals.len() || !ps.insert(p))
@@ -527,6 +557,35 @@ fn catalog<'a>(
             }
             pc = i.next_ip();
         }
+        for (ordinal, &formal) in f.parameters.iter().enumerate().skip(6) {
+            let i = c
+                .instructions
+                .get(&pc)
+                .ok_or("O0 stack ingress instruction absent")?;
+            let displ = 16 + (ordinal - 6) * 8;
+            if !stack8
+                || bytes_at(bytes, pc, i.len())? != [0x48, 0x8b, 0x85, displ as u8, 0, 0, 0]
+                || i.mnemonic() != M::Mov
+                || i.op0_register() != R::RAX
+                || i.op1_kind() != K::Memory
+                || i.memory_base() != R::RBP
+                || i.memory_index() != R::None
+                || i.memory_size().size() != 8
+                || i.memory_displacement64() != displ as u64
+                || c.ingress.insert(pc, ordinal).is_some()
+            {
+                return err("O0 exact stack ingress word differs");
+            }
+            pc = i.next_ip();
+            let home = c
+                .instructions
+                .get(&pc)
+                .ok_or("O0 stack formal home absent")?;
+            if store(home, n)? != (formal, R::RAX) {
+                return err("O0 stack formal home differs");
+            }
+            pc = home.next_ip();
+        }
         c.prologue.insert(f.function, pc);
         if pc >= hi {
             return err("O0 function body absent");
@@ -569,7 +628,7 @@ fn catalog<'a>(
             .get(&i.next_ip())
             .ok_or("O0 missing return destination store")?;
         if post.next_ip() > BODY + f.end as u64
-            || store(post, slots(f)?)? != (s.destination, R::RAX)
+            || store(post, slots(f, stack8)?)? != (s.destination, R::RAX)
         {
             return err("O0 exact immediate return destination differs");
         }
@@ -584,11 +643,45 @@ fn catalog<'a>(
                 .ok_or("O0 missing staged argument load")?;
             if load_i.next_ip() != next
                 || load_i.ip() < c.prologue[&f.function]
-                || load(load_i, slots(f)?)? != (f.locals.len() + f.scratch_words + j, reg)
+                || load(load_i, slots(f, stack8)?)? != (f.locals.len() + f.scratch_words + j, reg)
             {
                 return err("O0 argument staging/load order differs");
             }
+            if stack8 && g.parameters.len() > 6 {
+                c.transport_interior.insert(load_i.ip());
+                c.transport_interior.insert(pc);
+            }
             next = load_i.ip();
+        }
+        for ordinal in (6..g.parameters.len()).rev() {
+            let (_, write) = c
+                .instructions
+                .range(..next)
+                .next_back()
+                .ok_or("O0 outgoing store absent")?;
+            let slot = outgoing_slot(f, ordinal, stack8)?;
+            if write.next_ip() != next
+                || write.ip() < c.prologue[&f.function]
+                || store(write, f.frame_bytes / 8)? != (slot, R::RAX)
+                || c.outgoing.insert(write.ip(), (ordinal, slot)).is_some()
+            {
+                return err("O0 outgoing bank store differs");
+            }
+            let (_, read) = c
+                .instructions
+                .range(..write.ip())
+                .next_back()
+                .ok_or("O0 outgoing stage load absent")?;
+            if read.next_ip() != write.ip()
+                || read.ip() < c.prologue[&f.function]
+                || load(read, slots(f, stack8)?)?
+                    != (f.locals.len() + f.scratch_words + ordinal, R::RAX)
+            {
+                return err("O0 outgoing bank source differs");
+            }
+            c.transport_interior.insert(write.ip());
+            c.transport_interior.insert(read.ip());
+            next = read.ip();
         }
     }
     // Independent graph cycle/depth/reachability guard. No recursive host execution.
@@ -629,8 +722,9 @@ fn catalog<'a>(
         let lo = BODY + f.start as u64;
         let hi = BODY + f.end as u64;
         let entry = c.prologue[&f.function];
-        let n = slots(f)?;
+        let n = slots(f, stack8)?;
         let mut forbidden = BTreeSet::new();
+
         for (&pc, i) in c.instructions.range(entry..hi) {
             if i.mnemonic() == M::Ret {
                 let a = pc.checked_sub(1).ok_or("O0 return underflow")?;
@@ -656,7 +750,13 @@ fn catalog<'a>(
                     if bytes_at(bytes, pc, i.len())? == [0x48, 0x89, 0xec]
                         && forbidden.contains(&i.next_ip()) => {}
                 M::Mov if i.op0_kind() == K::Memory => {
-                    store(i, n)?;
+                    if let Some(&(_, slot)) = c.outgoing.get(&pc) {
+                        if store(i, f.frame_bytes / 8)? != (slot, R::RAX) {
+                            return err("O0 exact outgoing store differs");
+                        }
+                    } else {
+                        store(i, n)?;
+                    }
                 }
                 M::Mov if i.op1_kind() == K::Memory => {
                     load(i, n)?;
@@ -684,6 +784,7 @@ fn catalog<'a>(
                         || target >= hi
                         || !c.instructions.contains_key(&target)
                         || forbidden.contains(&target)
+                        || c.transport_interior.contains(&target)
                     {
                         return err("wide call signed branch outside exact function");
                     }
@@ -694,6 +795,7 @@ fn catalog<'a>(
                         || target >= hi
                         || !c.instructions.contains_key(&target)
                         || forbidden.contains(&target)
+                        || c.transport_interior.contains(&target)
                     {
                         return err("O0 branch outside exact function body/boundary");
                     }
@@ -744,6 +846,7 @@ struct Frame {
     caller_bytes: Vec<Option<u8>>,
     caller_hi: u64,
     init: BTreeSet<usize>,
+    args: Vec<u64>,
 }
 fn frame_base(frame: &Frame) -> Result<u64, String> {
     frame
@@ -814,7 +917,17 @@ impl Watch {
                 if !caller.init.contains(&slot) {
                     return err("O0 unstaged/uninitialized argument");
                 }
-                let v = cpu.reg(ARG[j])?;
+                let v = if j < 6 {
+                    cpu.reg(ARG[j])?
+                } else {
+                    let outbound = outgoing_slot(f, j, cat.stack8)?;
+                    let addr = slot_address(caller, outbound)?;
+                    if !caller.init.contains(&outbound) || addr != caller_sp + ((j - 6) * 8) as u64
+                    {
+                        return err("O0 outgoing stack word uninitialized or wrong address");
+                    }
+                    cpu.mem(addr, 8)?
+                };
                 if !callee.locals[local].canonical(v)
                     || cpu.mem(slot_address(caller, slot)?, 8)? != v
                 {
@@ -859,6 +972,7 @@ impl Watch {
             caller_bytes,
             caller_hi,
             init: BTreeSet::new(),
+            args: if cat.stack8 { args.clone() } else { Vec::new() },
         });
         self.max_depth = self.max_depth.max(self.frames.len());
         self.emit(O0CallEvent::Enter {
@@ -914,7 +1028,7 @@ pub fn model_closed_o0_calls_elf(
     fuel: u64,
     plan: &O0MachinePlan,
 ) -> Result<O0MachineObservation, String> {
-    model_call_graph(bytes, fuel, plan, None, None)
+    model_call_graph(bytes, fuel, plan, None, None, false)
 }
 #[doc(hidden)]
 pub fn model_closed_o0_wide_calls_elf(
@@ -923,7 +1037,7 @@ pub fn model_closed_o0_wide_calls_elf(
     plan: &O0MachinePlan,
     wide: &[WideCallFunction],
 ) -> Result<O0MachineObservation, String> {
-    model_call_graph(bytes, fuel, plan, Some(wide), None)
+    model_call_graph(bytes, fuel, plan, Some(wide), None, false)
 }
 /// Separate model for the exact selected original wide source closure.
 /// This remains observation of supplied bytes, not source proof authority.
@@ -935,7 +1049,17 @@ pub fn model_selected_o0_wide_calls_elf(
     wide: &[WideCallFunction],
     original_ids: &[usize],
 ) -> Result<O0MachineObservation, String> {
-    model_call_graph(bytes, fuel, plan, Some(wide), Some(original_ids))
+    model_call_graph(bytes, fuel, plan, Some(wide), Some(original_ids), false)
+}
+#[doc(hidden)]
+pub fn model_selected_o0_stack8_calls_elf(
+    bytes: &[u8],
+    fuel: u64,
+    plan: &O0MachinePlan,
+    wide: &[WideCallFunction],
+    original_ids: &[usize],
+) -> Result<O0MachineObservation, String> {
+    model_call_graph(bytes, fuel, plan, Some(wide), Some(original_ids), true)
 }
 fn model_call_graph(
     bytes: &[u8],
@@ -943,12 +1067,13 @@ fn model_call_graph(
     plan: &O0MachinePlan,
     wide: Option<&[WideCallFunction]>,
     selected_ids: Option<&[usize]>,
+    stack8: bool,
 ) -> Result<O0MachineObservation, String> {
     if fuel > 1_000_000 {
         return err("O0 call fuel bound (inconclusive)");
     }
     let image = Image::new(bytes, None)?;
-    let cat = catalog(bytes, &image, plan, wide.is_some(), selected_ids)?;
+    let cat = catalog(bytes, &image, plan, wide.is_some(), selected_ids, stack8)?;
     if let Some(wide) = wide {
         wide_catalog(bytes, &cat, plan, wide)?;
     }
@@ -1026,7 +1151,7 @@ fn model_call_graph(
                 .ok_or("O0 active PC not decoded boundary")?;
             if let Some((activation, site, value)) = w.pending {
                 if site.caller != frame.f
-                    || store(&i, slots(f)?)? != (site.destination, R::RAX)
+                    || store(&i, slots(f, stack8)?)? != (site.destination, R::RAX)
                     || cpu.reg(R::RAX)? != value
                 {
                     return err("O0 exact destination commit missing");
@@ -1052,14 +1177,44 @@ fn model_call_graph(
             } else if i.mnemonic() == M::Ret {
                 w.ret(&mut cpu, &i, &cat)?;
             } else {
-                let n = slots(f)?;
-                if i.op0_kind() == K::Memory {
+                let n = slots(f, stack8)?;
+                if let Some(&ordinal) = cat.ingress.get(&pc) {
+                    live_frame(&cpu, frame, f)?;
+                    let addr = frame_base(frame)? + 16 + ((ordinal - 6) * 8) as u64;
+                    if cpu.addr(&i)? != addr
+                        || addr != frame.caller_sp + ((ordinal - 6) * 8) as u64
+                        || frame.args.get(ordinal).copied() != Some(cpu.mem(addr, 8)?)
+                    {
+                        return err("O0 actual fixed stack ingress differs");
+                    }
+                } else if let Some(&(ordinal, idx)) = cat.outgoing.get(&pc) {
+                    live_frame(&cpu, frame, f)?;
+                    let stage = f.locals.len() + f.scratch_words + ordinal;
+                    if !frame.init.contains(&stage)
+                        || cpu.addr(&i)? != slot_address(frame, idx)?
+                        || cpu.addr(&i)? != cpu.reg(R::RSP)? + ((ordinal - 6) * 8) as u64
+                        || cpu.mem(slot_address(frame, stage)?, 8)? != cpu.reg(R::RAX)?
+                    {
+                        return err("O0 actual outgoing staged word differs");
+                    }
+                    frame.init.insert(idx);
+                } else if i.op0_kind() == K::Memory {
                     let (idx, reg) = store(&i, n)?;
                     live_frame(&cpu, frame, f)?;
                     if cpu.addr(&i)? != slot_address(frame, idx)?
                         || (idx < f.locals.len() && !f.locals[idx].canonical(cpu.reg(reg)?))
                     {
                         return err("O0 frame store address or canonical word differs");
+                    }
+                    if stack8 && pc < cat.prologue[&f.function] {
+                        let j = f
+                            .parameters
+                            .iter()
+                            .position(|&local| local == idx)
+                            .ok_or("O0 pre-body store not formal home")?;
+                        if frame.args.get(j).copied() != Some(cpu.reg(reg)?) {
+                            return err("O0 actual formal home differs from ordered incoming word");
+                        }
                     }
                     // The initial prologue is statically tied to each formal.
                     // Before body, every actual initialized local is its own home.

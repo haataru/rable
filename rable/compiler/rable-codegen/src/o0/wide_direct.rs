@@ -52,7 +52,12 @@ struct BodyPlan<'p> {
 
 /// No source body or action plan can be supplied by a caller. The shared
 /// exact expression planner reconstructs each original checked predicate.
-fn plan_body(proof: &VerifiedProgram, function: usize) -> Result<BodyPlan<'_>, String> {
+fn plan_body(
+    proof: &VerifiedProgram,
+    function: usize,
+    stack8: bool,
+) -> Result<BodyPlan<'_>, String> {
+    let limit = if stack8 { 8 } else { 6 };
     let source = proof
         .program()
         .functions
@@ -60,7 +65,7 @@ fn plan_body(proof: &VerifiedProgram, function: usize) -> Result<BodyPlan<'_>, S
         .ok_or_else(|| err("original function absent"))?;
     if !source.verified
         || !source.total
-        || source.params.len() > 6
+        || source.params.len() > limit
         || source.locals.len() > MAX_FRAME_WORDS
         || source.blocks.is_empty()
         || source.blocks.len() > super::MAX_BLOCKS
@@ -139,7 +144,7 @@ fn plan_body(proof: &VerifiedProgram, function: usize) -> Result<BodyPlan<'_>, S
                 Statement::Assign { .. } => return Err(err("nonlocal destination unsupported")),
                 Statement::Call { dest, args, .. } => {
                     adjacent = None;
-                    if *dest >= locals.len() || args.len() > 6 {
+                    if *dest >= locals.len() || args.len() > limit {
                         return Err(err("call destination/arity"));
                     }
                     let mut arguments = Vec::new();
@@ -428,14 +433,14 @@ pub(super) fn emit_wide_direct(proof: &VerifiedProgram) -> Result<WideDirectEmis
         return Err(err("expected bounded multi-function original"));
     }
     let bodies = (0..count)
-        .map(|id| Ok((id, plan_body(proof, id)?)))
+        .map(|id| Ok((id, plan_body(proof, id, false)?)))
         .collect::<Result<BTreeMap<_, _>, String>>()?;
     let scratch = bodies
         .values()
         .map(|body| body.scratch_words)
         .collect::<Vec<_>>();
     let abi = WideCallCatalog::from_proof(proof, &scratch)?;
-    let raw = emit_raw(proof, &bodies, &abi)?;
+    let raw = emit_raw(proof, &bodies, &abi, false)?;
     finish_link(raw, abi.entry())
 }
 
@@ -457,20 +462,38 @@ pub(super) fn emit_selected_wide(
 ) -> Result<RawWideEmission, String> {
     let bodies = selected_ids(proof, entry)?
         .into_iter()
-        .map(|id| Ok((id, plan_body(proof, id)?)))
+        .map(|id| Ok((id, plan_body(proof, id, false)?)))
         .collect::<Result<BTreeMap<_, _>, String>>()?;
     let scratch = bodies
         .iter()
         .map(|(&id, body)| (id, body.scratch_words))
         .collect();
     let abi = WideCallCatalog::from_selected_proof(proof, entry, &scratch)?;
-    emit_raw(proof, &bodies, &abi)
+    emit_raw(proof, &bodies, &abi, false)
+}
+
+#[cfg(test)]
+pub(super) fn emit_selected_wide_stack8(
+    proof: &VerifiedProgram,
+    entry: usize,
+) -> Result<RawWideEmission, String> {
+    let bodies = selected_ids(proof, entry)?
+        .into_iter()
+        .map(|id| Ok((id, plan_body(proof, id, true)?)))
+        .collect::<Result<BTreeMap<_, _>, String>>()?;
+    let scratch = bodies
+        .iter()
+        .map(|(&id, body)| (id, body.scratch_words))
+        .collect();
+    let abi = WideCallCatalog::from_selected_stack8_proof(proof, entry, &scratch)?;
+    emit_raw(proof, &bodies, &abi, true)
 }
 
 fn emit_raw(
     proof: &VerifiedProgram,
     bodies: &BTreeMap<usize, BodyPlan<'_>>,
     abi: &WideCallCatalog<'_>,
+    stack8: bool,
 ) -> Result<RawWideEmission, String> {
     if !std::ptr::eq(abi.proof(), proof) {
         return Err(err("ABI original proof differs"));
@@ -487,12 +510,13 @@ fn emit_raw(
         {
             return Err(err("exact ABI frame/body differ"));
         }
-        let mut emit = Emitter::dense(
+        let mut emit = Emitter::dense_for_transport(
             proof,
             &body.source.name,
             &body.locals,
             body.scratch_words,
             frame.layout(),
+            stack8,
         )?;
         let labels = (0..body.blocks.len())
             .map(|_| emit.a.new_label().map_err(asm_err))
@@ -506,11 +530,15 @@ fn emit_raw(
             {
                 return Err(err("parameter role differs"));
             }
+            let register = if stack8 && i >= 6 {
+                // Narrow existing helper accepts only exact +16/+24 ingress.
+                emit.a.load_external_stack_word(i).map_err(asm_err)?;
+                Register::Rax
+            } else {
+                Register::sysv_argument(i).map_err(asm_err)?
+            };
             emit.a
-                .store(
-                    parameter.received_in,
-                    Register::sysv_argument(i).map_err(asm_err)?,
-                )
+                .store(parameter.received_in, register)
                 .map_err(asm_err)?;
         }
         emit.a.jmp(labels[body.source.entry]).map_err(asm_err)?;
@@ -592,7 +620,17 @@ fn emit_raw(
                                 .store(arg.staged_in, Register::Rax)
                                 .map_err(asm_err)?;
                         }
-                        for (i, arg) in call.arguments.iter().enumerate() {
+                        // Transport the staged stack arguments before
+                        // loading register arguments. No RSP adjustment.
+                        if stack8 {
+                            for (i, arg) in call.arguments.iter().enumerate().skip(6) {
+                                emit.a.load(Register::Rax, arg.staged_in).map_err(asm_err)?;
+                                emit.a
+                                    .store(frame.outgoing(i)?, Register::Rax)
+                                    .map_err(asm_err)?;
+                            }
+                        }
+                        for (i, arg) in call.arguments.iter().enumerate().take(6) {
                             emit.a
                                 .load(Register::sysv_argument(i).map_err(asm_err)?, arg.staged_in)
                                 .map_err(asm_err)?;

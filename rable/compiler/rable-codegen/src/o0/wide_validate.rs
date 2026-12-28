@@ -14,7 +14,10 @@ use rable_semantics::{
     model_closed_o0_wide_calls_elf,
 };
 #[cfg(test)]
-use rable_semantics::{execute_selected_o0_wide_calls, model_selected_o0_wide_calls_elf};
+use rable_semantics::{
+    execute_selected_o0_stack8_calls, execute_selected_o0_wide_calls,
+    model_selected_o0_stack8_calls_elf, model_selected_o0_wide_calls_elf,
+};
 use std::collections::{BTreeMap, BTreeSet};
 const FUEL: u64 = 100_000;
 
@@ -36,7 +39,9 @@ fn witness(
     proof: &VerifiedProgram,
     candidate: &WideDirectEmission,
     selected: Option<&str>,
+    stack8: bool,
 ) -> Result<(O0MachinePlan, Vec<WideCallFunction>), String> {
+    let limit = if stack8 { 8 } else { 6 };
     let source = &proof.program().functions;
     if !(2..=16).contains(&source.len()) {
         return Err("direct O0 source count outside bound".into());
@@ -119,7 +124,7 @@ fn witness(
         }
         if !f.verified
             || !f.total
-            || f.params.len() > 6
+            || f.params.len() > limit
             || f.requires
                 .iter()
                 .any(|e| e.ty != Ty::Bool || e.kind != rable_mir::ExprKind::Bool(true))
@@ -157,7 +162,7 @@ fn witness(
                         || *dest >= f.locals.len()
                         || f.locals[*dest].ty != g.ret
                         || args.len() != g.params.len()
-                        || args.len() > 6
+                        || args.len() > limit
                         || args
                             .iter()
                             .zip(&g.params)
@@ -302,7 +307,7 @@ pub(super) fn validate_emission(
     if bytes.get(193..) != Some(candidate.bytes.as_slice()) {
         return Err("wide call retained bytes differ".into());
     }
-    let (plan, guards) = witness(proof, candidate, None)?;
+    let (plan, guards) = witness(proof, candidate, None, false)?;
     let (value, events) = execute_closed_o0_wide_calls(proof.program(), FUEL)?;
     let independent = execute(proof.program(), "main", &[], FUEL);
     if independent != Outcome::Returned(value) {
@@ -330,22 +335,49 @@ pub(super) fn validate_selected_emission(
     bytes: &[u8],
     candidate: &WideDirectEmission,
 ) -> Result<O0MachineObservation, String> {
+    validate_selected_transport(proof, entry, bytes, candidate, false)
+}
+#[cfg(test)]
+pub(super) fn validate_selected_stack8_emission(
+    proof: &VerifiedProgram,
+    entry: &str,
+    bytes: &[u8],
+    candidate: &WideDirectEmission,
+) -> Result<O0MachineObservation, String> {
+    validate_selected_transport(proof, entry, bytes, candidate, true)
+}
+#[cfg(test)]
+fn validate_selected_transport(
+    proof: &VerifiedProgram,
+    entry: &str,
+    bytes: &[u8],
+    candidate: &WideDirectEmission,
+    stack8: bool,
+) -> Result<O0MachineObservation, String> {
     if bytes.get(193..) != Some(candidate.bytes.as_slice()) {
         return Err("selected wide actual object bytes differ".into());
     }
-    let (plan, guards) = witness(proof, candidate, Some(entry))?;
+    let (plan, guards) = witness(proof, candidate, Some(entry), stack8)?;
     let mut ids = plan
         .functions
         .iter()
         .map(|f| f.function)
         .collect::<Vec<_>>();
     ids.sort_unstable();
-    let (value, events) = execute_selected_o0_wide_calls(proof.program(), entry, FUEL)?;
+    let (value, events) = if stack8 {
+        execute_selected_o0_stack8_calls(proof.program(), entry, FUEL)?
+    } else {
+        execute_selected_o0_wide_calls(proof.program(), entry, FUEL)?
+    };
     let independent = execute(proof.program(), entry, &[], FUEL);
     if independent != Outcome::Returned(value) {
         return Err("selected wide source return differs".into());
     }
-    let actual = model_selected_o0_wide_calls_elf(bytes, FUEL, &plan, &guards, &ids)?;
+    let actual = if stack8 {
+        model_selected_o0_stack8_calls_elf(bytes, FUEL, &plan, &guards, &ids)?
+    } else {
+        model_selected_o0_wide_calls_elf(bytes, FUEL, &plan, &guards, &ids)?
+    };
     compare_model_return(&independent, &actual.elf)?;
     if actual.elf.exit != actual.elf.exit_arg as u8
         || actual.events != events
@@ -591,7 +623,7 @@ mod tests {
         let b = image(&Text::new(e.bytes.clone(), 0).unwrap()).unwrap();
         assert!(validate_emission(&p, &b, &e).is_err());
         let e = emit_wide_direct(&p).unwrap();
-        let (plan, _) = witness(&p, &e, None).unwrap();
+        let (plan, _) = witness(&p, &e, None, false).unwrap();
         let b = image(&Text::new(e.bytes.clone(), 0).unwrap()).unwrap();
         assert!(rable_semantics::model_closed_o0_calls_elf(&b, FUEL, &plan).is_err());
         assert!(rable_semantics::execute_closed_o0_calls(p.program(), FUEL).is_err());
@@ -607,7 +639,7 @@ mod tests {
         )
         .unwrap();
         let b = image(&Text::new(e.bytes.clone(), 0).unwrap()).unwrap();
-        let (plan, guards) = witness(&p, &e, Some("chosen")).unwrap();
+        let (plan, guards) = witness(&p, &e, Some("chosen"), false).unwrap();
         assert_eq!(plan.root, 2);
         assert_eq!(
             validate_selected_emission(&p, "chosen", &b, &e)
@@ -622,5 +654,62 @@ mod tests {
             assert!(model_selected_o0_wide_calls_elf(&b, FUEL, &plan, &guards, wrong).is_err());
         }
         assert!(validate_selected_emission(&p, "unused", &b, &e).is_err());
+    }
+    #[test]
+    fn stack8_actual_decoder_rejects_bad_ingress_outgoing_padding_and_old_route() {
+        let p=proof("#[verified] #[total] fn leaf(a:u64,b:u64,c:u64,d:u64,e:u64,f:u64,g:u64,h:u64)->u64 ensures{result==h}{return h;}
+            #[verified] #[total] fn chosen()->u64 ensures{result==81}{return leaf(1,2,3,4,5,6,7,81);}");
+        let e = super::super::wide_direct::finish_link(
+            super::super::wide_direct::emit_selected_wide_stack8(&p, 1).unwrap(),
+            1,
+        )
+        .unwrap();
+        let image_of = |text: Vec<u8>| image(&Text::new(text, 0).unwrap()).unwrap();
+        let b = image_of(e.bytes.clone());
+        let (plan, guards) = witness(&p, &e, Some("chosen"), true).unwrap();
+        let ids = [0, 1];
+        assert_eq!(
+            model_selected_o0_stack8_calls_elf(&b, FUEL, &plan, &guards, &ids)
+                .unwrap()
+                .elf
+                .exit_arg,
+            81
+        );
+        assert!(model_selected_o0_wide_calls_elf(&b, FUEL, &plan, &guards, &ids).is_err());
+        assert!(execute_selected_o0_wide_calls(p.program(), "chosen", FUEL).is_err());
+        let leaf = e.functions.iter().find(|f| f.function == 0).unwrap();
+        let ingress = leaf.start
+            + e.bytes[leaf.start..leaf.end]
+                .windows(7)
+                .position(|w| w == [0x48, 0x8b, 0x85, 16, 0, 0, 0])
+                .unwrap();
+        for bad in [0, 8, 24, 32] {
+            let mut raw = e.bytes.clone();
+            raw[ingress + 3] = bad;
+            assert!(
+                model_selected_o0_stack8_calls_elf(&image_of(raw), FUEL, &plan, &guards, &ids)
+                    .is_err()
+            );
+        }
+        let root = &e.functions[0];
+        let displacement = -(root.frame_bytes as i32);
+        let mut pattern = vec![0x48, 0x89, 0x85];
+        pattern.extend(displacement.to_le_bytes());
+        let outgoing = root.start
+            + e.bytes[root.start..root.end]
+                .windows(7)
+                .position(|w| w == pattern)
+                .unwrap();
+        for bad in [displacement + 8, displacement - 8, -8] {
+            let mut raw = e.bytes.clone();
+            raw[outgoing + 3..outgoing + 7].copy_from_slice(&bad.to_le_bytes());
+            assert!(
+                model_selected_o0_stack8_calls_elf(&image_of(raw), FUEL, &plan, &guards, &ids)
+                    .is_err()
+            );
+        }
+        let mut wrong = plan.clone();
+        wrong.functions[0].frame_bytes -= 16;
+        assert!(model_selected_o0_stack8_calls_elf(&b, FUEL, &wrong, &guards, &ids).is_err());
     }
 }

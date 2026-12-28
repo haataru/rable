@@ -4,8 +4,8 @@
 use super::{
     freestanding_object::extract_direct,
     object,
-    wide_direct::{WideDirectEmission, emit_selected_wide, finish_link},
-    wide_validate::validate_selected_emission,
+    wide_direct::{WideDirectEmission, emit_selected_wide, emit_selected_wide_stack8, finish_link},
+    wide_validate::{validate_selected_emission, validate_selected_stack8_emission},
 };
 use rable_logic::VerifiedProgram;
 use rable_mir::Program;
@@ -22,9 +22,13 @@ fn selected(proof: &VerifiedProgram, entry: &str) -> Result<usize, String> {
         .position(|f| std::ptr::eq(f, source))
         .ok_or_else(|| "selected original wide source absent".into())
 }
-fn lower(proof: &VerifiedProgram, entry: &str) -> Result<WideDirectEmission, String> {
+fn lower(proof: &VerifiedProgram, entry: &str, stack8: bool) -> Result<WideDirectEmission, String> {
     let id = selected(proof, entry)?;
-    let raw = emit_selected_wide(proof, id)?;
+    let raw = if stack8 {
+        emit_selected_wide_stack8(proof, id)?
+    } else {
+        emit_selected_wide(proof, id)?
+    };
     if !(2..=16).contains(&raw.functions.len()) {
         return Err("selected wide object requires multi-function closure".into());
     }
@@ -46,13 +50,21 @@ struct Candidate {
     original: Program,
     entry: String,
     selected: usize,
+    stack8: bool,
     emission: WideDirectEmission,
     bytes: Vec<u8>,
 }
 impl Candidate {
     fn build(proof: &VerifiedProgram, entry: &str) -> Result<Self, String> {
+        Self::build_for_transport(proof, entry, false)
+    }
+    fn build_for_transport(
+        proof: &VerifiedProgram,
+        entry: &str,
+        stack8: bool,
+    ) -> Result<Self, String> {
         let selected = selected(proof, entry)?;
-        let emission = lower(proof, entry)?;
+        let emission = lower(proof, entry, stack8)?;
         if emission.entry != selected {
             return Err("selected wide emitted original root differs".into());
         }
@@ -65,6 +77,7 @@ impl Candidate {
             original: proof.program().clone(),
             entry: entry.into(),
             selected,
+            stack8,
             emission,
             bytes,
         };
@@ -75,7 +88,7 @@ impl Candidate {
         if self.original != *proof.program()
             || self.entry != entry
             || self.selected != selected(proof, entry)?
-            || self.emission != lower(proof, entry)?
+            || self.emission != lower(proof, entry, self.stack8)?
         {
             return Err("selected wide original proof or exact closure lowering differs".into());
         }
@@ -100,7 +113,11 @@ impl Candidate {
         self.check_binding(proof, entry)?;
         let (actual, _) = extract_direct(&self.bytes, self.selected)?;
         let image = super::image(&super::Text::new(actual.to_vec(), 0)?)?;
-        validate_selected_emission(proof, entry, &image, &self.emission)
+        if self.stack8 {
+            validate_selected_stack8_emission(proof, entry, &image, &self.emission)
+        } else {
+            validate_selected_emission(proof, entry, &image, &self.emission)
+        }
     }
 }
 fn proof(source: &str) -> VerifiedProgram {
@@ -205,4 +222,89 @@ fn selected_wide_actual_guard_call_and_wrong_source_rejected() {
     assert!(c.observe(&p, "chosen").is_err());
     let singleton = proof("#[verified] #[total] fn chosen()->i16 ensures{result==1}{return 1;}");
     assert!(Candidate::build(&singleton, "chosen").is_err());
+}
+
+#[test]
+fn selected_stack8_object_nested_seven_eight_order_and_repeated_epochs() {
+    use rable_semantics::O0CallEvent;
+    let p=proof("#[verified] #[total] fn unused()->u64 ensures{result==0}{return 0;}
+        #[verified] #[total] fn leaf7(a:i16,b:i16,c:i16,d:i16,e:i16,f:i16,g:i16)->i16 ensures{result==g}{return g;}
+        #[verified] #[total] fn chosen()->i16 ensures{result==-32768}{let x:i16=relay(1,2,3,4,5,6,7,-32768);return relay(8,9,10,11,12,13,14,x);}
+        #[verified] #[total] fn relay(a:i16,b:i16,c:i16,d:i16,e:i16,f:i16,g:i16,h:i16)->i16 ensures{result==h}{
+            let x:i16=leaf7(a,b,c,d,e,f,g);
+            return leaf8(a,b,c,d,e,f,x,h);
+        }
+        #[verified] #[total] fn leaf8(a:i16,b:i16,c:i16,d:i16,e:i16,f:i16,g:i16,h:i16)->i16 ensures{result==h}{return h;}");
+    assert!(Candidate::build(&p, "chosen").is_err());
+    let c = Candidate::build_for_transport(&p, "chosen", true).unwrap();
+    let actual = c.observe(&p, "chosen").unwrap();
+    let min = (-32768i64) as u64;
+    assert_eq!(actual.elf.exit_arg, min);
+    assert_eq!(actual.max_depth, 3);
+    assert_eq!(
+        actual
+            .events
+            .iter()
+            .filter_map(|e| if let O0CallEvent::Enter { function, args, .. } = e {
+                Some((*function, args.clone()))
+            } else {
+                None
+            })
+            .collect::<Vec<_>>(),
+        [
+            (2, vec![]),
+            (3, vec![1, 2, 3, 4, 5, 6, 7, min]),
+            (1, vec![1, 2, 3, 4, 5, 6, 7]),
+            (4, vec![1, 2, 3, 4, 5, 6, 7, min]),
+            (3, vec![8, 9, 10, 11, 12, 13, 14, min]),
+            (1, vec![8, 9, 10, 11, 12, 13, 14]),
+            (4, vec![8, 9, 10, 11, 12, 13, 14, min]),
+        ]
+    );
+    assert_eq!(
+        actual
+            .events
+            .iter()
+            .filter(|e| matches!(e, O0CallEvent::Destination { .. }))
+            .count(),
+        6
+    );
+    assert_eq!(
+        c.bytes,
+        Candidate::build_for_transport(&p, "chosen", true)
+            .unwrap()
+            .bytes
+    );
+    assert!(c.check_binding(&p, "unused").is_err());
+    // Distinct 7-word-only caller forces a possible pad before the outgoing bank.
+    let p=proof("#[verified] #[total] fn leaf(a:u64,b:u64,c:u64,d:u64,e:u64,f:u64,g:u64)->u64 ensures{result==g}{return g;}
+        #[verified] #[total] fn chosen()->u64 ensures{result==18446744073709551615}{return leaf(1,2,3,4,5,6,18446744073709551615);}");
+    let c = Candidate::build_for_transport(&p, "chosen", true).unwrap();
+    assert_eq!(c.observe(&p, "chosen").unwrap().elf.exit_arg, u64::MAX);
+}
+
+#[test]
+fn selected_stack8_all_scalar_word_kinds_canonical_homes_and_nine_rejected() {
+    use rable_semantics::O0CallEvent;
+    for (ty, zero, edge, want) in [
+        ("u8", "0", "255", 255),
+        ("u16", "0", "65535", 65535),
+        ("u32", "0", "4294967295", u32::MAX as u64),
+        ("u64", "0", "18446744073709551615", u64::MAX),
+        ("i8", "0", "-128", (-128i64) as u64),
+        ("i16", "0", "-32768", (-32768i64) as u64),
+        ("i32", "0", "-2147483648", i32::MIN as u64),
+        ("i64", "0", "-9223372036854775808", i64::MIN as u64),
+        ("bool", "false", "true", 1),
+    ] {
+        let p=proof(&format!("#[verified] #[total] fn leaf(a:u8,b:u16,c:u32,d:u64,e:i8,f:i16,g:{ty},h:{ty})->{ty} ensures{{result==h}}{{return h;}}
+            #[verified] #[total] fn chosen()->{ty} ensures{{result=={edge}}}{{return leaf(1,2,3,4,-5,-6,{zero},{edge});}}"));
+        let c = Candidate::build_for_transport(&p, "chosen", true).unwrap();
+        let actual = c.observe(&p, "chosen").unwrap();
+        assert_eq!(actual.elf.exit_arg, want);
+        assert!(actual.events.iter().any(|e|matches!(e,O0CallEvent::Enter{function:0,args,..} if args==&[1,2,3,4,(-5i64) as u64,(-6i64) as u64,0,want])));
+    }
+    let p=proof("#[verified] #[total] fn leaf(a:u64,b:u64,c:u64,d:u64,e:u64,f:u64,g:u64,h:u64,i:u64)->u64 ensures{result==i}{return i;}
+        #[verified] #[total] fn chosen()->u64 ensures{result==9}{return leaf(1,2,3,4,5,6,7,8,9);}");
+    assert!(Candidate::build_for_transport(&p, "chosen", true).is_err());
 }

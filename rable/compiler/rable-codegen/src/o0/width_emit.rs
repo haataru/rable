@@ -174,6 +174,16 @@ impl<'a, 'p> Emitter<'a, 'p> {
         scratch_words: usize,
         frame: FrameLayout,
     ) -> Result<Self, String> {
+        Self::dense_for_transport(proof, function, locals, scratch_words, frame, false)
+    }
+    pub(super) fn dense_for_transport(
+        proof: &'p VerifiedProgram,
+        function: &str,
+        locals: &'a [WordKind],
+        scratch_words: usize,
+        frame: FrameLayout,
+        stack8: bool,
+    ) -> Result<Self, String> {
         let mut names = proof
             .program()
             .functions
@@ -198,7 +208,8 @@ impl<'a, 'p> Emitter<'a, 'p> {
             .len()
             .checked_add(scratch_words)
             .ok_or_else(|| error("dense scalar frame extent overflow"))?;
-        if needed > frame.slot_count() || frame.slot_count() - needed > 6 {
+        if needed > frame.slot_count() || frame.slot_count() - needed > if stack8 { 11 } else { 6 }
+        {
             return Err(error("dense scalar frame role extent differs"));
         }
         Ok(Self {
