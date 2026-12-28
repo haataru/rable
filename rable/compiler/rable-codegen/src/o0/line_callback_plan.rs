@@ -286,10 +286,10 @@ pub(super) fn prepare(source: Source<'_>) -> R<Plan<'_>> {
         .iter()
         .position(|f| std::ptr::eq(f, fixed))
         .ok_or_else(|| err("exact normalized main absent"))?;
-    if let Source::Exit(p) = source {
-        if p.abi().plan().entry_index() != selected || p.abi().plan().checked_entry()? != fixed {
-            return Err(err("exact original line exit entry differs"));
-        }
+    if let Source::Exit(p) = source
+        && (p.abi().plan().entry_index() != selected || p.abi().plan().checked_entry()? != fixed)
+    {
+        return Err(err("exact original line exit entry differs"));
     }
     if fixed.ret != Ty::U64
         || !fixed.total

@@ -65,12 +65,11 @@ fn plan_body_mode<'p>(
         .functions
         .get(function)
         .ok_or_else(|| err("original function absent"))?;
-    if let Some(line) = line {
-        if !std::ptr::eq(proof, line.plan().ordinary)
-            || !std::ptr::eq(source, line.frame(function)?.source)
-        {
-            return Err(err("exact selected line source frame differs"));
-        }
+    if let Some(line) = line
+        && (!std::ptr::eq(proof, line.plan().ordinary)
+            || !std::ptr::eq(source, line.frame(function)?.source))
+    {
+        return Err(err("exact selected line source frame differs"));
     }
     if !source.verified
         || !source.total
