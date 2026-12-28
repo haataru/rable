@@ -4,7 +4,8 @@
 //! representability, so fixed-width x86 instructions are equivalent on every
 //! admitted execution. This does not introduce wrapping source arithmetic.
 use super::Text;
-use super::asm::{Assembler, Condition, FrameLayout, Register};
+use super::abi::ClosedFrame;
+use super::asm::{Assembler, Condition, Register, StackSlot};
 use rable_logic::VerifiedProgram;
 use rable_mir::{BinOp, BlockId, Expr, ExprKind, Function, Place, Statement, Terminator, Ty, UnOp};
 use std::collections::{BTreeSet, VecDeque};
@@ -396,24 +397,26 @@ fn plan(proof: &VerifiedProgram) -> Result<Plan<'_>, String> {
 fn asm_error(e: super::asm::AsmError) -> String {
     format!("private scalar O0 assembler: {e:?}")
 }
-fn emit_actions(a: &mut Assembler, frame: FrameLayout, actions: &[Action]) -> Result<(), String> {
+fn slot(frame: &ClosedFrame, id: usize) -> Result<StackSlot, String> {
+    if id < frame.local_count() {
+        frame.local_slot(id)
+    } else {
+        frame.scratch_slot(id - frame.local_count())
+    }
+}
+fn emit_actions(a: &mut Assembler, frame: &ClosedFrame, actions: &[Action]) -> Result<(), String> {
     use Register::{Rax, Rcx};
     for &op in actions {
         match op {
             Action::Imm(n) => a.mov_imm(Rax, n).map_err(asm_error)?,
-            Action::Load(i) => a
-                .load(Rax, frame.slot(i).map_err(asm_error)?)
-                .map_err(asm_error)?,
-            Action::Store(i) => a
-                .store(frame.slot(i).map_err(asm_error)?, Rax)
-                .map_err(asm_error)?,
+            Action::Load(i) => a.load(Rax, slot(frame, i)?).map_err(asm_error)?,
+            Action::Store(i) => a.store(slot(frame, i)?, Rax).map_err(asm_error)?,
             Action::Complement(mask) => {
                 a.mov_imm(Rcx, mask).map_err(asm_error)?;
                 a.xor(Rax, Rcx).map_err(asm_error)?;
             }
             Action::Binary { op, lhs } => {
-                a.load(Rcx, frame.slot(lhs).map_err(asm_error)?)
-                    .map_err(asm_error)?;
+                a.load(Rcx, slot(frame, lhs)?).map_err(asm_error)?;
                 match op {
                     Binary::Add => a.add(Rcx, Rax).map_err(asm_error)?,
                     Binary::Sub => a.sub(Rcx, Rax).map_err(asm_error)?,
@@ -446,12 +449,17 @@ fn emit_actions(a: &mut Assembler, frame: FrameLayout, actions: &[Action]) -> Re
 /// independent decoder/model comparator is required before any wider use.
 pub(super) fn lower(proof: &VerifiedProgram) -> Result<Text, String> {
     let plan = plan(proof)?;
-    let frame = FrameLayout::new(plan.slots).map_err(asm_error)?;
+    let frame = ClosedFrame::new(&plan.proof.program().functions[0], plan.slots - plan.locals)?;
+    if frame.local_count() != plan.locals || frame.scratch_words() != plan.slots - plan.locals {
+        return Err(error(
+            "ABI frame role geometry differs from verified scalar plan",
+        ));
+    }
     let mut a = Assembler::new();
     let labels = (0..plan.blocks.len())
         .map(|_| a.new_label().map_err(asm_error))
         .collect::<Result<Vec<_>, _>>()?;
-    a.prologue(frame).map_err(asm_error)?;
+    a.prologue(frame.layout()).map_err(asm_error)?;
     a.jmp(labels[plan.entry]).map_err(asm_error)?;
     for (id, b) in plan.blocks.iter().enumerate() {
         a.bind(labels[id]).map_err(asm_error)?;
@@ -462,19 +470,19 @@ pub(super) fn lower(proof: &VerifiedProgram) -> Result<Text, String> {
                         return Err(error("retained check proof differs during emission"));
                     }
                 }
-                StatementPlan::Assign(actions) => emit_actions(&mut a, frame, actions)?,
+                StatementPlan::Assign(actions) => emit_actions(&mut a, &frame, actions)?,
             }
         }
         match &b.tail {
             Tail::Jump(to) => a.jmp(labels[*to]).map_err(asm_error)?,
             Tail::Branch { condition, yes, no } => {
-                emit_actions(&mut a, frame, condition)?;
+                emit_actions(&mut a, &frame, condition)?;
                 a.test(Register::Rax, Register::Rax).map_err(asm_error)?;
                 a.jcc(Condition::Ne, labels[*yes]).map_err(asm_error)?;
                 a.jmp(labels[*no]).map_err(asm_error)?;
             }
             Tail::Return(actions) => {
-                emit_actions(&mut a, frame, actions)?;
+                emit_actions(&mut a, &frame, actions)?;
                 a.epilogue().map_err(asm_error)?;
             }
             Tail::Trap => a.trap().map_err(asm_error)?,
