@@ -16,6 +16,7 @@ mod direct_abi;
 mod direct_smoke;
 mod direct_validate;
 mod elf;
+mod file_prefix_lower;
 mod fixed_smoke;
 mod freestanding_object;
 mod loop_artifact;
