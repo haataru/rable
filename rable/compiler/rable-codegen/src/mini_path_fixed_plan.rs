@@ -567,3 +567,188 @@ fn fixed_file_stage_and_failure_checks_without_compiler_or_target_launch() {
             .is_err()
     );
 }
+// The sole no-launch constructor for the exact six-case acceptance token.
+// This type owns the original linked inode; it has no path or launch API.
+// FixedTarget remains a separate data-only physical postcondition token.
+struct FixedModelPreflight {
+    compiler: crate::buffer_link::path_pair_link::PrivatePathLink,
+    cases: Vec<FixedCaseEvidence>,
+}
+struct FixedCaseEvidence {
+    case: FixedPathCase,
+    delivered: Vec<u8>,
+    proposed: Vec<u8>,
+    target: Option<ElfObservation>,
+}
+mod source_project {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../rable-logic/tests/support/mini_path_project.rs"
+    ));
+}
+impl FixedModelPreflight {
+    fn prepare() -> Result<Self, String> {
+        use crate::buffer_link::path_pair_link::link_private_path_image;
+        use rable_logic::file_fold::{compare_path_image_transport, verify_path_image};
+        use rable_mir::pure_file_fold::lower_path_image_project;
+        use rable_semantics::{
+            FileClosePolicy, FileOpenPolicy, model_closed_path_image_elf,
+            path_image_transport::{
+                PathImageInputTerminal, PathImageOwner, PathImageRead,
+                PathImageTransportPolicy, PathImageTransportStop, PathImageWrite,
+                PathWriterCreate,
+            },
+        };
+        let compiler = link_private_path_image()?;
+        let source = source_project::modules();
+        let plan = lower_path_image_project(&source).map_err(|why| format!("{why:?}"))?;
+        if plan.project_modules() != Some(source.as_slice()) {
+            return Err("fixed original project differs".into());
+        }
+        let verified = verify_path_image(&plan).map_err(|why| format!("{why:?}"))?;
+        let mut cases = Vec::new();
+        let (bytes, catalog) = compiler.checked_catalog()?;
+        for case in FixedPathCase::ALL {
+            let spec = case.spec();
+            let reads: Vec<_> = spec
+                .source
+                .chunks(16)
+                .map(PathImageRead::Data)
+                .chain([PathImageRead::Eof])
+                .collect();
+            let want = expected_target(case);
+            let create = match (spec.compiler_exit, spec.existing) {
+                (0, None) => Some(PathWriterCreate::Created),
+                (135, Some(_)) => Some(PathWriterCreate::Exists),
+                (2, None) => None,
+                _ => return Err("fixed catalog inconsistent create outcome".into()),
+            };
+            let writes = if spec.compiler_exit == 0 {
+                let size = want.as_ref().ok_or("fixed success oracle missing")?.len();
+                if size % 8 != 0 {
+                    return Err("fixed success oracle extent is not word aligned".into());
+                }
+                vec![PathImageWrite::Progress(8); size / 8]
+            } else {
+                vec![]
+            };
+            let policy = PathImageTransportPolicy {
+                argc: 3,
+                input: spec.input.as_bytes(),
+                output: spec.output.as_bytes(),
+                open: Some(FileOpenPolicy::Opened),
+                reads: &reads,
+                reader_close: Some(FileClosePolicy::Closed),
+                create,
+                writes: &writes,
+                writer_close: (spec.compiler_exit == 0).then_some(FileClosePolicy::Closed),
+            };
+            let observed = model_closed_path_image_elf(bytes, 5_000_000, catalog.plan(), policy)
+                .map_err(|why| format!("fixed {case:?}: {why}"))?;
+            compare_path_image_transport(&verified, policy, &observed.transport)
+                .map_err(|why| format!("fixed {case:?}: {why}"))?;
+            let o = observed.transport;
+            let stop = if spec.compiler_exit == 2 {
+                PathImageTransportStop::SourceError(2)
+            } else {
+                PathImageTransportStop::Returned(spec.compiler_exit)
+            };
+            if observed.exit_arg != Some(u64::from(spec.compiler_exit))
+                || !observed.live_buffers.is_empty()
+                || o.owner != PathImageOwner::None
+                || !o.reader_retired
+                || o.reader_close != Some(FileClosePolicy::Closed)
+                || o.input_terminal != Some(PathImageInputTerminal::Eof)
+                || o.acquired != spec.source
+                || o.unused_reads != 0
+                || o.unused_writes != 0
+                || o.stop != stop
+                || o.create != create
+            {
+                return Err(format!(
+                    "fixed {case:?}: incomplete retirement or source/status"
+                ));
+            }
+            let target = match want {
+                Some(want) => {
+                    if observed.ordinary_calls != 40 {
+                        return Err(format!("fixed {case:?}: incomplete ordinary callbacks"));
+                    }
+                    if spec.compiler_exit == 0 {
+                        Some(compare_target(case, &o.delivered, &o.staged)?)
+                    } else {
+                        Some(compare_target(case, &o.staged, &want)?)
+                    }
+                }
+                None => {
+                    if observed.ordinary_calls != 1 || !o.staged.is_empty() {
+                        return Err(format!("fixed {case:?}: source diagnostic emitted words"));
+                    }
+                    None
+                }
+            };
+            if spec.compiler_exit == 0 {
+                if !o.created
+                    || !o.writer_retired
+                    || o.writer_close != Some(FileClosePolicy::Closed)
+                    || o.delivered != o.staged
+                {
+                    return Err(format!("fixed {case:?}: incomplete exact output"));
+                }
+            } else if o.created || !o.delivered.is_empty() || !o.writes.is_empty() {
+                return Err(format!("fixed {case:?}: failed case wrote output"));
+            }
+            if compiler.checked_catalog()?.0 != bytes {
+                return Err("retained compiler changed between fixed models".into());
+            }
+            cases.push(FixedCaseEvidence {
+                case,
+                delivered: o.delivered,
+                proposed: o.staged,
+                target,
+            });
+        }
+        let preflight = Self { compiler, cases };
+        preflight.check_retained()?;
+        Ok(preflight)
+    }
+
+    fn check_retained(&self) -> Result<(), String> {
+        self.compiler.checked_catalog()?;
+        if self.cases.len() != FixedPathCase::ALL.len() {
+            return Err("fixed preflight lacks exact complete catalog".into());
+        }
+        let mut successful = std::collections::BTreeSet::new();
+        for (case, item) in FixedPathCase::ALL.into_iter().zip(&self.cases) {
+            if item.case != case {
+                return Err("fixed retained evidence order differs".into());
+            }
+            let spec = case.spec();
+            if let Some(expected) = expected_target(case) {
+                let observation = compare_target(case, &item.proposed, &expected)?;
+                if item.target.as_ref() != Some(&observation) {
+                    return Err("fixed retained target observation differs".into());
+                }
+            } else if item.target.is_some() || !item.proposed.is_empty() {
+                return Err("fixed malformed case grew a proposed image".into());
+            }
+            if spec.compiler_exit == 0 {
+                if item.delivered != item.proposed || !successful.insert(&item.delivered) {
+                    return Err("fixed successful outputs differ or duplicate".into());
+                }
+            } else if !item.delivered.is_empty() {
+                return Err("fixed erroneous case delivered output".into());
+            }
+        }
+        if successful.len() != 4 {
+            return Err("fixed preflight missing distinct successes".into());
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn private_fixed_mini_file_all_cases_same_image_preflight_no_launch() {
+    let preflight = FixedModelPreflight::prepare().expect("exact fixed path preflight");
+    preflight.check_retained().unwrap();
+}

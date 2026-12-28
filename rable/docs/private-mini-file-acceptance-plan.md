@@ -84,3 +84,16 @@ for the checker; those are not physical compiler acceptance claims.
 There is no child process launch API, no executable chmod and no
 unsealed linker path. The actual path model/comparator and the original
 linker-held image remain a distinct integration gate.
+
+The joined no-launch preflight constructor consumes the original four-object
+linker-held image and runs the six cases in order, with exactly the fixed
+source/path strings, complete 16-byte-or-short reads, EOF, and complete
+eight-byte write acknowledgments only on the four success cases. It compares
+the entire observed transport against the verified original project, checks
+all ordinary callbacks, buffer/reader/writer retirement and full compiler
+status, then decodes and independently checks the exact proposed and
+delivered bytes. It retains the compiler and all distinct successful targets
+as data, including the separately checked but never delivered existing-case
+snapshot. The token can be produced only by this constructor; it provides no
+path, executable permission or launch API. The following machine gate test is
+model-only: `private_fixed_mini_file_all_cases_same_image_preflight_no_launch`.
