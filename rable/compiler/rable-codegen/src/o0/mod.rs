@@ -4,12 +4,15 @@ mod abi;
 mod asm;
 mod elf;
 mod lower;
+mod reloc_object;
 #[cfg(test)]
 mod typed_resource_abi;
 #[cfg(test)]
 mod typed_resource_lower;
 #[cfg(test)]
 mod typed_vector_emit;
+#[cfg(test)]
+mod typed_vector_reloc;
 mod validate;
 mod width_emit;
 mod width_lower;
