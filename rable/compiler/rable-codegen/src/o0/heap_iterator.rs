@@ -750,3 +750,6 @@ fn actual_own_o0_borrowed_iterator_original_histories_no_launch() {
     }
     assert_eq!(total, 18);
 }
+
+#[path = "heap_iterator_fixed_smoke.rs"]
+mod fixed_smoke;
