@@ -162,11 +162,27 @@ enum CheckAuthority<'a, 'p> {
         plan: &'a super::file_fold_callback_plan::Plan<'p>,
         namespace: super::file_fold_callback_plan::Namespace,
     },
+    Stream {
+        plan: &'a super::stream_callback_plan::Plan<'p>,
+        identity: super::stream_callback_plan::Identity,
+    },
 }
 impl CheckAuthority<'_, '_> {
     fn check_proved(&self, function: &str, id: u32) -> bool {
         match self {
             Self::Ordinary(p) => p.check_proved(function, id),
+            Self::Stream { plan, identity } => plan.frames.get(&identity.source).is_some_and(|f| {
+                f.identity == *identity
+                    && f.source.name == function
+                    && plan
+                        .caller
+                        .abi
+                        .program()
+                        .functions
+                        .get(identity.source)
+                        .is_some_and(|src| std::ptr::eq(src, f.source))
+                    && plan.caller.abi.check_proved(function, id)
+            }),
             Self::Fold {
                 plan,
                 namespace: super::file_fold_callback_plan::Namespace::Fold,
@@ -387,6 +403,75 @@ impl<'a, 'p> Emitter<'a, 'p> {
             guards: vec![],
         })
     }
+    /// Construct scalar actions only from the exact selected repeated stream
+    /// proof/body/frame. No generic ordinary proof or Fold surrogate.
+    pub(super) fn for_scoped_stream(
+        plan: &'a super::copy_lower::selected::stream::Plan<'p>,
+        identity: super::stream_callback_plan::Identity,
+    ) -> Result<Self, String> {
+        let original = plan
+            .original
+            .frames
+            .get(&identity.source)
+            .ok_or_else(|| error("stream scoped exact source absent"))?;
+        let body = plan
+            .bodies
+            .get(&identity.source)
+            .ok_or_else(|| error("stream scoped body absent"))?;
+        let frame = plan
+            .abi
+            .frames
+            .get(&identity.source)
+            .ok_or_else(|| error("stream scoped ABI frame absent"))?;
+        if original.identity != identity
+            || body.identity != identity
+            || !std::ptr::eq(original.source, frame.source())
+            || !std::ptr::eq(body.source, frame.source())
+            || plan
+                .original
+                .caller
+                .abi
+                .program()
+                .functions
+                .get(identity.source)
+                .is_none_or(|src| !std::ptr::eq(original.source, src))
+            || !original.source.verified
+            || !original.source.total
+            || original.guards.len() != original.source.requires.len()
+            || original
+                .guards
+                .iter()
+                .zip(&original.source.requires)
+                .any(|(g, e)| !std::ptr::eq(g.source, e) || g.predicate.is_none())
+        {
+            return Err(error("stream scoped original body/frame authority differs"));
+        }
+        let total = body
+            .stage_words
+            .checked_add(body.scalar_words)
+            .ok_or_else(|| error("stream scoped stage bank overflow"))?;
+        if total > 0 && frame.scratch(total - 1).is_err() || frame.scratch(total).is_ok() {
+            return Err(error("stream scoped exact scratch extent differs"));
+        }
+        Ok(Self {
+            a: Assembler::new(),
+            frame: frame.layout(),
+            proof: CheckAuthority::Stream {
+                plan: &plan.original,
+                identity,
+            },
+            function: &original.source.name,
+            slots: ScalarSlots::SelectedCopy {
+                frame,
+                stage_words: body.stage_words,
+                scalar_words: body.scalar_words,
+            },
+            trap: None,
+            check_sites: vec![],
+            guards: vec![],
+        })
+    }
+
     pub(super) fn assembler(&mut self) -> &mut Assembler {
         &mut self.a
     }

@@ -6,6 +6,7 @@
 use super::asm::{FrameLayout, StackSlot};
 pub(super) mod fold;
 pub(super) mod stack_packet;
+pub(super) mod stream;
 use super::copy_abi::CopyShape;
 use super::width_abi::TransportWord;
 use super::word_width::WordKind;
