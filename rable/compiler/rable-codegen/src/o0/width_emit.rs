@@ -257,6 +257,7 @@ impl<'a, 'p> Emitter<'a, 'p> {
         })
     }
 
+    #[cfg(test)]
     pub(super) fn assembler(&mut self) -> &mut Assembler {
         &mut self.a
     }

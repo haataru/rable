@@ -206,6 +206,7 @@ impl<'p> WideFrame<'p> {
         self.local_kind(local)?;
         self.slot(local)
     }
+    #[cfg(test)]
     pub(super) fn scratch(&self, index: usize) -> Result<StackSlot, String> {
         if index >= self.scratch_words {
             return Err(err("scratch outside role bank"));
