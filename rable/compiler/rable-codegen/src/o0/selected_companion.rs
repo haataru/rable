@@ -127,7 +127,14 @@ fn wrapper(
     selected: usize,
     formals: &[Formal],
 ) -> R<(RelocatableFunction, Vec<IngressGuard>, usize)> {
-    if selected >= SCALAR_WRAPPER_ID || formals.len() > 2 {
+    wrapper_inner(selected, formals, 2)
+}
+fn wrapper_inner(
+    selected: usize,
+    formals: &[Formal],
+    max_arity: usize,
+) -> R<(RelocatableFunction, Vec<IngressGuard>, usize)> {
+    if selected >= SCALAR_WRAPPER_ID || formals.len() > max_arity {
         return Err(err(
             "wrapper source ID or register arity outside exact mixed ABI",
         ));
@@ -202,6 +209,35 @@ fn wrapper(
     Ok((result, guards, invalid_offset))
 }
 
+/// Original sealed parameterized line callback only. Resource mixed wrapper
+/// retains its two-register constraint; wider public admission unchanged.
+pub(super) fn line_scalar_wrapper(
+    line: &super::line_callback_plan::ScalarLine<'_>,
+) -> R<(RelocatableFunction, Vec<IngressGuard>, usize)> {
+    let plan = line.plan();
+    let f = line.frame(plan.selected)?.source;
+    if !std::ptr::eq(f, &plan.ordinary.program().functions[plan.selected])
+        || f.name != "main"
+        || !f.requires.is_empty()
+        || f.ret != Ty::U64
+        || !(5..=6).contains(&f.params.len())
+    {
+        return Err(err("exact normalized line callback entry differs"));
+    }
+    let formals = f
+        .params
+        .iter()
+        .enumerate()
+        .map(|(position, &local)| {
+            Ok(Formal {
+                position,
+                source_local: local,
+                kind: mixed_kind(&f.locals[local].ty)?,
+            })
+        })
+        .collect::<R<Vec<_>>>()?;
+    wrapper_inner(plan.selected, &formals, 6)
+}
 /// Reuse the checked scalar ABI recipe only for the exact existing sealed
 /// byte-stdio source callback. The mixed canonical edge gate below remains
 /// unchanged; no fabricated canonical resource graph or new external root.
