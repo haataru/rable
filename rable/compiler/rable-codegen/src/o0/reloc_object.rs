@@ -150,6 +150,17 @@ pub(super) fn typed_truncate_tail_signature() -> Signature {
         result: Word::StatusOrError,
     }
 }
+// Exact fixed nested canonical pure globals 0 and 2, disjoint from original
+// resource source IDs and the existing buffer runtime IDs 64..72.
+pub(super) const NESTED_COMPANION_BASE: usize = 128;
+pub(super) const NESTED_WRAPPER_SCORE: usize = 62;
+pub(super) const NESTED_WRAPPER_INVERT: usize = 63;
+pub(super) fn nested_companion_import(global: usize) -> Result<usize, String> {
+    match global {
+        0 | 2 => Ok(NESTED_COMPANION_BASE + global),
+        _ => Err("O0 fixed nested unknown ordinary source-global root".into()),
+    }
+}
 
 /// The exact source declaration ID plus its bound machine extent. A producer
 /// must derive this from original verified MIR, not user-supplied names.
@@ -224,6 +235,12 @@ pub(super) enum Flavor {
     TypedMutationGraph {
         entry_id: usize,
     },
+    /// First exact nested mixed source: three resource function definitions,
+    /// fixed runtime imports and two distinct checked pure roots.
+    NestedMixedGraph,
+    /// First exact nested ordinary union: two selected source bodies and
+    /// two checked wrappers, global identities 0 and 2, no imports.
+    NestedCheckedScalar,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct RelocText<'a> {
@@ -281,15 +298,11 @@ impl RelocObject {
 }
 
 fn bounds(input: RelocText<'_>) -> Result<(), String> {
-    let catalog_limit = if matches!(input.flavor, Flavor::TypedMutationGraph { .. }) {
-        73
-    } else if matches!(
-        input.flavor,
-        Flavor::ResourceGraph { .. } | Flavor::TypedVectorGraph { .. }
-    ) {
-        72
-    } else {
-        ID_LIMIT
+    let catalog_limit = match input.flavor {
+        Flavor::TypedMutationGraph { .. } => 73,
+        Flavor::ResourceGraph { .. } | Flavor::TypedVectorGraph { .. } => 72,
+        Flavor::NestedMixedGraph => NESTED_COMPANION_BASE + 3,
+        _ => ID_LIMIT,
     };
     if !(1..=TEXT_LIMIT).contains(&input.text.len())
         || !(1..=ID_LIMIT).contains(&input.definitions.len())
@@ -342,6 +355,105 @@ fn bounds(input: RelocText<'_>) -> Result<(), String> {
         return Err("O0 legacy relocation signature outside u64/bool register ABI".into());
     }
     match input.flavor {
+        Flavor::NestedMixedGraph => {
+            use Word::*;
+            let roles = [
+                (4, vec![], U64, true),
+                (1, vec![TakeOwner], OwnedResult, false),
+                (3, vec![SharedLoan], U64, false),
+            ];
+            if input.definitions.len() != roles.len()
+                || input
+                    .definitions
+                    .iter()
+                    .zip(roles)
+                    .any(|(d, (id, params, result, export))| {
+                        d.id != id
+                            || d.export != export
+                            || d.signature != Signature { params, result }
+                    })
+            {
+                return Err("O0 exact fixed nested resource declarations differ".into());
+            }
+            let expected = [
+                RuntimeImport::New,
+                RuntimeImport::Cap,
+                RuntimeImport::Grow,
+                RuntimeImport::Push,
+                RuntimeImport::Len,
+                RuntimeImport::Release,
+            ]
+            .into_iter()
+            .map(|r| (r.graph_id(), r.signature()))
+            .chain([
+                (
+                    nested_companion_import(0)?,
+                    Signature {
+                        params: vec![U64],
+                        result: U64,
+                    },
+                ),
+                (
+                    nested_companion_import(2)?,
+                    Signature {
+                        params: vec![Bool],
+                        result: Bool,
+                    },
+                ),
+            ])
+            .collect::<BTreeMap<_, _>>();
+            if imports.len() != expected.len()
+                || imports
+                    .iter()
+                    .any(|(id, import)| expected.get(id) != Some(&import.signature))
+            {
+                return Err("O0 exact fixed nested runtime/ordinary imports differ".into());
+            }
+        }
+        Flavor::NestedCheckedScalar => {
+            use Word::*;
+            let roles = [
+                (NESTED_WRAPPER_SCORE, U64, true),
+                (0, U64, false),
+                (NESTED_WRAPPER_INVERT, Bool, true),
+                (1, Bool, false),
+            ];
+            if !imports.is_empty()
+                || input.definitions.len() != roles.len()
+                || input
+                    .definitions
+                    .iter()
+                    .zip(roles)
+                    .any(|(d, (id, ty, export))| {
+                        d.id != id
+                            || d.export != export
+                            || d.signature
+                                != Signature {
+                                    params: vec![ty],
+                                    result: ty,
+                                }
+                    })
+                || input.calls.len() != 2
+            {
+                return Err("O0 exact fixed nested ordinary wrapper/source catalog differs".into());
+            }
+            for (wrapper, source) in [(NESTED_WRAPPER_SCORE, 0), (NESTED_WRAPPER_INVERT, 1)] {
+                if input
+                    .calls
+                    .iter()
+                    .filter(|c| {
+                        c.caller == wrapper
+                            && c.callee == source
+                            && c.block == 0
+                            && c.statement == 0
+                    })
+                    .count()
+                    != 1
+                {
+                    return Err("O0 exact nested wrapper call differs".into());
+                }
+            }
+        }
         Flavor::ResourceGraph { entry_id }
         | Flavor::TypedVectorGraph { entry_id }
         | Flavor::TypedMutationGraph { entry_id } => {
@@ -530,7 +642,9 @@ fn bounds(input: RelocText<'_>) -> Result<(), String> {
                 c.statement,
                 if matches!(
                     input.flavor,
-                    Flavor::RuntimeMain { .. } | Flavor::ResourceGraph { .. }
+                    Flavor::RuntimeMain { .. }
+                        | Flavor::ResourceGraph { .. }
+                        | Flavor::NestedMixedGraph
                 ) || (matches!(
                     input.flavor,
                     Flavor::TypedVectorGraph { .. } | Flavor::TypedMutationGraph { .. }
@@ -575,6 +689,26 @@ fn bounds(input: RelocText<'_>) -> Result<(), String> {
 }
 
 fn name(id: usize, global: bool, flavor: Flavor) -> String {
+    if matches!(flavor, Flavor::NestedMixedGraph) {
+        if id == 4 {
+            return "rable_main".into();
+        }
+        if let Some(runtime) = RuntimeImport::from_graph_id(id) {
+            return runtime.name().into();
+        }
+        if id == NESTED_COMPANION_BASE || id == NESTED_COMPANION_BASE + 2 {
+            return format!("rable_entry_scalar_{}", id - NESTED_COMPANION_BASE);
+        }
+        return format!("rable_resource_fn_{id}");
+    }
+    if matches!(flavor, Flavor::NestedCheckedScalar) {
+        if id == NESTED_WRAPPER_SCORE {
+            return "rable_entry_scalar_0".into();
+        }
+        if id == NESTED_WRAPPER_INVERT {
+            return "rable_entry_scalar_2".into();
+        }
+    }
     if let Flavor::CheckedScalarClosure { wrapper_id, .. } = flavor
         && id == wrapper_id
     {

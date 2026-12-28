@@ -47,6 +47,16 @@ pub(crate) mod mixed_own_validate;
 #[cfg(test)]
 pub(crate) mod mixed_resource_reloc;
 #[cfg(test)]
+pub(crate) mod nested_companion_union;
+#[cfg(test)]
+mod nested_mixed_lower;
+#[cfg(test)]
+mod nested_mixed_reloc;
+#[cfg(test)]
+pub(crate) mod nested_own_validate;
+#[cfg(test)]
+pub(crate) mod nested_resource_actual;
+#[cfg(test)]
 mod object;
 #[cfg(test)]
 mod reloc_object;

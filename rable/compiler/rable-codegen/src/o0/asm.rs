@@ -13,6 +13,9 @@ mod copy_stack;
 #[path = "asm/mixed.rs"]
 pub(super) mod mixed;
 #[cfg(test)]
+#[path = "asm/nested_mixed.rs"]
+pub(super) mod nested_mixed;
+#[cfg(test)]
 #[path = "asm/resource.rs"]
 pub(super) mod resource;
 #[cfg(test)]
