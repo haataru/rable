@@ -54,7 +54,7 @@ inode and bytes restored to 0400. No forced physical allocation denial,
 repeat, or wider canonical admission is claimed.
 
 The private verified-backend migration seam now also has two separate
-explicit resource modes, `FixedByteRecord` and `FixedCanonicalMixed`.
+explicit resource modes, `ByteRecord` and `CanonicalMixed`.
 They require the corresponding sealed proof types and exact accepted
 sources, retain the original proof-bound object candidates, linked ELF
 bytes and all checked finite allocation histories, and reject a different
@@ -80,7 +80,7 @@ after full same-image preflight and returned **173, 181, 173, 173**.
 No forced physical allocation denial or physical event chronology is
 claimed, and the ignored physical gate is not run by the default suite.
 
-The common private resource interface adds `FixedTypedVector` only for
+The common private resource interface adds `TypedVector` only for
 these four exact source modules and their original borrowed typed ABI.
 It retains the original object, linked image, complete correspondence
 facts and all actual full/short machine observations or independently

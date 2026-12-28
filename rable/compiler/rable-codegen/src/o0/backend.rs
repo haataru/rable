@@ -167,9 +167,9 @@ use rable_semantics::CanonicalMixedResourceRun;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum VerifiedResourceRoute {
-    FixedByteRecord,
-    FixedCanonicalMixed,
-    FixedTypedVector,
+    ByteRecord,
+    CanonicalMixed,
+    TypedVector,
 }
 
 #[derive(Clone, Copy)]
@@ -181,9 +181,9 @@ enum ResourceProof<'a, 'b, 'c> {
 
 #[derive(Debug)]
 enum ModelledResource<'a, 'b, 'c> {
-    FixedByteRecord(Box<FixedRecordModel<'a, 'b, 'c>>),
-    FixedCanonicalMixed(Box<FixedMixedModel<'a, 'b, 'c>>),
-    FixedTypedVector(Box<FixedTypedVectorModel<'a, 'b>>),
+    ByteRecord(Box<FixedRecordModel<'a, 'b, 'c>>),
+    CanonicalMixed(Box<FixedMixedModel<'a, 'b, 'c>>),
+    TypedVector(Box<FixedTypedVectorModel<'a, 'b>>),
 }
 impl<'a, 'b, 'c> ModelledResource<'a, 'b, 'c> {
     fn compile(
@@ -191,14 +191,14 @@ impl<'a, 'b, 'c> ModelledResource<'a, 'b, 'c> {
         route: VerifiedResourceRoute,
     ) -> Result<Self, String> {
         let artifact = match (proof, route) {
-            (ResourceProof::Byte(graph), VerifiedResourceRoute::FixedByteRecord) => {
-                Self::FixedByteRecord(Box::new(FixedRecordModel::build(graph)?))
+            (ResourceProof::Byte(graph), VerifiedResourceRoute::ByteRecord) => {
+                Self::ByteRecord(Box::new(FixedRecordModel::build(graph)?))
             }
-            (ResourceProof::Mixed(resource), VerifiedResourceRoute::FixedCanonicalMixed) => {
-                Self::FixedCanonicalMixed(Box::new(FixedMixedModel::build(resource)?))
+            (ResourceProof::Mixed(resource), VerifiedResourceRoute::CanonicalMixed) => {
+                Self::CanonicalMixed(Box::new(FixedMixedModel::build(resource)?))
             }
-            (ResourceProof::TypedVector(abi), VerifiedResourceRoute::FixedTypedVector) => {
-                Self::FixedTypedVector(Box::new(FixedTypedVectorModel::build(abi)?))
+            (ResourceProof::TypedVector(abi), VerifiedResourceRoute::TypedVector) => {
+                Self::TypedVector(Box::new(FixedTypedVectorModel::build(abi)?))
             }
             _ => return Err("private O0 resource explicit route/proof kind differs".into()),
         };
@@ -207,16 +207,16 @@ impl<'a, 'b, 'c> ModelledResource<'a, 'b, 'c> {
     }
     fn route(&self) -> VerifiedResourceRoute {
         match self {
-            Self::FixedByteRecord(_) => VerifiedResourceRoute::FixedByteRecord,
-            Self::FixedCanonicalMixed(_) => VerifiedResourceRoute::FixedCanonicalMixed,
-            Self::FixedTypedVector(_) => VerifiedResourceRoute::FixedTypedVector,
+            Self::ByteRecord(_) => VerifiedResourceRoute::ByteRecord,
+            Self::CanonicalMixed(_) => VerifiedResourceRoute::CanonicalMixed,
+            Self::TypedVector(_) => VerifiedResourceRoute::TypedVector,
         }
     }
     fn bytes(&self) -> &[u8] {
         match self {
-            Self::FixedByteRecord(artifact) => artifact.bytes(),
-            Self::FixedCanonicalMixed(artifact) => artifact.bytes(),
-            Self::FixedTypedVector(artifact) => artifact.bytes(),
+            Self::ByteRecord(artifact) => artifact.bytes(),
+            Self::CanonicalMixed(artifact) => artifact.bytes(),
+            Self::TypedVector(artifact) => artifact.bytes(),
         }
     }
     fn check_binding(
@@ -226,27 +226,27 @@ impl<'a, 'b, 'c> ModelledResource<'a, 'b, 'c> {
     ) -> Result<(), String> {
         match (self, proof, route) {
             (
-                Self::FixedByteRecord(artifact),
+                Self::ByteRecord(artifact),
                 ResourceProof::Byte(graph),
-                VerifiedResourceRoute::FixedByteRecord,
+                VerifiedResourceRoute::ByteRecord,
             ) => artifact.check_binding(graph),
             (
-                Self::FixedCanonicalMixed(artifact),
+                Self::CanonicalMixed(artifact),
                 ResourceProof::Mixed(proof),
-                VerifiedResourceRoute::FixedCanonicalMixed,
+                VerifiedResourceRoute::CanonicalMixed,
             ) => artifact.check_binding(proof),
             (
-                Self::FixedTypedVector(artifact),
+                Self::TypedVector(artifact),
                 ResourceProof::TypedVector(abi),
-                VerifiedResourceRoute::FixedTypedVector,
+                VerifiedResourceRoute::TypedVector,
             ) => artifact.check_binding(abi),
             _ => Err("private O0 resource retained route/proof kind differs".into()),
         }
     }
     fn mixed_histories(&self) -> Option<&[CanonicalMixedResourceRun]> {
         match self {
-            Self::FixedCanonicalMixed(artifact) => Some(artifact.histories()),
-            Self::FixedByteRecord(_) | Self::FixedTypedVector(_) => None,
+            Self::CanonicalMixed(artifact) => Some(artifact.histories()),
+            Self::ByteRecord(_) | Self::TypedVector(_) => None,
         }
     }
 }
@@ -580,14 +580,14 @@ mod tests {
         let prepared = prepare_closed_resource_plan(verified.execution_plan().unwrap()).unwrap();
         let graph = prepare_bounded_resource_graph(&prepared).unwrap();
         let byte = ResourceProof::Byte(&graph);
-        assert!(ModelledResource::compile(byte, FixedCanonicalMixed).is_err());
-        let model = ModelledResource::compile(byte, FixedByteRecord).unwrap();
-        assert_eq!(model.route(), FixedByteRecord);
+        assert!(ModelledResource::compile(byte, CanonicalMixed).is_err());
+        let model = ModelledResource::compile(byte, ByteRecord).unwrap();
+        assert_eq!(model.route(), ByteRecord);
         assert_eq!(&model.bytes()[..4], b"\x7fELF");
-        assert!(model.check_binding(byte, FixedByteRecord).is_ok());
-        assert!(model.check_binding(byte, FixedCanonicalMixed).is_err());
+        assert!(model.check_binding(byte, ByteRecord).is_ok());
+        assert!(model.check_binding(byte, CanonicalMixed).is_err());
         assert!(model.mixed_histories().is_none());
-        let ModelledResource::FixedByteRecord(evidence) = &model else {
+        let ModelledResource::ByteRecord(evidence) = &model else {
             panic!("wrong fixed resource route")
         };
         assert_eq!(
@@ -597,7 +597,7 @@ mod tests {
         let other_graph = prepare_bounded_resource_graph(&prepared).unwrap();
         assert!(
             model
-                .check_binding(ResourceProof::Byte(&other_graph), FixedByteRecord)
+                .check_binding(ResourceProof::Byte(&other_graph), ByteRecord)
                 .is_err()
         );
 
@@ -607,12 +607,12 @@ mod tests {
         let pure = rable_logic::canonical_pure::verify_canonical_pure(&canonical).unwrap();
         let resource = rable_logic::canonical_resource::verify_canonical_resource(&pure).unwrap();
         let mixed = ResourceProof::Mixed(&resource);
-        assert!(ModelledResource::compile(mixed, FixedByteRecord).is_err());
-        let model = ModelledResource::compile(mixed, FixedCanonicalMixed).unwrap();
-        assert_eq!(model.route(), FixedCanonicalMixed);
+        assert!(ModelledResource::compile(mixed, ByteRecord).is_err());
+        let model = ModelledResource::compile(mixed, CanonicalMixed).unwrap();
+        assert_eq!(model.route(), CanonicalMixed);
         assert_eq!(&model.bytes()[..4], b"\x7fELF");
-        assert!(model.check_binding(mixed, FixedCanonicalMixed).is_ok());
-        assert!(model.check_binding(mixed, FixedByteRecord).is_err());
+        assert!(model.check_binding(mixed, CanonicalMixed).is_ok());
+        assert!(model.check_binding(mixed, ByteRecord).is_err());
         let histories = model.mixed_histories().unwrap();
         assert_eq!(histories.len(), 3);
         let mut complete = std::collections::BTreeSet::new();
@@ -629,7 +629,7 @@ mod tests {
         let other = rable_logic::canonical_resource::verify_canonical_resource(&pure).unwrap();
         assert!(
             model
-                .check_binding(ResourceProof::Mixed(&other), FixedCanonicalMixed)
+                .check_binding(ResourceProof::Mixed(&other), CanonicalMixed)
                 .is_err()
         );
     }
@@ -653,21 +653,21 @@ mod tests {
             let plan = prepare_composed_typed_machine_layout(&graph).unwrap();
             let abi = TypedResourceAbi::new(TypedProfile::Vector(&plan)).unwrap();
             let proof = ResourceProof::TypedVector(&abi);
-            assert!(ModelledResource::compile(proof, FixedByteRecord).is_err());
-            assert!(ModelledResource::compile(proof, FixedCanonicalMixed).is_err());
-            let artifact = ModelledResource::compile(proof, FixedTypedVector).unwrap();
-            assert_eq!(artifact.route(), FixedTypedVector);
+            assert!(ModelledResource::compile(proof, ByteRecord).is_err());
+            assert!(ModelledResource::compile(proof, CanonicalMixed).is_err());
+            let artifact = ModelledResource::compile(proof, TypedVector).unwrap();
+            assert_eq!(artifact.route(), TypedVector);
             assert_eq!(&artifact.bytes()[..4], b"\x7fELF");
-            assert!(artifact.check_binding(proof, FixedTypedVector).is_ok());
-            assert!(artifact.check_binding(proof, FixedCanonicalMixed).is_err());
+            assert!(artifact.check_binding(proof, TypedVector).is_ok());
+            assert!(artifact.check_binding(proof, CanonicalMixed).is_err());
             assert!(artifact.mixed_histories().is_none());
             let other = TypedResourceAbi::new(TypedProfile::Vector(&plan)).unwrap();
             assert!(
                 artifact
-                    .check_binding(ResourceProof::TypedVector(&other), FixedTypedVector)
+                    .check_binding(ResourceProof::TypedVector(&other), TypedVector)
                     .is_err()
             );
-            let ModelledResource::FixedTypedVector(evidence) = artifact else {
+            let ModelledResource::TypedVector(evidence) = artifact else {
                 panic!("wrong typed route")
             };
             let counts = evidence.history_counts();
