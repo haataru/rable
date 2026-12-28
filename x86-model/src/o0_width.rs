@@ -262,6 +262,14 @@ fn guard(region: &[Instruction], kind: WidthGuardKind, trap: Option<u64>) -> Res
 /// observation is static only; no emitted image is ever launched here.
 #[doc(hidden)]
 pub fn check_closed_o0_width_guards(bytes: &[u8], plan: &WidthGuardPlan) -> Result<(), String> {
+    check_width_with_dispatch_traps(bytes, plan, &[])
+}
+// Only the separate Copy dispatch observer supplies independently authenticated trap PCs.
+pub(super) fn check_width_with_dispatch_traps(
+    bytes: &[u8],
+    plan: &WidthGuardPlan,
+    dispatch_traps: &[usize],
+) -> Result<(), String> {
     envelope(bytes)?;
     let total = bytes.len() - HEADER - START;
     if plan.frame_bytes > 2048
@@ -339,6 +347,13 @@ pub fn check_closed_o0_width_guards(bytes: &[u8], plan: &WidthGuardPlan) -> Resu
         guard(&actual, region.kind, trap)?;
         for (j, _) in trap_conditions(&actual, trap)? {
             guard_branches.insert(actual[j].ip());
+        }
+    }
+    for &offset in dispatch_traps {
+        let pc = BODY + offset as u64;
+        let i = code.get(&pc).ok_or("dispatch trap branch not decoded")?;
+        if trap.is_none() || Some(Cpu::target(i)?) != trap || !guard_branches.insert(pc) {
+            return err("dispatch trap branch identity differs");
         }
     }
     if trap.is_some() == guard_branches.is_empty() {

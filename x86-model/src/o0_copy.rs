@@ -1,5 +1,5 @@
 //! Exact private Copy-frame observations; no process execution.
-use super::o0_width::{WidthGuardPlan, check_closed_o0_width_guards};
+use super::o0_width::{WidthGuardPlan, check_width_with_dispatch_traps};
 use super::{Cpu, ElfObservation, Flags, Image, Instruction, K, M, R, Reg, STACK_TOP, err};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -30,6 +30,26 @@ pub struct CopyMachineStage {
     pub fills: Vec<CopyMachineFill>,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CopyDynamicArm {
+    pub index: usize,
+    pub first_word: usize,
+    pub condition_start: usize,
+    pub copy_start: usize,
+    pub copy_end: usize,
+    pub branch_end: usize,
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CopyDynamicStage {
+    pub id: usize,
+    pub index_word: usize,
+    pub signed: bool,
+    pub read: bool,
+    pub guard_start: usize,
+    pub guard_end: usize,
+    pub end: usize,
+    pub arms: Vec<CopyDynamicArm>,
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CopyMachineTail {
     Jump(usize),
     Branch(usize, usize),
@@ -53,6 +73,10 @@ pub struct CopyMachinePlan {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CopyMachineEvent {
     Enter(usize),
+    Selected {
+        id: usize,
+        index: usize,
+    },
     Stage {
         id: usize,
         before: Vec<Option<u64>>,
@@ -108,12 +132,220 @@ fn region(
     }
     Ok(ins)
 }
+fn mov_rax(i: &Instruction, word: u64) -> bool {
+    i.mnemonic() == M::Mov
+        && i.len() == 10
+        && i.op0_register() == R::RAX
+        && i.op1_kind() == K::Immediate64
+        && i.immediate64() == word
+}
+fn cmp_index(i: &Instruction) -> bool {
+    i.mnemonic() == M::Cmp
+        && i.len() == 3
+        && i.op0_register() == R::RCX
+        && i.op1_register() == R::RAX
+}
+fn check_dispatch(
+    code: &BTreeMap<usize, Instruction>,
+    plan: &CopyMachinePlan,
+    stage: &CopyMachineStage,
+    d: &CopyDynamicStage,
+) -> Result<Vec<usize>, String> {
+    let trap = plan
+        .width
+        .trap_offset
+        .ok_or("dynamic Copy shared trap absent")?;
+    if !(1..=32).contains(&d.arms.len())
+        || d.index_word >= plan.local_words
+        || d.guard_start >= d.guard_end
+        || d.guard_end >= d.end
+        || d.end > stage.commit_end
+    {
+        return err("dynamic Copy region geometry");
+    }
+    if d.read {
+        if stage.start != d.guard_start || stage.dest.is_none() || stage.end != d.end {
+            return err("dynamic read exact stage geometry");
+        }
+    } else if stage.end != d.guard_start || stage.commit_end != d.end {
+        return err("dynamic write exact stage geometry");
+    }
+    let guard = region(code, d.guard_start, d.guard_end)?;
+    if guard.len() != if d.signed { 7 } else { 4 } {
+        return err("dynamic Copy guard instruction count");
+    }
+    let index = &guard[0];
+    if lane(index)? != Some((false, d.index_word))
+        || index.len() != 7
+        || index.op0_register() != R::RCX
+    {
+        return err("dynamic Copy full original index load differs");
+    }
+    let mut traps = vec![];
+    let u = if d.signed {
+        if !mov_rax(&guard[1], 0)
+            || !cmp_index(&guard[2])
+            || guard[3].mnemonic() != M::Jl
+            || guard[3].len() != 6
+            || Cpu::target(&guard[3])? != BODY + trap as u64
+        {
+            return err("dynamic Copy signed nonnegative guard differs");
+        }
+        traps.push((guard[3].ip() - BODY) as usize);
+        4
+    } else {
+        1
+    };
+    if !mov_rax(&guard[u], d.arms.len() as u64)
+        || !cmp_index(&guard[u + 1])
+        || guard[u + 2].mnemonic() != M::Jae
+        || guard[u + 2].len() != 6
+        || Cpu::target(&guard[u + 2])? != BODY + trap as u64
+    {
+        return err("dynamic Copy full unsigned upper guard differs");
+    }
+    traps.push((guard[u + 2].ip() - BODY) as usize);
+    let mut at = d.guard_end;
+    for (n, arm) in d.arms.iter().enumerate() {
+        if arm.index != n
+            || arm.condition_start != at
+            || arm.condition_start >= arm.copy_start
+            || arm.copy_start > arm.copy_end
+            || arm.copy_end >= arm.branch_end
+            || arm.branch_end >= d.end
+            || arm
+                .first_word
+                .checked_add(stage.words)
+                .is_none_or(|x| x > plan.local_words)
+        {
+            return err("dynamic Copy constant arm extent");
+        }
+        let cond = region(code, arm.condition_start, arm.copy_start)?;
+        if cond.len() != 3
+            || !mov_rax(&cond[0], n as u64)
+            || !cmp_index(&cond[1])
+            || cond[2].mnemonic() != M::Jne
+            || cond[2].len() != 6
+            || Cpu::target(&cond[2])? != BODY + arm.branch_end as u64
+        {
+            return err("dynamic Copy equality arm/next target differs");
+        }
+        let copy = region(code, arm.copy_start, arm.copy_end)?;
+        if copy.len() != 2 * stage.words {
+            return err("dynamic Copy selected lane count differs");
+        }
+        for (i, pair) in copy.as_chunks::<2>().0.iter().enumerate() {
+            let (src, dst) = if d.read {
+                (arm.first_word + i, plan.local_words + i)
+            } else {
+                (plan.local_words + i, arm.first_word + i)
+            };
+            load_store(&pair[0], false, src)?;
+            load_store(&pair[1], true, dst)?;
+        }
+        let branch = region(code, arm.copy_end, arm.branch_end)?;
+        if branch.len() != 1
+            || branch[0].mnemonic() != M::Jmp
+            || branch[0].len() != 5
+            || Cpu::target(&branch[0])? != BODY + d.end as u64
+        {
+            return err("dynamic Copy selected arm join differs");
+        }
+        at = arm.branch_end;
+    }
+    let fail = region(code, at, d.end)?;
+    if fail.len() != 1
+        || fail[0].mnemonic() != M::Jmp
+        || fail[0].len() != 5
+        || Cpu::target(&fail[0])? != BODY + trap as u64
+    {
+        return err("dynamic Copy no-default trap differs");
+    }
+    traps.push(at);
+    Ok(traps)
+}
+fn run_dispatch(
+    cpu: &mut Cpu<'_>,
+    steps: &mut u64,
+    stage: &CopyMachineStage,
+    d: &CopyDynamicStage,
+    before: &[Option<u64>],
+    step: &impl Fn(&mut Cpu<'_>, &mut u64) -> Result<Option<u64>, String>,
+) -> Result<usize, String> {
+    if cpu.ip != BODY + d.guard_start as u64 {
+        return err("dynamic Copy missing guard start");
+    }
+    let word = before
+        .get(d.index_word)
+        .copied()
+        .flatten()
+        .ok_or("dynamic Copy original index uninitialized")?;
+    let index = usize::try_from(word)
+        .ok()
+        .filter(|&n| n < d.arms.len())
+        .ok_or("dynamic Copy original index out of bounds")?;
+    if d.signed && (word as i64) < 0 {
+        return err("dynamic Copy negative original index");
+    }
+    for _ in 0..if d.signed { 7 } else { 4 } {
+        if step(cpu, steps)?.is_some() {
+            return err("dynamic Copy guard unexpectedly exited");
+        }
+    }
+    if cpu.ip != BODY + d.guard_end as u64 || cpu.reg(R::RCX)? != word {
+        return err("dynamic Copy actual guard lost full index");
+    }
+    for arm in &d.arms {
+        if cpu.ip != BODY + arm.condition_start as u64 {
+            return err("dynamic Copy skipped arm condition");
+        }
+        for _ in 0..3 {
+            if step(cpu, steps)?.is_some() {
+                return err("dynamic Copy condition unexpectedly exited");
+            }
+        }
+        if arm.index != index {
+            if cpu.ip != BODY + arm.branch_end as u64 {
+                return err("dynamic Copy wrong non-selected arm");
+            }
+            continue;
+        }
+        if cpu.ip != BODY + arm.copy_start as u64 {
+            return err("dynamic Copy chosen arm identity differs");
+        }
+        if d.read
+            && before[arm.first_word..arm.first_word + stage.words]
+                .iter()
+                .any(Option::is_none)
+        {
+            return err("dynamic Copy selected uninitialized lane");
+        }
+        for _ in 0..stage.words * 2 {
+            if step(cpu, steps)?.is_some() {
+                return err("dynamic Copy lane unexpectedly exited");
+            }
+        }
+        if cpu.ip != BODY + arm.copy_end as u64
+            || cpu.reg(R::RCX)? != word
+            || step(cpu, steps)?.is_some()
+            || cpu.ip != BODY + d.end as u64
+        {
+            return err("dynamic Copy chosen lane extent/join differs");
+        }
+        return Ok(index);
+    }
+    err("dynamic Copy missing selected arm")
+}
+
 fn catalog(
     bytes: &[u8],
     image: &Image<'_>,
     plan: &CopyMachinePlan,
+    dynamic: &[CopyDynamicStage],
 ) -> Result<BTreeMap<usize, Instruction>, String> {
-    check_closed_o0_width_guards(bytes, &plan.width)?;
+    if bytes.len() < 194 || bytes.len() > 1024 * 1024 {
+        return err("Copy image extent");
+    }
     let total = bytes.len() - 193;
     let used = plan
         .local_words
@@ -151,6 +383,8 @@ fn catalog(
     let stagebase = plan.local_words;
     let scratch = stagebase + plan.stage_words;
     let mut ids = BTreeSet::new();
+    let mut used_dispatch = BTreeSet::new();
+    let mut trap_branches = vec![];
     let target = |n: usize| {
         plan.width
             .block_offsets
@@ -175,6 +409,13 @@ fn catalog(
                 || stage.commit_end >= limit
             {
                 return err("Copy stage extent/order");
+            }
+            let dispatch = dynamic.iter().find(|d| d.id == stage.id);
+            if let Some(d) = dispatch {
+                if !used_dispatch.insert(d.id) {
+                    return err("duplicate Copy dispatch");
+                }
+                trap_branches.extend(check_dispatch(&code, plan, stage, d)?);
             }
             let mut covered = vec![false; stage.words];
             for fill in &stage.fills {
@@ -241,8 +482,22 @@ fn catalog(
                 }
                 cursor = fill.end;
             }
+            if let Some(d) = dispatch.filter(|d| d.read) {
+                if !stage.fills.is_empty() || cursor != d.guard_start || stage.end != d.end {
+                    return err("dynamic read stage fill envelope");
+                }
+                cursor = d.end;
+                covered.fill(true);
+            }
             if cursor != stage.end || covered.iter().any(|b| !*b) {
                 return err("Copy incomplete stage fill");
+            }
+            if let Some(d) = dispatch.filter(|d| !d.read) {
+                if stage.dest.is_some() || stage.end != d.guard_start || stage.commit_end != d.end {
+                    return err("dynamic write commit envelope");
+                }
+                cursor = stage.commit_end;
+                continue;
             }
             let ins = region(&code, stage.end, stage.commit_end)?;
             if let Some(dst) = stage.dest {
@@ -292,6 +547,10 @@ fn catalog(
             _ => return err("Copy exact source tail differs"),
         }
     }
+    if used_dispatch.len() != dynamic.len() {
+        return err("Copy extra dynamic dispatch metadata");
+    }
+    check_width_with_dispatch_traps(bytes, &plan.width, &trap_branches)?;
     Ok(code)
 }
 fn snapshot(cpu: &Cpu<'_>, n: usize) -> Result<Vec<Option<u64>>, String> {
@@ -318,11 +577,31 @@ pub fn model_closed_o0_copy_elf(
     fuel: u64,
     plan: &CopyMachinePlan,
 ) -> Result<CopyMachineObservation, String> {
+    model_copy(bytes, fuel, plan, &[])
+}
+#[doc(hidden)]
+pub fn model_closed_o0_dynamic_copy_elf(
+    bytes: &[u8],
+    fuel: u64,
+    plan: &CopyMachinePlan,
+    dynamic: &[CopyDynamicStage],
+) -> Result<CopyMachineObservation, String> {
+    if dynamic.is_empty() {
+        return err("dynamic Copy requires at least one source dispatch");
+    }
+    model_copy(bytes, fuel, plan, dynamic)
+}
+fn model_copy(
+    bytes: &[u8],
+    fuel: u64,
+    plan: &CopyMachinePlan,
+    dynamic: &[CopyDynamicStage],
+) -> Result<CopyMachineObservation, String> {
     if fuel > 100_000 {
         return err("Copy bounded fuel");
     }
     let image = Image::new(bytes, None)?;
-    let code = catalog(bytes, &image, plan)?;
+    let code = catalog(bytes, &image, plan, dynamic)?;
     let mut cpu = Cpu {
         r: [Reg::default(); 16],
         stack: BTreeMap::new(),
@@ -391,6 +670,8 @@ pub fn model_closed_o0_copy_elf(
                 return err("Copy actual skipped stage");
             }
             let before = snapshot(&cpu, plan.local_words)?;
+            let dispatch = dynamic.iter().find(|d| d.id == stage.id);
+            let mut selected = None;
             for fill in &stage.fills {
                 if cpu.ip != BODY + fill.start as u64 {
                     return err("Copy actual skipped fill");
@@ -435,6 +716,10 @@ pub fn model_closed_o0_copy_elf(
                     return err("Copy actual fill read/write trace differs");
                 }
             }
+            if let Some(d) = dispatch.filter(|d| d.read) {
+                let index = run_dispatch(&mut cpu, &mut steps, stage, d, &before, &step)?;
+                selected = Some(index);
+            }
             if snapshot(&cpu, plan.local_words)? != before {
                 return err("Copy owner mutated before completed snapshot");
             }
@@ -442,14 +727,24 @@ pub fn model_closed_o0_copy_elf(
             let rhs = (0..stage.words)
                 .map(|n| cpu.mem(rbp - 8 * (plan.local_words + n + 1) as u64, 8))
                 .collect::<Result<Vec<_>, _>>()?;
-            run_to(
-                &mut cpu,
-                &mut steps,
-                BODY + stage.commit_end as u64,
-                BODY + stage.end as u64,
-            )?;
+            if let Some(d) = dispatch.filter(|d| !d.read) {
+                let index = run_dispatch(&mut cpu, &mut steps, stage, d, &before, &step)?;
+                selected = Some(index);
+            } else {
+                run_to(
+                    &mut cpu,
+                    &mut steps,
+                    BODY + stage.commit_end as u64,
+                    BODY + stage.end as u64,
+                )?;
+            }
             let after = snapshot(&cpu, plan.local_words)?;
-            if let Some(dst) = stage.dest {
+            let dest = stage.dest.or_else(|| {
+                dispatch
+                    .filter(|d| !d.read)
+                    .and_then(|d| selected.map(|i| d.arms[i].first_word))
+            });
+            if let Some(dst) = dest {
                 let mut expected = before.clone();
                 for (n, &v) in rhs.iter().enumerate() {
                     expected[dst + n] = Some(v);
@@ -459,6 +754,12 @@ pub fn model_closed_o0_copy_elf(
                 }
             } else if after != before || rhs.as_slice() != [cpu.reg(R::RAX)?] {
                 return err("Copy actual scalar result stage differs");
+            }
+            if let Some(index) = selected {
+                events.push(CopyMachineEvent::Selected {
+                    id: stage.id,
+                    index,
+                });
             }
             events.push(CopyMachineEvent::Stage {
                 id: stage.id,
