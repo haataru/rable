@@ -430,7 +430,7 @@ mod tests {
     #[test]
     fn original_source_rank_bound_and_single_dynamic_read_site() {
         for n in [0, 1, 7, 64] {
-            let ast = rable_syntax::parse(&SOURCE.replace("64", &n.to_string())).unwrap();
+            let ast = rable_syntax::parse(&SOURCE.replace(" 64", &format!(" {n}"))).unwrap();
             let original = stream_loop::lower_source(&ast).unwrap();
             let proof = rable_logic::verify_bounded_stream(&original).unwrap();
             let plan = Plan::prepare(&proof).unwrap();
