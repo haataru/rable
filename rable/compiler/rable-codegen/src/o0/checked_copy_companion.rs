@@ -232,11 +232,13 @@ impl<'p> Companion<'p> {
         // nested calls, invalid raw words, and branch-specific source domains.
         // Any observed mismatch prevents even private object construction.
         let mut checked = 0;
+        let mut returns = 0;
+        let mut hidden_writes = 0;
         for kind in 0..=4 {
             for used in [0, 1, 7, 8, 15, 16, 17] {
                 for selector in 0..=4 {
                     for inspect in [0, 1] {
-                        raw.observe(&[
+                        let obs = raw.observe(&[
                             0x1122334455667788,
                             0x8877665544332211,
                             used,
@@ -244,6 +246,15 @@ impl<'p> Companion<'p> {
                             selector,
                             inspect,
                         ])?;
+                        if obs.hidden_writes != 0 {
+                            if obs.hidden_writes != 4 {
+                                return Err(err(
+                                    "raw hidden result does not cover all four original lanes",
+                                ));
+                            }
+                            returns += 1;
+                            hidden_writes += obs.hidden_writes;
+                        }
                         checked += 1;
                     }
                 }
@@ -260,7 +271,7 @@ impl<'p> Companion<'p> {
             }
             checked += 1;
         }
-        if checked != 353 {
+        if (checked, returns, hidden_writes) != (353, 76, 304) {
             return Err(err("incomplete raw machine gate"));
         }
         let projection = project(proof, &raw)?;
