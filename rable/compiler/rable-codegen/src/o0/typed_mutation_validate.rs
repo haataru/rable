@@ -485,3 +485,6 @@ fn actual_own_typed_mutation_preserves_adjacent_element_no_launch() {
         retained.bytes.len()
     );
 }
+
+#[path = "typed_mutation_fixed_smoke.rs"]
+mod fixed_smoke;
