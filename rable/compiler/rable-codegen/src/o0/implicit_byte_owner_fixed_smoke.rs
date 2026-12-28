@@ -13,7 +13,7 @@ use std::{
     os::{
         fd::AsRawFd,
         unix::{
-            fs::{FileExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+            fs::{FileExt, OpenOptionsExt, PermissionsExt},
             process::CommandExt,
         },
     },
