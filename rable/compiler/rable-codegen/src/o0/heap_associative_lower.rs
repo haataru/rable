@@ -550,9 +550,20 @@ fn reserve_denied(events: &[map::Event], target: u64) -> bool {
         }]
 }
 fn bind_map(proof: &VerifiedHeapMap) -> R<Vec<MapHistoryReference>> {
+    if proof.graph().tier() != HeapMapTier::Slots8 {
+        return Err(err("narrow Map source proof must remain Slots8"));
+    }
+    bind_map_reference(proof)
+}
+/// Exact source-owned tier only: wider callers may reuse the independent
+/// history comparison without changing the existing narrow admission gate.
+/// No caller-supplied capacity or tier can relabel a sealed proof.
+pub(super) fn bind_map_reference(proof: &VerifiedHeapMap) -> R<Vec<MapHistoryReference>> {
     let g = proof.graph();
     let k = g.positive_reserve_sites();
-    if k > 3 || proof.histories().len() != (1usize << (k + 1)) - 1 {
+    if k > g.tier().max_positive_reserve_sites()
+        || proof.histories().len() != (1usize << (k + 1)) - 1
+    {
         return Err(err("Map finite history extent differs"));
     }
     let ops = g
@@ -560,15 +571,22 @@ fn bind_map(proof: &VerifiedHeapMap) -> R<Vec<MapHistoryReference>> {
         .iter()
         .map(|s| map_reference(s.operation))
         .collect::<Vec<_>>();
+    let tier = match g.tier() {
+        HeapMapTier::Slots8 => map::HeapMapTier::Slots8,
+        HeapMapTier::Slots16 => map::HeapMapTier::Slots16,
+        HeapMapTier::Slots64 => map::HeapMapTier::Slots64,
+        HeapMapTier::Slots256 => map::HeapMapTier::Slots256,
+        HeapMapTier::Slots4096 => map::HeapMapTier::Slots4096,
+    };
     let mut references = Vec::new();
     for response in schedules(k) {
         let mut hist = proof.histories().iter().filter(|h| h.responses == response);
         let h = hist
             .next()
             .ok_or_else(|| err("Map exact response history absent"))?;
-        let r = map::evaluate_tier(map::HeapMapTier::Slots8, &ops, &response)
-            .map_err(|why| format!("{why:?}"))?;
+        let r = map::evaluate_tier(tier, &ops, &response).map_err(|why| format!("{why:?}"))?;
         if hist.next().is_some()
+            || r.tier() != tier
             || h.steps.len() != r.steps.len()
             || h.consumed != r.allocations_consumed
             || h.responses.len().checked_sub(h.consumed) != Some(r.unused_allocations)
