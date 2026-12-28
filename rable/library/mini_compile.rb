@@ -81,6 +81,20 @@ fn append_error(e:u8)->u8
     ensures { result==CAPACITY || result==INTERNAL }
 { if e==FULL {return CAPACITY;} return INTERNAL; }
 
+// The arena module proves exact node contents, validity, frame and error
+// priority. Parsing needs only the new ID and bounded frontier when it calls
+// that same implementation; avoid duplicating whole array proof assumptions
+// at each control-flow branch of the parser.
+#[verified]
+#[total]
+fn parser_append(arena:Arena<const 8>,tag:u8,a:u8,b:u8)->Result<Added<const 8>,u8>
+    ensures { !is_variant(result,Result::<Added<const 8>,u8>::Ok) ||
+        (payload(result,Result::<Added<const 8>,u8>::Ok,0).arena.used<=8 &&
+         payload(result,Result::<Added<const 8>,u8>::Ok,0).arena.used==arena.used+1 &&
+         cast::<u64>(payload(result,Result::<Added<const 8>,u8>::Ok,0).id.index)==arena.used) }
+{
+    return append::<const 8>(arena,tag,a,b);
+}
 #[verified]
 #[total]
 fn expression(src:&[u64;8],used:u64,start:u64,backing:Arena<const 8>,symbols:SymbolTable)->Expression
@@ -93,7 +107,7 @@ fn expression(src:&[u64;8],used:u64,start:u64,backing:Arena<const 8>,symbols:Sym
     if first.error!=0 {return new Expression{arena:backing,root:0,next:first.next,error:first.error};}
     let mut arena=backing;
     let mut root:u8=0;
-    match append::<const 8>(arena,first.tag,first.arg,0) {
+    match parser_append(arena,first.tag,first.arg,0) {
         Result::<Added<const 8>,u8>::Ok(a)=>{
             arena=a.arena;root=a.id.index;
         },
@@ -119,14 +133,14 @@ fn expression(src:&[u64;8],used:u64,start:u64,backing:Arena<const 8>,symbols:Sym
         let atom=parse_atom(*src,used,op.next,symbols);
         if atom.error!=0 {return new Expression{arena,root,next:atom.next,error:atom.error};}
         let mut rhs:u8=0;
-        match append::<const 8>(arena,atom.tag,atom.arg,0) {
+        match parser_append(arena,atom.tag,atom.arg,0) {
             Result::<Added<const 8>,u8>::Ok(a)=>{arena=a.arena;rhs=a.id.index;},
             Result::<Added<const 8>,u8>::Err(e)=>{return new Expression{arena,root,next:atom.next,error:append_error(e)};},
         }
         if arena.used>8 || cast::<u64>(rhs)>=arena.used || cast::<u64>(root)>=arena.used {
             return new Expression{arena:backing,root:0,next:atom.next,error:INTERNAL};
         }
-        match append::<const 8>(arena,tag,root,rhs) {
+        match parser_append(arena,tag,root,rhs) {
             Result::<Added<const 8>,u8>::Ok(a)=>{arena=a.arena;root=a.id.index;},
             Result::<Added<const 8>,u8>::Err(e)=>{return new Expression{arena,root,next:atom.next,error:append_error(e)};},
         }
