@@ -660,6 +660,7 @@ mod tests {
     const ARRAY: &str = "#[verified] #[total] fn main()->u16 ensures{result==42}{let mut a:[u16;3]=[7,9,42];let i:u64=1;let j:u64=2;a[i]=a[j];return a[i];}";
     const RECORD: &str = "struct Cell{x:u16,valid:bool} struct State{cells:[Cell;2],tag:u8} #[verified] #[total] fn main()->u16 ensures{result==42}{let mut s:State=new State{cells:[new Cell{x:7,valid:false},new Cell{x:42,valid:true}],tag:1};let i:i64=0;let j:i64=1;s.cells[i]=s.cells[j];return s.cells[i].x;}";
     const SAME: &str = "#[verified] #[total] fn main()->u64 ensures{result==42}{let a:[u64;3]=[7,7,9];let i:u64=1;let x:u64=a[i];return 42;}";
+    const EMPTY: &str = "struct Cell{x:u16,empty:[u8;0]} #[verified] #[total] fn main()->u64 ensures{result==0}{let a:[Cell;2]=[new Cell{x:7,empty:[]},new Cell{x:42,empty:[]}];let i:u64=1;let cell:Cell=a[i];let z:[u8;0]=cell.empty;return z.len();}";
     const SIGNED: &str = "#[verified] #[total] fn main()->i16 ensures{result==-32768}{let a:[i16;2]=[7,-32768];let i:i64=1;return a[i];}";
     #[test]
     fn actual_dynamic_copy_full_original_selected_lane_trace_and_old_backend() {
@@ -668,6 +669,7 @@ mod tests {
             (RECORD, 42),
             (SAME, 42),
             (SIGNED, i16::MIN as u64),
+            (EMPTY, 0),
         ] {
             let p = proof(src);
             let e = emit_dynamic_copy(&p).unwrap();
@@ -708,6 +710,29 @@ mod tests {
         // takes the same arm, but its actual guard is no longer exact.
         let at = d.guard_start + 7 + 2;
         e.core.bytes[at] = 4;
+        let bytes = image(&Text::new(e.core.bytes.clone(), 0).unwrap()).unwrap();
+        assert_eq!(model_linux_elf(&bytes, FUEL).unwrap().exit_arg, 42);
+        assert!(
+            validate_emission(&p, &bytes, &e)
+                .unwrap_err()
+                .contains("upper guard")
+        );
+        let mut e = emit_dynamic_copy(&p).unwrap();
+        let d = &e.dynamic_stages[0].dispatch;
+        // Arm 0 falsely matches original index 1. Both values are seven,
+        // hence scalar-only or payload-only checking cannot distinguish.
+        let at = d.arms[0].condition_start + 2;
+        e.core.bytes[at] = 1;
+        let bytes = image(&Text::new(e.core.bytes.clone(), 0).unwrap()).unwrap();
+        assert_eq!(model_linux_elf(&bytes, FUEL).unwrap().exit_arg, 42);
+        assert!(
+            validate_emission(&p, &bytes, &e)
+                .unwrap_err()
+                .contains("equality arm")
+        );
+        let mut e = emit_dynamic_copy(&p).unwrap();
+        let at = e.dynamic_stages[0].dispatch.guard_start + 7 + 2 + 4;
+        e.core.bytes[at] = 1; // huge upper bound, unchanged low 32 bits
         let bytes = image(&Text::new(e.core.bytes.clone(), 0).unwrap()).unwrap();
         assert_eq!(model_linux_elf(&bytes, FUEL).unwrap().exit_arg, 42);
         assert!(
