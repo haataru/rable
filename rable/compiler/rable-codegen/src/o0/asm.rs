@@ -6,12 +6,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+#[cfg(test)]
 #[path = "asm/copy_stack.rs"]
 mod copy_stack;
+#[cfg(test)]
 #[path = "asm/mixed.rs"]
 pub(super) mod mixed;
+#[cfg(test)]
 #[path = "asm/resource.rs"]
 pub(super) mod resource;
+#[cfg(test)]
 pub(super) use copy_stack::{
     CellWidth, DispatchArm, DispatchSite, FrameRegion, IndexSign, IndexedProjection, RawCell,
 };

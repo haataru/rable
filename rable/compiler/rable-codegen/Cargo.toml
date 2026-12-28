@@ -3,6 +3,10 @@ name = "rable-codegen"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+[features]
+default = []
+own-o0-experimental = []
+
 [dependencies]
 rable-mir = { path = "../rable-mir" }
 rable-logic = { path = "../rable-logic" }

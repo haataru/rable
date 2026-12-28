@@ -8,8 +8,18 @@ mod lower;
 mod mini_compiler_fixture;
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod mini_path_fixed_plan;
-#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(
+    any(test, feature = "own-o0-experimental"),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
 mod o0;
+#[cfg(all(
+    feature = "own-o0-experimental",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::experimental::{OwnO0Artifact, OwnO0Error, OwnO0Route, compile_experimental_own_o0};
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod path_pair_start_fixture;
 mod scalar_entry;

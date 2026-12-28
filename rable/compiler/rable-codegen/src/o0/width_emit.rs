@@ -6,12 +6,15 @@ use super::asm::{
     Assembler, Condition, DivisionResult, FrameLayout, FunctionId, IntegerWidth, Label, Register,
     RelocatableFunction, ShiftDirection, Signedness as MachineSign, StackSlot,
 };
+#[cfg(test)]
 use super::copy_abi::CopyFrame;
+#[cfg(test)]
 use super::copy_lower::CopyPlan;
+#[cfg(test)]
 use super::loop_flow::plan_loop_width;
-use super::width_lower::{
-    Action, GuardSite, Step, Tail, WidthPlan, plan_selected_width, plan_width,
-};
+#[cfg(test)]
+use super::width_lower::plan_selected_width;
+use super::width_lower::{Action, GuardSite, Step, Tail, WidthPlan, plan_width};
 use super::word_width::{MathValue, Signedness, Width, WordKind};
 use rable_logic::VerifiedProgram;
 use rable_mir::{BinOp, CheckKind};
@@ -65,6 +68,7 @@ pub(super) struct LoopEdge {
 }
 
 #[derive(Debug, Eq, PartialEq)]
+#[cfg(test)]
 pub(super) struct LoopHeader {
     pub(super) block: usize,
     pub(super) dead: bool,
@@ -74,6 +78,7 @@ pub(super) struct LoopHeader {
 /// Private raw text, not an accepted image. Ranking/invariants remain in
 /// the original sealed proof, not a machine trip-count or executable guard.
 #[derive(Debug)]
+#[cfg(test)]
 pub(super) struct LoopEmission {
     pub(super) width: WidthEmission,
     pub(super) edges: Vec<LoopEdge>,
@@ -142,8 +147,10 @@ fn word_constant(kind: WordKind, n: i128) -> Result<u64, String> {
 enum ScalarSlots<'a, 'p> {
     Dense {
         locals: &'a [WordKind],
+        source: &'p rable_mir::Function,
         scratch_words: usize,
     },
+    #[cfg(test)]
     Copy {
         frame: &'a CopyFrame<'p>,
         stage_words: usize,
@@ -204,6 +211,7 @@ impl<'a, 'p> Emitter<'a, 'p> {
             function: &source.name,
             slots: ScalarSlots::Dense {
                 locals,
+                source,
                 scratch_words,
             },
             trap: None,
@@ -212,10 +220,12 @@ impl<'a, 'p> Emitter<'a, 'p> {
         })
     }
 
+    #[cfg(test)]
     pub(super) fn for_copy(plan: &'a CopyPlan<'p>) -> Result<Self, String> {
         Self::for_copy_frame(plan.proof, &plan.frame, plan.stage_words, plan.scalar_words)
     }
 
+    #[cfg(test)]
     pub(super) fn for_copy_frame(
         proof: &'p VerifiedProgram,
         frame: &'a CopyFrame<'p>,
@@ -248,6 +258,7 @@ impl<'a, 'p> Emitter<'a, 'p> {
         })
     }
 
+    #[cfg(test)]
     pub(super) fn assembler(&mut self) -> &mut Assembler {
         &mut self.a
     }
@@ -258,12 +269,19 @@ impl<'a, 'p> Emitter<'a, 'p> {
 
     fn local(&self, i: usize, kind: WordKind) -> Result<StackSlot, String> {
         match self.slots {
-            ScalarSlots::Dense { locals, .. } => {
-                if locals.get(i) != Some(&kind) {
+            ScalarSlots::Dense { locals, source, .. } => {
+                if locals.get(i) != Some(&kind)
+                    || source
+                        .locals
+                        .get(i)
+                        .and_then(|local| WordKind::from_ty(&local.ty).ok())
+                        != Some(kind)
+                {
                     return Err(error("local slot identity/type differs"));
                 }
                 self.frame.slot(i).map_err(asm_error)
             }
+            #[cfg(test)]
             ScalarSlots::Copy { frame, .. } => {
                 let local = frame.local(i)?;
                 if local.shape().lanes() != [kind].as_slice()
@@ -281,6 +299,7 @@ impl<'a, 'p> Emitter<'a, 'p> {
             ScalarSlots::Dense {
                 locals,
                 scratch_words,
+                ..
             } => {
                 if i >= scratch_words {
                     return Err(error("scratch slot outside retained plan"));
@@ -291,6 +310,7 @@ impl<'a, 'p> Emitter<'a, 'p> {
                     .ok_or_else(|| error("scratch slot index overflow"))?;
                 self.frame.slot(offset).map_err(asm_error)
             }
+            #[cfg(test)]
             ScalarSlots::Copy {
                 frame,
                 stage_words,
@@ -654,6 +674,7 @@ pub(super) fn emit_width(proof: &VerifiedProgram) -> Result<WidthEmission, Strin
 /// Obtain the exact original ranked natural-loop and fixed-point plan.
 /// No caller can furnish a detached plan, altered actions or backedge list.
 /// This separate entry intentionally does not alter width/public admission.
+#[cfg(test)]
 pub(super) fn emit_loop_width(proof: &VerifiedProgram) -> Result<LoopEmission, String> {
     let loop_plan = plan_loop_width(proof)?;
     let (width, edges, body) = emit_plan(proof, loop_plan.width(), false)?;
@@ -698,6 +719,7 @@ pub(super) fn emit_loop_width(proof: &VerifiedProgram) -> Result<LoopEmission, S
     })
 }
 
+#[cfg(test)]
 pub(super) fn emit_selected_width(
     proof: &VerifiedProgram,
     entry: &str,

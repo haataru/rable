@@ -1,59 +1,109 @@
 //! Private clean-room x86-64 O0 experiment. The default Cranelift route and
 //! all existing public profiles remain unchanged. No file/host launch API.
 mod abi;
+#[cfg(test)]
 mod advanced_artifact;
 mod asm;
+#[cfg(test)]
 mod backend;
+#[cfg(test)]
 mod call_lower;
+#[cfg(test)]
 mod copy_abi;
+#[cfg(test)]
 mod copy_artifact;
+#[cfg(test)]
 mod copy_emit;
+#[cfg(test)]
 mod copy_fixed_smoke;
+#[cfg(test)]
 mod copy_lower;
+#[cfg(test)]
 mod copy_validate;
+#[cfg(test)]
 mod direct;
+#[cfg(test)]
 mod direct_abi;
+#[cfg(test)]
 mod direct_smoke;
+#[cfg(test)]
 mod direct_validate;
+#[cfg(test)]
 mod dynamic_copy_fixed_smoke;
 mod elf;
+#[cfg(feature = "own-o0-experimental")]
+pub(super) mod experimental;
+#[cfg(test)]
 mod fixed_smoke;
+#[cfg(test)]
 mod freestanding_object;
+#[cfg(test)]
 mod loop_artifact;
+#[cfg(test)]
 mod loop_fixed_smoke;
+#[cfg(test)]
 mod loop_flow;
+#[cfg(test)]
 mod loop_validate;
 mod lower;
+#[cfg(test)]
 pub(crate) mod mixed_companion_reloc;
+#[cfg(test)]
 mod mixed_lower;
+#[cfg(test)]
 pub(crate) mod mixed_own_validate;
+#[cfg(test)]
 pub(crate) mod mixed_resource_reloc;
+#[cfg(test)]
 mod object;
+#[cfg(test)]
 mod reloc_object;
+#[cfg(test)]
 mod resource_abi;
+#[cfg(test)]
 mod resource_emit;
+#[cfg(test)]
 mod resource_lower;
+#[cfg(test)]
 pub(crate) mod resource_reloc;
+#[cfg(test)]
 mod scalar_object;
+#[cfg(test)]
 mod scalar_wide_object;
+#[cfg(test)]
 mod selected_companion;
+#[cfg(test)]
 mod typed_mutation_emit;
+#[cfg(test)]
 mod typed_mutation_reloc;
+#[cfg(test)]
 mod typed_mutation_validate;
+#[cfg(test)]
 mod typed_resource_abi;
+#[cfg(test)]
 mod typed_resource_lower;
+#[cfg(test)]
 mod typed_vector_emit;
+#[cfg(test)]
 mod typed_vector_reloc;
+#[cfg(test)]
 mod typed_vector_validate;
 mod validate;
+#[cfg(test)]
 mod verified_link;
+#[cfg(test)]
 mod wide_call_catalog;
+#[cfg(test)]
 mod wide_direct;
+#[cfg(test)]
 mod wide_direct_fixed_smoke;
+#[cfg(test)]
 mod wide_validate;
 mod width;
+#[cfg(test)]
 mod width_abi;
 mod width_emit;
+#[cfg(test)]
 mod width_fixed_smoke;
 mod width_lower;
 mod width_validate;
@@ -227,12 +277,15 @@ pub(super) fn build_candidate(proof: &VerifiedProgram) -> Result<Artifact, Strin
 
 /// Even an independently matched finite observation is data only. This token
 /// neither grants host execution authority nor certifies the general backend.
+#[cfg(test)]
 struct ValidatedArtifact(Artifact);
+#[cfg(test)]
 impl ValidatedArtifact {
     fn bytes(&self) -> &[u8] {
         self.0.bytes()
     }
 }
+#[cfg(test)]
 fn build_validated(proof: &VerifiedProgram) -> Result<ValidatedArtifact, String> {
     let candidate = build_candidate(proof)?;
     validate::validate(proof, &candidate)?;

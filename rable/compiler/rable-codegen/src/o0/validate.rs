@@ -99,6 +99,7 @@ fn compare_image(
 /// Bind acceptance to the checked original program, not any source text
 /// parsed again from an external path or expected status supplied by the
 /// candidate emitter. Validation is not a public admission token.
+#[cfg(test)]
 pub(super) fn validate(p: &VerifiedProgram, candidate: &Artifact) -> Result<(), String> {
     observe(p, candidate).map(|_| ())
 }

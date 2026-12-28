@@ -1,0 +1,97 @@
+#![cfg(all(
+    feature = "own-o0-experimental",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+
+// This is an integration test: the dependency library is compiled with the
+// feature, but without cfg(test). An accidental unit-test-only implementation
+// cannot satisfy these imports or calls.
+use rable_codegen::{OwnO0Error, OwnO0Route, compile_experimental_own_o0};
+use rable_logic::VerifiedProgram;
+
+fn proof(source: &str) -> VerifiedProgram {
+    let syntax = rable_syntax::parse(source).unwrap();
+    let mir = rable_mir::lower(&syntax).unwrap();
+    rable_logic::verify(&mir).verified.unwrap()
+}
+
+#[test]
+fn normal_library_feature_emits_and_independently_models_original_closed_mir() {
+    use OwnO0Route::*;
+    let a = proof(
+        "#[verified] #[total] fn main()->u64 ensures{result==298}{let x:u64=149;return x*2;}",
+    );
+    let other = proof("#[verified] #[total] fn main()->u64 ensures{result==298}{return 298;}");
+    let duplicate_token = proof(
+        "#[verified] #[total] fn main()->u64 ensures{result==298}{let x:u64=149;return x*2;}",
+    );
+    let owned = compile_experimental_own_o0(&a, ClosedScalar).unwrap();
+    assert_eq!(owned.route(), ClosedScalar);
+    assert_eq!(owned.full_return_word(), 298);
+    assert_eq!(owned.modeled_exit_status(), 42);
+    assert_eq!(&owned.bytes()[..4], b"\x7fELF");
+    assert_eq!(
+        owned.bytes(),
+        compile_experimental_own_o0(&a, ClosedScalar)
+            .unwrap()
+            .bytes()
+    );
+    assert_ne!(
+        owned.bytes(),
+        compile_experimental_own_o0(&other, ClosedScalar)
+            .unwrap()
+            .bytes()
+    );
+    assert!(owned.check_binding(&a, ClosedScalar).is_ok());
+    assert!(matches!(
+        owned.check_binding(&other, ClosedScalar),
+        Err(OwnO0Error::BindingRejected(_))
+    ));
+    assert!(matches!(
+        owned.check_binding(&duplicate_token, ClosedScalar),
+        Err(OwnO0Error::BindingRejected(_))
+    ));
+    assert!(matches!(
+        owned.check_binding(&a, ClosedWidth),
+        Err(OwnO0Error::BindingRejected(_))
+    ));
+
+    let signed =
+        proof("#[verified] #[total] fn main()->i8 ensures{result==-1}{let x:i8=0;return ~x;}");
+    let unsigned = proof("#[verified] #[total] fn main()->u8 ensures{result==255}{return 255;}");
+    let signed_image = compile_experimental_own_o0(&signed, ClosedWidth).unwrap();
+    let unsigned_image = compile_experimental_own_o0(&unsigned, ClosedWidth).unwrap();
+    assert_eq!(signed_image.full_return_word(), u64::MAX);
+    assert_eq!(unsigned_image.full_return_word(), 255);
+    assert_eq!(signed_image.modeled_exit_status(), 255);
+    assert_eq!(unsigned_image.modeled_exit_status(), 255);
+    assert_ne!(signed_image.bytes(), unsigned_image.bytes());
+    assert!(matches!(
+        compile_experimental_own_o0(&signed, ClosedScalar),
+        Err(OwnO0Error::RouteRejected(_))
+    ));
+    assert!(signed_image.check_binding(&signed, ClosedWidth).is_ok());
+}
+
+#[test]
+fn experimental_selection_is_never_an_implicit_other_producer() {
+    use OwnO0Route::*;
+    let direct = proof(
+        "#[verified] #[total] fn id(x:u64)->u64 ensures{result==x}{return x;} #[verified] #[total] fn main()->u64 ensures{result==42}{return id(42);}",
+    );
+    let looped = proof(
+        "#[verified] #[total] fn main()->u64 ensures{result==3}{let mut x:u64=0;while x<3 invariant{x<=3} decreases{3-x}{x=x+1;}return x;}",
+    );
+    let copy = proof(
+        "#[verified] #[total] fn main()->u64 ensures{result==42}{let mut a:[u64;2]=[7,42];a=a;return a[1];}",
+    );
+    for original in [&direct, &looped, &copy] {
+        for route in [ClosedScalar, ClosedWidth] {
+            assert!(matches!(
+                compile_experimental_own_o0(original, route),
+                Err(OwnO0Error::RouteRejected(_))
+            ));
+        }
+    }
+}

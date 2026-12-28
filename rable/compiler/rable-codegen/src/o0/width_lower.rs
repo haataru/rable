@@ -388,6 +388,7 @@ impl Planner<'_> {
 /// offsets; prevalidate every expression local against its actual type so
 /// a non-scalar local can never be mistaken for a scalar placeholder.
 /// Scratch indices remain relative to one evaluational expression bank.
+#[cfg(test)]
 pub(super) fn plan_projection_free_scalar(
     source: &Function,
     expr: &Expr,
@@ -902,6 +903,7 @@ pub(super) fn draft_width_plan(proof: &VerifiedProgram) -> Result<WidthPlan<'_>,
     source_body(proof, f)
 }
 /// Separate original selected checked scalar body (not the ordinary main gate).
+#[cfg(test)]
 pub(super) fn plan_selected_width<'p>(
     proof: &'p VerifiedProgram,
     entry: &str,

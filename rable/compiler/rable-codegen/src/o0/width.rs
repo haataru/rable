@@ -1,12 +1,14 @@
 //! Separate private scalar-width O0 artifact gate. The original scalar and
 //! direct-call routes remain unchanged. No public admission or host launch.
+#[cfg(test)]
+use super::width_validate;
 use super::{
     Text, elf, payload,
     width_emit::{WidthEmission, emit_width},
-    width_validate,
 };
 use rable_logic::VerifiedProgram;
 use rable_mir::Program;
+#[cfg(test)]
 use rable_semantics::ElfObservation;
 
 /// Retain the exact source proof's immutable MIR, machine text and metadata.
@@ -70,11 +72,13 @@ pub(super) fn build_width_candidate(proof: &VerifiedProgram) -> Result<WidthArti
 
 /// Independent actual decoded model comparison covers only the closed source
 /// and initial state. This is data-only evidence, never authority to run.
+#[cfg(test)]
 struct WidthValidated {
     artifact: WidthArtifact,
     observation: ElfObservation,
 }
 
+#[cfg(test)]
 fn build_width_validated(proof: &VerifiedProgram) -> Result<WidthValidated, String> {
     let artifact = build_width_candidate(proof)?;
     let observation =
