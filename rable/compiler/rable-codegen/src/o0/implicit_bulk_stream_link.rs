@@ -1,0 +1,326 @@
+//! Four original bounded bulk stream images only. Compare full completed
+//! request/count/status/bytes/exit and exact rejection kind with original
+//! source reference under fixed partition schedules. Existing observer has
+//! no partial owner-effect trace on missing or malformed response. No host.
+use super::{
+    implicit_bulk_stream_loop::{Reply, Row, reference_rows},
+    implicit_bulk_stream_reloc::Candidate,
+};
+use rable_semantics::{
+    BulkResponseKind, BulkStdin, BulkStreamPolicy, ElfBulkStreamObservation,
+    bulk_stream_reference::{Completion, Fault, Incomplete, ResponseKind},
+    byte_vec::ReserveOutcome,
+    model_linux_bulk_stream_elf,
+};
+use std::{
+    fs::{self, File, OpenOptions},
+    os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+    path::PathBuf,
+};
+type R<T> = Result<T, String>;
+const IMAGE_LIMIT: u64 = 16 * 1024 * 1024;
+const FUEL: u64 = 5_000_000;
+fn err(s: &str) -> String {
+    format!("implicit bulk stream O0 fixed link: {s}")
+}
+fn io(e: std::io::Error) -> String {
+    e.to_string()
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Identity {
+    dev: u64,
+    ino: u64,
+    uid: u32,
+    mode: u32,
+    links: u64,
+    len: u64,
+}
+impl Identity {
+    fn of(m: &fs::Metadata) -> Self {
+        Self {
+            dev: m.dev(),
+            ino: m.ino(),
+            uid: m.uid(),
+            mode: m.mode(),
+            links: m.nlink(),
+            len: m.len(),
+        }
+    }
+}
+/// Exact compiler-linked original retained in a private directory, read-only
+/// and lacking any process, permission transition or path getter API.
+struct Retained {
+    dir: tempfile::TempDir,
+    held_dir: File,
+    dir_id: Identity,
+    file: File,
+    path: PathBuf,
+    id: Identity,
+    bytes: Vec<u8>,
+}
+impl Retained {
+    fn link(c: &Candidate<'_>, runtime: &[u8]) -> R<Self> {
+        c.validate_fixed_runtime(runtime)?;
+        let dir = tempfile::Builder::new()
+            .prefix("rable-own-bulk-stream-")
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .map_err(io)?;
+        let held_dir = OpenOptions::new()
+            .read(true)
+            .custom_flags(0o200000 | 0o400000)
+            .open(dir.path())
+            .map_err(io)?;
+        let initial = Identity::of(&held_dir.metadata().map_err(io)?);
+        if initial.mode & 0o7777 != 0o700
+            || initial != Identity::of(&fs::symlink_metadata(dir.path()).map_err(io)?)
+        {
+            return Err(err("private directory identity differs"));
+        }
+        let path = dir.path().join("original");
+        if !matches!(fs::symlink_metadata(&path),Err(e) if e.kind()==std::io::ErrorKind::NotFound) {
+            return Err(err("linked output already present"));
+        }
+        crate::link_parts(c.object(), Some(runtime), None, &path)?;
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(0o400000)
+            .open(&path)
+            .map_err(io)?;
+        let metadata = file.metadata().map_err(io)?;
+        if !metadata.is_file()
+            || metadata.nlink() != 1
+            || metadata.uid() != initial.uid
+            || !(1..=IMAGE_LIMIT).contains(&metadata.len())
+        {
+            return Err(err("fixed original inode differs"));
+        }
+        file.set_permissions(fs::Permissions::from_mode(0o400))
+            .map_err(io)?;
+        let id = Identity::of(&file.metadata().map_err(io)?);
+        let dir_id = Identity::of(&held_dir.metadata().map_err(io)?);
+        if (dir_id.dev, dir_id.ino, dir_id.uid, dir_id.mode)
+            != (initial.dev, initial.ino, initial.uid, initial.mode)
+        {
+            return Err(err("directory changed during link"));
+        }
+        let mut bytes = vec![0; id.len as usize];
+        file.read_exact_at(&mut bytes, 0).map_err(io)?;
+        let this = Self {
+            dir,
+            held_dir,
+            dir_id,
+            file,
+            path,
+            id,
+            bytes,
+        };
+        this.check()?;
+        c.bind_linked_image(&this.bytes)?;
+        Ok(this)
+    }
+    fn check(&self) -> R<()> {
+        let dir = self.held_dir.metadata().map_err(io)?;
+        let named_dir = fs::symlink_metadata(self.dir.path()).map_err(io)?;
+        let named = fs::symlink_metadata(&self.path).map_err(io)?;
+        let held = self.file.metadata().map_err(io)?;
+        if !dir.is_dir()
+            || !named_dir.is_dir()
+            || Identity::of(&dir) != self.dir_id
+            || Identity::of(&named_dir) != self.dir_id
+            || self.dir_id.mode & 0o7777 != 0o700
+            || !held.is_file()
+            || !named.is_file()
+            || Identity::of(&held) != self.id
+            || Identity::of(&named) != self.id
+            || self.id.mode & 0o7777 != 0o400
+            || self.id.links != 1
+            || self.id.uid != self.dir_id.uid
+            || self.id.len != self.bytes.len() as u64
+        {
+            return Err(err(
+                "retained directory or original inode/mode/extent differs",
+            ));
+        }
+        let mut actual = vec![0; self.bytes.len()];
+        self.file.read_exact_at(&mut actual, 0).map_err(io)?;
+        if actual != self.bytes {
+            return Err(err("retained original bytes changed"));
+        }
+        let inventory = fs::read_dir(self.dir.path())
+            .map_err(io)?
+            .map(|e| e.map(|e| e.file_name()))
+            .collect::<Result<std::collections::BTreeSet<_>, _>>()
+            .map_err(io)?;
+        if inventory != [std::ffi::OsString::from("original")].into() {
+            return Err(err("retained private directory inventory differs"));
+        }
+        Ok(())
+    }
+}
+
+fn actual_reply(row: &Reply) -> BulkStdin<'_> {
+    match row {
+        Reply::Data(bytes) => BulkStdin::Data(bytes),
+        Reply::Eof => BulkStdin::Eof,
+        Reply::Error => BulkStdin::Error,
+    }
+}
+fn compare(row: &Row, actual: &Result<ElfBulkStreamObservation, String>) -> R<()> {
+    match (&row.report.completion, actual) {
+        (Completion::Returned(_), Ok(observed)) => {
+            let expected = row
+                .report
+                .returned_length()
+                .ok_or_else(|| err("original full length absent"))?;
+            if observed.elf.exit_arg != expected
+                || observed.elf.exit != expected as u8
+                || observed.total != row.report.total
+                || observed.reads.len() != row.report.reads.len()
+            {
+                return Err(err("bulk full result/total/read count differs"));
+            }
+            let mut prefix = vec![];
+            for (s, m) in row.report.reads.iter().zip(&observed.reads) {
+                let kind = match s.response {
+                    ResponseKind::Data => BulkResponseKind::Data,
+                    ResponseKind::Eof => BulkResponseKind::Eof,
+                    ResponseKind::Error => BulkResponseKind::Error,
+                };
+                if (kind, s.requested, s.actual, s.status, s.bytes.as_slice())
+                    != (
+                        m.response,
+                        m.requested,
+                        m.actual,
+                        m.status,
+                        m.bytes.as_slice(),
+                    )
+                {
+                    return Err(err(
+                        "bulk completed requested/count/status/transferred bytes differ",
+                    ));
+                }
+                prefix.extend_from_slice(&m.bytes);
+            }
+            if row.report.prefix.as_ref().is_none_or(|p| p.bytes != prefix) {
+                return Err(err("bulk completed transferred prefix differs"));
+            }
+            // Old unchanged model validates the original exact mapped extent
+            // and transfer before recording a completed request. It does not
+            // expose a separate retained initialized-owner snapshot.
+        }
+        (Completion::Incomplete(Incomplete::MissingReadResponse), Err(why))
+            if why == "bulk stream read schedule exhausted (inconclusive)" => {}
+        (Completion::Fault(Fault::MalformedData { .. }), Err(why))
+            if why == "malformed bulk data response (inconclusive)" => {}
+        _ => {
+            return Err(err(
+                "bulk source completed/missing/malformed kind differs from actual decoder",
+            ));
+        }
+    }
+    Ok(())
+}
+#[test]
+fn actual_own_o0_original_bulk_stream_fixed_rows_no_launch() {
+    const SOURCE: &str =
+        include_str!("../../../rable-mir/tests/fixtures/byte-buffer/bulk-stream-loop.rb");
+    let runtime = crate::buffer_link::compile_stream_runtime().unwrap();
+    let mut total = (0, 0, 0);
+    for n in [0, 1, 17, 4096] {
+        let ast = rable_syntax::parse(&SOURCE.replace("4096", &n.to_string())).unwrap();
+        let original = rable_mir::bulk_stream_loop::lower_source(&ast).unwrap();
+        let proof = rable_logic::verify_bounded_bulk_stream(&original).unwrap();
+        let c = Candidate::build(&proof).unwrap();
+        assert_eq!(c.emission().rank.limit, n);
+        let retained = Retained::link(&c, &runtime).unwrap();
+        let mut counts = (0, 0, 0);
+        for row in reference_rows(&proof).unwrap() {
+            retained.check().unwrap();
+            let reads: Vec<_> = row.replies.iter().map(actual_reply).collect();
+            let actual = model_linux_bulk_stream_elf(
+                &retained.bytes,
+                FUEL,
+                BulkStreamPolicy {
+                    reads: &reads,
+                    max_bytes: n,
+                    allow_mmap_at_most: if row.reserve == ReserveOutcome::Available {
+                        n
+                    } else {
+                        0
+                    },
+                },
+            );
+            compare(&row, &actual).unwrap();
+            match actual {
+                Ok(observed) => {
+                    counts.0 += 1;
+                    let mut wrong = observed.clone();
+                    wrong.elf.exit_arg ^= 1 << 32;
+                    assert!(compare(&row, &Ok(wrong)).is_err());
+                    let mut wrong = observed.clone();
+                    wrong.total ^= 1;
+                    assert!(compare(&row, &Ok(wrong)).is_err());
+                    if let Some(first) = observed.reads.first() {
+                        let mut wrong = observed.clone();
+                        wrong.reads[0].requested ^= 1;
+                        assert!(compare(&row, &Ok(wrong)).is_err());
+                        if !first.bytes.is_empty() {
+                            let mut wrong = observed;
+                            wrong.reads[0].bytes[0] ^= 1;
+                            assert!(compare(&row, &Ok(wrong)).is_err());
+                        }
+                    }
+                }
+                Err(_)
+                    if matches!(
+                        row.report.completion,
+                        Completion::Incomplete(Incomplete::MissingReadResponse)
+                    ) =>
+                {
+                    counts.1 += 1;
+                    assert!(
+                        compare(
+                            &row,
+                            &Err("malformed bulk data response (inconclusive)".into())
+                        )
+                        .is_err()
+                    );
+                }
+                Err(_) => {
+                    counts.2 += 1;
+                    assert!(
+                        compare(
+                            &row,
+                            &Err("bulk stream read schedule exhausted (inconclusive)".into())
+                        )
+                        .is_err()
+                    );
+                }
+            }
+            retained.check().unwrap();
+        }
+        c.bind_linked_image(&retained.bytes).unwrap();
+        assert_eq!(
+            counts,
+            match n {
+                0 => (2, 0, 0),
+                1 => (4, 1, 2),
+                17 => (7, 2, 2),
+                4096 => (15, 6, 2),
+                _ => unreachable!(),
+            }
+        );
+        total.0 += counts.0;
+        total.1 += counts.1;
+        total.2 += counts.2;
+        eprintln!(
+            "own O0 bulk StreamLoop limit {n}: {} retained bytes, {} completed + {} missing + {} malformed",
+            retained.bytes.len(),
+            counts.0,
+            counts.1,
+            counts.2
+        );
+    }
+    assert_eq!(total, (28, 9, 6));
+}
