@@ -9,6 +9,7 @@ mod direct_smoke;
 mod direct_validate;
 mod elf;
 mod fixed_smoke;
+mod loop_flow;
 mod lower;
 mod validate;
 mod width_emit;

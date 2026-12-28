@@ -105,3 +105,23 @@ Direct-call loops and any wider resource/effect control flow are separate
 future composition gates. Do not wire this into the accepted acyclic
 direct route until its independent per-activation call observer and a
 separate loop gate cover both together.
+
+## Private text emission follow-up
+
+`emit_loop_width(&VerifiedProgram)` obtains the ranked plan internally and
+passes its immutable scalar plan to the same private emitter implementation as
+`emit_width`; the old entry still uses `plan_width` and rejects live cycles.
+Every original live `Goto`/`Branch` has an edge witness at the actual E9 or
+0F85 instruction offset, with original source block IDs and branch outcome.
+These include edges to proof-dead blocks (which retain the exact UD2 trap),
+not synthetic prologue jumps or machine arithmetic guard traps. A source
+backedge is identified by the original dominance graph and proof cutpoint,
+not by the sign of a machine displacement. The source ranking header retains
+its identity and exact predecessor list, even when it has no live backedge.
+
+This produces raw text and metadata only: it is not an executable admission.
+The independent observer must reconstruct the source CFG and rank inventory,
+validate that machine edge targets match exact original labels, and compare
+bounded original MIR execution with the same candidate machine image. It must
+reject source or machine fuel exhaustion without extending either budget or
+claiming a numeric bound from ranking. No public backend or default changes.
