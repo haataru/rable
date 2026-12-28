@@ -261,11 +261,31 @@ pub(super) struct ReadGuard {
 }
 impl ReadGuard {
     pub(super) fn before(
-        action: Action,
+        plan: &PrefixPlan<'_>,
+        block: usize,
+        ordinal: usize,
         roles: &[u64],
         owner: BufferObservation,
         peer: BufferObservation,
     ) -> R<Self> {
+        let b = plan
+            .blocks()
+            .get(block)
+            .ok_or_else(|| err("read block absent"))?;
+        let instruction = b
+            .instructions
+            .get(ordinal)
+            .ok_or_else(|| err("read source site absent"))?;
+        if b.id != block
+            || instruction.ordinal != ordinal
+            || !std::ptr::eq(
+                instruction.source,
+                &plan.source().blocks[block].ops[ordinal],
+            )
+        {
+            return Err(err("read source site identity differs"));
+        }
+        let action = instruction.action;
         let Action::ReadInto {
             role,
             file,
@@ -556,10 +576,10 @@ mod tests {
         roles[p.ids.probe] = 18;
         roles[p.ids.total] = 3;
         roles[p.ids.requested] = 13;
-        let action = plan.blocks()[p.cutpoints.acquisition.read]
+        let instruction = plan.blocks()[p.cutpoints.acquisition.read]
             .instructions
             .iter()
-            .find_map(|i| matches!(i.action, Action::ReadInto { .. }).then_some(i.action))
+            .find(|i| matches!(i.action, Action::ReadInto { .. }))
             .unwrap();
         let owner = BufferObservation {
             token: 17,
@@ -571,8 +591,17 @@ mod tests {
             cap: 1,
             len: 0,
         };
-        let guard = ReadGuard::before(action, &roles, owner, peer).unwrap();
+        let guard = ReadGuard::before(
+            &plan,
+            p.cutpoints.acquisition.read,
+            instruction.ordinal,
+            &roles,
+            owner,
+            peer,
+        )
+        .unwrap();
         assert_eq!(guard.args(), [roles[p.ids.file], 17, 13]);
+        assert!(ReadGuard::before(&plan, usize::MAX, 0, &roles, owner, peer).is_err());
         assert_eq!(
             guard
                 .after(2, BufferObservation { len: 5, ..owner }, peer)
