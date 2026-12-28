@@ -339,7 +339,6 @@ fn encode(m: &Manifest<'_>) -> R<Vec<u8>> {
             info: 1,
             align: 8,
             entry: RELA as u64,
-            ..Section::default()
         },
         Section {
             name: 18,
@@ -376,7 +375,12 @@ fn encode(m: &Manifest<'_>) -> R<Vec<u8>> {
             ..Section::default()
         },
     ];
-    for (row, section) in image[shoff..].chunks_exact_mut(SHDR).zip(sections) {
+    for (row, section) in image[shoff..]
+        .as_chunks_mut::<SHDR>()
+        .0
+        .iter_mut()
+        .zip(sections)
+    {
         section.write(row);
     }
     Ok(image)
@@ -460,7 +464,9 @@ fn audit_object(image: &[u8], m: &Manifest<'_>) -> R<()> {
         return Err(err("actual section table extent differs"));
     }
     let sections = image[shoff..]
-        .chunks_exact(SHDR)
+        .as_chunks::<SHDR>()
+        .0
+        .iter()
         .map(section)
         .collect::<R<Vec<_>>>()?;
     let text_end = HEADER + m.text.len();
@@ -514,7 +520,6 @@ fn audit_object(image: &[u8], m: &Manifest<'_>) -> R<()> {
             info: 1,
             align: 8,
             entry: RELA as u64,
-            ..Section::default()
         },
         Section {
             name: 18,
