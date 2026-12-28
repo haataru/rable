@@ -4,8 +4,15 @@
 use super::{
     freestanding_object::extract_direct,
     object,
-    wide_direct::{WideDirectEmission, emit_selected_wide, emit_selected_wide_stack8, finish_link},
-    wide_validate::{validate_selected_emission, validate_selected_stack8_emission},
+    wide_direct::{
+        WideDirectEmission, emit_selected_wide, emit_selected_wide_stack8,
+        emit_selected_wide_stack32, finish_link,
+    },
+    wide_validate::{
+        validate_selected_emission, validate_selected_stack8_emission,
+        validate_selected_stack32_emission,
+    },
+    width_abi::ScalarTransport,
 };
 use rable_logic::VerifiedProgram;
 use rable_mir::Program;
@@ -22,12 +29,16 @@ fn selected(proof: &VerifiedProgram, entry: &str) -> Result<usize, String> {
         .position(|f| std::ptr::eq(f, source))
         .ok_or_else(|| "selected original wide source absent".into())
 }
-fn lower(proof: &VerifiedProgram, entry: &str, stack8: bool) -> Result<WideDirectEmission, String> {
+fn lower(
+    proof: &VerifiedProgram,
+    entry: &str,
+    transport: ScalarTransport,
+) -> Result<WideDirectEmission, String> {
     let id = selected(proof, entry)?;
-    let raw = if stack8 {
-        emit_selected_wide_stack8(proof, id)?
-    } else {
-        emit_selected_wide(proof, id)?
+    let raw = match transport {
+        ScalarTransport::Register6 => emit_selected_wide(proof, id)?,
+        ScalarTransport::Stack8 => emit_selected_wide_stack8(proof, id)?,
+        ScalarTransport::Stack32 => emit_selected_wide_stack32(proof, id)?,
     };
     if !(2..=16).contains(&raw.functions.len()) {
         return Err("selected wide object requires multi-function closure".into());
@@ -50,7 +61,7 @@ struct Candidate {
     original: Program,
     entry: String,
     selected: usize,
-    stack8: bool,
+    transport: ScalarTransport,
     emission: WideDirectEmission,
     bytes: Vec<u8>,
 }
@@ -63,8 +74,23 @@ impl Candidate {
         entry: &str,
         stack8: bool,
     ) -> Result<Self, String> {
+        Self::build_mode(
+            proof,
+            entry,
+            if stack8 {
+                ScalarTransport::Stack8
+            } else {
+                ScalarTransport::Register6
+            },
+        )
+    }
+    fn build_mode(
+        proof: &VerifiedProgram,
+        entry: &str,
+        transport: ScalarTransport,
+    ) -> Result<Self, String> {
         let selected = selected(proof, entry)?;
-        let emission = lower(proof, entry, stack8)?;
+        let emission = lower(proof, entry, transport)?;
         if emission.entry != selected {
             return Err("selected wide emitted original root differs".into());
         }
@@ -77,7 +103,7 @@ impl Candidate {
             original: proof.program().clone(),
             entry: entry.into(),
             selected,
-            stack8,
+            transport,
             emission,
             bytes,
         };
@@ -88,7 +114,7 @@ impl Candidate {
         if self.original != *proof.program()
             || self.entry != entry
             || self.selected != selected(proof, entry)?
-            || self.emission != lower(proof, entry, self.stack8)?
+            || self.emission != lower(proof, entry, self.transport)?
         {
             return Err("selected wide original proof or exact closure lowering differs".into());
         }
@@ -113,10 +139,16 @@ impl Candidate {
         self.check_binding(proof, entry)?;
         let (actual, _) = extract_direct(&self.bytes, self.selected)?;
         let image = super::image(&super::Text::new(actual.to_vec(), 0)?)?;
-        if self.stack8 {
-            validate_selected_stack8_emission(proof, entry, &image, &self.emission)
-        } else {
-            validate_selected_emission(proof, entry, &image, &self.emission)
+        match self.transport {
+            ScalarTransport::Register6 => {
+                validate_selected_emission(proof, entry, &image, &self.emission)
+            }
+            ScalarTransport::Stack8 => {
+                validate_selected_stack8_emission(proof, entry, &image, &self.emission)
+            }
+            ScalarTransport::Stack32 => {
+                validate_selected_stack32_emission(proof, entry, &image, &self.emission)
+            }
         }
     }
 }
@@ -307,4 +339,148 @@ fn selected_stack8_all_scalar_word_kinds_canonical_homes_and_nine_rejected() {
     let p=proof("#[verified] #[total] fn leaf(a:u64,b:u64,c:u64,d:u64,e:u64,f:u64,g:u64,h:u64,i:u64)->u64 ensures{result==i}{return i;}
         #[verified] #[total] fn chosen()->u64 ensures{result==9}{return leaf(1,2,3,4,5,6,7,8,9);}");
     assert!(Candidate::build_for_transport(&p, "chosen", true).is_err());
+}
+
+#[test]
+fn selected_stack32_original_nested_full_and_short_calls_repeated_epochs() {
+    use rable_semantics::O0CallEvent;
+    let params = |n| {
+        (0..n)
+            .map(|i| format!("a{i}:u64"))
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    let names = |n| {
+        (0..n)
+            .map(|i| format!("a{i}"))
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    let first = (1..32).chain([u64::MAX]).collect::<Vec<_>>();
+    let second = (101..132).chain([u64::MAX]).collect::<Vec<_>>();
+    let call = |v: &[u64]| v.iter().map(u64::to_string).collect::<Vec<_>>().join(",");
+    let src = format!(
+        "#[verified] #[total] fn unused()->u64 ensures{{result==0}}{{return 0;}}
+       #[verified] #[total] fn leaf9({})->u64 ensures{{result==a8}}{{return a8;}}
+       #[verified] #[total] fn chosen()->u64 ensures{{result==18446744073709551615}} {{
+           let x:u64=relay({}); let y:u64=leaf9({}); return relay({});
+       }}
+       #[verified] #[total] fn relay({})->u64 ensures{{result==a31}} {{
+           let z:u64=leaf9({}); return leaf32({});
+       }}
+       #[verified] #[total] fn leaf32({})->u64 ensures{{result==a31}}{{return a31;}}",
+        params(9),
+        call(&first),
+        call(&second[..9]),
+        call(&second),
+        params(32),
+        names(9),
+        names(32),
+        params(32)
+    );
+    let p = proof(&src);
+    assert!(Candidate::build(&p, "chosen").is_err());
+    assert!(Candidate::build_for_transport(&p, "chosen", true).is_err());
+    let c = Candidate::build_mode(&p, "chosen", ScalarTransport::Stack32).unwrap();
+    let actual = c.observe(&p, "chosen").unwrap();
+    assert_eq!(actual.elf.exit_arg, u64::MAX);
+    assert_eq!(actual.max_depth, 3);
+    assert_eq!(
+        actual
+            .events
+            .iter()
+            .filter_map(|e| if let O0CallEvent::Enter { function, args, .. } = e {
+                Some((*function, args.clone()))
+            } else {
+                None
+            })
+            .collect::<Vec<_>>(),
+        [
+            (2, vec![]),
+            (3, first.clone()),
+            (1, first[..9].to_vec()),
+            (4, first.clone()),
+            (1, second[..9].to_vec()),
+            (3, second.clone()),
+            (1, second[..9].to_vec()),
+            (4, second.clone())
+        ]
+    );
+    assert_eq!(
+        actual
+            .events
+            .iter()
+            .filter(|e| matches!(e, O0CallEvent::Destination { .. }))
+            .count(),
+        7
+    );
+    assert_eq!(
+        c.bytes,
+        Candidate::build_mode(&p, "chosen", ScalarTransport::Stack32)
+            .unwrap()
+            .bytes
+    );
+    assert!(c.check_binding(&p, "unused").is_err());
+}
+#[test]
+fn selected_stack32_mixed_actual_full_word_ingress_and_thirty_three_rejected() {
+    use rable_semantics::O0CallEvent;
+    let kinds = [
+        ("u8", "255", 255),
+        ("u16", "65535", 65535),
+        ("u32", "4294967295", u32::MAX as u64),
+        ("u64", "18446744073709551615", u64::MAX),
+        ("i8", "-128", (-128i64) as u64),
+        ("i16", "-32768", (-32768i64) as u64),
+        ("i32", "-2147483648", i32::MIN as u64),
+        ("i64", "-9223372036854775808", i64::MIN as u64),
+        ("bool", "true", 1),
+    ];
+    let types = (0..32).map(|i| kinds[i % kinds.len()]).collect::<Vec<_>>();
+    let (ret, edge, want) = types[31];
+    let params = types
+        .iter()
+        .enumerate()
+        .map(|(i, (t, _, _))| format!("a{i}:{t}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let args = types
+        .iter()
+        .map(|(_, x, _)| *x)
+        .collect::<Vec<_>>()
+        .join(",");
+    let expected = types.iter().map(|(_, _, w)| *w).collect::<Vec<_>>();
+    let p = proof(&format!(
+        "#[verified] #[total] fn leaf({params})->{ret} ensures{{result==a31}}{{return a31;}}
+        #[verified] #[total] fn chosen()->{ret} ensures{{result=={edge}}}{{return leaf({args});}}"
+    ));
+    let c = Candidate::build_mode(&p, "chosen", ScalarTransport::Stack32).unwrap();
+    let actual = c.observe(&p, "chosen").unwrap();
+    assert_eq!(actual.elf.exit_arg, want);
+    assert!(
+        actual
+            .events
+            .iter()
+            .any(|e| matches!(e,O0CallEvent::Enter{function:0,args,..} if args==&expected))
+    );
+    let params = (0..33)
+        .map(|i| format!("a{i}:u64"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let args = (1..=33)
+        .map(|i| i.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    let src = format!(
+        "#[verified] #[total] fn leaf({params})->u64 ensures{{result==a32}}{{return a32;}}
+        #[verified] #[total] fn chosen()->u64 ensures{{result==33}}{{return leaf({args});}}"
+    );
+    // A source already refused by the original verifier need not be made
+    // legal merely to exercise a private backend boundary.
+    if let Ok(ast) = rable_syntax::parse(&src)
+        && let Ok(m) = rable_mir::lower(&ast)
+        && let Some(p) = rable_logic::verify(&m).verified
+    {
+        assert!(Candidate::build_mode(&p, "chosen", ScalarTransport::Stack32).is_err());
+    }
 }

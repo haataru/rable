@@ -2,7 +2,7 @@
 //! route. Metadata only: no emitter, public admission, or executable token.
 //! Caller scratch sizes are shape inputs, not evidence that a body can be
 //! lowered. The later exact body planner must derive those sizes internally.
-use super::width_abi::{WideCall, WideFrame};
+use super::width_abi::{ScalarTransport, WideCall, WideFrame};
 use rable_logic::VerifiedProgram;
 use rable_mir::{Place, Statement, Terminator};
 use std::collections::{BTreeMap, BTreeSet};
@@ -141,7 +141,7 @@ impl<'p> WideCallCatalog<'p> {
             return Err(err("original main must be parameterless"));
         }
         let scratch = scratch_words.iter().copied().enumerate().collect();
-        Self::build(proof, entry, &scratch, false)
+        Self::build(proof, entry, &scratch, ScalarTransport::Register6)
     }
 
     #[cfg(test)]
@@ -153,7 +153,7 @@ impl<'p> WideCallCatalog<'p> {
         if !scratch.keys().copied().eq(selected_ids(proof, entry)?) {
             return Err(err("selected scratch table does not match stored closure"));
         }
-        Self::build(proof, entry, scratch, false)
+        Self::build(proof, entry, scratch, ScalarTransport::Register6)
     }
 
     #[cfg(test)]
@@ -165,15 +165,26 @@ impl<'p> WideCallCatalog<'p> {
         if !scratch.keys().copied().eq(selected_ids(proof, entry)?) {
             return Err(err("selected stack8 scratch table differs"));
         }
-        Self::build(proof, entry, scratch, true)
+        Self::build(proof, entry, scratch, ScalarTransport::Stack8)
+    }
+    #[cfg(test)]
+    pub(super) fn from_selected_stack32_proof(
+        proof: &'p VerifiedProgram,
+        entry: usize,
+        scratch: &BTreeMap<usize, usize>,
+    ) -> Result<Self, String> {
+        if !scratch.keys().copied().eq(selected_ids(proof, entry)?) {
+            return Err(err("selected stack32 scratch table differs"));
+        }
+        Self::build(proof, entry, scratch, ScalarTransport::Stack32)
     }
     fn build(
         proof: &'p VerifiedProgram,
         entry: usize,
         scratch: &BTreeMap<usize, usize>,
-        stack8: bool,
+        transport: ScalarTransport,
     ) -> Result<Self, String> {
-        let limit = if stack8 { 8 } else { 6 };
+        let limit = transport.limit();
         let functions = &proof.program().functions;
         let mut names = BTreeMap::new();
         for (i, f) in functions.iter().enumerate() {
@@ -252,8 +263,8 @@ impl<'p> WideCallCatalog<'p> {
         let frames = scratch
             .iter()
             .map(|(&id, &words)| {
-                let frame = if stack8 {
-                    WideFrame::new_for_transport(&functions[id], words, staged[id], true)?
+                let frame = if limit > 6 {
+                    WideFrame::new_for_transport(&functions[id], words, staged[id], transport)?
                 } else {
                     WideFrame::from_proof(proof, id, words, staged[id])?
                 };

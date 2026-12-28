@@ -357,14 +357,29 @@ fn header(bytes: &[u8]) -> Result<(), String> {
     }
     Ok(())
 }
-fn slots(f: &O0MachineFunction, stack8: bool) -> Result<usize, String> {
+#[derive(Clone, Copy)]
+enum StackTransport {
+    Register6,
+    Stack8,
+    Stack32,
+}
+impl StackTransport {
+    const fn limit(self) -> usize {
+        match self {
+            Self::Register6 => 6,
+            Self::Stack8 => 8,
+            Self::Stack32 => 32,
+        }
+    }
+}
+fn slots(f: &O0MachineFunction, transport: StackTransport) -> Result<usize, String> {
     let n = f
         .locals
         .len()
         .checked_add(f.scratch_words)
         .and_then(|n| n.checked_add(f.staging_words))
         .ok_or("O0 slot count overflow")?;
-    let limit = if stack8 { 8 } else { 6 };
+    let limit = transport.limit();
     let outgoing = f.staging_words.saturating_sub(6);
     let extent = n.checked_add(outgoing).ok_or("O0 outgoing extent")?;
     if extent > 256 || f.staging_words > limit || f.frame_bytes != (extent * 8).next_multiple_of(16)
@@ -373,9 +388,13 @@ fn slots(f: &O0MachineFunction, stack8: bool) -> Result<usize, String> {
     }
     Ok(n)
 }
-fn outgoing_slot(f: &O0MachineFunction, ordinal: usize, stack8: bool) -> Result<usize, String> {
-    let n = slots(f, stack8)?;
-    if !stack8 || ordinal < 6 || ordinal >= f.staging_words {
+fn outgoing_slot(
+    f: &O0MachineFunction,
+    ordinal: usize,
+    transport: StackTransport,
+) -> Result<usize, String> {
+    let n = slots(f, transport)?;
+    if transport.limit() <= 6 || ordinal < 6 || ordinal >= f.staging_words {
         return err("O0 outgoing stack ordinal outside reserved bank");
     }
     let slot = (f.frame_bytes / 8)
@@ -443,7 +462,7 @@ struct Catalog<'a> {
     instructions: BTreeMap<u64, Instruction>,
     calls: BTreeMap<u64, O0CallSiteId>,
     prologue: BTreeMap<usize, u64>,
-    stack8: bool,
+    transport: StackTransport,
     ingress: BTreeMap<u64, usize>,
     outgoing: BTreeMap<u64, (usize, usize)>,
     transport_interior: BTreeSet<u64>,
@@ -454,13 +473,13 @@ fn catalog<'a>(
     plan: &'a O0MachinePlan,
     wide: bool,
     selected_ids: Option<&[usize]>,
-    stack8: bool,
+    transport: StackTransport,
 ) -> Result<Catalog<'a>, String> {
     header(bytes)?;
-    if stack8 && (!wide || selected_ids.is_none()) {
-        return err("stack8 only selected wide observer");
+    if transport.limit() > 6 && (!wide || selected_ids.is_none()) {
+        return err("stack transport only selected wide observer");
     }
-    let limit = if stack8 { 8 } else { 6 };
+    let limit = transport.limit();
     let total = bytes.len() - HEADER - START;
     if !(2..=16).contains(&plan.functions.len()) || plan.calls.len() > 4096 || image.entry != BASE {
         return err("O0 call catalog bounds");
@@ -470,7 +489,7 @@ fn catalog<'a>(
         instructions: BTreeMap::new(),
         calls: BTreeMap::new(),
         prologue: BTreeMap::new(),
-        stack8,
+        transport,
         ingress: BTreeMap::new(),
         outgoing: BTreeMap::new(),
         transport_interior: BTreeSet::new(),
@@ -499,7 +518,7 @@ fn catalog<'a>(
     }
     let mut edge = 0;
     for f in &plan.functions {
-        let n = slots(f, stack8)?;
+        let n = slots(f, transport)?;
         if !wide
             && f.locals
                 .iter()
@@ -563,8 +582,10 @@ fn catalog<'a>(
                 .get(&pc)
                 .ok_or("O0 stack ingress instruction absent")?;
             let displ = 16 + (ordinal - 6) * 8;
-            if !stack8
-                || bytes_at(bytes, pc, i.len())? != [0x48, 0x8b, 0x85, displ as u8, 0, 0, 0]
+            let mut raw = [0x48, 0x8b, 0x85, 0, 0, 0, 0];
+            raw[3..].copy_from_slice(&(displ as i32).to_le_bytes());
+            if transport.limit() <= 6
+                || bytes_at(bytes, pc, i.len())? != raw
                 || i.mnemonic() != M::Mov
                 || i.op0_register() != R::RAX
                 || i.op1_kind() != K::Memory
@@ -628,7 +649,7 @@ fn catalog<'a>(
             .get(&i.next_ip())
             .ok_or("O0 missing return destination store")?;
         if post.next_ip() > BODY + f.end as u64
-            || store(post, slots(f, stack8)?)? != (s.destination, R::RAX)
+            || store(post, slots(f, transport)?)? != (s.destination, R::RAX)
         {
             return err("O0 exact immediate return destination differs");
         }
@@ -643,11 +664,12 @@ fn catalog<'a>(
                 .ok_or("O0 missing staged argument load")?;
             if load_i.next_ip() != next
                 || load_i.ip() < c.prologue[&f.function]
-                || load(load_i, slots(f, stack8)?)? != (f.locals.len() + f.scratch_words + j, reg)
+                || load(load_i, slots(f, transport)?)?
+                    != (f.locals.len() + f.scratch_words + j, reg)
             {
                 return err("O0 argument staging/load order differs");
             }
-            if stack8 && g.parameters.len() > 6 {
+            if transport.limit() > 6 && g.parameters.len() > 6 {
                 c.transport_interior.insert(load_i.ip());
                 c.transport_interior.insert(pc);
             }
@@ -659,7 +681,7 @@ fn catalog<'a>(
                 .range(..next)
                 .next_back()
                 .ok_or("O0 outgoing store absent")?;
-            let slot = outgoing_slot(f, ordinal, stack8)?;
+            let slot = outgoing_slot(f, ordinal, transport)?;
             if write.next_ip() != next
                 || write.ip() < c.prologue[&f.function]
                 || store(write, f.frame_bytes / 8)? != (slot, R::RAX)
@@ -674,7 +696,7 @@ fn catalog<'a>(
                 .ok_or("O0 outgoing stage load absent")?;
             if read.next_ip() != write.ip()
                 || read.ip() < c.prologue[&f.function]
-                || load(read, slots(f, stack8)?)?
+                || load(read, slots(f, transport)?)?
                     != (f.locals.len() + f.scratch_words + ordinal, R::RAX)
             {
                 return err("O0 outgoing bank source differs");
@@ -722,7 +744,7 @@ fn catalog<'a>(
         let lo = BODY + f.start as u64;
         let hi = BODY + f.end as u64;
         let entry = c.prologue[&f.function];
-        let n = slots(f, stack8)?;
+        let n = slots(f, transport)?;
         let mut forbidden = BTreeSet::new();
 
         for (&pc, i) in c.instructions.range(entry..hi) {
@@ -920,7 +942,7 @@ impl Watch {
                 let v = if j < 6 {
                     cpu.reg(ARG[j])?
                 } else {
-                    let outbound = outgoing_slot(f, j, cat.stack8)?;
+                    let outbound = outgoing_slot(f, j, cat.transport)?;
                     let addr = slot_address(caller, outbound)?;
                     if !caller.init.contains(&outbound) || addr != caller_sp + ((j - 6) * 8) as u64
                     {
@@ -972,7 +994,11 @@ impl Watch {
             caller_bytes,
             caller_hi,
             init: BTreeSet::new(),
-            args: if cat.stack8 { args.clone() } else { Vec::new() },
+            args: if cat.transport.limit() > 6 {
+                args.clone()
+            } else {
+                Vec::new()
+            },
         });
         self.max_depth = self.max_depth.max(self.frames.len());
         self.emit(O0CallEvent::Enter {
@@ -1028,7 +1054,7 @@ pub fn model_closed_o0_calls_elf(
     fuel: u64,
     plan: &O0MachinePlan,
 ) -> Result<O0MachineObservation, String> {
-    model_call_graph(bytes, fuel, plan, None, None, false)
+    model_call_graph(bytes, fuel, plan, None, None, StackTransport::Register6)
 }
 #[doc(hidden)]
 pub fn model_closed_o0_wide_calls_elf(
@@ -1037,7 +1063,14 @@ pub fn model_closed_o0_wide_calls_elf(
     plan: &O0MachinePlan,
     wide: &[WideCallFunction],
 ) -> Result<O0MachineObservation, String> {
-    model_call_graph(bytes, fuel, plan, Some(wide), None, false)
+    model_call_graph(
+        bytes,
+        fuel,
+        plan,
+        Some(wide),
+        None,
+        StackTransport::Register6,
+    )
 }
 /// Separate model for the exact selected original wide source closure.
 /// This remains observation of supplied bytes, not source proof authority.
@@ -1049,7 +1082,14 @@ pub fn model_selected_o0_wide_calls_elf(
     wide: &[WideCallFunction],
     original_ids: &[usize],
 ) -> Result<O0MachineObservation, String> {
-    model_call_graph(bytes, fuel, plan, Some(wide), Some(original_ids), false)
+    model_call_graph(
+        bytes,
+        fuel,
+        plan,
+        Some(wide),
+        Some(original_ids),
+        StackTransport::Register6,
+    )
 }
 #[doc(hidden)]
 pub fn model_selected_o0_stack8_calls_elf(
@@ -1059,7 +1099,31 @@ pub fn model_selected_o0_stack8_calls_elf(
     wide: &[WideCallFunction],
     original_ids: &[usize],
 ) -> Result<O0MachineObservation, String> {
-    model_call_graph(bytes, fuel, plan, Some(wide), Some(original_ids), true)
+    model_call_graph(
+        bytes,
+        fuel,
+        plan,
+        Some(wide),
+        Some(original_ids),
+        StackTransport::Stack8,
+    )
+}
+#[doc(hidden)]
+pub fn model_selected_o0_stack32_calls_elf(
+    bytes: &[u8],
+    fuel: u64,
+    plan: &O0MachinePlan,
+    wide: &[WideCallFunction],
+    original_ids: &[usize],
+) -> Result<O0MachineObservation, String> {
+    model_call_graph(
+        bytes,
+        fuel,
+        plan,
+        Some(wide),
+        Some(original_ids),
+        StackTransport::Stack32,
+    )
 }
 fn model_call_graph(
     bytes: &[u8],
@@ -1067,13 +1131,13 @@ fn model_call_graph(
     plan: &O0MachinePlan,
     wide: Option<&[WideCallFunction]>,
     selected_ids: Option<&[usize]>,
-    stack8: bool,
+    transport: StackTransport,
 ) -> Result<O0MachineObservation, String> {
     if fuel > 1_000_000 {
         return err("O0 call fuel bound (inconclusive)");
     }
     let image = Image::new(bytes, None)?;
-    let cat = catalog(bytes, &image, plan, wide.is_some(), selected_ids, stack8)?;
+    let cat = catalog(bytes, &image, plan, wide.is_some(), selected_ids, transport)?;
     if let Some(wide) = wide {
         wide_catalog(bytes, &cat, plan, wide)?;
     }
@@ -1151,7 +1215,7 @@ fn model_call_graph(
                 .ok_or("O0 active PC not decoded boundary")?;
             if let Some((activation, site, value)) = w.pending {
                 if site.caller != frame.f
-                    || store(&i, slots(f, stack8)?)? != (site.destination, R::RAX)
+                    || store(&i, slots(f, transport)?)? != (site.destination, R::RAX)
                     || cpu.reg(R::RAX)? != value
                 {
                     return err("O0 exact destination commit missing");
@@ -1177,7 +1241,7 @@ fn model_call_graph(
             } else if i.mnemonic() == M::Ret {
                 w.ret(&mut cpu, &i, &cat)?;
             } else {
-                let n = slots(f, stack8)?;
+                let n = slots(f, transport)?;
                 if let Some(&ordinal) = cat.ingress.get(&pc) {
                     live_frame(&cpu, frame, f)?;
                     let addr = frame_base(frame)? + 16 + ((ordinal - 6) * 8) as u64;
@@ -1206,7 +1270,7 @@ fn model_call_graph(
                     {
                         return err("O0 frame store address or canonical word differs");
                     }
-                    if stack8 && pc < cat.prologue[&f.function] {
+                    if transport.limit() > 6 && pc < cat.prologue[&f.function] {
                         let j = f
                             .parameters
                             .iter()

@@ -558,6 +558,22 @@ impl Assembler {
         self.emit(&[0x48, 0x8b, 0x85, displacement, 0, 0, 0])
     }
 
+    /// Internal scalar-only selected proof transport. No ordinary positive
+    /// displacement API, no entry pointer, no stores outside local frames.
+    #[cfg(test)]
+    pub(super) fn load_internal_wide_stack_word(
+        &mut self,
+        position: usize,
+        arity: usize,
+    ) -> Result<(), AsmError> {
+        self.frame.ok_or(AsmError::MissingFrame)?;
+        if !(6..32).contains(&position) || position >= arity || arity > 32 {
+            return Err(AsmError::InvalidArgumentRegister(position));
+        }
+        let displacement = (16 + 8 * (position - 6)) as i32;
+        let d = displacement.to_le_bytes();
+        self.emit(&[0x48, 0x8b, 0x85, d[0], d[1], d[2], d[3]])
+    }
     pub(super) fn store(&mut self, slot: StackSlot, src: Register) -> Result<(), AsmError> {
         let disp = self.frame_disp(slot)?;
         self.emit(&[

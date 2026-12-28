@@ -2,6 +2,7 @@
 //! No assembler helpers or lowering plans construct expected values.
 use super::{
     wide_direct::{WideDirectEmission, WideFunction},
+    width_abi::ScalarTransport,
     width_lower::GuardSite,
     width_validate::expected_guard,
 };
@@ -15,8 +16,9 @@ use rable_semantics::{
 };
 #[cfg(test)]
 use rable_semantics::{
-    execute_selected_o0_stack8_calls, execute_selected_o0_wide_calls,
-    model_selected_o0_stack8_calls_elf, model_selected_o0_wide_calls_elf,
+    execute_selected_o0_stack8_calls, execute_selected_o0_stack32_calls,
+    execute_selected_o0_wide_calls, model_selected_o0_stack8_calls_elf,
+    model_selected_o0_stack32_calls_elf, model_selected_o0_wide_calls_elf,
 };
 use std::collections::{BTreeMap, BTreeSet};
 const FUEL: u64 = 100_000;
@@ -39,9 +41,9 @@ fn witness(
     proof: &VerifiedProgram,
     candidate: &WideDirectEmission,
     selected: Option<&str>,
-    stack8: bool,
+    transport: ScalarTransport,
 ) -> Result<(O0MachinePlan, Vec<WideCallFunction>), String> {
-    let limit = if stack8 { 8 } else { 6 };
+    let limit = transport.limit();
     let source = &proof.program().functions;
     if !(2..=16).contains(&source.len()) {
         return Err("direct O0 source count outside bound".into());
@@ -307,7 +309,7 @@ pub(super) fn validate_emission(
     if bytes.get(193..) != Some(candidate.bytes.as_slice()) {
         return Err("wide call retained bytes differ".into());
     }
-    let (plan, guards) = witness(proof, candidate, None, false)?;
+    let (plan, guards) = witness(proof, candidate, None, ScalarTransport::Register6)?;
     let (value, events) = execute_closed_o0_wide_calls(proof.program(), FUEL)?;
     let independent = execute(proof.program(), "main", &[], FUEL);
     if independent != Outcome::Returned(value) {
@@ -335,7 +337,7 @@ pub(super) fn validate_selected_emission(
     bytes: &[u8],
     candidate: &WideDirectEmission,
 ) -> Result<O0MachineObservation, String> {
-    validate_selected_transport(proof, entry, bytes, candidate, false)
+    validate_selected_transport(proof, entry, bytes, candidate, ScalarTransport::Register6)
 }
 #[cfg(test)]
 pub(super) fn validate_selected_stack8_emission(
@@ -344,7 +346,16 @@ pub(super) fn validate_selected_stack8_emission(
     bytes: &[u8],
     candidate: &WideDirectEmission,
 ) -> Result<O0MachineObservation, String> {
-    validate_selected_transport(proof, entry, bytes, candidate, true)
+    validate_selected_transport(proof, entry, bytes, candidate, ScalarTransport::Stack8)
+}
+#[cfg(test)]
+pub(super) fn validate_selected_stack32_emission(
+    proof: &VerifiedProgram,
+    entry: &str,
+    bytes: &[u8],
+    candidate: &WideDirectEmission,
+) -> Result<O0MachineObservation, String> {
+    validate_selected_transport(proof, entry, bytes, candidate, ScalarTransport::Stack32)
 }
 #[cfg(test)]
 fn validate_selected_transport(
@@ -352,31 +363,39 @@ fn validate_selected_transport(
     entry: &str,
     bytes: &[u8],
     candidate: &WideDirectEmission,
-    stack8: bool,
+    transport: ScalarTransport,
 ) -> Result<O0MachineObservation, String> {
     if bytes.get(193..) != Some(candidate.bytes.as_slice()) {
         return Err("selected wide actual object bytes differ".into());
     }
-    let (plan, guards) = witness(proof, candidate, Some(entry), stack8)?;
+    let (plan, guards) = witness(proof, candidate, Some(entry), transport)?;
     let mut ids = plan
         .functions
         .iter()
         .map(|f| f.function)
         .collect::<Vec<_>>();
     ids.sort_unstable();
-    let (value, events) = if stack8 {
-        execute_selected_o0_stack8_calls(proof.program(), entry, FUEL)?
-    } else {
-        execute_selected_o0_wide_calls(proof.program(), entry, FUEL)?
+    let (value, events) = match transport {
+        ScalarTransport::Register6 => execute_selected_o0_wide_calls(proof.program(), entry, FUEL)?,
+        ScalarTransport::Stack8 => execute_selected_o0_stack8_calls(proof.program(), entry, FUEL)?,
+        ScalarTransport::Stack32 => {
+            execute_selected_o0_stack32_calls(proof.program(), entry, FUEL)?
+        }
     };
     let independent = execute(proof.program(), entry, &[], FUEL);
     if independent != Outcome::Returned(value) {
         return Err("selected wide source return differs".into());
     }
-    let actual = if stack8 {
-        model_selected_o0_stack8_calls_elf(bytes, FUEL, &plan, &guards, &ids)?
-    } else {
-        model_selected_o0_wide_calls_elf(bytes, FUEL, &plan, &guards, &ids)?
+    let actual = match transport {
+        ScalarTransport::Register6 => {
+            model_selected_o0_wide_calls_elf(bytes, FUEL, &plan, &guards, &ids)?
+        }
+        ScalarTransport::Stack8 => {
+            model_selected_o0_stack8_calls_elf(bytes, FUEL, &plan, &guards, &ids)?
+        }
+        ScalarTransport::Stack32 => {
+            model_selected_o0_stack32_calls_elf(bytes, FUEL, &plan, &guards, &ids)?
+        }
     };
     compare_model_return(&independent, &actual.elf)?;
     if actual.elf.exit != actual.elf.exit_arg as u8
@@ -623,7 +642,7 @@ mod tests {
         let b = image(&Text::new(e.bytes.clone(), 0).unwrap()).unwrap();
         assert!(validate_emission(&p, &b, &e).is_err());
         let e = emit_wide_direct(&p).unwrap();
-        let (plan, _) = witness(&p, &e, None, false).unwrap();
+        let (plan, _) = witness(&p, &e, None, ScalarTransport::Register6).unwrap();
         let b = image(&Text::new(e.bytes.clone(), 0).unwrap()).unwrap();
         assert!(rable_semantics::model_closed_o0_calls_elf(&b, FUEL, &plan).is_err());
         assert!(rable_semantics::execute_closed_o0_calls(p.program(), FUEL).is_err());
@@ -639,7 +658,7 @@ mod tests {
         )
         .unwrap();
         let b = image(&Text::new(e.bytes.clone(), 0).unwrap()).unwrap();
-        let (plan, guards) = witness(&p, &e, Some("chosen"), false).unwrap();
+        let (plan, guards) = witness(&p, &e, Some("chosen"), ScalarTransport::Register6).unwrap();
         assert_eq!(plan.root, 2);
         assert_eq!(
             validate_selected_emission(&p, "chosen", &b, &e)
@@ -666,7 +685,7 @@ mod tests {
         .unwrap();
         let image_of = |text: Vec<u8>| image(&Text::new(text, 0).unwrap()).unwrap();
         let b = image_of(e.bytes.clone());
-        let (plan, guards) = witness(&p, &e, Some("chosen"), true).unwrap();
+        let (plan, guards) = witness(&p, &e, Some("chosen"), ScalarTransport::Stack8).unwrap();
         let ids = [0, 1];
         assert_eq!(
             model_selected_o0_stack8_calls_elf(&b, FUEL, &plan, &guards, &ids)
@@ -711,5 +730,81 @@ mod tests {
         let mut wrong = plan.clone();
         wrong.functions[0].frame_bytes -= 16;
         assert!(model_selected_o0_stack8_calls_elf(&b, FUEL, &wrong, &guards, &ids).is_err());
+    }
+    #[test]
+    fn stack32_actual_last_ingress_outgoing_bounds_and_old_observers_reject() {
+        let params = (0..32)
+            .map(|i| format!("a{i}:u64"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let args = (1..=32)
+            .map(|i| i.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        let p = proof(&format!(
+            "#[verified] #[total] fn leaf({params})->u64 ensures{{result==a31}}{{return a31;}}
+            #[verified] #[total] fn chosen()->u64 ensures{{result==32}}{{return leaf({args});}}"
+        ));
+        let e = super::super::wide_direct::finish_link(
+            super::super::wide_direct::emit_selected_wide_stack32(&p, 1).unwrap(),
+            1,
+        )
+        .unwrap();
+        let image_of = |text: Vec<u8>| image(&Text::new(text, 0).unwrap()).unwrap();
+        let b = image_of(e.bytes.clone());
+        let (plan, guards) = witness(&p, &e, Some("chosen"), ScalarTransport::Stack32).unwrap();
+        let ids = [0, 1];
+        assert_eq!(
+            model_selected_o0_stack32_calls_elf(&b, FUEL, &plan, &guards, &ids)
+                .unwrap()
+                .elf
+                .exit_arg,
+            32
+        );
+        assert!(model_selected_o0_stack8_calls_elf(&b, FUEL, &plan, &guards, &ids).is_err());
+        assert!(model_selected_o0_wide_calls_elf(&b, FUEL, &plan, &guards, &ids).is_err());
+        assert!(execute_selected_o0_stack8_calls(p.program(), "chosen", FUEL).is_err());
+        let leaf = e.functions.iter().find(|f| f.function == 0).unwrap();
+        let ingress = leaf.start
+            + e.bytes[leaf.start..leaf.end]
+                .windows(7)
+                .position(|w| w == [0x48, 0x8b, 0x85, 216, 0, 0, 0])
+                .unwrap();
+        for bad in [0i32, 8, 208, 224, -8] {
+            let mut raw = e.bytes.clone();
+            raw[ingress + 3..ingress + 7].copy_from_slice(&bad.to_le_bytes());
+            assert!(
+                model_selected_o0_stack32_calls_elf(&image_of(raw), FUEL, &plan, &guards, &ids)
+                    .is_err()
+            );
+        }
+        let root = &e.functions[0];
+        let displacement = -(root.frame_bytes as i32) + 25 * 8;
+        let mut pattern = vec![0x48, 0x89, 0x85];
+        pattern.extend(displacement.to_le_bytes());
+        let outgoing = root.start
+            + e.bytes[root.start..root.end]
+                .windows(7)
+                .position(|w| w == pattern)
+                .unwrap();
+        for bad in [displacement - 8, displacement + 8, -8] {
+            let mut raw = e.bytes.clone();
+            raw[outgoing + 3..outgoing + 7].copy_from_slice(&bad.to_le_bytes());
+            assert!(
+                model_selected_o0_stack32_calls_elf(&image_of(raw), FUEL, &plan, &guards, &ids)
+                    .is_err()
+            );
+        }
+        let mut wrong = plan.clone();
+        wrong.functions[0].frame_bytes -= 16;
+        assert!(model_selected_o0_stack32_calls_elf(&b, FUEL, &wrong, &guards, &ids).is_err());
+        // Verify the narrow assembler ingress cannot address the return
+        // PC, any 33rd word or position beyond the exact formal arity.
+        let mut a = super::super::asm::Assembler::new();
+        a.prologue(super::super::asm::FrameLayout::new(0).unwrap())
+            .unwrap();
+        for (i, n) in [(0, 32), (5, 32), (31, 31), (32, 32), (31, 33)] {
+            assert!(a.load_internal_wide_stack_word(i, n).is_err());
+        }
     }
 }

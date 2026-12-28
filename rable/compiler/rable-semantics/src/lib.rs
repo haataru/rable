@@ -355,9 +355,20 @@ pub fn execute_selected_o0_stack8_calls(
         .map_err(|why| format!("O0 selected stack8 source trace incomplete: {why:?}"))
 }
 #[doc(hidden)]
+pub fn execute_selected_o0_stack32_calls(
+    program: &Program,
+    entry: &str,
+    fuel: u64,
+) -> Result<(Value, Vec<O0CallEvent>), String> {
+    rable_mir::freestanding_entry(program, entry)?;
+    machine::execute_selected_o0_stack32_calls(program, entry, fuel)
+        .map_err(|why| format!("O0 selected stack32 source trace incomplete: {why:?}"))
+}
+#[doc(hidden)]
 pub use rable_x86_model::{
     WideCallFunction, WideCallTail, model_closed_o0_wide_calls_elf,
-    model_selected_o0_stack8_calls_elf, model_selected_o0_wide_calls_elf,
+    model_selected_o0_stack8_calls_elf, model_selected_o0_stack32_calls_elf,
+    model_selected_o0_wide_calls_elf,
 };
 
 #[doc(hidden)]

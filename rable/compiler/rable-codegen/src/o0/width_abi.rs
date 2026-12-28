@@ -13,6 +13,26 @@ fn err(reason: &str) -> String {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum ScalarTransport {
+    Register6,
+    #[cfg(test)]
+    Stack8,
+    #[cfg(test)]
+    Stack32,
+}
+impl ScalarTransport {
+    pub(super) const fn limit(self) -> usize {
+        match self {
+            Self::Register6 => 6,
+            #[cfg(test)]
+            Self::Stack8 => 8,
+            #[cfg(test)]
+            Self::Stack32 => 32,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[cfg(test)]
 pub(super) struct TransportWord {
     kind: WordKind,
@@ -100,15 +120,20 @@ impl<'p> WideFrame<'p> {
         scratch_words: usize,
         staging_words: usize,
     ) -> Result<Self, String> {
-        Self::new_for_transport(source, scratch_words, staging_words, false)
+        Self::new_for_transport(
+            source,
+            scratch_words,
+            staging_words,
+            ScalarTransport::Register6,
+        )
     }
     pub(super) fn new_for_transport(
         source: &'p Function,
         scratch_words: usize,
         staging_words: usize,
-        stack8: bool,
+        transport: ScalarTransport,
     ) -> Result<Self, String> {
-        let limit = if stack8 { 8 } else { 6 };
+        let limit = transport.limit();
         if !source.verified
             || !source.total
             || source.blocks.is_empty()
