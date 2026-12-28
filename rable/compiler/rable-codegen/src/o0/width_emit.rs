@@ -6,6 +6,7 @@ use super::asm::{
     Assembler, Condition, DivisionResult, FrameLayout, FunctionId, IntegerWidth, Label, Register,
     RelocatableFunction, ShiftDirection, Signedness as MachineSign, StackSlot,
 };
+use super::copy_lower::CopyPlan;
 use super::loop_flow::plan_loop_width;
 use super::width_lower::{
     Action, GuardSite, Step, Tail, WidthPlan, plan_selected_width, plan_width,
@@ -133,34 +134,167 @@ fn word_constant(kind: WordKind, n: i128) -> Result<u64, String> {
     })
 }
 
-struct Emitter<'a, 'p> {
-    a: Assembler,
-    frame: FrameLayout,
-    plan: &'a WidthPlan<'p>,
-    trap: Option<Label>,
-    check_sites: Vec<CheckSite>,
-    guards: Vec<GuardEmission>,
+// Two independently admitted source plans share exactly one scalar machine
+// implementation. A Copy local is mapped through its original nominal
+// frame (not treated as an original local index of a flattened word array).
+#[derive(Clone, Copy)]
+enum ScalarSlots<'a, 'p> {
+    Dense {
+        locals: &'a [WordKind],
+        scratch_words: usize,
+    },
+    Copy(&'a CopyPlan<'p>),
 }
 
-impl Emitter<'_, '_> {
-    fn local(&self, i: usize, kind: WordKind) -> Result<StackSlot, String> {
-        if self.plan.locals.get(i) != Some(&kind) {
-            return Err(error("local slot identity/type differs"));
+pub(super) struct Emitter<'a, 'p> {
+    pub(super) a: Assembler,
+    frame: FrameLayout,
+    proof: &'p VerifiedProgram,
+    function: &'p str,
+    slots: ScalarSlots<'a, 'p>,
+    pub(super) trap: Option<Label>,
+    pub(super) check_sites: Vec<CheckSite>,
+    pub(super) guards: Vec<GuardEmission>,
+}
+
+impl<'a, 'p> Emitter<'a, 'p> {
+    pub(super) fn dense(
+        proof: &'p VerifiedProgram,
+        function: &str,
+        locals: &'a [WordKind],
+        scratch_words: usize,
+        frame: FrameLayout,
+    ) -> Result<Self, String> {
+        let mut names = proof
+            .program()
+            .functions
+            .iter()
+            .filter(|f| f.name == function);
+        let source = names
+            .next()
+            .ok_or_else(|| error("dense emitter source function absent"))?;
+        if names.next().is_some()
+            || !source.verified
+            || !source.total
+            || source.locals.len() != locals.len()
+            || source
+                .locals
+                .iter()
+                .zip(locals)
+                .any(|(local, kind)| WordKind::from_ty(&local.ty).ok() != Some(*kind))
+        {
+            return Err(error("dense scalar frame differs from original proof"));
         }
-        self.frame.slot(i).map_err(asm_error)
+        let needed = locals
+            .len()
+            .checked_add(scratch_words)
+            .ok_or_else(|| error("dense scalar frame extent overflow"))?;
+        if needed > frame.slot_count() || frame.slot_count() - needed > 6 {
+            return Err(error("dense scalar frame role extent differs"));
+        }
+        Ok(Self {
+            a: Assembler::new(),
+            frame,
+            proof,
+            function: &source.name,
+            slots: ScalarSlots::Dense {
+                locals,
+                scratch_words,
+            },
+            trap: None,
+            check_sites: Vec::new(),
+            guards: Vec::new(),
+        })
+    }
+
+    pub(super) fn for_copy(plan: &'a CopyPlan<'p>) -> Result<Self, String> {
+        let [source] = plan.proof.program().functions.as_slice() else {
+            return Err(error("Copy frame requires one source function"));
+        };
+        if !std::ptr::eq(plan.frame.source(), source)
+            || plan.stage_words.checked_add(plan.scalar_words) != Some(plan.frame.scratch_words())
+        {
+            return Err(error(
+                "Copy frame no longer matches exact scalar source plan",
+            ));
+        }
+        Ok(Self {
+            a: Assembler::new(),
+            frame: plan.frame.layout(),
+            proof: plan.proof,
+            function: &source.name,
+            slots: ScalarSlots::Copy(plan),
+            trap: None,
+            check_sites: Vec::new(),
+            guards: Vec::new(),
+        })
+    }
+
+    pub(super) fn assembler(&mut self) -> &mut Assembler {
+        &mut self.a
+    }
+
+    pub(super) fn position(&self) -> usize {
+        self.a.position()
+    }
+
+    fn local(&self, i: usize, kind: WordKind) -> Result<StackSlot, String> {
+        match self.slots {
+            ScalarSlots::Dense { locals, .. } => {
+                if locals.get(i) != Some(&kind) {
+                    return Err(error("local slot identity/type differs"));
+                }
+                self.frame.slot(i).map_err(asm_error)
+            }
+            ScalarSlots::Copy(plan) => {
+                let local = plan.frame.local(i)?;
+                if local.shape().lanes() != [kind].as_slice()
+                    || WordKind::from_ty(local.shape().ty()).ok() != Some(kind)
+                {
+                    return Err(error("Copy scalar action not an exact scalar source local"));
+                }
+                local.word(0)
+            }
+        }
     }
 
     fn scratch(&self, i: usize) -> Result<StackSlot, String> {
-        if i >= self.plan.scratch_words {
-            return Err(error("scratch slot outside retained plan"));
+        match self.slots {
+            ScalarSlots::Dense {
+                locals,
+                scratch_words,
+            } => {
+                if i >= scratch_words {
+                    return Err(error("scratch slot outside retained plan"));
+                }
+                let offset = locals
+                    .len()
+                    .checked_add(i)
+                    .ok_or_else(|| error("scratch slot index overflow"))?;
+                self.frame.slot(offset).map_err(asm_error)
+            }
+            ScalarSlots::Copy(plan) => {
+                if i >= plan.scalar_words {
+                    return Err(error("scalar scratch outside separate Copy bank"));
+                }
+                let offset = plan
+                    .stage_words
+                    .checked_add(i)
+                    .ok_or_else(|| error("Copy scalar scratch index overflow"))?;
+                plan.frame.scratch(offset)
+            }
         }
-        let offset = self
-            .plan
-            .locals
-            .len()
-            .checked_add(i)
-            .ok_or_else(|| error("scratch slot index overflow"))?;
-        self.frame.slot(offset).map_err(asm_error)
+    }
+
+    pub(super) fn check_site(&mut self, site: GuardSite) -> Result<(), String> {
+        if !self.proof.check_proved(self.function, site.id) {
+            return Err(error("source check is not proved in retained plan"));
+        }
+        self.check_sites.push(CheckSite {
+            site,
+            offset: self.position(),
+        });
+        Ok(())
     }
 
     fn prepare_pair(&mut self, lhs: usize) -> Result<(), String> {
@@ -180,7 +314,7 @@ impl Emitter<'_, '_> {
         self.a.jcc(cc, label).map_err(asm_error)
     }
 
-    fn guard(
+    pub(super) fn guard(
         &self,
         site: GuardSite,
         expected: CheckKind,
@@ -188,17 +322,14 @@ impl Emitter<'_, '_> {
     ) -> Result<usize, String> {
         if adjacent.take() != Some(site)
             || site.kind != expected
-            || !self.plan.proof.check_proved(
-                &self.plan.proof.program().functions[self.plan.function].name,
-                site.id,
-            )
+            || !self.proof.check_proved(self.function, site.id)
         {
             return Err(error("guarded opcode lost original adjacent proof binding"));
         }
         Ok(self.a.position())
     }
 
-    fn record_guard(&mut self, site: GuardSite, start: usize, machine_guard: bool) {
+    pub(super) fn record_guard(&mut self, site: GuardSite, start: usize, machine_guard: bool) {
         self.guards.push(GuardEmission {
             site,
             start,
@@ -332,7 +463,11 @@ impl Emitter<'_, '_> {
         self.a.normalize_rax(width, sign).map_err(asm_error)
     }
 
-    fn actions(&mut self, ops: &[Action], mut adjacent: Option<GuardSite>) -> Result<(), String> {
+    pub(super) fn actions(
+        &mut self,
+        ops: &[Action],
+        mut adjacent: Option<GuardSite>,
+    ) -> Result<(), String> {
         for &op in ops {
             match op {
                 Action::Immediate { kind, bits } => {
@@ -429,6 +564,52 @@ impl Emitter<'_, '_> {
             }
         }
         Ok(())
+    }
+
+    pub(super) fn finish(
+        self,
+        block_offsets: Vec<usize>,
+        result: WordKind,
+    ) -> Result<WidthEmission, String> {
+        let (emission, body) = self.finish_mode(block_offsets, result, None)?;
+        if body.is_some() {
+            return Err(error("closed scalar unexpectedly relocatable"));
+        }
+        Ok(emission)
+    }
+
+    fn finish_mode(
+        mut self,
+        block_offsets: Vec<usize>,
+        result: WordKind,
+        selected: Option<FunctionId>,
+    ) -> Result<(WidthEmission, Option<RelocatableFunction>), String> {
+        let trap_offset = if let Some(trap) = self.trap {
+            let offset = self.a.position();
+            self.a.bind(trap).map_err(asm_error)?;
+            self.a.trap().map_err(asm_error)?;
+            Some(offset)
+        } else {
+            None
+        };
+        let (bytes, body) = if let Some(selected) = selected {
+            let body = self.a.finish_relocatable(selected).map_err(asm_error)?;
+            (body.raw_text().to_vec(), Some(body))
+        } else {
+            (self.a.finish().map_err(asm_error)?, None)
+        };
+        Ok((
+            WidthEmission {
+                bytes,
+                frame_bytes: self.frame.frame_bytes(),
+                block_offsets,
+                check_sites: self.check_sites,
+                guards: self.guards,
+                trap_offset,
+                result,
+            },
+            body,
+        ))
     }
 }
 
@@ -529,14 +710,7 @@ fn emit_plan(
         .checked_add(plan.scratch_words)
         .ok_or_else(|| error("frame slot count overflow"))?;
     let frame = FrameLayout::new(slots).map_err(asm_error)?;
-    let mut emitter = Emitter {
-        a: Assembler::new(),
-        frame,
-        plan,
-        trap: None,
-        check_sites: Vec::new(),
-        guards: Vec::new(),
-    };
+    let mut emitter = Emitter::dense(proof, &source.name, &plan.locals, plan.scratch_words, frame)?;
     let mut labels = Vec::new();
     for _ in &plan.blocks {
         labels.push(emitter.a.new_label().map_err(asm_error)?);
@@ -582,10 +756,7 @@ fn emit_plan(
                         ));
                     }
                     adjacent = Some(*site);
-                    emitter.check_sites.push(CheckSite {
-                        site: *site,
-                        offset: emitter.a.position(),
-                    });
+                    emitter.check_site(*site)?;
                 }
                 Step::Assign(ops) => emitter.actions(ops, adjacent.take())?,
             }
@@ -633,36 +804,12 @@ fn emit_plan(
             }
         }
     }
-    let trap_offset = if let Some(trap) = emitter.trap {
-        let offset = emitter.a.position();
-        emitter.a.bind(trap).map_err(asm_error)?;
-        emitter.a.trap().map_err(asm_error)?;
-        Some(offset)
-    } else {
-        None
-    };
-    let (bytes, body) = if selected {
-        let body = emitter
-            .a
-            .finish_relocatable(FunctionId::new(plan.function))
-            .map_err(asm_error)?;
-        (body.raw_text().to_vec(), Some(body))
-    } else {
-        (emitter.a.finish().map_err(asm_error)?, None)
-    };
-    Ok((
-        WidthEmission {
-            bytes,
-            frame_bytes: frame.frame_bytes(),
-            block_offsets,
-            check_sites: emitter.check_sites,
-            guards: emitter.guards,
-            trap_offset,
-            result: plan.result,
-        },
-        edges,
-        body,
-    ))
+    let (emission, body) = emitter.finish_mode(
+        block_offsets,
+        plan.result,
+        selected.then(|| FunctionId::new(plan.function)),
+    )?;
+    Ok((emission, edges, body))
 }
 
 #[cfg(test)]

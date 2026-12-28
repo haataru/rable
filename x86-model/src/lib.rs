@@ -5,6 +5,13 @@
 use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic as M, OpKind as K, Register as R};
 use std::collections::BTreeMap;
 mod bulk_stdio;
+mod o0_copy;
+#[doc(hidden)]
+pub use o0_copy::{
+    CopyMachineBlock, CopyMachineEvent, CopyMachineFill, CopyMachineFillKind,
+    CopyMachineObservation, CopyMachinePlan, CopyMachineStage, CopyMachineTail,
+    model_closed_o0_copy_elf,
+};
 mod o0_calls;
 #[doc(hidden)]
 pub use o0_calls::{
