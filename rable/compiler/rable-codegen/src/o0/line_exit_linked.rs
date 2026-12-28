@@ -436,43 +436,50 @@ mod tests {
         .unwrap();
         rable_logic::prove_line_exit(rable_logic::verify_pure_line_io(&p).unwrap()).unwrap()
     }
+    fn comparison_source() -> String {
+        SOURCE.replace(
+            "return used;",
+            "if lo==hi {return 1;} if lo<hi {return 2;} return 3;",
+        )
+    }
+    fn checked(src: &str) -> Vec<u8> {
+        let p = proof(src);
+        let companion = Companion::build(Source::Exit(&p)).unwrap();
+        let caller = Caller::build(&p, &companion).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("line-model-data");
+        let runtime = crate::io_link::compile_runtime().unwrap();
+        crate::link_parts_with_helper(
+            caller.object.bytes(),
+            None,
+            Some(&runtime),
+            Some(companion.object()),
+            &path,
+        )
+        .unwrap();
+        let image = std::fs::read(path).unwrap();
+        assert_eq!(validate(&p, &caller, &companion, &image).unwrap(), 1863);
+        let f = ElfFile64::<cranelift_object::object::Endianness>::parse(&*image).unwrap();
+        let main = f.symbols().find(|s| s.name() == Ok(MAIN)).unwrap();
+        let section = f.section_by_index(main.section_index().unwrap()).unwrap();
+        let (off, _) = section.file_range().unwrap();
+        let start = usize::try_from(off + main.address() - section.address()).unwrap();
+        let mut bad = image.clone();
+        bad[start] ^= 1;
+        assert!(validate(&p, &caller, &companion, &bad).is_err());
+        let mut bad = image.clone();
+        bad[start + caller.projection.calls[0].opcode_offset + 1] ^= 1;
+        assert!(validate(&p, &caller, &companion, &bad).is_err());
+        assert!(validate(&proof(src), &caller, &companion, &image).is_err());
+        image
+    }
     #[test]
     fn actual_linked_own_scalar_line_exit_all_original_schedules_no_host() {
-        for src in [
-            SOURCE,
-            &SOURCE.replace(
-                "return used;",
-                "if lo==hi {return 1;} if lo<hi {return 2;} return 3;",
-            ),
-        ] {
-            let p = proof(src);
-            let companion = Companion::build(Source::Exit(&p)).unwrap();
-            let caller = Caller::build(&p, &companion).unwrap();
-            let dir = tempfile::tempdir().unwrap();
-            let path = dir.path().join("line-model-data");
-            let runtime = crate::io_link::compile_runtime().unwrap();
-            crate::link_parts_with_helper(
-                caller.object.bytes(),
-                None,
-                Some(&runtime),
-                Some(companion.object()),
-                &path,
-            )
-            .unwrap();
-            let image = std::fs::read(path).unwrap();
-            assert_eq!(validate(&p, &caller, &companion, &image).unwrap(), 1863);
-            let f = ElfFile64::<cranelift_object::object::Endianness>::parse(&*image).unwrap();
-            let main = f.symbols().find(|s| s.name() == Ok(MAIN)).unwrap();
-            let section = f.section_by_index(main.section_index().unwrap()).unwrap();
-            let (off, _) = section.file_range().unwrap();
-            let start = usize::try_from(off + main.address() - section.address()).unwrap();
-            let mut bad = image.clone();
-            bad[start] ^= 1;
-            assert!(validate(&p, &caller, &companion, &bad).is_err());
-            let mut bad = image.clone();
-            bad[start + caller.projection.calls[0].opcode_offset + 1] ^= 1;
-            assert!(validate(&p, &caller, &companion, &bad).is_err());
-            assert!(validate(&proof(src), &caller, &companion, &image).is_err());
-        }
+        checked(SOURCE);
+        checked(&comparison_source());
+    }
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    mod fixed_smoke {
+        include!("line_exit_smoke.rs");
     }
 }
