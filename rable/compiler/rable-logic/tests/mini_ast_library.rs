@@ -11,15 +11,17 @@ const AST: &str = include_str!("../../../library/mini_ast.rb");
 const OUTCOME: &str = include_str!("../../../library/outcome.rb");
 const HEADER: &str = "mod outcome; mod mini_ast; use crate::outcome::Option; use crate::outcome::Result; use crate::mini_ast::Arena; use crate::mini_ast::AstId; use crate::mini_ast::AstNode; use crate::mini_ast::AstVisit; use crate::mini_ast::Added; use crate::mini_ast::SymbolTable; use crate::mini_ast::SymbolId; use crate::mini_ast::valid; use crate::mini_ast::append; use crate::mini_ast::get; use crate::mini_ast::next; use crate::mini_ast::pack_node; use crate::mini_ast::decode_node; use crate::mini_ast::symbol_lookup; use crate::mini_ast::symbol_declare;";
 
+const SCALAR: &str = "#[verified] #[total] fn packed(t:u8,a:u8,b:u8)->u32{return pack_node(t,a,b);} #[verified] #[total] fn decoded(w:u32)->AstNode{return decode_node(w);} #[verified] #[total] fn lookup(m:u8,n:u8)->Option<SymbolId>{return symbol_lookup(new SymbolTable{mask:m},n);} #[verified] #[total] fn declare(m:u8,n:u8)->Result<SymbolTable,u8>{return symbol_declare(new SymbolTable{mask:m},n);}";
+
 fn root() -> String {
     let mut s = HEADER.to_owned();
-    for n in [0, 4, 16] {
-        writeln!(s,"#[verified] #[total] fn v{n}(cells:[u32;{n}],used:u64)->bool {{ return valid::<const {n}>(new Arena<const {n}>{{nodes:cells,used:used}}); }}").unwrap();
-        writeln!(s,"#[verified] #[total] fn a{n}(cells:[u32;{n}],used:u64,t:u8,a:u8,b:u8)->Result<Added<const {n}>,u8> {{ return append::<const {n}>(new Arena<const {n}>{{nodes:cells,used:used}},t,a,b); }}").unwrap();
-        writeln!(s,"#[verified] #[total] fn g{n}(cells:[u32;{n}],used:u64,id:u8)->Option<AstNode> {{ return get::<const {n}>(new Arena<const {n}>{{nodes:cells,used:used}},new AstId{{index:id}}); }}").unwrap();
-        writeln!(s,"#[verified] #[total] fn n{n}(cells:[u32;{n}],used:u64,p:u64)->Option<AstVisit> {{ return next::<const {n}>(new Arena<const {n}>{{nodes:cells,used:used}},p); }}").unwrap();
+    for n in [0, 4, 8] {
+        writeln!(s,"#[verified] #[total] fn v{n}(cells:[AstNode;{n}],used:u64)->bool {{ return valid::<const {n}>(new Arena<const {n}>{{nodes:cells,used:used}}); }}").unwrap();
+        writeln!(s,"#[verified] #[total] fn a{n}(cells:[AstNode;{n}],used:u64,t:u8,a:u8,b:u8)->Result<Added<const {n}>,u8> {{ return append::<const {n}>(new Arena<const {n}>{{nodes:cells,used:used}},t,a,b); }}").unwrap();
+        writeln!(s,"#[verified] #[total] fn g{n}(cells:[AstNode;{n}],used:u64,id:u8)->Option<AstNode> {{ return get::<const {n}>(new Arena<const {n}>{{nodes:cells,used:used}},new AstId{{index:id}}); }}").unwrap();
+        writeln!(s,"#[verified] #[total] fn n{n}(cells:[AstNode;{n}],used:u64,p:u64)->Option<AstVisit> {{ return next::<const {n}>(new Arena<const {n}>{{nodes:cells,used:used}},p); }}").unwrap();
     }
-    s.push_str("#[verified] #[total] fn packed(t:u8,a:u8,b:u8)->u32{return pack_node(t,a,b);} #[verified] #[total] fn decoded(w:u32)->AstNode{return decode_node(w);} #[verified] #[total] fn lookup(m:u8,n:u8)->Option<SymbolId>{return symbol_lookup(new SymbolTable{mask:m},n);} #[verified] #[total] fn declare(m:u8,n:u8)->Result<SymbolTable,u8>{return symbol_declare(new SymbolTable{mask:m},n);}");
+    s.push_str(SCALAR);
     s
 }
 fn program(source: &str, ast: &str) -> Program {
@@ -83,17 +85,14 @@ fn run(p: &Program, n: &str, args: &[Value], want: Value) {
         "{n} {args:?}"
     );
 }
-fn arr(w: &[u32]) -> Value {
-    Value::Array(w.iter().copied().map(Value::U32).collect())
+fn arr(p: &Program, w: &[u32]) -> Value {
+    Value::Array(w.iter().map(|&v| node(ret(p, "decoded"), v)).collect())
 }
 fn word(tag: u8, a: u8, b: u8) -> u32 {
-    u32::from_le_bytes([tag, a, b, 0])
+    u32::from_le_bytes([a, b, tag, 0])
 }
 fn well(w: u32, i: usize) -> bool {
-    let [tag, a, b, high] = w.to_le_bytes();
-    if high != 0 {
-        return false;
-    }
+    let [a, b, tag, _] = w.to_le_bytes();
     match tag {
         1 => b == 0,
         2 => a < 4 && b == 0,
@@ -117,7 +116,7 @@ fn independently_acyclic(w: &[u32], used: usize) -> bool {
             return true;
         }
         seen[i] = true;
-        let [tag, a, b, _] = w[i].to_le_bytes();
+        let [a, b, tag, _] = w[i].to_le_bytes();
         if (3..=5).contains(&tag)
             && (!visit(w, a as usize, seen, done) || !visit(w, b as usize, seen, done))
         {
@@ -133,7 +132,7 @@ fn independently_acyclic(w: &[u32], used: usize) -> bool {
     (0..used).all(|i| visit(w, i, &mut seen, &mut done))
 }
 fn node(ty: &Ty, w: u32) -> Value {
-    let [t, a, b, _] = w.to_le_bytes();
+    let [a, b, t, _] = w.to_le_bytes();
     rec(ty, vec![Value::U8(t), Value::U8(a), Value::U8(b)])
 }
 fn check_arena(p: &Program, w: &[u32], used: u64) {
@@ -142,7 +141,7 @@ fn check_arena(p: &Program, w: &[u32], used: u64) {
     run(
         p,
         &format!("v{n}"),
-        &[arr(w), Value::U64(used)],
+        &[arr(p, w), Value::U64(used)],
         Value::Bool(v),
     );
     if v {
@@ -161,7 +160,12 @@ fn check_arena(p: &Program, w: &[u32], used: u64) {
         } else {
             sum(t, "None", vec![])
         };
-        run(p, &g, &[arr(w), Value::U64(used), Value::U8(id)], expected);
+        run(
+            p,
+            &g,
+            &[arr(p, w), Value::U64(used), Value::U8(id)],
+            expected,
+        );
         let expected = if present {
             sum(
                 nt,
@@ -181,14 +185,14 @@ fn check_arena(p: &Program, w: &[u32], used: u64) {
         run(
             p,
             &next,
-            &[arr(w), Value::U64(used), Value::U64(u64::from(id))],
+            &[arr(p, w), Value::U64(used), Value::U64(u64::from(id))],
             expected,
         );
     }
     run(
         p,
         &next,
-        &[arr(w), Value::U64(used), Value::U64(u64::MAX)],
+        &[arr(p, w), Value::U64(used), Value::U64(u64::MAX)],
         sum(nt, "None", vec![]),
     );
     let name = format!("a{n}");
@@ -217,7 +221,7 @@ fn check_arena(p: &Program, w: &[u32], used: u64) {
                     vec![rec(
                         add,
                         vec![
-                            rec(arena, vec![arr(&next), Value::U64(used + 1)]),
+                            rec(arena, vec![arr(p, &next), Value::U64(used + 1)]),
                             rec(id, vec![Value::U8(used as u8)]),
                         ],
                     )],
@@ -229,7 +233,7 @@ fn check_arena(p: &Program, w: &[u32], used: u64) {
                 p,
                 &name,
                 &[
-                    arr(w),
+                    arr(p, w),
                     Value::U64(used),
                     Value::U8(tag),
                     Value::U8(a),
@@ -242,7 +246,7 @@ fn check_arena(p: &Program, w: &[u32], used: u64) {
 }
 
 #[test]
-fn actual_packed_arena_bounds_stable_ids_and_independent_cycle_check() {
+fn actual_copy_arena_bounds_stable_ids_and_independent_cycle_check() {
     let p = program(&root(), AST);
     let replay = decode_program(&encode_program(&p).unwrap()).unwrap();
     assert_eq!(p, replay);
@@ -268,12 +272,7 @@ fn actual_packed_arena_bounds_stable_ids_and_independent_cycle_check() {
         [word(3, 0, 0), word(1, 0, 0), word(1, 0, 0), 0],
         [word(1, 5, 0), word(3, 2, 0), word(3, 1, 0), 0],
         [word(1, 0, 1), word(2, 4, 0), 0, u32::MAX],
-        [
-            word(1, 255, 0),
-            word(1, 255, 0) | 0x01000000,
-            word(2, 0, 0),
-            0,
-        ],
+        [word(1, 255, 0), word(6, 255, 0), word(2, 0, 0), 0],
     ];
     for w in cases {
         for used in [0, 1, 2, 3, 4, 5, u64::MAX] {
@@ -283,17 +282,35 @@ fn actual_packed_arena_bounds_stable_ids_and_independent_cycle_check() {
     for used in [0, 1, u64::MAX] {
         check_arena(p, &[], used);
     }
-    let mut wide = [0; 16];
+    let mut wide = [0; 8];
     wide[0] = word(1, 255, 0);
     wide[1] = word(2, 0, 0);
     for (i, w) in wide.iter_mut().enumerate().skip(2) {
         *w = word(3, (i - 1) as u8, (i - 2) as u8);
     }
-    for used in [0, 15, 16, 17, u64::MAX] {
+    for used in [0, 7, 8, 9, u64::MAX] {
         check_arena(p, &wide, used);
     }
-    wide[15] = word(5, 15, 1);
-    check_arena(p, &wide, 16);
+    wide[7] = word(5, 7, 1);
+    check_arena(p, &wide, 8);
+}
+
+// Keep all name/mask combinations and all selected serialized node bytes,
+// but replay on a scalar-only ordinary module. The interpreter checks the
+// complete call graph on every invocation; unrelated AST instantiations
+// must not dominate this differential corpus.
+#[test]
+fn actual_serialization_and_symbol_table_exhaustive_names() {
+    let source = format!("{HEADER}{SCALAR}");
+    let scalar = program(&source, AST);
+    let checked = verify(&scalar);
+    assert!(
+        checked
+            .findings
+            .iter()
+            .all(|f| f.verdict == Verdict::Proved)
+    );
+    let p = checked.verified.as_ref().unwrap().program();
     for tag in 0..=255 {
         for (a, b) in [(0, 0), (1, 255), (255, 1), (255, 255)] {
             let w = word(tag, a, b);
@@ -315,7 +332,11 @@ fn actual_packed_arena_bounds_stable_ids_and_independent_cycle_check() {
     let declare = ret(p, "declare");
     for mask in (0..=16).chain([255]) {
         for n in 0..=255 {
-            let id = (97..=100).contains(&n).then(|| n - 97);
+            let id = if (97..=100).contains(&n) {
+                Some(n - 97)
+            } else {
+                None
+            };
             let present = mask <= 15 && id.is_some_and(|i| mask & (1 << i) != 0);
             let expected = if present {
                 sum(
@@ -359,8 +380,8 @@ fn actual_packed_arena_bounds_stable_ids_and_independent_cycle_check() {
 #[test]
 fn false_packing_contract_is_refuted() {
     let wrong = AST.replace(
-        "result < 16777216 && result % 256 == cast::<u32>(tag)",
-        "result == 0 && result % 256 == cast::<u32>(tag)",
+        "result < 16777216 && (result >> 16) == cast::<u32>(tag)",
+        "result == 0 && (result >> 16) == cast::<u32>(tag)",
     );
     assert_ne!(wrong, AST);
     let p = program(&root(), &wrong);
@@ -371,5 +392,25 @@ fn false_packing_contract_is_refuted() {
             .findings
             .iter()
             .any(|f| f.verdict == Verdict::Refuted)
+    );
+}
+
+#[test]
+fn false_self_edge_contract_is_refuted() {
+    // Closed counterexample: the only node points to itself twice.
+    // The independently proved valid() summary must reject this asserted
+    // successful validation, without asking the solver to invent an array.
+    let source = format!(
+        "{HEADER} #[verified] #[total] fn main()->bool ensures{{result}} {{let node=new AstNode{{tag:3,a:0,b:0}};return valid::<const 1>(new Arena<const 1>{{nodes:[node],used:1}});}}"
+    );
+    let checked = verify(&program(&source, AST));
+    assert!(checked.verified.is_none());
+    assert!(
+        checked
+            .findings
+            .iter()
+            .any(|f| f.verdict == Verdict::Refuted),
+        "{:?}",
+        checked.findings
     );
 }

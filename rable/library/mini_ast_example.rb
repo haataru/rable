@@ -37,7 +37,7 @@ fn main() -> u64
     let slot=payload(known,Option::<SymbolId>::Some,0);
     assert(slot.slot==0);
     assert(is_variant(symbol_lookup(table,98),Option::<SymbolId>::None));
-    let initial=empty::<const 3>([4294967295,4294967295,4294967295]);
+    let stale=new AstNode{tag:255,a:255,b:255}; let initial=empty::<const 3>([stale,stale,stale]);
     let first=append::<const 3>(initial,LITERAL,7,0);
     assert(is_variant(first,Result::<Added<const 3>,u8>::Ok));
     let a=payload(first,Result::<Added<const 3>,u8>::Ok,0);
@@ -58,7 +58,7 @@ fn main() -> u64
     let denied=append::<const 3>(c.arena,LITERAL,5,0);
     assert(is_variant(denied,Result::<Added<const 3>,u8>::Err));
     assert(payload(denied,Result::<Added<const 3>,u8>::Err,0)==FULL);
-    assert(initial.used==0 && initial.nodes[0]==4294967295);
-    assert(a.arena.used==1 && a.arena.nodes[1]==4294967295);
+    assert(initial.used==0 && initial.nodes[0].tag==255);
+    assert(a.arena.used==1 && a.arena.nodes[1].tag==255);
     return 42;
 }
