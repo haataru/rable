@@ -479,6 +479,39 @@ fn fixed_o0_complete_retained_data_preflight_no_launch() {
     batch.check().unwrap();
     let first = &batch.originals[0];
     assert!(first.check(0o500).is_err());
+    // Same-size content tamper in the private data fixture. The checker must
+    // reject even after the original inode and 0400 mode are restored.
+    let want = first.evidence.candidate.bytes();
+    let mut changed = want.to_vec();
+    changed[0] ^= 1;
+    fs::set_permissions(&first.path, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::write(&first.path, &changed).unwrap();
+    fs::set_permissions(&first.path, fs::Permissions::from_mode(0o400)).unwrap();
+    assert!(first.check(0o400).is_err());
+    fs::set_permissions(&first.path, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::write(&first.path, want).unwrap();
+    fs::set_permissions(&first.path, fs::Permissions::from_mode(0o400)).unwrap();
+    batch.check().unwrap();
+
+    // A replacement file with identical bytes/mode still isn't the retained
+    // original inode. Both names belong to this fresh private fixture.
+    let backup = batch.dir.path().join("original-held");
+    fs::rename(&first.path, &backup).unwrap();
+    let mut replacement = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&first.path)
+        .unwrap();
+    replacement.write_all(want).unwrap();
+    replacement
+        .set_permissions(fs::Permissions::from_mode(0o400))
+        .unwrap();
+    drop(replacement);
+    assert!(first.check(0o400).is_err());
+    fs::remove_file(&first.path).unwrap();
+    fs::rename(backup, &first.path).unwrap();
+    batch.check().unwrap();
     // Negative alias test on the retained first inode, without enabling execution.
     fs::hard_link(&first.path, batch.dir.path().join("alias")).unwrap();
     assert!(first.check(0o400).is_err());
