@@ -775,3 +775,9 @@ fn candidate_heap_set_public_rejects_bad_source_mode_and_late_tamper_without_lau
     assert!(crate::heap_map_gate::build_heap_map_elf(PUBLIC_STATUS, &next).is_err());
     assert!(!next.exists());
 }
+
+#[cfg(test)]
+#[path = "heap_set_own_model.rs"]
+mod own_model;
+#[cfg(test)]
+pub(crate) use own_model::check_own_fixed_set;

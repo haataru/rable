@@ -3181,3 +3181,9 @@ fn private_sparse4096_public_denial_and_wrong_source_before_link() {
         assert!(!target.exists());
     }
 }
+
+#[cfg(test)]
+#[path = "heap_map_own_model.rs"]
+mod own_model;
+#[cfg(test)]
+pub(crate) use own_model::check_own_fixed_map;
