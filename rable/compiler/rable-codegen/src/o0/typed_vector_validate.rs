@@ -291,7 +291,7 @@ fn exact_own_typed_vector_paths_compare_original_machine_and_all_allocation_hist
         typed_resource_abi::{TypedProfile, TypedResourceAbi},
         typed_vector_reloc::TypedVectorObject,
     };
-    use cranelift_object::object::{Object, ObjectSection, ObjectSymbol};
+    use object_reader::{Object, ObjectSection, ObjectSymbol};
     use rable_logic::{
         prepare_composed_byte_graph, prepare_composed_typed_machine_layout, verify_sequence_module,
     };
@@ -329,7 +329,7 @@ fn exact_own_typed_vector_paths_compare_original_machine_and_all_allocation_hist
             // Corrupt a marker's actual machine bytes, not its metadata;
             // the binding and independent decoder must both fail. In-memory
             // only: no write, executable permission or process operation.
-            let file = cranelift_object::object::File::parse(&*retained.bytes).unwrap();
+            let file = object_reader::File::parse(&*retained.bytes).unwrap();
             let sym = file
                 .symbols()
                 .find(|s| s.name() == Ok("rable_main"))

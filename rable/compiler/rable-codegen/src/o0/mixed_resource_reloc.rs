@@ -300,12 +300,12 @@ impl<'r, 'p, 'g> Candidate<'r, 'p, 'g> {
         image: &[u8],
     ) -> Result<(), String> {
         self.check(proof, companion)?;
-        use cranelift_object::object::{
+        use object_reader::{
             Architecture, Object, ObjectKind, ObjectSection, ObjectSymbol, SectionKind, SymbolKind,
             read::elf::ElfFile64,
         };
-        let file = ElfFile64::<cranelift_object::object::Endianness>::parse(image)
-            .map_err(|e| e.to_string())?;
+        let file =
+            ElfFile64::<object_reader::Endianness>::parse(image).map_err(|e| e.to_string())?;
         if file.kind() != ObjectKind::Executable
             || file.architecture() != Architecture::X86_64
             || !file.is_little_endian()

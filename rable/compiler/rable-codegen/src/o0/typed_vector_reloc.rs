@@ -433,11 +433,11 @@ impl<'a, 'g> TypedVectorObject<'a, 'g> {
 /// Shared data-only linker binding; the original flavor-specific gate must
 /// already have authenticated its own exact stored source/relocation view.
 pub(super) fn bind_linked_view(view: &View, image: &[u8], typed_mutation: bool) -> R<()> {
-    use cranelift_object::object::{
+    use object_reader::{
         Architecture, Object, ObjectKind, ObjectSection, ObjectSymbol, SectionKind, SymbolKind,
         read::elf::ElfFile64,
     };
-    let file = ElfFile64::<cranelift_object::object::Endianness>::parse(image)
+    let file = ElfFile64::<object_reader::Endianness>::parse(image)
         .map_err(|why| err(&why.to_string()))?;
     if file.kind() != ObjectKind::Executable
         || file.architecture() != Architecture::X86_64

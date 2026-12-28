@@ -14,7 +14,7 @@ use super::{
     wide_validate::guard_function,
     word_width::WordKind,
 };
-use cranelift_object::object::{
+use object_reader::{
     Object, ObjectSection, ObjectSymbol, SectionKind, SymbolKind, read::elf::ElfFile64,
 };
 use rable_logic::{ProofReadOutcome, VerifiedPureByteIo};
@@ -442,7 +442,7 @@ impl Candidate<'_> {
             self.expected(),
             &[SYMBOL.to_owned()].into(),
         )?;
-        let elf = ElfFile64::<cranelift_object::object::Endianness>::parse(image)
+        let elf = ElfFile64::<object_reader::Endianness>::parse(image)
             .map_err(|why| format!("{why:?}"))?;
         let mut bodies = BTreeMap::new();
         for d in &self.projection.definitions {
@@ -490,7 +490,7 @@ impl Candidate<'_> {
     fn isolated_text(&self) -> R<Vec<u8>> {
         let p = &self.projection;
         self.object.check_binding(p.input())?;
-        let elf = ElfFile64::<cranelift_object::object::Endianness>::parse(self.object())
+        let elf = ElfFile64::<object_reader::Endianness>::parse(self.object())
             .map_err(|why| format!("{why:?}"))?;
         let mut text = elf
             .section_by_name(".text")

@@ -388,6 +388,7 @@ dependencies = [
  "cranelift-frontend",
  "cranelift-module",
  "cranelift-object",
+ "object",
  "rable-logic",
  "rable-mir",
  "rable-semantics",
