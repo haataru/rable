@@ -24,6 +24,9 @@ pub use text::*;
 mod graph;
 pub use graph::*;
 use graph::{fixed_event, fixed_frame, fixed_id};
+#[path = "closed_canonical_mixed_resource.rs"]
+mod canonical_mixed;
+pub use canonical_mixed::*;
 
 const MAX_OWNERS: usize = 4;
 const MAX_EVENTS: usize = 4096;
