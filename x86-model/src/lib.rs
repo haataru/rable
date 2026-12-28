@@ -713,7 +713,7 @@ impl Cpu<'_> {
                     || self
                         .memory
                         .as_ref()
-                        .is_some_and(byte_memory::Memory::is_heap_map_fixture) =>
+                        .is_some_and(|m| m.is_heap_map_fixture() || m.is_path_image_fixture()) =>
             {
                 get(f.sf)?
             }
@@ -936,7 +936,7 @@ impl Cpu<'_> {
                 if self
                     .memory
                     .as_ref()
-                    .is_some_and(byte_memory::Memory::is_heap_map_fixture) =>
+                    .is_some_and(|m| m.is_heap_map_fixture() || m.is_path_image_fixture()) =>
             {
                 let w = Self::width(i, 0)?;
                 let width = mask(w)?;
@@ -1031,7 +1031,11 @@ impl Cpu<'_> {
                 self.xmm[dst] = Some([0; 16]);
             }
             M::Movaps
-                if self.file.is_some()
+                if (self.file.is_some()
+                    || self
+                        .memory
+                        .as_ref()
+                        .is_some_and(byte_memory::Memory::is_path_image_fixture))
                     && i.op0_kind() == K::Memory
                     && i.op1_kind() == K::Register
                     && i.memory_size().size() == 16 =>
@@ -1047,7 +1051,11 @@ impl Cpu<'_> {
                 self.file_stack_write(addr, &value)?;
             }
             M::Mul
-                if self.file.is_some()
+                if (self.file.is_some()
+                    || self
+                        .memory
+                        .as_ref()
+                        .is_some_and(byte_memory::Memory::is_path_image_fixture))
                     && i.op0_kind() == K::Register
                     && Self::width(i, 0)? == 8 =>
             {

@@ -457,6 +457,12 @@ impl<'a> PathImageTransportLedger<'a> {
         }
         Ok(())
     }
+    pub(super) fn acquired_bytes(&self) -> &[u8] {
+        &self.acquired
+    }
+    pub(super) fn staged_bytes(&self) -> &[u8] {
+        &self.staged
+    }
     /// Actual driver path-validation result and owned path buffers. For
     /// rejected paths no open/create authority is established.
     pub fn validate_paths(
