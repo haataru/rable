@@ -34,6 +34,11 @@ pub(super) enum Word {
     StatusOrError,
     ByteOrError,
     CountOrError,
+    TakeOwner,
+    SharedLoan,
+    ExclusiveLoan,
+    OwnedResult,
+    UnitResult,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct Signature {
@@ -127,6 +132,12 @@ impl RuntimeImport {
     fn from_id(id: usize) -> Option<Self> {
         Self::ALL.into_iter().find(|r| r.id() == id)
     }
+    pub(super) fn graph_id(self) -> usize {
+        64 + self as usize
+    }
+    fn from_graph_id(id: usize) -> Option<Self> {
+        Self::ALL.into_iter().find(|r| r.graph_id() == id)
+    }
 }
 pub(super) const CHECKED_COMPANION_IMPORT: usize = 56;
 
@@ -177,6 +188,9 @@ pub(super) enum Flavor {
     /// First source-bound resource caller, one rable_main, exact reserved
     /// base-runtime or checked-companion imports. No arbitrary symbol names.
     RuntimeMain { entry_id: usize },
+    /// Original bounded resource graph source IDs 0..64 and disjoint fixed
+    /// runtime import IDs 64..72. Only root exported, helpers local.
+    ResourceGraph { entry_id: usize },
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct RelocText<'a> {
@@ -234,13 +248,18 @@ impl RelocObject {
 }
 
 fn bounds(input: RelocText<'_>) -> Result<(), String> {
+    let catalog_limit = if matches!(input.flavor, Flavor::ResourceGraph { .. }) {
+        72
+    } else {
+        ID_LIMIT
+    };
     if !(1..=TEXT_LIMIT).contains(&input.text.len())
         || !(1..=ID_LIMIT).contains(&input.definitions.len())
         || input
             .definitions
             .len()
             .checked_add(input.imports.len())
-            .is_none_or(|n| n > ID_LIMIT)
+            .is_none_or(|n| n > catalog_limit)
         || input.calls.len() > CALL_LIMIT
     {
         return Err("O0 reloc object text/declaration/call extent exceeds bound".into());
@@ -265,7 +284,7 @@ fn bounds(input: RelocText<'_>) -> Result<(), String> {
     let mut imports = BTreeMap::new();
     for i in input.imports {
         i.signature.check()?;
-        if i.id >= ID_LIMIT || defs.contains_key(&i.id) || imports.insert(i.id, i).is_some() {
+        if i.id >= catalog_limit || defs.contains_key(&i.id) || imports.insert(i.id, i).is_some() {
             return Err("O0 reloc object duplicate or ambiguous import identity".into());
         }
     }
@@ -285,6 +304,45 @@ fn bounds(input: RelocText<'_>) -> Result<(), String> {
         return Err("O0 legacy relocation signature outside u64/bool register ABI".into());
     }
     match input.flavor {
+        Flavor::ResourceGraph { entry_id } => {
+            if exports.len() != 1
+                || exports[0].id != entry_id
+                || !exports[0].signature.params.is_empty()
+                || exports[0].signature.result != Word::U8
+                || input.definitions[0].id != entry_id
+                || imports.is_empty()
+            {
+                return Err("O0 bounded resource graph entry/import catalog differs".into());
+            }
+            for d in input.definitions {
+                if d.signature.params.len() > 2
+                    || d.signature.params.iter().any(|w| {
+                        !matches!(
+                            w,
+                            Word::U8
+                                | Word::U64
+                                | Word::Bool
+                                | Word::TakeOwner
+                                | Word::SharedLoan
+                                | Word::ExclusiveLoan
+                        )
+                    })
+                    || !matches!(
+                        d.signature.result,
+                        Word::U8 | Word::U64 | Word::Bool | Word::OwnedResult | Word::UnitResult
+                    )
+                {
+                    return Err("O0 resource graph source role signature differs".into());
+                }
+            }
+            for i in input.imports {
+                let runtime = RuntimeImport::from_graph_id(i.id)
+                    .ok_or("O0 unknown resource graph runtime import")?;
+                if runtime == RuntimeImport::Write || i.signature != runtime.signature() {
+                    return Err("O0 resource graph fixed runtime role ABI differs".into());
+                }
+            }
+        }
         Flavor::CheckedScalar {
             wrapper_id,
             source_id,
@@ -378,7 +436,10 @@ fn bounds(input: RelocText<'_>) -> Result<(), String> {
                 c.caller,
                 c.block,
                 c.statement,
-                if matches!(input.flavor, Flavor::RuntimeMain { .. }) {
+                if matches!(
+                    input.flavor,
+                    Flavor::RuntimeMain { .. } | Flavor::ResourceGraph { .. }
+                ) {
                     c.callee
                 } else {
                     usize::MAX
@@ -409,6 +470,15 @@ fn bounds(input: RelocText<'_>) -> Result<(), String> {
 }
 
 fn name(id: usize, global: bool, flavor: Flavor) -> String {
+    if let Flavor::ResourceGraph { entry_id } = flavor {
+        if id == entry_id {
+            return "rable_main".into();
+        }
+        if let Some(runtime) = RuntimeImport::from_graph_id(id) {
+            return runtime.name().into();
+        }
+        return format!("rable_resource_fn_{id}");
+    }
     if let Flavor::CheckedScalar {
         wrapper_id,
         global_id,
