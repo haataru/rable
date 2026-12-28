@@ -279,6 +279,9 @@ fn flow(f: &Function, body: &Body) -> Result<(), String> {
 }
 
 fn plan(proof: &VerifiedProgram) -> Result<Plan<'_>, String> {
+    plan_for(proof, None)
+}
+fn plan_for<'a>(proof: &'a VerifiedProgram, selected: Option<&str>) -> Result<Plan<'a>, String> {
     let functions = &proof.program().functions;
     if functions.is_empty() || functions.len() > MAX_FUNCTIONS {
         return Err(error("function count budget"));
@@ -309,7 +312,10 @@ fn plan(proof: &VerifiedProgram) -> Result<Plan<'_>, String> {
     let scratch = bodies.iter().map(|b| b.scratch).collect::<Vec<_>>();
     // One authority for closed source graph, exact signature/param/dest
     // identity, recursion, stored dead-edge scan and active frame bounds.
-    let abi = DirectAbiPlan::from_proof(proof, &scratch)?;
+    let abi = match selected {
+        Some(entry) => DirectAbiPlan::from_selected_proof(proof, &scratch, entry)?,
+        None => DirectAbiPlan::from_proof(proof, &scratch)?,
+    };
     if !std::ptr::eq(abi.proof(), proof) || abi.function_count() != bodies.len() {
         return Err(error("ABI not bound to exact retained proof"));
     }
@@ -361,8 +367,19 @@ struct Site {
 /// relocations. The resulting DirectText is still only a private candidate,
 /// with no decoder admission or permission to run it.
 pub(super) fn lower_direct(proof: &VerifiedProgram) -> Result<DirectText, String> {
-    let plan = plan(proof)?;
+    emit_plan(plan(proof)?)
+}
+
+pub(super) fn lower_direct_selected(
+    proof: &VerifiedProgram,
+    entry: &str,
+) -> Result<DirectText, String> {
+    emit_plan(plan_for(proof, Some(entry))?)
+}
+
+fn emit_plan(plan: Plan<'_>) -> Result<DirectText, String> {
     let abi = &plan.abi;
+    let proof = abi.proof();
     let mut relocatable = vec![];
     let mut local_sites = BTreeMap::new();
     for (index, body) in plan.bodies.iter().enumerate() {
@@ -559,6 +576,79 @@ pub(super) fn lower_direct(proof: &VerifiedProgram) -> Result<DirectText, String
         return Err(error("missing linked source call witness"));
     }
     DirectText::new(bytes, entries, calls)
+}
+
+/// Original selected parameterized scalar body, no calls (even proof-dead),
+/// no invented function or renamed entry. Reuse the exact parameter-seeded
+/// planner and source-role/checked expression emission. External transport
+/// belongs to the separate checked wrapper, never this body.
+pub(super) fn lower_scalar_object_body(
+    proof: &VerifiedProgram,
+    entry: &str,
+) -> Result<(usize, super::asm::RelocatableFunction), String> {
+    let source = rable_mir::freestanding_scalar_entry(proof.program(), entry)?;
+    let id = proof
+        .program()
+        .functions
+        .iter()
+        .position(|f| std::ptr::eq(f, source))
+        .ok_or_else(|| error("selected scalar function identity absent"))?;
+    if id >= 63
+        || source
+            .blocks
+            .iter()
+            .flat_map(|b| &b.statements)
+            .any(|s| matches!(s, Statement::Call { .. }))
+    {
+        return Err(error(
+            "checked scalar object requires noncalling source and reserved wrapper ID",
+        ));
+    }
+    let body = body(proof, source)?;
+    if body.staging != 0 {
+        return Err(error("unexpected scalar object staging"));
+    }
+    let frame = FunctionFrame::new(body.locals, body.scratch, 0)?;
+    let mut a = Assembler::new();
+    let labels = (0..body.blocks.len())
+        .map(|_| a.new_label().map_err(asm_error))
+        .collect::<Result<Vec<_>, _>>()?;
+    a.prologue(frame.layout()).map_err(asm_error)?;
+    for (position, &local) in source.params.iter().enumerate() {
+        a.store(frame.local(local)?, reg(position)?)
+            .map_err(asm_error)?;
+    }
+    a.jmp(labels[source.entry]).map_err(asm_error)?;
+    for (id, b) in body.blocks.iter().enumerate() {
+        a.bind(labels[id]).map_err(asm_error)?;
+        for step in &b.steps {
+            match step {
+                Step::Checked(check) if proof.check_proved(&source.name, *check) => {}
+                Step::Checked(_) => return Err(error("selected scalar object proof check absent")),
+                Step::Assign(actions) => emit_expr(&mut a, &frame, actions)?,
+                Step::Call { .. } => return Err(error("selected scalar object unexpected call")),
+            }
+        }
+        match &b.tail {
+            Tail::Jump(to) => a.jmp(labels[*to]).map_err(asm_error)?,
+            Tail::Branch { condition, yes, no } => {
+                emit_expr(&mut a, &frame, condition)?;
+                a.test(Register::Rax, Register::Rax).map_err(asm_error)?;
+                a.jcc(Condition::Ne, labels[*yes]).map_err(asm_error)?;
+                a.jmp(labels[*no]).map_err(asm_error)?;
+            }
+            Tail::Return(actions) => {
+                emit_expr(&mut a, &frame, actions)?;
+                a.epilogue().map_err(asm_error)?;
+            }
+            Tail::Trap => a.trap().map_err(asm_error)?,
+        }
+    }
+    Ok((
+        id,
+        a.finish_relocatable(AssemblyId::new(id))
+            .map_err(asm_error)?,
+    ))
 }
 
 #[cfg(test)]

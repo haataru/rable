@@ -16,6 +16,7 @@ mod loop_flow;
 mod loop_validate;
 mod lower;
 mod object;
+mod scalar_object;
 mod validate;
 mod width;
 mod width_emit;

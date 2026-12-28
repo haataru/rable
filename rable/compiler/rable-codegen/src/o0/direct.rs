@@ -112,7 +112,11 @@ impl DirectText {
         Ok(())
     }
 
-    fn check_binding(&self, proof: &VerifiedProgram) -> Result<(), String> {
+    fn check_binding_for(
+        &self,
+        proof: &VerifiedProgram,
+        selected: Option<&str>,
+    ) -> Result<(), String> {
         Self::check_source(proof)?;
         let count = proof.program().functions.len();
         if self.entries.len() != count {
@@ -139,7 +143,10 @@ impl DirectText {
         }
         // Recreate ABI metadata only from the actual VerifiedProgram and
         // bounded candidate scratch counts, not a caller-supplied graph.
-        let abi = DirectAbiPlan::from_proof(proof, &scratch_words)?;
+        let abi = match selected {
+            Some(entry) => DirectAbiPlan::from_selected_proof(proof, &scratch_words, entry)?,
+            None => DirectAbiPlan::from_proof(proof, &scratch_words)?,
+        };
         let root = abi.entry().index();
         let order = std::iter::once(root).chain((0..count).filter(|&id| id != root));
         if !self.entries.iter().map(|e| e.function).eq(order)
@@ -248,6 +255,7 @@ impl DirectText {
 #[derive(Debug)]
 pub(super) struct DirectArtifact {
     program: Program,
+    selected: Option<String>,
     text: DirectText,
     bytes: Vec<u8>,
 }
@@ -261,11 +269,24 @@ impl DirectArtifact {
     pub(super) fn entries(&self) -> &[FunctionEntry] {
         &self.text.entries
     }
+    pub(super) fn raw_text(&self) -> &[u8] {
+        &self.text.text.bytes
+    }
     pub(super) fn calls(&self) -> &[DirectCallSite] {
         &self.text.calls
     }
     pub(super) fn check_binding(&self, proof: &VerifiedProgram) -> Result<(), String> {
-        self.text.check_binding(proof)?;
+        self.check_binding_for(proof, None)
+    }
+    pub(super) fn check_binding_for(
+        &self,
+        proof: &VerifiedProgram,
+        selected: Option<&str>,
+    ) -> Result<(), String> {
+        if self.selected.as_deref() != selected {
+            return Err("direct O0 artifact belongs to another selected entry".into());
+        }
+        self.text.check_binding_for(proof, selected)?;
         if self.program != *proof.program() {
             return Err("direct O0 artifact belongs to another original MIR".into());
         }
@@ -274,15 +295,31 @@ impl DirectArtifact {
 }
 
 pub(super) fn build_direct_candidate(proof: &VerifiedProgram) -> Result<DirectArtifact, String> {
+    build_candidate_for(proof, None)
+}
+pub(super) fn build_direct_selected(
+    proof: &VerifiedProgram,
+    entry: &str,
+) -> Result<DirectArtifact, String> {
+    build_candidate_for(proof, Some(entry))
+}
+fn build_candidate_for(
+    proof: &VerifiedProgram,
+    selected: Option<&str>,
+) -> Result<DirectArtifact, String> {
     DirectText::check_source(proof)?;
-    let text = super::call_lower::lower_direct(proof)?;
-    text.check_binding(proof)?;
+    let text = match selected {
+        Some(entry) => super::call_lower::lower_direct_selected(proof, entry)?,
+        None => super::call_lower::lower_direct(proof)?,
+    };
+    text.check_binding_for(proof, selected)?;
     let candidate = DirectArtifact {
         program: proof.program().clone(),
+        selected: selected.map(str::to_owned),
         bytes: elf::encode(&payload(&text.text)?, 0)?,
         text,
     };
-    candidate.check_binding(proof)?;
+    candidate.check_binding_for(proof, selected)?;
     Ok(candidate)
 }
 

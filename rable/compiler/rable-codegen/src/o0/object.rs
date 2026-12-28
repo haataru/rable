@@ -12,6 +12,9 @@ const SYM: usize = 24;
 const TEXT_LIMIT: usize = 1024 * 1024;
 const FUNCTION_LIMIT: usize = 64;
 const ENTRY: &str = "rable_entry";
+const SCALAR_ENTRY: &str = "rable_entry_scalar";
+/// Reserved synthetic wrapper identity, never an original source function.
+pub(super) const SCALAR_WRAPPER_ID: usize = 63;
 const IDENT: [u8; 16] = [0x7f, b'E', b'L', b'F', 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 const SH_NAMES: &[u8] = b"\0.text\0.rela.text\0.symtab\0.strtab\0.shstrtab\0.note.GNU-stack\0";
 
@@ -60,7 +63,7 @@ fn bounds(input: ClosedText<'_>) -> Result<(), String> {
     Ok(())
 }
 
-fn symbol_order(input: ClosedText<'_>) -> Vec<(FunctionRange, String, bool)> {
+fn symbol_order(input: ClosedText<'_>, export: &str) -> Vec<(FunctionRange, String, bool)> {
     let mut out: Vec<_> = input
         .functions
         .iter()
@@ -75,7 +78,7 @@ fn symbol_order(input: ClosedText<'_>) -> Vec<(FunctionRange, String, bool)> {
         .iter()
         .find(|r| r.source_id == input.entry_id)
         .expect("checked entry catalog");
-    out.push((entry, ENTRY.to_owned(), true));
+    out.push((entry, export.to_owned(), true));
     out
 }
 
@@ -119,8 +122,26 @@ fn write_section(dst: &mut [u8], s: Section) {
 /// envelope. The empty `.rela.text` makes future extensions explicit without
 /// allowing unresolved or external calls today. All padding is zero.
 pub(super) fn encode(input: ClosedText<'_>) -> Result<Vec<u8>, String> {
+    encode_with_export(input, ENTRY)
+}
+fn scalar_bounds(input: ClosedText<'_>) -> Result<(), String> {
     bounds(input)?;
-    let order = symbol_order(input);
+    if input.functions.len() != 2
+        || input.entry_id != SCALAR_WRAPPER_ID
+        || input.functions[0].source_id != SCALAR_WRAPPER_ID
+        || input.functions[1].source_id >= SCALAR_WRAPPER_ID
+    {
+        return Err("O0 checked scalar object wrapper/source partition differs".into());
+    }
+    Ok(())
+}
+pub(super) fn encode_scalar(input: ClosedText<'_>) -> Result<Vec<u8>, String> {
+    scalar_bounds(input)?;
+    encode_with_export(input, SCALAR_ENTRY)
+}
+fn encode_with_export(input: ClosedText<'_>, export: &str) -> Result<Vec<u8>, String> {
+    bounds(input)?;
+    let order = symbol_order(input, export);
     let mut strings = vec![0];
     let mut symbols = vec![0; SYM];
     for (r, name, global) in order {
@@ -226,7 +247,7 @@ pub(super) fn encode(input: ClosedText<'_>) -> Result<Vec<u8>, String> {
     for (at, s) in rows.iter_mut().zip(sections) {
         write_section(at, s);
     }
-    validate(&image, input)?;
+    validate_with_export(&image, input, export)?;
     Ok(image)
 }
 
@@ -267,6 +288,13 @@ fn read_section(bytes: &[u8]) -> Result<Section, String> {
 /// Exact text/region binding is checked; source proof and instruction
 /// semantics remain independent work at the enclosing admission boundary.
 pub(super) fn validate(image: &[u8], input: ClosedText<'_>) -> Result<(), String> {
+    validate_with_export(image, input, ENTRY)
+}
+pub(super) fn validate_scalar(image: &[u8], input: ClosedText<'_>) -> Result<(), String> {
+    scalar_bounds(input)?;
+    validate_with_export(image, input, SCALAR_ENTRY)
+}
+fn validate_with_export(image: &[u8], input: ClosedText<'_>, export: &str) -> Result<(), String> {
     bounds(input)?;
     if image.get(..16) != Some(IDENT.as_slice())
         || u16_at(image, 16)? != 1
@@ -314,7 +342,7 @@ pub(super) fn validate(image: &[u8], input: ClosedText<'_>) -> Result<(), String
     for r in locals.into_iter().chain([entry]) {
         let global = r.source_id == input.entry_id;
         let name = if global {
-            "rable_entry".to_owned()
+            export.to_owned()
         } else {
             format!("rable_fn_{}", r.source_id)
         };

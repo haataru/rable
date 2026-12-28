@@ -255,3 +255,16 @@ pub fn execute_closed_o0_loop(
     machine::execute_closed_o0_loop(program, fuel)
         .map_err(|why| format!("O0 source loop trace incomplete: {why:?}"))
 }
+
+/// Concrete trace of the original selected freestanding entry, preserving
+/// original function/site identities. Model-only, no execution of an ELF.
+#[doc(hidden)]
+pub fn execute_selected_o0_calls(
+    program: &Program,
+    entry: &str,
+    fuel: u64,
+) -> Result<(Value, Vec<O0CallEvent>), String> {
+    rable_mir::freestanding_entry(program, entry)?;
+    machine::execute_selected_o0_calls(program, entry, fuel)
+        .map_err(|e| format!("O0 source trace incomplete: {e:?}"))
+}

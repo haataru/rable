@@ -2831,6 +2831,13 @@ impl ScalarTrace<'_> {
 }
 pub(crate) fn execute_closed_o0_calls(
     program: &Program,
+    fuel: u64,
+) -> Result<(Value, Vec<O0CallEvent>)> {
+    execute_selected_o0_calls(program, "main", fuel)
+}
+pub(crate) fn execute_selected_o0_calls(
+    program: &Program,
+    entry: &str,
     mut fuel: u64,
 ) -> Result<(Value, Vec<O0CallEvent>)> {
     if !(2..=16).contains(&program.functions.len()) || fuel > 1_000_000 {
@@ -2838,7 +2845,7 @@ pub(crate) fn execute_closed_o0_calls(
     }
     let names = call_graph(program)?;
     let f = names
-        .get("main")
+        .get(entry)
         .ok_or_else(|| Stop::Trap("O0 trace root absent".into()))?;
     for g in &program.functions {
         if g.params.len() > 6

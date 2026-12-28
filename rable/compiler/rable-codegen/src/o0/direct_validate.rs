@@ -6,7 +6,7 @@ use rable_mir::{Statement, Ty};
 use rable_semantics::{
     O0CallSiteId, O0MachineCall, O0MachineFunction, O0MachineObservation, O0MachinePlan,
     O0WordKind, Outcome, compare_model_return, execute, execute_closed_o0_calls,
-    model_closed_o0_calls_elf,
+    execute_selected_o0_calls, model_closed_o0_calls_elf,
 };
 use std::collections::{BTreeMap, BTreeSet};
 const FUEL: u64 = 100_000;
@@ -20,6 +20,14 @@ fn kind(t: &Ty) -> Result<O0WordKind, String> {
 }
 fn witness(proof: &VerifiedProgram, candidate: &DirectArtifact) -> Result<O0MachinePlan, String> {
     candidate.check_binding(proof)?;
+    witness_for(proof, candidate, None)
+}
+fn witness_for(
+    proof: &VerifiedProgram,
+    candidate: &DirectArtifact,
+    selected: Option<&str>,
+) -> Result<O0MachinePlan, String> {
+    candidate.check_binding_for(proof, selected)?;
     if candidate.program() != proof.program() {
         return Err("direct O0 witness wrong original MIR".into());
     }
@@ -33,9 +41,11 @@ fn witness(proof: &VerifiedProgram, candidate: &DirectArtifact) -> Result<O0Mach
             return Err("duplicate function name".into());
         }
     }
-    let root = *names.get("main").ok_or("original main absent")?;
+    let root = *names
+        .get(selected.unwrap_or("main"))
+        .ok_or("original entry absent")?;
     if !source[root].params.is_empty() {
-        return Err("main parameters absent from initial subset".into());
+        return Err("entry parameters absent from initial subset".into());
     }
     let mut live = BTreeMap::new();
     let mut staging = vec![0; source.len()];
@@ -181,8 +191,19 @@ fn compare(
     bytes: &[u8],
     plan: &O0MachinePlan,
 ) -> Result<O0MachineObservation, String> {
-    let (value, events) = execute_closed_o0_calls(proof.program(), FUEL)?;
-    let independent = execute(proof.program(), "main", &[], FUEL);
+    compare_for(proof, bytes, plan, None)
+}
+fn compare_for(
+    proof: &VerifiedProgram,
+    bytes: &[u8],
+    plan: &O0MachinePlan,
+    selected: Option<&str>,
+) -> Result<O0MachineObservation, String> {
+    let (value, events) = match selected {
+        None => execute_closed_o0_calls(proof.program(), FUEL)?,
+        Some(entry) => execute_selected_o0_calls(proof.program(), entry, FUEL)?,
+    };
+    let independent = execute(proof.program(), selected.unwrap_or("main"), &[], FUEL);
     if independent != Outcome::Returned(value) {
         return Err("direct O0 independent source trace root differs".into());
     }
@@ -202,6 +223,18 @@ pub(super) fn validate(
 ) -> Result<O0MachineObservation, String> {
     let plan = witness(proof, candidate)?;
     compare(proof, candidate.bytes(), &plan)
+}
+
+/// Compare an independent model of actual serialized object text in its
+/// fixed test envelope, with the original selected source and call plan.
+pub(super) fn validate_selected_image(
+    proof: &VerifiedProgram,
+    candidate: &DirectArtifact,
+    entry: &str,
+    actual_image: &[u8],
+) -> Result<O0MachineObservation, String> {
+    let plan = witness_for(proof, candidate, Some(entry))?;
+    compare_for(proof, actual_image, &plan, Some(entry))
 }
 
 #[cfg(test)]
