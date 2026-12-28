@@ -587,3 +587,200 @@ fn private_mini_compiler_prepares_once_and_emits_actual_words_in_decoded_machine
     );
     assert_eq!(c.bytes, retained);
 }
+
+// Separate fixed two-root ordinary component for the private path driver.
+// This is the same exact source/proof/ABI as the model-only mini compiler,
+// but has two known linker symbols instead of a process entry. No public
+// aggregate entry, raw caller-selected graph or object bytes are accepted.
+pub(super) struct MiniPathHelpers {
+    object: Vec<u8>,
+    proof: VerifiedProgram,
+    ordinary_functions: Vec<u16>,
+    prepare_function: u16,
+    word_function: u16,
+}
+impl MiniPathHelpers {
+    pub(super) fn checked_object(&self) -> &[u8] {
+        &self.object
+    }
+    pub(super) fn ordinary_functions(&self) -> &[u16] {
+        &self.ordinary_functions
+    }
+    pub(super) fn prepare_function(&self) -> u16 {
+        self.prepare_function
+    }
+    pub(super) fn word_function(&self) -> u16 {
+        self.word_function
+    }
+    pub(super) fn proof(&self) -> &VerifiedProgram {
+        &self.proof
+    }
+}
+
+fn validate_path_helpers(bytes: &[u8], ordinary_functions: &[u16]) -> Result<(), String> {
+    use cranelift_object::object::{Architecture, ObjectKind};
+    let file = ElfFile64::<cranelift_object::object::Endianness>::parse(bytes)
+        .map_err(|why| why.to_string())?;
+    if file.kind() != ObjectKind::Relocatable
+        || file.architecture() != Architecture::X86_64
+        || !file.is_64()
+        || !file.is_little_endian()
+        || file.dynamic_symbols().next().is_some()
+    {
+        return Err("mini path helpers require static little-endian x86-64 ET_REL".into());
+    }
+    let expected_locals: BTreeSet<_> = ordinary_functions
+        .iter()
+        .map(|id| format!("rable_fn_{id}"))
+        .collect();
+    if expected_locals.len() != ordinary_functions.len()
+        || ordinary_functions.iter().any(|&id| id >= 256)
+    {
+        return Err("mini path ordinary closure ids differ".into());
+    }
+    let expected_exports = BTreeSet::from(["rable_mini_path_prepare", "rable_mini_path_word_at"]);
+    let mut locals = BTreeSet::new();
+    let mut exports = BTreeSet::new();
+    for section in file.sections() {
+        let name = section.name().map_err(|why| why.to_string())?;
+        if matches!(name, ".interp" | ".dynamic" | ".dynsym" | ".dynstr") {
+            return Err("mini path helper has dynamic section".into());
+        }
+        for (_, reloc) in section.relocations() {
+            match reloc.target() {
+                RelocationTarget::Symbol(id) => {
+                    if file
+                        .symbol_by_index(id)
+                        .map_err(|why| why.to_string())?
+                        .is_undefined()
+                    {
+                        return Err("mini path helper relocation unresolved".into());
+                    }
+                }
+                RelocationTarget::Section(id) => {
+                    file.section_by_index(id).map_err(|why| why.to_string())?;
+                }
+                _ => return Err("mini path helper relocation outside closed object".into()),
+            }
+        }
+    }
+    for symbol in file.symbols() {
+        let name = symbol.name().map_err(|why| why.to_string())?;
+        if symbol.is_undefined() {
+            if symbol.index().0 == 0 && name.is_empty() {
+                continue;
+            }
+            return Err(format!("mini path helper unresolved import: {name}"));
+        }
+        if symbol.is_weak() {
+            return Err("mini path helper weak symbol denied".into());
+        }
+        if symbol.is_global() || symbol.kind() == SymbolKind::Text {
+            let code = symbol.kind() == SymbolKind::Text
+                && symbol.is_definition()
+                && symbol.size() > 0
+                && symbol
+                    .section_index()
+                    .and_then(|id| file.section_by_index(id).ok())
+                    .is_some_and(|s| s.kind() == SectionKind::Text);
+            if !code {
+                return Err(format!("unexpected mini path helper definition: {name}"));
+            }
+            if symbol.is_global() {
+                if !expected_exports.contains(name) || !exports.insert(name) {
+                    return Err(format!(
+                        "unexpected/repeated mini path helper export: {name}"
+                    ));
+                }
+            } else if !expected_locals.contains(name) || !locals.insert(name.to_owned()) {
+                return Err(format!(
+                    "unexpected/repeated mini path helper local function: {name}"
+                ));
+            }
+        }
+    }
+    if exports != expected_exports || locals != expected_locals {
+        return Err("mini path helper exact export/local closure incomplete".into());
+    }
+    Ok(())
+}
+
+pub(super) fn build_mini_path_helpers() -> Result<MiniPathHelpers, String> {
+    let source = source_graph()?;
+    let checked = rable_logic::verify(&source);
+    let proof = checked.verified.ok_or_else(|| {
+        format!(
+            "mini path ordinary source not verified: {:?}",
+            checked.findings
+        )
+    })?;
+    let p = proof.program();
+    if *p != source {
+        return Err("mini path helpers lost exact verified source graph".into());
+    }
+    let (driver, prepare, word) = shape(p)?;
+    let mut graph = graph_for_entry(p, &p.functions[prepare], true)?;
+    let other = graph_for_entry(p, &p.functions[word], true)?;
+    if graph.edges != other.edges || graph.order != other.order {
+        return Err("mini path exact two-root graph metadata differs".into());
+    }
+    graph.reachable.extend(other.reachable);
+    if graph.reachable.contains(&driver)
+        || !graph.reachable.contains(&prepare)
+        || !graph.reachable.contains(&word)
+    {
+        return Err("mini path helper closure includes driver or lacks root".into());
+    }
+    let ordinary_functions = graph
+        .reachable
+        .iter()
+        .copied()
+        .filter(|&id| id != prepare && id != word)
+        .map(|id| u16::try_from(id).map_err(|_| "mini path ordinary id overflow"))
+        .collect::<Result<Vec<_>, _>>()?;
+    let object = object_for_graph(
+        p,
+        graph,
+        NativeTarget::MiniPathHelpers { prepare, word },
+        |name, id| proof.check_proved(name, id),
+        |name, block| proof.block_unreachable(name, block),
+    )?;
+    validate_path_helpers(&object, &ordinary_functions)?;
+    Ok(MiniPathHelpers {
+        object,
+        proof,
+        ordinary_functions,
+        prepare_function: u16::try_from(prepare).map_err(|_| "mini path prepare id")?,
+        word_function: u16::try_from(word).map_err(|_| "mini path word id")?,
+    })
+}
+
+#[test]
+fn private_mini_path_helpers_exact_two_export_object_without_launch() {
+    let helpers = build_mini_path_helpers().unwrap();
+    let (_, prepare, word) = shape(helpers.proof().program()).unwrap();
+    assert_eq!(usize::from(helpers.prepare_function()), prepare);
+    assert_eq!(usize::from(helpers.word_function()), word);
+    assert!(
+        !helpers
+            .ordinary_functions()
+            .contains(&helpers.prepare_function())
+    );
+    assert!(
+        !helpers
+            .ordinary_functions()
+            .contains(&helpers.word_function())
+    );
+    validate_path_helpers(helpers.checked_object(), helpers.ordinary_functions()).unwrap();
+    let mut damaged = helpers.checked_object().to_vec();
+    let needle = b"rable_mini_path_word_at\0";
+    let at = damaged
+        .windows(needle.len())
+        .position(|v| v == needle)
+        .unwrap();
+    damaged[at] = b'x';
+    assert!(validate_path_helpers(&damaged, helpers.ordinary_functions()).is_err());
+    let mut wrong = helpers.ordinary_functions().to_vec();
+    wrong.push(helpers.prepare_function());
+    assert!(validate_path_helpers(helpers.checked_object(), &wrong).is_err());
+}
