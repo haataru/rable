@@ -9,6 +9,18 @@ pub const CHUNK: usize = 16;
 pub const MAX_OUTPUT: usize = 16;
 pub const MAX_READ_REPLIES: usize = MAX_INPUT + 2;
 pub const MAX_WRITE_REPLIES: usize = MAX_OUTPUT + 1;
+/// Explicit bounded transport mode; the legacy report route always selects
+/// Report16. Only a separate verified whole-input adapter chooses Buffer32.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OutputCapacity {
+    Report16,
+    Buffer32,
+}
+impl OutputCapacity {
+    pub const fn bytes(self) -> usize {
+        match self { Self::Report16 => MAX_OUTPUT, Self::Buffer32 => 32 }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ReadOpen {
@@ -216,13 +228,24 @@ pub fn observe<E>(
     schedule: Schedule<'_>,
     compute: impl FnOnce(&[u8]) -> Result<(u8, Vec<u8>), E>,
 ) -> Result<Report<E>, Rejected> {
+    observe_with_capacity(input_limit, OutputCapacity::Report16, schedule, compute)
+}
+
+/// Shared transport, with a sealed explicit output capacity. Neither mode
+/// permits output truncation: an excess is rejected before create-new.
+pub fn observe_with_capacity<E>(
+    input_limit: usize,
+    capacity: OutputCapacity,
+    schedule: Schedule<'_>,
+    compute: impl FnOnce(&[u8]) -> Result<(u8, Vec<u8>), E>,
+) -> Result<Report<E>, Rejected> {
     if input_limit > MAX_INPUT {
         return Err(Rejected::InputBound);
     }
     if schedule.reads.len() > MAX_READ_REPLIES {
         return Err(Rejected::ReadScheduleBound);
     }
-    if schedule.writes.len() > MAX_WRITE_REPLIES {
+    if schedule.writes.len() > capacity.bytes() + 1 {
         return Err(Rejected::WriteScheduleBound);
     }
     // Invalid long paths are not retained unboundedly. Keep only the
@@ -367,7 +390,7 @@ pub fn observe<E>(
         return Ok(r);
     }
     r.application_status = Some(application_status);
-    if active.len() > MAX_OUTPUT {
+    if active.len() > capacity.bytes() {
         r.completion = Completion::InvalidOutputExtent(active.len());
         return Ok(r);
     }
