@@ -34,7 +34,7 @@ mod graph;
 #[path = "closed_resource_mixed_fixture.rs"]
 mod mixed;
 #[cfg(test)]
-pub(crate) use graph::{compare_canonical_mixed_history, compare_canonical_nested_history};
+pub(crate) use graph::compare_canonical_mixed_history;
 #[cfg(test)]
 pub(crate) use mixed::{
     bind_mixed_direct_call, bind_ordinary_functions, compiled_catalog, fixed_pure_site,

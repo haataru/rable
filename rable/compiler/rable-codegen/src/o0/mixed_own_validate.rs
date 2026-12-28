@@ -3,11 +3,10 @@
 //! performed by the private linker gate. This module never links, writes,
 //! executes, or falls back to another backend.
 use super::{mixed_companion_reloc::Candidate, wide_validate::guard_function};
-use crate::canonical_mixed_native::{MIXED_SOURCE, NESTED_SOURCE, SYMBOL};
+use crate::canonical_mixed_native::{MIXED_SOURCE, SYMBOL};
 use crate::closed_resource_fixture::{
     bind_mixed_direct_call, bind_ordinary_functions, compare_canonical_mixed_history,
-    compare_canonical_nested_history, compiled_catalog, fixed_pure_site, ordinary_role,
-    scalar_argument, scalar_role,
+    compiled_catalog, fixed_pure_site, ordinary_role, scalar_argument, scalar_role,
 };
 use cranelift_object::object::{
     Object, ObjectSection, ObjectSymbol, SectionKind, SymbolKind, read::elf::ElfFile64,
@@ -15,11 +14,9 @@ use cranelift_object::object::{
 use rable_logic::canonical_resource::VerifiedCanonicalResource;
 use rable_mir::{Statement, Ty, canonical_program::CallKind, resource_execution::lower_canonical};
 use rable_semantics::{
-    CanonicalMixedResourcePlan, CanonicalMixedResourceRun, CanonicalNestedResourcePlan,
-    CanonicalNestedResourceRun, O0WordKind, ResourceFixtureAllocation, ResourceFixtureRole,
-    SelectedCompanionBody, SelectedCompanionCall, SelectedCompanionWrapper,
+    CanonicalMixedResourcePlan, CanonicalMixedResourceRun, O0WordKind, ResourceFixtureAllocation,
+    ResourceFixtureRole, SelectedCompanionBody, SelectedCompanionCall, SelectedCompanionWrapper,
     check_selected_companion_body, check_selected_companion_wrapper,
-    model_closed_canonical_nested_resource_elf_checked,
     model_closed_canonical_resource_elf_checked, resource_reference::ReserveResponse,
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -309,33 +306,4 @@ pub(crate) fn compare_all_fixed_histories(
         return Err("own mixed history comparison incomplete".into());
     }
     Ok(out)
-}
-
-/// Future nested gate seam: caller must bind every own wrapper and resource
-/// object exactly before replay; this does not authorize or construct them.
-pub(crate) fn compare_nested_histories_after_exact_own_binding(
-    proof: &VerifiedCanonicalResource<'_, '_>,
-    bytes: &[u8],
-    plan: &CanonicalNestedResourcePlan,
-) -> Result<Vec<CanonicalNestedResourceRun>, String> {
-    if proof.graph().source() != NESTED_SOURCE
-        || !std::ptr::eq(proof.graph(), proof.pure().graph())
-        || proof.histories().len() != 7
-        || proof.complete_histories() != 4
-        || proof.shorter_histories() != 3
-    {
-        return Err("own nested exact canonical proof differs".into());
-    }
-    let mut result = vec![];
-    for h in proof.histories() {
-        let actual = model_closed_canonical_nested_resource_elf_checked(
-            bytes,
-            FUEL,
-            plan,
-            &choices(h.responses()),
-        )?;
-        compare_canonical_nested_history(proof, plan, h, &actual)?;
-        result.push(actual);
-    }
-    Ok(result)
 }
