@@ -308,3 +308,16 @@ pub use rable_x86_model::{
 
 #[doc(hidden)]
 pub use rable_x86_model::{CopyDynamicArm, CopyDynamicStage, model_closed_o0_dynamic_copy_elf};
+
+/// Opt-in finite-width direct source trace; old scalar route stays narrow.
+#[doc(hidden)]
+pub fn execute_closed_o0_wide_calls(
+    program: &Program,
+    fuel: u64,
+) -> Result<(Value, Vec<O0CallEvent>), String> {
+    machine::execute_closed_o0_wide_calls(program, fuel)
+        .map_err(|why| format!("O0 wide source trace incomplete: {why:?}"))
+}
+
+#[doc(hidden)]
+pub use rable_x86_model::{WideCallFunction, WideCallTail, model_closed_o0_wide_calls_elf};

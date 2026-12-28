@@ -9,10 +9,26 @@ use std::collections::{BTreeMap, BTreeSet};
 pub enum O0WordKind {
     U64,
     Bool,
+    U8,
+    U16,
+    U32,
+    I8,
+    I16,
+    I32,
+    I64,
 }
 impl O0WordKind {
     fn canonical(self, w: u64) -> bool {
-        self == Self::U64 || w <= 1
+        match self {
+            Self::U64 | Self::I64 => true,
+            Self::Bool => w <= 1,
+            Self::U8 => w <= u8::MAX as u64,
+            Self::U16 => w <= u16::MAX as u64,
+            Self::U32 => w <= u32::MAX as u64,
+            Self::I8 => w == w as i8 as u64,
+            Self::I16 => w == w as i16 as u64,
+            Self::I32 => w == w as i32 as u64,
+        }
     }
 }
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -71,6 +87,233 @@ pub struct O0MachineObservation {
     pub events: Vec<O0CallEvent>,
     pub max_depth: usize,
     pub max_stack_bytes: usize,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum WideCallTail {
+    Jump(usize),
+    Branch(usize, usize),
+    Return,
+    Dead,
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WideCallFunction {
+    pub function: usize,
+    pub entry: usize,
+    pub width: super::o0_width::WidthGuardPlan,
+    pub tails: Vec<WideCallTail>,
+}
+fn wide_word_instruction(i: &Instruction, raw: &[u8]) -> bool {
+    // Additional exact forms emitted by the finite-width encoder only.
+    matches!(
+        raw,
+        [0x48, 0x0f, 0xb6, 0xc0]
+            | [0x48, 0x0f, 0xbe, 0xc0]
+            | [0x48, 0x0f, 0xb7, 0xc0]
+            | [0x48, 0x0f, 0xbf, 0xc0]
+            | [0x89, 0xc0]
+            | [0x48, 0x63, 0xc0]
+            | [0x48, 0xd3, 0xe0]
+            | [0x48, 0xd3, 0xe8]
+            | [0x48, 0xd3, 0xf8]
+            | [0x48, 0x99]
+            | [0x48, 0xf7, 0xf1]
+            | [0x48, 0xf7, 0xf9]
+            | [0x0f, 0x9c..=0x9f, 0xc0 | 0xc1]
+    ) && !matches!(i.op0_kind(), K::Memory)
+        && !matches!(i.op1_kind(), K::Memory)
+}
+fn wide_catalog(
+    bytes: &[u8],
+    cat: &Catalog<'_>,
+    plan: &O0MachinePlan,
+    wide: &[WideCallFunction],
+) -> Result<(), String> {
+    let mut ids = BTreeSet::new();
+    if wide.len() != plan.functions.len() {
+        return err("wide call function guard extent");
+    }
+    for w in wide {
+        if !ids.insert(w.function) {
+            return err("wide call duplicate guard function");
+        }
+        let f = cat
+            .functions
+            .get(&w.function)
+            .ok_or("wide call function absent")?;
+        let base = BODY + f.start as u64;
+        let size = f.end - f.start;
+        let offsets = &w.width.block_offsets;
+        if w.width.frame_bytes != f.frame_bytes
+            || offsets.len() != w.tails.len()
+            || offsets.is_empty()
+            || w.entry >= offsets.len()
+            || offsets.windows(2).any(|p| p[0] >= p[1])
+        {
+            return err("wide call block geometry");
+        }
+        let end = w.width.trap_offset.unwrap_or(size);
+        if end > size
+            || offsets
+                .iter()
+                .any(|&p| p >= end || !cat.instructions.contains_key(&(base + p as u64)))
+        {
+            return err("wide call block boundary");
+        }
+        let trap = if let Some(at) = w.width.trap_offset {
+            if at + 2 != size || bytes_at(bytes, base + at as u64, 2)? != [0x0f, 0x0b] {
+                return err("wide call trap boundary");
+            }
+            Some(base + at as u64)
+        } else {
+            None
+        };
+        let j = cat
+            .instructions
+            .get(&cat.prologue[&f.function])
+            .ok_or("wide call original entry jump")?;
+        if j.mnemonic() != M::Jmp
+            || j.len() != 5
+            || Cpu::target(j)? != base + offsets[w.entry] as u64
+            || j.next_ip() != base + offsets[0] as u64
+        {
+            return err("wide call original entry jump differs");
+        }
+        let mut branches = BTreeSet::from([j.ip()]);
+        let mut previous = 0;
+        for g in &w.width.guards {
+            if g.start < previous
+                || g.start > g.end
+                || g.end > end
+                || !offsets.iter().enumerate().any(|(i, &lo)| {
+                    lo <= g.start && g.end <= offsets.get(i + 1).copied().unwrap_or(end)
+                })
+            {
+                return err("wide call guard region geometry");
+            }
+            previous = g.end;
+            let a = base + g.start as u64;
+            let b = base + g.end as u64;
+            if !cat.instructions.contains_key(&a) || !cat.instructions.contains_key(&b) {
+                return err("wide call guard not decoded boundary");
+            }
+            let actual = cat
+                .instructions
+                .range(a..b)
+                .map(|(_, i)| *i)
+                .collect::<Vec<_>>();
+            if actual.last().is_some_and(|i| i.next_ip() != b) {
+                return err("wide call guard incomplete decoded region");
+            }
+            super::o0_width::guard(&actual, g.kind, trap)?;
+            for i in actual {
+                if matches!(
+                    i.mnemonic(),
+                    M::Jmp
+                        | M::Jb
+                        | M::Jae
+                        | M::Je
+                        | M::Jne
+                        | M::Jbe
+                        | M::Ja
+                        | M::Jl
+                        | M::Jge
+                        | M::Jle
+                        | M::Jg
+                ) {
+                    branches.insert(i.ip());
+                }
+            }
+        }
+        let target = |b: usize| {
+            offsets
+                .get(b)
+                .map(|&at| base + at as u64)
+                .ok_or("wide call CFG edge absent")
+        };
+        for (i, t) in w.tails.iter().enumerate() {
+            let lo = base + offsets[i] as u64;
+            let hi = base + offsets.get(i + 1).copied().unwrap_or(end) as u64;
+            let length = hi - lo;
+            let last = |n: u64| {
+                if length >= n {
+                    cat.instructions
+                        .get(&(hi - n))
+                        .ok_or("wide call tail instruction absent")
+                } else {
+                    Err("wide call tail extent")
+                }
+            };
+            match *t {
+                WideCallTail::Jump(to) => {
+                    let j = last(5)?;
+                    if j.mnemonic() != M::Jmp || j.len() != 5 || Cpu::target(j)? != target(to)? {
+                        return err("wide call original jump differs");
+                    }
+                    branches.insert(j.ip());
+                }
+                WideCallTail::Branch(yes, no) => {
+                    let t = last(14)?;
+                    let j = last(11)?;
+                    let e = last(5)?;
+                    if bytes_at(bytes, t.ip(), 5)? != [0x48, 0x85, 0xc0, 0x0f, 0x85]
+                        || j.len() != 6
+                        || e.mnemonic() != M::Jmp
+                        || e.len() != 5
+                        || Cpu::target(j)? != target(yes)?
+                        || Cpu::target(e)? != target(no)?
+                    {
+                        return err("wide call original branch differs");
+                    }
+                    branches.extend([j.ip(), e.ip()]);
+                }
+                WideCallTail::Return => {
+                    let i = last(5)?;
+                    if bytes_at(bytes, i.ip(), 5)? != [0x48, 0x89, 0xec, 0x5d, 0xc3] {
+                        return err("wide call original return differs");
+                    }
+                }
+                WideCallTail::Dead => {
+                    if length != 2 || bytes_at(bytes, lo, 2)? != [0x0f, 0x0b] {
+                        return err("wide call proof-dead block differs");
+                    }
+                }
+            }
+        }
+        for (&pc, i) in cat
+            .instructions
+            .range(cat.prologue[&f.function]..base + size as u64)
+        {
+            if matches!(
+                i.mnemonic(),
+                M::Jmp
+                    | M::Jb
+                    | M::Jae
+                    | M::Je
+                    | M::Jne
+                    | M::Jbe
+                    | M::Ja
+                    | M::Jl
+                    | M::Jge
+                    | M::Jle
+                    | M::Jg
+            ) && !branches.contains(&pc)
+            {
+                return err("wide call branch outside original CFG and guard regions");
+            }
+        }
+        for c in plan.calls.iter().filter(|c| c.site.caller == f.function) {
+            let b = c.site.block;
+            if b >= offsets.len()
+                || matches!(w.tails[b], WideCallTail::Dead)
+                || c.offset < f.start + offsets[b]
+                || c.offset >= f.start + offsets.get(b + 1).copied().unwrap_or(end)
+            {
+                return err("wide call PC outside original source block");
+            }
+        }
+    }
+    Ok(())
 }
 
 const HEADER: usize = 176;
@@ -188,6 +431,7 @@ fn catalog<'a>(
     bytes: &[u8],
     image: &Image<'_>,
     plan: &'a O0MachinePlan,
+    wide: bool,
 ) -> Result<Catalog<'a>, String> {
     header(bytes)?;
     let total = bytes.len() - HEADER - START;
@@ -208,6 +452,14 @@ fn catalog<'a>(
     let mut edge = 0;
     for f in &plan.functions {
         let n = slots(f)?;
+        if !wide
+            && f.locals
+                .iter()
+                .chain(std::iter::once(&f.result))
+                .any(|k| !matches!(k, O0WordKind::U64 | O0WordKind::Bool))
+        {
+            return err("old O0 call narrow word profile");
+        }
         let mut ps = BTreeSet::new();
         if f.start != edge
             || f.end <= f.start
@@ -408,6 +660,16 @@ fn catalog<'a>(
                             (i.op0_register(), i.op1_register()),
                             (R::RAX, R::AL) | (R::RCX, R::CL)
                         ) => {}
+                M::Jl | M::Jge | M::Jle | M::Jg if wide => {
+                    let target = Cpu::target(i)?;
+                    if target < entry
+                        || target >= hi
+                        || !c.instructions.contains_key(&target)
+                        || forbidden.contains(&target)
+                    {
+                        return err("wide call signed branch outside exact function");
+                    }
+                }
                 M::Jmp | M::Jb | M::Jae | M::Je | M::Jne | M::Jbe | M::Ja => {
                     let target = Cpu::target(i)?;
                     if target < entry
@@ -419,6 +681,7 @@ fn catalog<'a>(
                     }
                 }
                 M::Ud2 => {}
+                _ if wide && wide_word_instruction(i, bytes_at(bytes, pc, i.len())?) => {}
                 _ => {
                     return Err(format!(
                         "O0 unsupported body instruction {:?} at {pc:#x}",
@@ -633,11 +896,31 @@ pub fn model_closed_o0_calls_elf(
     fuel: u64,
     plan: &O0MachinePlan,
 ) -> Result<O0MachineObservation, String> {
+    model_call_graph(bytes, fuel, plan, None)
+}
+#[doc(hidden)]
+pub fn model_closed_o0_wide_calls_elf(
+    bytes: &[u8],
+    fuel: u64,
+    plan: &O0MachinePlan,
+    wide: &[WideCallFunction],
+) -> Result<O0MachineObservation, String> {
+    model_call_graph(bytes, fuel, plan, Some(wide))
+}
+fn model_call_graph(
+    bytes: &[u8],
+    fuel: u64,
+    plan: &O0MachinePlan,
+    wide: Option<&[WideCallFunction]>,
+) -> Result<O0MachineObservation, String> {
     if fuel > 1_000_000 {
         return err("O0 call fuel bound (inconclusive)");
     }
     let image = Image::new(bytes, None)?;
-    let cat = catalog(bytes, &image, plan)?;
+    let cat = catalog(bytes, &image, plan, wide.is_some())?;
+    if let Some(wide) = wide {
+        wide_catalog(bytes, &cat, plan, wide)?;
+    }
     let mut cpu = Cpu {
         r: [Reg::default(); 16],
         stack: BTreeMap::new(),
@@ -723,6 +1006,9 @@ pub fn model_closed_o0_calls_elf(
                     return err("O0 actual destination store differs");
                 }
                 frame.init.insert(site.destination);
+                if wide.is_some() {
+                    frame.init.retain(|&slot| slot < f.locals.len());
+                }
                 w.pending = None;
                 w.emit(O0CallEvent::Destination {
                     activation,
