@@ -639,9 +639,40 @@ mod tests {
             panic!("call missing")
         };
         assert_eq!(arguments.len(), 6);
-        assert_eq!(arguments[1], [Action::Imm(1)]);
-        assert_eq!(arguments[3], [Action::Imm(0)]);
-        assert!(lower_direct(&p).is_ok());
+        let source = planned.abi.function(site.caller).unwrap();
+        for (i, want) in [(1, true), (3, false)] {
+            let actual = site.arguments[i].actual;
+            assert_eq!(actual.ty, Ty::Bool);
+            match &actual.kind {
+                ExprKind::Bool(value) => {
+                    assert_eq!(*value, want);
+                    assert_eq!(arguments[i], [Action::Imm(u64::from(want))]);
+                }
+                ExprKind::Local(id) => {
+                    // Canonical MIR may materialize the source literal as a
+                    // typed temporary before the call. Preserve that actual
+                    // local and verify its original preceding initializer.
+                    assert_eq!(arguments[i], [Action::Load(*id)]);
+                    let initializer = source.blocks[site.block].statements[..site.statement]
+                        .iter()
+                        .rev()
+                        .find_map(|op| match op {
+                            Statement::Assign {
+                                place: Place::Local(local),
+                                value,
+                            } if local == id => Some(value),
+                            _ => None,
+                        })
+                        .unwrap();
+                    assert_eq!(initializer.ty, Ty::Bool);
+                    assert_eq!(initializer.kind, ExprKind::Bool(want));
+                }
+                _ => panic!("expected literal or its exact MIR temporary"),
+            }
+        }
+        let candidate = super::super::direct::build_direct_candidate(&p).unwrap();
+        let observed = rable_semantics::model_linux_elf(candidate.bytes(), 100_000).unwrap();
+        assert_eq!((observed.exit_arg, observed.exit), (42, 42));
     }
     #[test]
     fn unsupported_verified_graph_or_body_never_reaches_direct_emitter() {
