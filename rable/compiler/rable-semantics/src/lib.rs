@@ -37,8 +37,6 @@ pub mod typed_map_reference;
 pub use observation::{compare_linux_exit, compare_model_return, expected_linux_exit};
 #[doc(hidden)]
 pub use rable_x86_model::path_image_transport;
-#[doc(hidden)]
-pub use rable_x86_model::{PathImageMachineObservation, model_closed_path_image_elf};
 pub use rable_x86_model::{
     BulkResponseKind, BulkStdin, BulkStreamPolicy, ClosedStreamFixtureFrame,
     ClosedStreamFixtureObservation, ElfBulkStreamObservation, RepeatedStreamFixtureFrame,
@@ -119,6 +117,11 @@ pub use rable_x86_model::{
 pub use rable_x86_model::{
     MiniCompilerObservation, MiniCompilerPlan, PathPairClassification, PathPairStartObservation,
     model_closed_mini_compiler_elf, model_closed_path_pair_start,
+};
+#[doc(hidden)]
+pub use rable_x86_model::{
+    PathImageAllocationObservation, PathImageBufferRole, PathImageMachineObservation,
+    model_closed_path_image_elf,
 };
 pub use rable_x86_model::{
     PathImageBufferStateRange, PathImageMachineCall, PathImageMachineCatalog,
