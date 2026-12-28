@@ -141,7 +141,7 @@ impl<'p> WideCallCatalog<'p> {
             return Err(err("original main must be parameterless"));
         }
         let scratch = scratch_words.iter().copied().enumerate().collect();
-        Self::build(proof, entry, &scratch)
+        Self::build(proof, entry, &scratch, None)
     }
 
     #[cfg(test)]
@@ -153,14 +153,31 @@ impl<'p> WideCallCatalog<'p> {
         if !scratch.keys().copied().eq(selected_ids(proof, entry)?) {
             return Err(err("selected scratch table does not match stored closure"));
         }
-        Self::build(proof, entry, scratch)
+        Self::build(proof, entry, scratch, None)
     }
 
+    #[cfg(test)]
+    pub(super) fn from_line(
+        line: &super::line_callback_plan::ScalarLine<'p>,
+        scratch: &BTreeMap<usize, usize>,
+    ) -> Result<Self, String> {
+        let plan = line.plan();
+        if !scratch.keys().eq(plan.frames.keys()) {
+            return Err(err("line source closure scratch differs"));
+        }
+        Self::build(plan.ordinary, plan.selected, scratch, Some(line))
+    }
     fn build(
         proof: &'p VerifiedProgram,
         entry: usize,
         scratch: &BTreeMap<usize, usize>,
+        #[cfg(test)] line: Option<&super::line_callback_plan::ScalarLine<'p>>,
+        #[cfg(not(test))] line: Option<&()>,
     ) -> Result<Self, String> {
+        #[cfg(not(test))]
+        if line.is_some() {
+            return Err(err("line mode is test-only"));
+        }
         let functions = &proof.program().functions;
         let mut names = BTreeMap::new();
         for (i, f) in functions.iter().enumerate() {
@@ -238,7 +255,17 @@ impl<'p> WideCallCatalog<'p> {
         }
         let frames = scratch
             .iter()
-            .map(|(&id, &words)| Ok((id, WideFrame::from_proof(proof, id, words, staged[id])?)))
+            .map(|(&id, &words)| {
+                #[cfg(not(test))]
+                let f = WideFrame::from_proof(proof, id, words, staged[id])?;
+                #[cfg(test)]
+                let f = if let Some(line) = line {
+                    WideFrame::from_line(line, id, words, staged[id])?
+                } else {
+                    WideFrame::from_proof(proof, id, words, staged[id])?
+                };
+                Ok((id, f))
+            })
             .collect::<Result<BTreeMap<_, _>, String>>()?;
         let mut visited = BTreeMap::new();
         let (max_depth, max_chain_bytes) = visit(
@@ -252,6 +279,25 @@ impl<'p> WideCallCatalog<'p> {
             return Err(err(
                 "stored graph does not close over all original functions",
             ));
+        }
+        #[cfg(test)]
+        if let Some(line) = line {
+            let source = &line.plan().calls;
+            if source.len() != stored.len()
+                || stored.iter().any(|&(caller, block, statement, callee)| {
+                    !source.iter().any(|c| {
+                        c.caller == caller
+                            && c.block == block
+                            && c.statement == statement
+                            && c.callee == callee
+                            && !c.aggregate
+                    })
+                })
+            {
+                return Err(err(
+                    "actual line ABI stored calls differ from source catalog",
+                ));
+            }
         }
         let sites = stored
             .into_iter()

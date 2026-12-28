@@ -399,6 +399,21 @@ pub(super) fn nested_companion_import(global: usize) -> Result<usize, String> {
 pub(super) const STDIO_READ_IMPORT: usize = 57;
 pub(super) const STDIO_WRITE_IMPORT: usize = 58;
 
+pub(super) fn line_exit_import(id: usize) -> Option<(&'static str, Signature)> {
+    if id == CHECKED_COMPANION_IMPORT {
+        return Some((
+            "rable_entry_scalar",
+            Signature {
+                params: vec![Word::U64, Word::U64, Word::U64, Word::U8, Word::Bool],
+                result: Word::U64,
+            },
+        ));
+    }
+    if id == STDIO_READ_IMPORT {
+        return byte_stdio_import(id);
+    }
+    None
+}
 pub(super) fn byte_stdio_import(id: usize) -> Option<(&'static str, Signature)> {
     let (name, params, result) = match id {
         CHECKED_COMPANION_IMPORT => ("rable_entry_scalar", vec![Word::U8], Word::U8),
@@ -486,6 +501,15 @@ pub(super) enum Flavor {
         )
     )]
     CheckedScalarClosure { wrapper_id: usize, source_id: usize },
+    /// Original bounded line-exit caller: seventeen fixed reads and two checked scalar calls.
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "shared exact relocation validator retains test-only flavor constructors"
+        )
+    )]
+    LineExitMain { entry_id: usize },
     /// Original byte-stdio entry, exactly one Read, checked Callback and Write.
     /// Checked callback also returns full status in RAX, independently bound by caller.
     #[cfg_attr(
@@ -1126,6 +1150,39 @@ fn bounds(input: RelocText<'_>) -> Result<(), String> {
                 return Err("O0 checked scalar wrapper/source relocation shape differs".into());
             }
         }
+        Flavor::LineExitMain { entry_id } => {
+            if entry_id != 0
+                || input.definitions.len() != 1
+                || exports.len() != 1
+                || exports[0].id != entry_id
+                || !exports[0].signature.params.is_empty()
+                || exports[0].signature.result != Word::U64
+                || imports.len() != 2
+                || input.calls.len() != 19
+            {
+                return Err("O0 fixed line exit shape differs".into());
+            }
+            for i in input.imports {
+                if line_exit_import(i.id).is_none_or(|(_, s)| s != i.signature) {
+                    return Err("O0 exact line exit import ABI differs".into());
+                }
+            }
+            if input
+                .calls
+                .iter()
+                .filter(|c| c.callee == STDIO_READ_IMPORT)
+                .count()
+                != 17
+                || input
+                    .calls
+                    .iter()
+                    .filter(|c| c.callee == CHECKED_COMPANION_IMPORT)
+                    .count()
+                    != 2
+            {
+                return Err("O0 exact line exit read/query/value catalog differs".into());
+            }
+        }
         Flavor::ByteStdioMain { entry_id } => {
             if entry_id != 0
                 || input.definitions.len() != 1
@@ -1341,6 +1398,14 @@ fn name(id: usize, global: bool, flavor: Flavor) -> String {
             || "rable_entry_scalar".into(),
             |n| format!("rable_entry_scalar_{n}"),
         );
+    }
+    if let Flavor::LineExitMain { entry_id } = flavor {
+        if id == entry_id {
+            return "rable_main".into();
+        }
+        if let Some((name, _)) = line_exit_import(id) {
+            return name.into();
+        }
     }
     if let Flavor::ByteStdioMain { entry_id } = flavor {
         if id == entry_id {

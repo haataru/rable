@@ -59,6 +59,14 @@ mod heap_associative_reloc;
 mod heap_associative_validate;
 #[cfg(test)]
 mod io_abi;
+#[cfg(test)]
+mod line_callback_plan;
+#[cfg(test)]
+mod line_callback_scalar;
+#[cfg(test)]
+mod line_contract_emit;
+#[cfg(test)]
+mod line_exit_linked;
 mod loop_artifact;
 #[cfg(test)]
 mod loop_fixed_smoke;

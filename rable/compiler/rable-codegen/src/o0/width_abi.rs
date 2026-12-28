@@ -100,17 +100,41 @@ impl<'p> WideFrame<'p> {
         scratch_words: usize,
         staging_words: usize,
     ) -> Result<Self, String> {
+        Self::new_frame(source, scratch_words, staging_words, false)
+    }
+    #[cfg(test)]
+    pub(super) fn from_line(
+        line: &super::line_callback_plan::ScalarLine<'p>,
+        id: usize,
+        scratch_words: usize,
+        staging_words: usize,
+    ) -> Result<Self, String> {
+        let f = line.frame(id)?;
+        if !std::ptr::eq(f.source, &line.plan().ordinary.program().functions[id])
+            || scratch_words < line.scratch_words(id)?
+        {
+            return Err(err("exact selected line frame/contract scratch differs"));
+        }
+        Self::new_frame(f.source, scratch_words, staging_words, true)
+    }
+    fn new_frame(
+        source: &'p Function,
+        scratch_words: usize,
+        staging_words: usize,
+        exact_line: bool,
+    ) -> Result<Self, String> {
         if !source.verified
             || !source.total
             || source.blocks.is_empty()
             || source.entry >= source.blocks.len()
             || source.params.len() > 6
             || staging_words > 6
-            || source
-                .requires
-                .iter()
-                .any(|e| e.ty != Ty::Bool || e.kind != ExprKind::Bool(true))
-            || (source.name == "main" && !source.params.is_empty())
+            || (!exact_line
+                && (source
+                    .requires
+                    .iter()
+                    .any(|e| e.ty != Ty::Bool || e.kind != ExprKind::Bool(true))
+                    || (source.name == "main" && !source.params.is_empty())))
         {
             return Err(err("function outside restricted wide scalar shape"));
         }
