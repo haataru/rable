@@ -6,7 +6,9 @@ use super::{
     FUEL, bind_text, buffer_link, capture_text, check, compare, corpus, link_file_prefix_parts,
     read_image,
 };
-use crate::o0::file_prefix_reloc::caller_part;
+use crate::o0::{
+    file_prefix_companion::Candidate as CheckedCompanion, file_prefix_reloc::caller_part,
+};
 use rable_logic::{
     file_prefix_composite::{CompositeReturn, VerifiedFilePrefixComposite},
     file_prefix_composite_reference::CompositeCompletion,
@@ -33,30 +35,6 @@ fn err(why: &str) -> String {
     format!("private own O0 file prefix model: {why}")
 }
 
-// Explicitly fail closed until the independently reviewed conditional
-// companion exists. No bytes can construct this token; a subsequent
-// integrated change replaces this seam with the exact own-O0 sealed
-// Candidate::build/check/audit_linked_image, not with helper_object().
-struct CheckedCompanion<'p> {
-    proof: &'p VerifiedFilePrefixComposite,
-    selected: usize,
-    object: Vec<u8>,
-}
-impl<'p> CheckedCompanion<'p> {
-    fn build(_proof: &'p VerifiedFilePrefixComposite) -> R<Self> {
-        Err(err("checked own conditional companion unavailable"))
-    }
-    fn check(&self, proof: &VerifiedFilePrefixComposite) -> R<()> {
-        if !std::ptr::eq(self.proof, proof) || self.selected != proof.private_abi()?.wrapper_index()
-        {
-            return Err(err("conditional companion source identity differs"));
-        }
-        Err(err("checked own conditional companion unavailable"))
-    }
-    fn audit_linked_image(&self, proof: &VerifiedFilePrefixComposite, _image: &[u8]) -> R<()> {
-        self.check(proof)
-    }
-}
 struct Candidate<'p> {
     proof: &'p VerifiedFilePrefixComposite,
     bytes: Vec<u8>,
@@ -75,7 +53,7 @@ impl<'p> Candidate<'p> {
         helper.check(proof)?;
         let caller = caller_part(proof)?;
         caller.recheck()?;
-        if !std::ptr::eq(caller.proof(), proof) || caller.selected() != helper.selected {
+        if !std::ptr::eq(caller.proof(), proof) || caller.selected() != helper.selected() {
             return Err(err("own caller and companion proof binding differs"));
         }
         let targets = caller
@@ -91,7 +69,7 @@ impl<'p> Candidate<'p> {
         let runtime = buffer_link::compile_buffer_runtime_config(false, false, true, true)?;
         let directory = tempfile::tempdir().map_err(|why| why.to_string())?;
         let output = directory.path().join("model-only-own-prefix");
-        link_file_prefix_parts(caller.object(), &runtime, &helper.object, &output)?;
+        link_file_prefix_parts(caller.object(), &runtime, helper.object(), &output)?;
         // No physical-execution authority. Original held candidate path
         // must be a read-only non-executable regular file.
         fs::set_permissions(&output, fs::Permissions::from_mode(0o400))
@@ -399,21 +377,39 @@ mod tests {
     use rable_logic::file_prefix_composite::verify_file_prefix_composite;
     use rable_mir::file_prefix_composite::check_file_prefix_composite_source;
     #[test]
-    fn missing_own_conditional_companion_stops_without_linking() {
+    fn exact_original_same_image_all_complete_negative_and_scratch_rows() {
         let a = include_str!(
             "../../../rable-mir/tests/fixtures/file-prefix/acquire-prefix-draft.rb.txt"
         );
         let b = include_str!(
             "../../../rable-mir/tests/fixtures/file-prefix/composite-entry-draft.rb.txt"
         );
-        let original =
-            check_file_prefix_composite_source(&rable_syntax::parse(&format!("{a}\n{b}")).unwrap())
-                .unwrap();
-        let proof = verify_file_prefix_composite(&original).unwrap();
-        assert_eq!(
-            verify(&proof).unwrap_err(),
-            err("checked own conditional companion unavailable")
-        );
+        for n in [0, 1, 16] {
+            let source = format!("{a}\n{b}")
+                .replace("\r\n", "\n")
+                .replace(
+                    "vec_try_reserve(&mut main_bytes, 16)",
+                    &format!("vec_try_reserve(&mut main_bytes, {n})"),
+                )
+                .replace("total < 16", &format!("total < {n}"))
+                .replace("total <= 16", &format!("total <= {n}"))
+                .replace(
+                    "proof_cap(&main_bytes) == 16",
+                    &format!("proof_cap(&main_bytes) == {n}"),
+                )
+                .replace("16 - total", &format!("{n} - total"))
+                .replace("total == 16", &format!("total == {n}"));
+            let original =
+                check_file_prefix_composite_source(&rable_syntax::parse(&source).unwrap()).unwrap();
+            let proof = verify_file_prefix_composite(&original).unwrap();
+            let r = verify(&proof).unwrap();
+            assert!(r.application > 0 && r.transport > 0);
+            assert_eq!(r.complete, r.application + r.transport);
+            assert_eq!(r.covered.len(), if n == 0 { 10 } else { 16 });
+            assert_eq!(r.negative, 7);
+            assert!(r.work > 0 && r.work <= MODEL_WORK);
+            assert!(!r.exits.is_empty());
+        }
         assert!(exact_decoder_error("read at 0x1234 (Syscall)", "read"));
         assert!(!exact_decoder_error("fuel exhausted", "read"));
     }
