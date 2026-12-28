@@ -9,7 +9,7 @@ pub(super) mod heap_associative;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-effects-experimental"))]
 #[path = "asm/copy_stack.rs"]
 mod copy_stack;
 #[cfg(test)]
@@ -21,12 +21,12 @@ pub(super) mod nested_mixed;
 #[cfg(test)]
 #[path = "asm/resource.rs"]
 pub(super) mod resource;
+#[cfg(any(test, feature = "own-o0-effects-experimental"))]
+pub(super) use copy_stack::{CellWidth, RawCell};
 #[cfg(test)]
-pub(super) use copy_stack::{
-    CellWidth, DispatchArm, DispatchSite, FrameRegion, IndexSign, IndexedProjection, RawCell,
-};
+pub(super) use copy_stack::{DispatchArm, DispatchSite, FrameRegion, IndexSign, IndexedProjection};
 
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-effects-experimental"))]
 #[path = "asm/typed_resource.rs"]
 pub(super) mod typed_resource;
 #[path = "asm/widths.rs"]
@@ -285,24 +285,24 @@ pub(super) enum AsmError {
     MissingFrame,
     FrameNotAtStart,
     SlotFrameMismatch,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-effects-experimental"))]
     InvalidRegion {
         first: usize,
         words: usize,
         slots: usize,
     },
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-effects-experimental"))]
     InvalidProjection {
         offset: usize,
         words: usize,
         extent: usize,
     },
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-effects-experimental"))]
     InvalidRawCell {
         offset: usize,
         bytes: usize,
     },
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-effects-experimental"))]
     RegionFrameMismatch,
     #[cfg(test)]
     RegionLengthMismatch,
@@ -352,7 +352,7 @@ impl fmt::Display for AsmError {
             Self::SlotFrameMismatch => {
                 f.write_str("O0 stack slot belongs to a different frame layout")
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "own-o0-effects-experimental"))]
             Self::InvalidRegion {
                 first,
                 words,
@@ -363,7 +363,7 @@ impl fmt::Display for AsmError {
                     "O0 region at word {first} of length {words} is outside frame of {slots}"
                 )
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "own-o0-effects-experimental"))]
             Self::InvalidProjection {
                 offset,
                 words,
@@ -374,14 +374,14 @@ impl fmt::Display for AsmError {
                     "O0 region projection at {offset} of length {words} is outside {extent} words"
                 )
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "own-o0-effects-experimental"))]
             Self::InvalidRawCell { offset, bytes } => {
                 write!(
                     f,
                     "O0 raw cell of {bytes} bytes at lane offset {offset} is unaligned or crosses its lane"
                 )
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "own-o0-effects-experimental"))]
             Self::RegionFrameMismatch => f.write_str("O0 region belongs to another frame layout"),
             #[cfg(test)]
             Self::RegionLengthMismatch => {

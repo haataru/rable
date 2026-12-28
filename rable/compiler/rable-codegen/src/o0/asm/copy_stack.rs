@@ -6,8 +6,10 @@
 
 use super::{AsmError, Assembler, FrameLayout, Register, StackSlot};
 
+#[cfg(test)]
 #[path = "copy_stack/dynamic.rs"]
 mod dynamic;
+#[cfg(test)]
 pub(in super::super) use dynamic::{DispatchArm, DispatchSite, IndexSign, IndexedProjection};
 
 /// A checked interval of whole logical frame slots. Empty regions are
@@ -70,6 +72,7 @@ impl FrameRegion {
         self.frame.slot(single.first_word())
     }
 
+    #[cfg(test)]
     fn disjoint(self, other: Self) -> bool {
         self.words == 0
             || other.words == 0
@@ -218,6 +221,7 @@ impl Assembler {
     /// 64-bit load/store preserves the entire canonical leaf representation.
     /// RAX is scratch, RCX and all other registers are preserved. No
     /// dynamic count, address, overlap handling or padding region is used.
+    #[cfg(test)]
     pub(in super::super) fn copy_words(
         &mut self,
         dst: FrameRegion,
@@ -246,6 +250,7 @@ impl Assembler {
     /// Zero exactly the fixed word interval, without touching neighbors,
     /// saved RBP, return address, or alignment padding. Empty is a no-op.
     /// RAX is scratch if any words are emitted.
+    #[cfg(test)]
     pub(in super::super) fn zero_words(&mut self, dst: FrameRegion) -> Result<(), AsmError> {
         self.require_region_frame(dst.frame)?;
         if dst.word_count() == 0 {

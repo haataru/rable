@@ -34,6 +34,8 @@ mod dynamic_copy_fixed_smoke;
 mod elf;
 #[cfg(feature = "own-o0-experimental")]
 pub(super) mod experimental;
+#[cfg(feature = "own-o0-effects-experimental")]
+pub(super) mod experimental_effect;
 #[cfg(test)]
 mod file_prefix_lower;
 #[cfg(test)]
@@ -74,7 +76,7 @@ pub(crate) mod nested_own_validate;
 pub(crate) mod nested_resource_actual;
 #[cfg(test)]
 mod object;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-effects-experimental"))]
 mod reloc_object;
 #[cfg(test)]
 mod resource_abi;
@@ -96,9 +98,9 @@ mod typed_mutation_emit;
 mod typed_mutation_reloc;
 #[cfg(test)]
 mod typed_mutation_validate;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-effects-experimental"))]
 mod typed_resource_abi;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-effects-experimental"))]
 mod typed_resource_lower;
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod typed_scoped_actual_validate;
@@ -108,9 +110,9 @@ mod typed_text_actual_validate;
 mod typed_text_loan_emit;
 #[cfg(test)]
 mod typed_text_loan_reloc;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-effects-experimental"))]
 mod typed_vector_emit;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-effects-experimental"))]
 mod typed_vector_reloc;
 #[cfg(test)]
 mod typed_vector_validate;

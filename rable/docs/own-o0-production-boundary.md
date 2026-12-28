@@ -248,3 +248,17 @@ configurations, strict Clippy, and all three explicitly listed,
 nonignored integration cases. It is included in the final mandatory
 gate alongside the unchanged default and isolated bootstrap corpus
 checks. It is not a switch of the default backend.
+
+### Explicit unlinked ownership object feature
+
+own-o0-effects-experimental depends on own-o0-experimental but exposes
+a separate sealed proof API. The initial typed Vector ET_REL route reuses
+the exact generic prepared typed machine plan, own typed ABI/emitters,
+own relocation serializer, independent source descriptor reconstruction
+and the existing exact unlinked ELF reader. It returns immutable caller
+object bytes and a source-bound descriptor, not linked machine history
+observations. The API does not link, call external tools, write a file
+or execute a generated program. Existing fixed linked complete/short
+history gates and literal negative oracles remain separate and unchanged.
+No runtime replacement, public build selection or default-backend
+change is implied.
