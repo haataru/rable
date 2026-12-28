@@ -55,7 +55,7 @@ fn bind_companion(
 // Shared closed ordinary object-to-linked-image binding. Global wrappers
 // are the exact compiler-selected root symbols; every other admitted text
 // function is local. No pointer from an unverified caller selects an extent.
-pub(super) fn bind_ordinary_functions(
+pub(crate) fn bind_ordinary_functions(
     object: &[u8],
     image: &[u8],
     expected: &BTreeMap<String, Vec<String>>,
@@ -285,7 +285,7 @@ pub(super) fn bind_ordinary_functions(
     Ok(())
 }
 
-pub(super) fn bind_mixed_direct_call(
+pub(crate) fn bind_mixed_direct_call(
     image: &[u8],
     caller: &str,
     offset: u32,
@@ -337,14 +337,14 @@ pub(super) fn bind_mixed_direct_call(
 pub(super) fn narrow(n: usize) -> Result<u16, String> {
     u16::try_from(n).map_err(|_| "canonical mixed role or site id overflow".into())
 }
-pub(super) fn scalar_role(ty: rp::ScalarType) -> ResourceFixtureRole {
+pub(crate) fn scalar_role(ty: rp::ScalarType) -> ResourceFixtureRole {
     match ty {
         rp::ScalarType::U8 => ResourceFixtureRole::U8,
         rp::ScalarType::U64 => ResourceFixtureRole::U64,
         rp::ScalarType::Bool => ResourceFixtureRole::Bool,
     }
 }
-pub(super) fn ordinary_role(ty: &Ty) -> Result<ResourceFixtureRole, String> {
+pub(crate) fn ordinary_role(ty: &Ty) -> Result<ResourceFixtureRole, String> {
     match ty {
         Ty::U8 => Ok(ResourceFixtureRole::U8),
         Ty::U64 => Ok(ResourceFixtureRole::U64),
@@ -352,7 +352,7 @@ pub(super) fn ordinary_role(ty: &Ty) -> Result<ResourceFixtureRole, String> {
         _ => Err("unsupported canonical mixed ordinary ABI type".into()),
     }
 }
-pub(super) fn scalar_argument(
+pub(crate) fn scalar_argument(
     operand: ex::ScalarOperand,
 ) -> Result<ResourceFixtureArgument, String> {
     Ok(match operand {
@@ -476,7 +476,7 @@ fn storage_imports(frame: &CanonicalFramePlan, order: &[usize]) -> Result<BTreeS
     Ok(needed)
 }
 
-fn fixed_pure_site(frame: &CanonicalFramePlan) -> Result<&PureCallPlan, String> {
+pub(crate) fn fixed_pure_site(frame: &CanonicalFramePlan) -> Result<&PureCallPlan, String> {
     let calls = frame
         .blocks
         .iter()
@@ -761,7 +761,7 @@ fn lower_mixed_frame(
     Ok(lower.tags)
 }
 
-fn compiled_catalog(
+pub(crate) fn compiled_catalog(
     proof: &VerifiedCanonicalResource<'_, '_>,
     call: &PureCallPlan,
 ) -> Result<(u16, Vec<MixedPureFunction>), String> {
