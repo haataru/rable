@@ -7,7 +7,7 @@ use super::reloc_object::{
     CHECKED_COMPANION_IMPORT, CallSite, Definition, Flavor, Import, RelocObject, RelocText,
     RuntimeImport, Signature, Word,
 };
-use super::scalar_wide_object::relocation_view;
+use super::scalar_wide_object::{RelocationView, relocation_view};
 use super::word_width::{Signedness, Width, WordKind};
 use rable_logic::{VerifiedProgram, canonical_resource::VerifiedCanonicalResource};
 use rable_mir::resource_execution::{
@@ -74,7 +74,11 @@ struct OrdinaryCompanion<'p> {
 }
 impl<'p> OrdinaryCompanion<'p> {
     fn prepare(proof: &'p VerifiedProgram, entry: &str) -> Result<Self, String> {
-        let (text, definitions, calls) = relocation_view(proof, entry)?;
+        let RelocationView {
+            text,
+            definitions,
+            calls,
+        } = relocation_view(proof, entry)?;
         let object = RelocObject::new(RelocText {
             text: &text,
             definitions: &definitions,
@@ -98,7 +102,11 @@ impl<'p> OrdinaryCompanion<'p> {
         if !std::ptr::eq(self.proof, proof) || self.entry != entry {
             return Err("own ordinary companion exact borrowed proof differs".into());
         }
-        let (text, definitions, calls) = relocation_view(proof, entry)?;
+        let RelocationView {
+            text,
+            definitions,
+            calls,
+        } = relocation_view(proof, entry)?;
         self.object.check_binding(RelocText {
             text: &text,
             definitions: &definitions,
@@ -118,7 +126,7 @@ impl<'p> OrdinaryCompanion<'p> {
     /// compare exact relocated functions in the *linked* image later.
     fn expected(&self) -> Result<BTreeMap<String, Vec<String>>, String> {
         self.check(self.proof, &self.entry)?;
-        let (_, definitions, _) = relocation_view(self.proof, &self.entry)?;
+        let RelocationView { definitions, .. } = relocation_view(self.proof, &self.entry)?;
         let local = format!("rable_fn_{}", definitions[1].id);
         Ok([
             (
@@ -210,20 +218,19 @@ impl<'r, 'p, 's> RuntimeCatalog<'r, 'p, 's> {
             // including dead ones. Only its reachable operations get sites.
             for (operation, inst) in b.instructions.iter().enumerate() {
                 let mut add = |id: usize, signature: Signature| -> Result<(), String> {
-                    if live.contains(&block) {
-                        if !sites.insert(Site {
+                    if live.contains(&block)
+                        && (!sites.insert(Site {
                             caller: frame.function,
                             block,
                             operation,
                             import: id,
                         }) || imports
                             .insert(id, signature.clone())
-                            .is_some_and(|s| s != signature)
-                        {
-                            return Err(
-                                "own runtime duplicate/inconsistent exact source call role".into(),
-                            );
-                        }
+                            .is_some_and(|s| s != signature))
+                    {
+                        return Err(
+                            "own runtime duplicate/inconsistent exact source call role".into()
+                        );
                     }
                     Ok(())
                 };
@@ -424,7 +431,11 @@ mod tests {
         let duplicate = verified_source(src);
         assert!(c.check(&duplicate, "selected").is_err());
         assert!(c.check(&p, "a_unused").is_err());
-        let (text, defs, mut calls) = relocation_view(&p, "selected").unwrap();
+        let RelocationView {
+            text,
+            definitions: defs,
+            mut calls,
+        } = relocation_view(&p, "selected").unwrap();
         calls[0].signature.params[0] = Word::U64;
         assert!(
             c.object

@@ -277,17 +277,15 @@ fn observe_object(
 /// Data-only exact relocation view of the actual checked wrapper/body, not a
 /// synthetic source compiler or a link authority. Re-exporting the original
 /// bound call as PC32 must recover the same text after local resolution.
+pub(super) struct RelocationView {
+    pub(super) text: Vec<u8>,
+    pub(super) definitions: Vec<super::reloc_object::Definition>,
+    pub(super) calls: Vec<super::reloc_object::CallSite>,
+}
 pub(super) fn relocation_view(
     proof: &VerifiedProgram,
     entry: &str,
-) -> Result<
-    (
-        Vec<u8>,
-        Vec<super::reloc_object::Definition>,
-        Vec<super::reloc_object::CallSite>,
-    ),
-    String,
-> {
+) -> Result<RelocationView, String> {
     use super::reloc_object::{CallSite, Definition, Signature};
     let c = Candidate::build(proof, entry)?;
     c.check_binding(proof, entry)?;
@@ -332,7 +330,11 @@ pub(super) fn relocation_view(
     if restored != c.body.text {
         return Err("checked scalar relocation round trip differs from actual object body".into());
     }
-    Ok((text, definitions, vec![call]))
+    Ok(RelocationView {
+        text,
+        definitions,
+        calls: vec![call],
+    })
 }
 
 #[cfg(test)]
