@@ -1,10 +1,11 @@
 # Private verified backend interface (migration seam)
 
-This test-only seam moves the five independently checked executable scopes
+This test-only seam moves the seven independently checked executable scopes
 behind a common consumption boundary without expanding their accepted source
 subsets. It is not a public `build` switch or automatic profile selector.
 An explicit closed scalar, closed width, closed scalar direct-call, or
-ranked scalar loop, or fixed Copy aggregate request carries only the original sealed `VerifiedProgram`.
+ranked scalar loop, fixed Copy aggregate, dynamic Copy projection, or wide
+scalar direct-call request carries only the original sealed `VerifiedProgram`.
 The selected route either produces and independently checks one immutable
 candidate or rejects. There is no retry against another private route and
 no fallback to Cranelift. Existing public codegen paths are unchanged.

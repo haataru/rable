@@ -2,7 +2,9 @@
 //! independently model-checked executable scopes are represented here.
 //! No auto-profile selection, route retry, file/path or host execution API.
 use super::{
-    Artifact, build_candidate,
+    Artifact,
+    advanced_artifact::{DynamicValidated, WideValidated},
+    build_candidate,
     copy_artifact::CopyValidated,
     direct::{DirectArtifact, build_direct_candidate},
     direct_validate, freestanding_object,
@@ -21,6 +23,8 @@ enum VerifiedExecutableRoute {
     ClosedScalarDirect,
     RankedScalarLoop,
     FixedCopy,
+    DynamicCopy,
+    WideDirect,
 }
 
 // Keep the original route-specific artifact and evidence together. A common
@@ -45,6 +49,8 @@ enum ModelledExecutable {
         observed: ElfObservation,
     },
     FixedCopy(CopyValidated),
+    DynamicCopy(DynamicValidated),
+    WideDirect(WideValidated),
 }
 
 impl ModelledExecutable {
@@ -78,6 +84,10 @@ impl ModelledExecutable {
                 Self::RankedScalarLoop { artifact, observed }
             }
             VerifiedExecutableRoute::FixedCopy => Self::FixedCopy(CopyValidated::build(proof)?),
+            VerifiedExecutableRoute::DynamicCopy => {
+                Self::DynamicCopy(DynamicValidated::build(proof)?)
+            }
+            VerifiedExecutableRoute::WideDirect => Self::WideDirect(WideValidated::build(proof)?),
         };
         candidate.check_binding(proof, route)?;
         Ok(candidate)
@@ -90,6 +100,8 @@ impl ModelledExecutable {
             Self::ClosedScalarDirect { .. } => VerifiedExecutableRoute::ClosedScalarDirect,
             Self::RankedScalarLoop { .. } => VerifiedExecutableRoute::RankedScalarLoop,
             Self::FixedCopy(_) => VerifiedExecutableRoute::FixedCopy,
+            Self::DynamicCopy(_) => VerifiedExecutableRoute::DynamicCopy,
+            Self::WideDirect(_) => VerifiedExecutableRoute::WideDirect,
         }
     }
 
@@ -100,6 +112,8 @@ impl ModelledExecutable {
             Self::ClosedScalarDirect { artifact, .. } => artifact.bytes(),
             Self::RankedScalarLoop { artifact, .. } => artifact.bytes(),
             Self::FixedCopy(artifact) => artifact.bytes(),
+            Self::DynamicCopy(artifact) => artifact.bytes(),
+            Self::WideDirect(artifact) => artifact.bytes(),
         }
     }
 
@@ -110,14 +124,16 @@ impl ModelledExecutable {
             | Self::RankedScalarLoop { observed, .. } => observed,
             Self::ClosedScalarDirect { observed, .. } => &observed.elf,
             Self::FixedCopy(artifact) => artifact.observation(),
+            Self::DynamicCopy(artifact) => artifact.observation(),
+            Self::WideDirect(artifact) => &artifact.observation().elf,
         }
     }
 
     fn direct_observation(&self) -> Option<&O0MachineObservation> {
-        if let Self::ClosedScalarDirect { observed, .. } = self {
-            Some(observed)
-        } else {
-            None
+        match self {
+            Self::ClosedScalarDirect { observed, .. } => Some(observed),
+            Self::WideDirect(artifact) => Some(artifact.observation()),
+            _ => None,
         }
     }
 
@@ -135,6 +151,8 @@ impl ModelledExecutable {
             Self::ClosedScalarDirect { artifact, .. } => artifact.check_binding(proof),
             Self::RankedScalarLoop { artifact, .. } => artifact.check_binding(proof),
             Self::FixedCopy(artifact) => artifact.check_binding(proof),
+            Self::DynamicCopy(artifact) => artifact.check_binding(proof),
+            Self::WideDirect(artifact) => artifact.check_binding(proof),
         }
     }
 }
@@ -433,5 +451,25 @@ mod tests {
                 .is_err()
         );
         assert!(ModelledExecutable::compile(&p, VerifiedExecutableRoute::ClosedWidth).is_err());
+    }
+
+    #[test]
+    fn dynamic_copy_and_wide_direct_keep_distinct_private_validated_modes() {
+        use VerifiedExecutableRoute::*;
+        let dynamic = proof(
+            "#[verified] #[total] fn main()->u16 ensures{result==42}{let mut a:[u16;3]=[7,9,42];let i:u64=1;let j:u64=2;a[i]=a[j];return a[i];}",
+        );
+        let valid = ModelledExecutable::compile(&dynamic, DynamicCopy).unwrap();
+        assert_eq!(valid.observation().exit_arg, 42);
+        assert!(valid.check_binding(&dynamic, FixedCopy).is_err());
+        assert!(ModelledExecutable::compile(&dynamic, FixedCopy).is_err());
+        let wide = proof(
+            "#[verified] #[total] fn identity(x:i8)->i8 ensures{result==x}{return x;} #[verified] #[total] fn main()->i8 ensures{result==-1}{return identity(-1);}",
+        );
+        let valid = ModelledExecutable::compile(&wide, WideDirect).unwrap();
+        assert_eq!(valid.observation().exit_arg, u64::MAX);
+        assert_eq!(valid.direct_observation().unwrap().max_depth, 2);
+        assert!(valid.check_binding(&wide, ClosedScalarDirect).is_err());
+        assert!(ModelledExecutable::compile(&wide, ClosedScalarDirect).is_err());
     }
 }

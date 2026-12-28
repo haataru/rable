@@ -1,6 +1,7 @@
 //! Private clean-room x86-64 O0 experiment. The default Cranelift route and
 //! all existing public profiles remain unchanged. No file/host launch API.
 mod abi;
+mod advanced_artifact;
 mod asm;
 mod backend;
 mod call_lower;
