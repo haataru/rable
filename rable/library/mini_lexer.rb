@@ -1,0 +1,128 @@
+// Bounded runtime-byte tokenizer for the original mini compiler.
+// Only the supplied prefix is source. The unused suffix is never read.
+pub const EOF:u8 = 0;
+pub const LET:u8 = 1;
+pub const RETURN:u8 = 2;
+pub const NAME:u8 = 3;
+pub const NUMBER:u8 = 4;
+pub const EQUAL:u8 = 5;
+pub const SEMICOLON:u8 = 6;
+pub const PLUS:u8 = 7;
+pub const MINUS:u8 = 8;
+pub const STAR:u8 = 9;
+pub const BAD:u8 = 10;
+pub struct Token { kind:u8, value:u8, start:u64, next:u64 }
+
+#[verified]
+#[total]
+fn space(b:u8)->bool
+    ensures { result == (b==32 || b==9 || b==10 || b==13) }
+{ return b==32 || b==9 || b==10 || b==13; }
+
+#[verified]
+#[total]
+fn digit(b:u8)->bool
+    ensures { result == (b>=48 && b<=57) }
+{ return b>=48 && b<=57; }
+
+#[verified]
+#[total]
+fn word_start(b:u8)->bool
+    ensures { result == ((b>=97 && b<=122) || (b>=65 && b<=90) || b==95) }
+{ return (b>=97 && b<=122) || (b>=65 && b<=90) || b==95; }
+
+#[verified]
+#[total]
+fn word_byte(b:u8)->bool
+    ensures { result == ((b>=97 && b<=122) || (b>=65 && b<=90) || b==95 || (b>=48 && b<=57)) }
+{ return word_start(b) || digit(b); }
+
+#[verified]
+#[total]
+fn octet(src:[u64;8],i:u64)->u8
+    requires { i<64 }
+    ensures { result==cast::<u8>((src[i/8] >> ((i%8)*8))%256) }
+{ return cast::<u8>((src[i/8] >> ((i%8)*8))%256); }
+#[verified]
+#[total]
+fn recognized_word(src:[u64;8], start:u64, end:u64)->Token
+    requires { start<end && end<=64 }
+    ensures { result.start==start && result.next==end }
+    ensures { result.kind==LET || result.kind==RETURN || result.kind==NAME || result.kind==BAD }
+    ensures { result.kind!=NAME || (result.value>=97 && result.value<=100) }
+    ensures { result.kind==NAME || result.value==0 }
+    ensures { (result.kind==NAME) == (end-start==1 && cast::<u8>((src[(start)/8] >> (((start)%8)*8))%256)>=97 && cast::<u8>((src[(start)/8] >> (((start)%8)*8))%256)<=100) }
+    ensures { (result.kind==LET) == (end-start==3 && cast::<u8>((src[(start)/8] >> (((start)%8)*8))%256)==108 && cast::<u8>((src[(start+1)/8] >> (((start+1)%8)*8))%256)==101 && cast::<u8>((src[(start+2)/8] >> (((start+2)%8)*8))%256)==116) }
+    ensures { (result.kind==RETURN) == (end-start==6 && cast::<u8>((src[(start)/8] >> (((start)%8)*8))%256)==114 && cast::<u8>((src[(start+1)/8] >> (((start+1)%8)*8))%256)==101 && cast::<u8>((src[(start+2)/8] >> (((start+2)%8)*8))%256)==116 && cast::<u8>((src[(start+3)/8] >> (((start+3)%8)*8))%256)==117 && cast::<u8>((src[(start+4)/8] >> (((start+4)%8)*8))%256)==114 && cast::<u8>((src[(start+5)/8] >> (((start+5)%8)*8))%256)==110) }
+{
+    if end-start==1 && octet(src,start)>=97 && octet(src,start)<=100 {
+        return new Token {kind:NAME,value:octet(src,start),start,next:end};
+    }
+    if end-start==3 && octet(src,start)==108 && octet(src,start+1)==101 && octet(src,start+2)==116 {
+        return new Token {kind:LET,value:0,start,next:end};
+    }
+    if end-start==6 && octet(src,start)==114 && octet(src,start+1)==101 && octet(src,start+2)==116 && octet(src,start+3)==117 && octet(src,start+4)==114 && octet(src,start+5)==110 {
+        return new Token {kind:RETURN,value:0,start,next:end};
+    }
+    return new Token {kind:BAD,value:0,start,next:end};
+}
+
+#[verified]
+#[total]
+pub fn lex(src:[u64;8],used:u64,cursor:u64)->Token
+    requires { cursor<=used && used<=64 }
+    ensures { cursor<=result.start && result.start<=result.next && result.next<=used }
+    ensures { result.kind<=BAD && (result.kind==EOF || result.start<result.next) }
+    ensures { (result.kind==EOF) == (result.start==used) }
+    ensures { result.kind!=NAME || (result.value>=97 && result.value<=100) }
+    ensures { result.kind==NAME || result.kind==NUMBER || result.value==0 }
+    ensures { forall k:u64 in 0..64 { k<cursor || k>=result.start || cast::<u8>((src[(k)/8] >> (((k)%8)*8))%256)==32 || cast::<u8>((src[(k)/8] >> (((k)%8)*8))%256)==9 || cast::<u8>((src[(k)/8] >> (((k)%8)*8))%256)==10 || cast::<u8>((src[(k)/8] >> (((k)%8)*8))%256)==13 } }
+{
+    let mut at:u64=cursor;
+    while at<used
+        invariant { cursor<=at && at<=used }
+        invariant { forall k:u64 in 0..64 { k<cursor || k>=at || cast::<u8>((src[k/8] >> ((k%8)*8))%256)==32 || cast::<u8>((src[k/8] >> ((k%8)*8))%256)==9 || cast::<u8>((src[k/8] >> ((k%8)*8))%256)==10 || cast::<u8>((src[k/8] >> ((k%8)*8))%256)==13 } }
+        decreases { used-at }
+    {
+        if !space(octet(src,at)) { break; }
+        at=at+1;
+    }
+    let start:u64=at;
+    if at==used { return new Token {kind:EOF,value:0,start,next:start}; }
+    let b:u8=octet(src,at);
+    if b==61 { return new Token {kind:EQUAL,value:0,start,next:at+1}; }
+    if b==59 { return new Token {kind:SEMICOLON,value:0,start,next:at+1}; }
+    if b==43 { return new Token {kind:PLUS,value:0,start,next:at+1}; }
+    if b==45 { return new Token {kind:MINUS,value:0,start,next:at+1}; }
+    if b==42 { return new Token {kind:STAR,value:0,start,next:at+1}; }
+    if digit(b) {
+        let mut magnitude:u64=0;
+        while at<used
+            invariant { start<=at && at<=used && magnitude<=255 && at-start<=3 }
+            decreases { used-at }
+        {
+            if !digit(octet(src,at)) { break; }
+            if at-start==3 { return new Token {kind:BAD,value:0,start,next:at+1}; }
+            let n:u64=magnitude*10+cast::<u64>(octet(src,at))-48;
+            if n>255 { return new Token {kind:BAD,value:0,start,next:at+1}; }
+            magnitude=n;
+            at=at+1;
+        }
+        // The first byte was a digit; the defensive guard preserves totality
+        // without relying on an implicit loop-entry assertion.
+        if at==start { return new Token {kind:BAD,value:0,start,next:start+1}; }
+        return new Token {kind:NUMBER,value:cast::<u8>(magnitude),start,next:at};
+    }
+    if word_start(b) {
+        at=at+1;
+        while at<used
+            invariant { start<at && at<=used }
+            decreases { used-at }
+        {
+            if !word_byte(octet(src,at)) { break; }
+            at=at+1;
+        }
+        return recognized_word(src,start,at);
+    }
+    return new Token {kind:BAD,value:0,start,next:at+1};
+}
