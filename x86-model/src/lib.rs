@@ -11,7 +11,13 @@ pub use o0_calls::{
     O0CallEvent, O0CallSiteId, O0MachineCall, O0MachineFunction, O0MachineObservation,
     O0MachinePlan, O0WordKind, model_closed_o0_calls_elf,
 };
+mod o0_loop;
 mod o0_width;
+#[doc(hidden)]
+pub use o0_loop::{
+    O0LoopEdge, O0LoopEdgeKind, O0LoopEvent, O0LoopMachinePlan, O0LoopObservation,
+    model_closed_o0_loop_elf,
+};
 #[doc(hidden)]
 pub use o0_width::{
     WidthCompare, WidthGuardKind, WidthGuardPlan, WidthGuardRegion, check_closed_o0_width_guards,

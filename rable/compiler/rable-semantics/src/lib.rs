@@ -240,3 +240,18 @@ pub fn execute_closed_o0_calls(
 pub use rable_x86_model::{
     WidthCompare, WidthGuardKind, WidthGuardPlan, WidthGuardRegion, check_closed_o0_width_guards,
 };
+
+#[doc(hidden)]
+pub use rable_x86_model::{
+    O0LoopEdge, O0LoopEdgeKind, O0LoopEvent, O0LoopMachinePlan, O0LoopObservation,
+    model_closed_o0_loop_elf,
+};
+/// Private successful root source CFG trace, on the ordinary interpreter.
+#[doc(hidden)]
+pub fn execute_closed_o0_loop(
+    program: &Program,
+    fuel: u64,
+) -> Result<(Value, Vec<O0LoopEvent>), String> {
+    machine::execute_closed_o0_loop(program, fuel)
+        .map_err(|why| format!("O0 source loop trace incomplete: {why:?}"))
+}
