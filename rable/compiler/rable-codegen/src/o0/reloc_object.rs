@@ -203,6 +203,12 @@ pub(super) enum Flavor {
     ResourceGraph {
         entry_id: usize,
     },
+    /// Original packed Vector graph. Same fixed symbols, owner-only helpers.
+    /// Repeated runtime calls in a source op are distinguished by exact E8
+    /// offset; lane/ordinal authority belongs to the sealed typed adapter.
+    TypedVectorGraph {
+        entry_id: usize,
+    },
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct RelocText<'a> {
@@ -260,7 +266,10 @@ impl RelocObject {
 }
 
 fn bounds(input: RelocText<'_>) -> Result<(), String> {
-    let catalog_limit = if matches!(input.flavor, Flavor::ResourceGraph { .. }) {
+    let catalog_limit = if matches!(
+        input.flavor,
+        Flavor::ResourceGraph { .. } | Flavor::TypedVectorGraph { .. }
+    ) {
         72
     } else {
         ID_LIMIT
@@ -316,7 +325,7 @@ fn bounds(input: RelocText<'_>) -> Result<(), String> {
         return Err("O0 legacy relocation signature outside u64/bool register ABI".into());
     }
     match input.flavor {
-        Flavor::ResourceGraph { entry_id } => {
+        Flavor::ResourceGraph { entry_id } | Flavor::TypedVectorGraph { entry_id } => {
             if exports.len() != 1
                 || exports[0].id != entry_id
                 || !exports[0].signature.params.is_empty()
@@ -327,6 +336,13 @@ fn bounds(input: RelocText<'_>) -> Result<(), String> {
                 return Err("O0 bounded resource graph entry/import catalog differs".into());
             }
             for d in input.definitions {
+                if matches!(input.flavor, Flavor::TypedVectorGraph { .. })
+                    && d.id != entry_id
+                    && (d.signature.result != Word::OwnedResult
+                        || !matches!(d.signature.params.as_slice(), [] | [Word::TakeOwner]))
+                {
+                    return Err("O0 typed Vector owner-only source helper ABI differs".into());
+                }
                 if d.signature.params.len() > 2
                     || d.signature.params.iter().any(|w| {
                         !matches!(
@@ -485,10 +501,19 @@ fn bounds(input: RelocText<'_>) -> Result<(), String> {
                 if matches!(
                     input.flavor,
                     Flavor::RuntimeMain { .. } | Flavor::ResourceGraph { .. }
-                ) {
+                ) || (matches!(input.flavor, Flavor::TypedVectorGraph { .. })
+                    && imports.contains_key(&c.callee))
+                {
                     c.callee
                 } else {
                     usize::MAX
+                },
+                if matches!(input.flavor, Flavor::TypedVectorGraph { .. })
+                    && imports.contains_key(&c.callee)
+                {
+                    c.opcode_offset
+                } else {
+                    0
                 },
             ))
             || c.opcode_offset < caller.start
@@ -521,7 +546,7 @@ fn name(id: usize, global: bool, flavor: Flavor) -> String {
     {
         return "rable_entry_scalar".into();
     }
-    if let Flavor::ResourceGraph { entry_id } = flavor {
+    if let Flavor::ResourceGraph { entry_id } | Flavor::TypedVectorGraph { entry_id } = flavor {
         if id == entry_id {
             return "rable_main".into();
         }
@@ -1256,6 +1281,128 @@ mod tests {
             encode(RelocText {
                 flavor: Flavor::Closed { entry_id: 0 },
                 ..i
+            })
+            .is_err()
+        );
+    }
+}
+
+#[cfg(test)]
+mod retained_flavor_tests {
+    use super::*;
+    #[test]
+    fn retained_scalar_and_resource_wire_flavors_are_not_reclassified_as_typed_vector() {
+        let scalar = Signature {
+            params: vec![
+                Word::U8,
+                Word::U16,
+                Word::U32,
+                Word::U64,
+                Word::I8,
+                Word::I16,
+                Word::I32,
+                Word::I64,
+            ],
+            result: Word::U64,
+        };
+        assert!(scalar.scalar());
+        assert!(!scalar.legacy());
+        let roles = Signature {
+            params: vec![Word::ExclusiveLoan],
+            result: Word::UnitResult,
+        };
+        assert!(!roles.scalar());
+        assert!(!roles.legacy());
+        let text = [0xe8, 0, 0, 0, 0, 0xc3, 0xc3];
+        let definitions = [
+            Definition {
+                id: 63,
+                start: 0,
+                end: 6,
+                signature: scalar.clone(),
+                export: true,
+            },
+            Definition {
+                id: 1,
+                start: 6,
+                end: 7,
+                signature: scalar.clone(),
+                export: false,
+            },
+        ];
+        let calls = [CallSite {
+            caller: 63,
+            block: 0,
+            statement: 0,
+            callee: 1,
+            opcode_offset: 0,
+            next_offset: 5,
+            signature: scalar,
+        }];
+        let closed = RelocText {
+            text: &text,
+            definitions: &definitions,
+            imports: &[],
+            calls: &calls,
+            flavor: Flavor::CheckedScalar {
+                wrapper_id: 63,
+                source_id: 1,
+                global_id: None,
+            },
+        };
+        let object = RelocObject::new(closed).unwrap();
+        assert!(object.check_binding(closed).is_ok());
+        let closure = RelocText {
+            flavor: Flavor::CheckedScalarClosure {
+                wrapper_id: 63,
+                source_id: 1,
+            },
+            ..closed
+        };
+        assert!(RelocObject::new(closure).is_ok());
+        assert!(
+            RelocObject::new(RelocText {
+                flavor: Flavor::TypedVectorGraph { entry_id: 63 },
+                ..closure
+            })
+            .is_err()
+        );
+        let runtime = RuntimeImport::New;
+        let definitions = [Definition {
+            id: 1,
+            start: 0,
+            end: 6,
+            signature: Signature {
+                params: vec![],
+                result: Word::U64,
+            },
+            export: true,
+        }];
+        let imports = [Import {
+            id: runtime.id(),
+            signature: runtime.signature(),
+        }];
+        let calls = [CallSite {
+            caller: 1,
+            block: 0,
+            statement: 0,
+            callee: runtime.id(),
+            opcode_offset: 0,
+            next_offset: 5,
+            signature: runtime.signature(),
+        }];
+        let old = RelocText {
+            text: &text[..6],
+            definitions: &definitions,
+            imports: &imports,
+            calls: &calls,
+            flavor: Flavor::RuntimeMain { entry_id: 1 },
+        };
+        assert!(RelocObject::new(old).is_ok());
+        assert!(
+            RelocObject::new(RelocText {
+                flavor: Flavor::TypedVectorGraph { entry_id: 1 },
+                ..old
             })
             .is_err()
         );
