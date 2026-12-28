@@ -13,6 +13,8 @@ const A: Register = Register::Rax;
 const C: Register = Register::Rcx;
 #[path = "implicit_file_owner_emit.rs"]
 pub(in super::super) mod file;
+#[path = "implicit_stream_loop_emit.rs"]
+pub(in super::super) mod stream;
 fn err(s: &str) -> String {
     format!("implicit byte owner machine: {s}")
 }
