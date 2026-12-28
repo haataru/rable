@@ -165,9 +165,10 @@ pub use closed_stream_fixture::{
     model_closed_stream_fixture_elf,
 };
 pub use repeated_stream_fixture::{
-    RepeatedStreamFixtureFrame, RepeatedStreamFixtureObservation, RepeatedStreamLineObservation,
-    RepeatedStreamModelError, RepeatedStreamStop, StreamFixtureScalar,
-    model_repeated_stream_fixture_elf, model_repeated_stream_fixture_elf_checked,
+    OwnRepeatedStreamObservation, RepeatedStreamFixtureFrame, RepeatedStreamFixtureObservation,
+    RepeatedStreamLineObservation, RepeatedStreamModelError, RepeatedStreamStop,
+    StreamFixtureScalar, model_repeated_own_stream_copy_elf, model_repeated_stream_fixture_elf,
+    model_repeated_stream_fixture_elf_checked,
 };
 mod line_report_stdio;
 mod line_stdio;
@@ -1732,6 +1733,7 @@ enum CallWatch<'w, 'p> {
     FilePrefixComposite(&'w mut file_prefix_composite::Watch),
     FileFold(&'w mut file_fold::Watch),
     OwnFoldCopy(&'w mut file_fold::OwnWatch<'p>),
+    OwnRepeatedStream(&'w mut repeated_stream_fixture::OwnStreamWatch<'p>),
 }
 
 impl CallWatch<'_, '_> {
@@ -1747,6 +1749,7 @@ impl CallWatch<'_, '_> {
             Self::FilePrefixComposite(watch) => watch.entry(),
             Self::FileFold(watch) => watch.entry(),
             Self::OwnFoldCopy(watch) => watch.entry(),
+            Self::OwnRepeatedStream(watch) => watch.entry(),
         }
     }
 
@@ -1760,6 +1763,7 @@ impl CallWatch<'_, '_> {
             Self::FilePrefixComposite(watch) => watch.before(cpu, instruction),
             Self::FileFold(watch) => watch.before(cpu, instruction),
             Self::OwnFoldCopy(watch) => watch.before(cpu, instruction),
+            Self::OwnRepeatedStream(watch) => watch.before(cpu, instruction),
             _ => Ok(()),
         }
     }
@@ -1776,6 +1780,7 @@ impl CallWatch<'_, '_> {
             Self::FilePrefixComposite(watch) => watch.entered(cpu, instruction),
             Self::FileFold(watch) => watch.entered(cpu, instruction),
             Self::OwnFoldCopy(watch) => watch.entered(cpu, instruction),
+            Self::OwnRepeatedStream(watch) => watch.entered(cpu, instruction),
         }
     }
 }
@@ -1829,6 +1834,9 @@ fn model_observed<'a>(
         if let CallWatch::OwnFoldCopy(copy) = watch {
             copy.validate_entries(&image)?;
         }
+        if let CallWatch::OwnRepeatedStream(copy) = watch {
+            copy.validate_entries(&image)?;
+        }
     }
     let mut cpu = Cpu {
         r: [Reg::default(); 16],
@@ -1870,6 +1878,9 @@ fn model_observed<'a>(
         if let Some(CallWatch::OwnFoldCopy(copy)) = watch.as_mut() {
             copy.accesses(&cpu, &i)?;
         }
+        if let Some(CallWatch::OwnRepeatedStream(copy)) = watch.as_mut() {
+            copy.accesses(&cpu, &i)?;
+        }
         if exit.is_none()
             && let Some(watch) = watch.as_mut()
         {
@@ -1881,6 +1892,9 @@ fn model_observed<'a>(
             }
             if let Some(CallWatch::OwnFoldCopy(copy)) = &watch {
                 copy.finish(&cpu, exit_arg)?;
+            }
+            if let Some(CallWatch::OwnRepeatedStream(copy)) = &watch {
+                copy.finish()?;
             }
             if let Some(CallWatch::FilePrefixComposite(composite)) = &watch {
                 composite.finish(&cpu, exit_arg)?;
