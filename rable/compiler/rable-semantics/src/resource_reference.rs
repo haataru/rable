@@ -2,11 +2,12 @@
 //! Logical identities, bytes and permission scopes only. No native effects.
 use crate::byte_vec::Value;
 use rable_mir::byte_buffer::Operand;
+use rable_mir::canonical_program::{CallKind, CallSite, CanonicalProgram};
 use rable_mir::resource_program::{
     self as ir, CallArg, CallDest, LocalKind, ParamMode, ResourceExit, ResourceFunction,
     ResourceOp, ResourceProgram, ResultMode, ReturnOrigin, ScalarType,
 };
-use rable_mir::{BinOp, LocalId};
+use rable_mir::{BinOp, LocalId, Ty};
 use std::collections::BTreeMap;
 mod contract;
 
@@ -179,6 +180,52 @@ pub struct DetailedReport {
     pub report: Report,
     pub reads: Vec<StorageReadEvent>,
 }
+
+/// Ordinary call observation at an actual resource activation and stored
+/// call site. The callback never receives owner capabilities or mutable
+/// machine state. The live snapshot includes retained peer owners.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OrdinaryCallEvent {
+    pub legacy_events_before: usize,
+    pub activation: u64,
+    pub site: CallSite,
+    pub dest: LocalId,
+    pub arguments: Vec<Value>,
+    pub result: Value,
+    pub ordinary_fuel_used: u64,
+    pub live: Vec<BufferSnapshot>,
+}
+
+/// A precise unfinished positive reserve. No result or mutation is
+/// observed at the missing response boundary.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MissingReserveBoundary {
+    pub activation: u64,
+    pub function: usize,
+    pub block: usize,
+    pub instruction: usize,
+    pub owner: LocalId,
+    pub success: LocalId,
+    pub target: u64,
+    pub before: BufferSnapshot,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CanonicalDetailedReport {
+    pub resource: DetailedReport,
+    pub ordinary_calls: Vec<OrdinaryCallEvent>,
+    pub missing_reserve: Option<MissingReserveBoundary>,
+}
+
+/// Observation-only evaluator error. Cannot manufacture a missing
+/// allocation response or an ordinary successful completion.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PureCallFailure {
+    Fuel,
+    Rejected,
+}
+type PureEvaluator<'a> =
+    dyn FnMut(CallSite, &[Value], u64) -> Result<(Value, u64), PureCallFailure> + 'a;
 
 type Progress<T> = Result<T, Completion>;
 
@@ -396,8 +443,30 @@ impl OperationSite {
 // opt-in trace cannot accumulate unbounded additional snapshots.
 const MAX_STORAGE_READ_EVENTS: usize = 4096;
 
+#[derive(Clone, Copy)]
+enum ProgramView<'a> {
+    Legacy(&'a ResourceProgram),
+    Canonical(&'a CanonicalProgram),
+}
+impl<'a> ProgramView<'a> {
+    fn body(self, id: usize) -> Option<&'a ResourceFunction> {
+        match self {
+            Self::Legacy(p) => p.functions.get(id),
+            Self::Canonical(p) => p.resource_function(id),
+        }
+    }
+    fn entry(self) -> usize {
+        match self {
+            Self::Legacy(p) => p.entry,
+            Self::Canonical(p) => p.entry_id(),
+        }
+    }
+}
 struct Machine<'a> {
-    program: &'a ResourceProgram,
+    program: ProgramView<'a>,
+    pure_evaluator: Option<&'a mut PureEvaluator<'a>>,
+    ordinary_calls: Vec<OrdinaryCallEvent>,
+    missing_reserve: Option<MissingReserveBoundary>,
     heap: BTreeMap<Identity, Buffer>,
     loans: Vec<Loan>,
     next_id: u64,
@@ -687,11 +756,21 @@ impl Machine<'_> {
                 }
                 let before = self.snapshot(id)?;
                 let response = if target > before.capacity {
-                    let response = self
-                        .responses
-                        .get(self.cursor)
-                        .copied()
-                        .ok_or(Completion::Incomplete(Incomplete::MissingReserveResponse))?;
+                    let Some(response) = self.responses.get(self.cursor).copied() else {
+                        if matches!(self.program, ProgramView::Canonical(_)) {
+                            self.missing_reserve = Some(MissingReserveBoundary {
+                                activation: frame.activation,
+                                function: site.function,
+                                block: site.block,
+                                instruction: site.instruction,
+                                owner,
+                                success,
+                                target,
+                                before,
+                            });
+                        }
+                        return incomplete(Incomplete::MissingReserveResponse);
+                    };
                     self.cursor += 1;
                     Some(response)
                 } else {
@@ -790,10 +869,9 @@ impl Machine<'_> {
                     frame.vacant(dest)?;
                 }
                 let program = self.program;
-                let target = program
-                    .functions
-                    .get(callee)
-                    .ok_or(Completion::Fault(Fault::Type))?;
+                let Some(target) = program.body(callee) else {
+                    return self.ordinary_call(function, frame, site, callee, args, dest);
+                };
                 let (child, arguments) = self.entry_call(frame, target, args)?;
                 let (returned, activation) = self.invoke(callee, child, arguments, depth + 1)?;
                 match (dest, returned) {
@@ -814,6 +892,109 @@ impl Machine<'_> {
         }
     }
 
+    fn ordinary_call(
+        &mut self,
+        function: &ResourceFunction,
+        frame: &mut Frame,
+        source: OperationSite,
+        callee: usize,
+        args: &[CallArg],
+        dest: CallDest,
+    ) -> Progress<()> {
+        let ProgramView::Canonical(graph) = self.program else {
+            return fault(Fault::Type);
+        };
+        let site = CallSite {
+            caller: source.function,
+            callee,
+            block: source.block,
+            operation: source.instruction,
+            kind: CallKind::ResourceToPure,
+        };
+        if !graph.calls().contains(&site) || self.ordinary_calls.len() >= ir::MAX_OPS {
+            return incomplete(Incomplete::OutsideProfile);
+        }
+        let index = graph
+            .pure_function_index(callee)
+            .ok_or(Completion::Fault(Fault::Type))?;
+        let ordinary = graph
+            .pure_program()
+            .functions
+            .get(index)
+            .ok_or(Completion::Fault(Fault::Type))?;
+        let CallDest::Scalar(dest) = dest else {
+            return fault(Fault::Type);
+        };
+        if args.len() != ordinary.params.len() {
+            return fault(Fault::Type);
+        }
+        let scalar_ty = |value| match value {
+            Value::U8(_) => Some(Ty::U8),
+            Value::U64(_) => Some(Ty::U64),
+            Value::Bool(_) => Some(Ty::Bool),
+            Value::Unit => None,
+        };
+        let mut arguments = Vec::with_capacity(args.len());
+        for (arg, &formal) in args.iter().zip(&ordinary.params) {
+            let CallArg::Scalar(operand) = *arg else {
+                return fault(Fault::Permission);
+            };
+            let value = frame.operand(operand)?;
+            if ordinary
+                .locals
+                .get(formal)
+                .is_none_or(|l| scalar_ty(value).as_ref() != Some(&l.ty))
+            {
+                return fault(Fault::Type);
+            }
+            arguments.push(value);
+        }
+        // Capture every still-live owner before the scalar-only boundary.
+        // Snapshot charging is explicit and bounded by existing owner limits.
+        let identities = self.heap.keys().copied().collect::<Vec<_>>();
+        let mut live = Vec::with_capacity(identities.len());
+        for id in identities {
+            live.push(self.snapshot(id)?);
+        }
+        self.charge(1)?;
+        let fuel = self.fuel;
+        let evaluator = self
+            .pure_evaluator
+            .as_mut()
+            .ok_or(Completion::Fault(Fault::Type))?;
+        let (result, used) = match evaluator(site, &arguments, fuel) {
+            Ok(outcome) => outcome,
+            Err(PureCallFailure::Fuel) => return incomplete(Incomplete::Fuel),
+            Err(PureCallFailure::Rejected) => return fault(Fault::Type),
+        };
+        if used == 0 || used > fuel || scalar_ty(result).as_ref() != Some(&ordinary.ret) {
+            return fault(Fault::Type);
+        }
+        self.charge(used)?;
+        // Reobserve the exact owner contents; no resource instruction or
+        // mutable owner access occurred in the ordinary callback.
+        for before in &live {
+            if self.snapshot(before.id)? != *before {
+                return fault(Fault::Identity);
+            }
+        }
+        if self.heap.len() != live.len() {
+            return fault(Fault::Identity);
+        }
+        frame.put_scalar(function, dest, result)?;
+        self.ordinary_calls.push(OrdinaryCallEvent {
+            legacy_events_before: self.events.len(),
+            activation: frame.activation,
+            site,
+            dest,
+            arguments,
+            result,
+            ordinary_fuel_used: used,
+            live,
+        });
+        Ok(())
+    }
+
     fn invoke(
         &mut self,
         id: usize,
@@ -826,10 +1007,7 @@ impl Machine<'_> {
             return incomplete(Incomplete::OutsideProfile);
         }
         let program = self.program;
-        let function = program
-            .functions
-            .get(id)
-            .ok_or(Completion::Fault(Fault::Type))?;
+        let function = program.body(id).ok_or(Completion::Fault(Fault::Type))?;
         let mut old = Old {
             scalars: BTreeMap::new(),
             owners: BTreeMap::new(),
@@ -976,7 +1154,8 @@ pub fn run(
     responses: &[ReserveResponse],
     fuel: u64,
 ) -> Result<Report, Rejected> {
-    run_internal(program, responses, fuel, false).map(|detailed| detailed.report)
+    run_internal(ProgramView::Legacy(program), responses, fuel, false, None)
+        .map(|detailed| detailed.resource.report)
 }
 
 /// Independently interpret the same checked source and allocation schedule,
@@ -989,26 +1168,49 @@ pub fn run_detailed(
     responses: &[ReserveResponse],
     fuel: u64,
 ) -> Result<DetailedReport, Rejected> {
-    run_internal(program, responses, fuel, true)
+    run_internal(ProgramView::Legacy(program), responses, fuel, true, None)
+        .map(|detailed| detailed.resource)
 }
 
-fn run_internal(
-    program: &ResourceProgram,
+/// Observe one exact canonical source history. The caller-supplied scalar
+/// evaluator is only an observational boundary and never grants proof or
+/// native authority. A proof-building client must bind the actual ordinary
+/// MIR interpreter and verified canonical source itself.
+pub fn run_canonical_detailed(
+    program: &CanonicalProgram,
     responses: &[ReserveResponse],
     fuel: u64,
+    mut evaluate: impl FnMut(CallSite, &[Value], u64) -> Result<(Value, u64), PureCallFailure>,
+) -> Result<CanonicalDetailedReport, Rejected> {
+    run_internal(
+        ProgramView::Canonical(program),
+        responses,
+        fuel,
+        true,
+        Some(&mut evaluate),
+    )
+}
+
+fn run_internal<'a>(
+    program: ProgramView<'a>,
+    responses: &'a [ReserveResponse],
+    fuel: u64,
     detailed: bool,
-) -> Result<DetailedReport, Rejected> {
-    ir::check(program).map_err(Rejected::Structural)?;
-    let entry = program
-        .functions
-        .get(program.entry)
-        .ok_or(Rejected::OpenEntry)?;
+    pure_evaluator: Option<&'a mut PureEvaluator<'a>>,
+) -> Result<CanonicalDetailedReport, Rejected> {
+    if let ProgramView::Legacy(p) = program {
+        ir::check(p).map_err(Rejected::Structural)?;
+    }
+    let entry = program.body(program.entry()).ok_or(Rejected::OpenEntry)?;
     if !entry.params.is_empty() || entry.result == ResultMode::Owner {
         return Err(Rejected::OpenEntry);
     }
     let fuel = fuel.min(ir::MAX_WORK as u64);
     let mut machine = Machine {
         program,
+        pure_evaluator,
+        ordinary_calls: vec![],
+        missing_reserve: None,
         heap: BTreeMap::new(),
         loans: vec![],
         next_id: 0,
@@ -1024,7 +1226,7 @@ fn run_internal(
     };
     let completion = match machine
         .fresh_frame(entry)
-        .and_then(|frame| machine.invoke(program.entry, frame, vec![], 1))
+        .and_then(|frame| machine.invoke(program.entry(), frame, vec![], 1))
     {
         Ok((Returned::Scalar(v), _)) if machine.heap.is_empty() && machine.loans.is_empty() => {
             Completion::Returned(v)
@@ -1041,16 +1243,20 @@ fn run_internal(
             bytes: b.bytes.clone(),
         })
         .collect();
-    Ok(DetailedReport {
-        report: Report {
-            completion,
-            events: machine.events,
-            live,
-            peak_owners: machine.peak_owners,
-            peak_capacity: machine.peak_capacity,
-            reserves_consumed: machine.cursor,
-            fuel_used: machine.initial_fuel - machine.fuel,
+    Ok(CanonicalDetailedReport {
+        resource: DetailedReport {
+            report: Report {
+                completion,
+                events: machine.events,
+                live,
+                peak_owners: machine.peak_owners,
+                peak_capacity: machine.peak_capacity,
+                reserves_consumed: machine.cursor,
+                fuel_used: machine.initial_fuel - machine.fuel,
+            },
+            reads: machine.read_trace.unwrap_or_default(),
         },
-        reads: machine.read_trace.unwrap_or_default(),
+        ordinary_calls: machine.ordinary_calls,
+        missing_reserve: machine.missing_reserve,
     })
 }
