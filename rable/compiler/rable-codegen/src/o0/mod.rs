@@ -3,6 +3,7 @@
 mod abi;
 mod asm;
 mod backend;
+pub(crate) mod byte_stdio_companion;
 mod byte_stdio_lower;
 mod call_lower;
 mod copy_abi;

@@ -202,6 +202,36 @@ fn wrapper(
     Ok((result, guards, invalid_offset))
 }
 
+/// Reuse the checked scalar ABI recipe only for the exact existing sealed
+/// byte-stdio source callback. The mixed canonical edge gate below remains
+/// unchanged; no fabricated canonical resource graph or new external root.
+pub(super) fn byte_stdio_wrapper(
+    plan: &super::byte_stdio_lower::ByteStdioPlan<'_>,
+) -> R<(RelocatableFunction, Vec<IngressGuard>, usize)> {
+    let callback = plan.callback();
+    let proof = callback.proof();
+    let selected = callback.selected();
+    let source = callback.function();
+    if !std::ptr::eq(proof, plan.proof().ordinary_proof())
+        || proof.program() != plan.body().ordinary()
+        || plan.body().helper_index() != selected
+        || proof.program().functions.get(selected).is_none_or(|f| !std::ptr::eq(f, source))
+        || plan.body().checked_helper()? != source
+        || source.params.len() != 1 || source.ret != Ty::U8
+        || source.locals[source.params[0]].ty != Ty::U8
+        || plan.effects().iter().filter(|e| matches!(e, super::byte_stdio_lower::EffectSite::Callback { helper, .. } if *helper == selected)).count() != 1
+    {
+        return Err(err("byte-stdio original selected proof/entry ABI differs"));
+    }
+    wrapper(
+        selected,
+        &[Formal {
+            position: 0,
+            source_local: source.params[0],
+            kind: mixed_kind(&Ty::U8)?,
+        }],
+    )
+}
 /// The selected entry MUST be the target of an exact stored resource-to-pure
 /// edge in the original immutable verified canonical graph. External input
 /// binding and resource proof are still separate from this ordinary proof.
