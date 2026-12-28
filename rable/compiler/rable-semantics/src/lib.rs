@@ -123,6 +123,9 @@ pub use rable_x86_model::{
     model_closed_heap_set_elf_checked,
 };
 pub use rable_x86_model::{
+    MiniCompilerObservation, MiniCompilerPlan, model_closed_mini_compiler_elf,
+};
+pub use rable_x86_model::{
     PathPairClassification, PathPairStartObservation, model_closed_path_pair_start,
 };
 pub use rable_x86_model::{
