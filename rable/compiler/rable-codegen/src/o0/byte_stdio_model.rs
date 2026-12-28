@@ -10,7 +10,7 @@ use super::{
         STDIO_READ_IMPORT, STDIO_WRITE_IMPORT, Signature, Word, byte_stdio_import,
     },
 };
-use cranelift_object::object::{
+use object_reader::{
     Architecture, Object, ObjectKind, ObjectSection, ObjectSymbol, SectionKind, SymbolKind,
     read::elf::ElfFile64,
 };
@@ -309,8 +309,8 @@ impl<'p> Caller<'p> {
             return Err(err("original retained caller proof differs"));
         }
         self.object.check_binding(self.projection.input())?;
-        let file = ElfFile64::<cranelift_object::object::Endianness>::parse(image)
-            .map_err(|why| why.to_string())?;
+        let file =
+            ElfFile64::<object_reader::Endianness>::parse(image).map_err(|why| why.to_string())?;
         if file.kind() != ObjectKind::Executable
             || file.architecture() != Architecture::X86_64
             || !file.is_little_endian()
@@ -494,7 +494,7 @@ mod tests {
         let report = model(proof, &caller, &companion, &image).unwrap();
         assert_eq!(report.distinct, 514);
         // Reject changed caller bytes, changed actual rel32 and detached proof.
-        let file = ElfFile64::<cranelift_object::object::Endianness>::parse(&*image).unwrap();
+        let file = ElfFile64::<object_reader::Endianness>::parse(&*image).unwrap();
         let main = file.symbols().find(|s| s.name() == Ok(MAIN)).unwrap();
         let section = file
             .section_by_index(main.section_index().unwrap())

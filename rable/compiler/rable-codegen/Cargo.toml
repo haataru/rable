@@ -16,6 +16,9 @@ cranelift-codegen = { version = "=0.116.1", default-features = false, features =
 cranelift-frontend = "=0.116.1"
 cranelift-module = "=0.116.1"
 cranelift-object = "=0.116.1"
+# Direct independent reader; own O0 metadata does not use a backend reexport.
+# The existing metadata-negative writer remains a legacy test-only import.
+object-reader = { package = "object", version = "=0.36.7", default-features = false, features = ["read", "std"] }
 tempfile = "3"
 
 [dev-dependencies]

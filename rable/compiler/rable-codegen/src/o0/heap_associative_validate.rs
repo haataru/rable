@@ -5,7 +5,7 @@ use super::{
     asm::heap_associative::ObserverPlan, heap_associative_lower::SourceProof,
     heap_associative_reloc::HeapAssociativeObject,
 };
-use cranelift_object::object::{Object, ObjectSection, ObjectSymbol, read::elf::ElfFile64};
+use object_reader::{Object, ObjectSection, ObjectSymbol, read::elf::ElfFile64};
 use rable_logic::heap_map_proof;
 use std::{
     fs::{self, File, OpenOptions},
@@ -145,7 +145,7 @@ impl Retained {
         Ok(())
     }
     fn check_mutation_refusal(&self, c: &HeapAssociativeObject<'_>) -> R<()> {
-        let f = ElfFile64::<cranelift_object::object::Endianness>::parse(&*self.bytes)
+        let f = ElfFile64::<object_reader::Endianness>::parse(&*self.bytes)
             .map_err(|why| why.to_string())?;
         let main = f
             .symbols()

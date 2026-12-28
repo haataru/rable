@@ -372,12 +372,12 @@ impl<'g, 'p, 'proof> Candidate<'g, 'p, 'proof> {
     /// authorization to execute; all resource histories must be observed.
     pub(crate) fn bind_linked_image(&self, image: &[u8]) -> Result<(), String> {
         self.check(self.emission.graph())?;
-        use cranelift_object::object::{
+        use object_reader::{
             Architecture, Object, ObjectKind, ObjectSection, ObjectSymbol, SectionKind, SymbolKind,
             read::elf::ElfFile64,
         };
-        let file = ElfFile64::<cranelift_object::object::Endianness>::parse(image)
-            .map_err(|why| why.to_string())?;
+        let file =
+            ElfFile64::<object_reader::Endianness>::parse(image).map_err(|why| why.to_string())?;
         if file.kind() != ObjectKind::Executable
             || file.architecture() != Architecture::X86_64
             || !file.is_little_endian()

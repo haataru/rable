@@ -8,7 +8,7 @@ use crate::closed_resource_fixture::{
     bind_mixed_direct_call, bind_ordinary_functions, compare_canonical_mixed_history,
     compiled_catalog, fixed_pure_site, ordinary_role, scalar_argument, scalar_role,
 };
-use cranelift_object::object::{
+use object_reader::{
     Object, ObjectSection, ObjectSymbol, SectionKind, SymbolKind, read::elf::ElfFile64,
 };
 use rable_logic::canonical_resource::VerifiedCanonicalResource;
@@ -37,8 +37,7 @@ fn linked_bodies<'a>(
     image: &'a [u8],
     names: &BTreeSet<String>,
 ) -> Result<BTreeMap<String, Body<'a>>, String> {
-    let f = ElfFile64::<cranelift_object::object::Endianness>::parse(image)
-        .map_err(|why| why.to_string())?;
+    let f = ElfFile64::<object_reader::Endianness>::parse(image).map_err(|why| why.to_string())?;
     let mut out = BTreeMap::new();
     for name in names {
         let mut symbols = f.symbols().filter(|s| s.name() == Ok(name.as_str()));

@@ -3,7 +3,7 @@
 //! selected wrapper and body decoders without widening them or inventing a
 //! source closure. No file write, link, process, or admission route.
 use super::{nested_companion_union::Candidate, wide_validate::guard_function};
-use cranelift_object::object::{
+use object_reader::{
     Architecture, Object, ObjectKind, ObjectSection, ObjectSymbol, SectionKind, SymbolKind,
     read::elf::ElfFile64,
 };
@@ -39,8 +39,8 @@ pub(crate) fn audit_nested_companions(
     }
     companion.check(proof)?;
     companion.bind_linked_image(proof, image)?;
-    let file = ElfFile64::<cranelift_object::object::Endianness>::parse(image)
-        .map_err(|why| why.to_string())?;
+    let file =
+        ElfFile64::<object_reader::Endianness>::parse(image).map_err(|why| why.to_string())?;
     if file.kind() != ObjectKind::Executable
         || file.architecture() != Architecture::X86_64
         || !file.is_little_endian()

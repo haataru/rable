@@ -119,7 +119,7 @@ impl FrameRegion {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum CellWidth {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-effects-experimental"))]
     B1,
     #[cfg(test)]
     B2,
@@ -131,7 +131,7 @@ pub(crate) enum CellWidth {
 impl CellWidth {
     pub(in super::super) const fn bytes(self) -> usize {
         match self {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "own-o0-effects-experimental"))]
             Self::B1 => 1,
             #[cfg(test)]
             Self::B2 => 2,
@@ -177,14 +177,14 @@ fn encode_cell(cell: RawCell, register: Register, load: bool) -> Result<EncodedC
     let modrm = 0x85 | (register.low() << 3);
     let mut bytes = [0; 8];
     let prefix: &[u8] = match (load, cell.width()) {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "own-o0-effects-experimental"))]
         (true, CellWidth::B1) => &[0x48, 0x0f, 0xb6, modrm],
         #[cfg(test)]
         (true, CellWidth::B2) => &[0x48, 0x0f, 0xb7, modrm],
         #[cfg(test)]
         (true, CellWidth::B4) => &[0x8b, modrm], // 32-bit write zero-extends
         (true, CellWidth::B8) => &[0x48, 0x8b, modrm],
-        #[cfg(test)]
+        #[cfg(any(test, feature = "own-o0-effects-experimental"))]
         (false, CellWidth::B1) => &[0x88, modrm],
         #[cfg(test)]
         (false, CellWidth::B2) => &[0x66, 0x89, modrm],
@@ -208,7 +208,7 @@ impl Assembler {
 
     /// Unsigned raw cell load. Narrow reads zero-extend the exact bytes
     /// selected by the cell; this is not canonical signed scalar transport.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-effects-experimental"))]
     pub(in super::super) fn load_raw_cell(
         &mut self,
         dst: Register,
@@ -220,7 +220,7 @@ impl Assembler {
 
     /// Raw cell store writes exactly the selected low bytes. Do not use
     /// this to store a canonical aggregate leaf at narrow width.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-effects-experimental"))]
     pub(in super::super) fn store_raw_cell(
         &mut self,
         cell: RawCell,

@@ -498,11 +498,11 @@ impl<'a, 'g> Candidate<'a, 'g> {
     /// required; this method never creates an ELF or executes anything.
     pub(super) fn bind_linked_image(&self, image: &[u8]) -> R<()> {
         self.check(self.abi())?;
-        use cranelift_object::object::{
+        use object_reader::{
             Architecture, Object, ObjectKind, ObjectSection, ObjectSymbol, SectionKind, SymbolKind,
             read::elf::ElfFile64,
         };
-        let file = ElfFile64::<cranelift_object::object::Endianness>::parse(image)
+        let file = ElfFile64::<object_reader::Endianness>::parse(image)
             .map_err(|e| err(&e.to_string()))?;
         if file.kind() != ObjectKind::Executable
             || file.architecture() != Architecture::X86_64
