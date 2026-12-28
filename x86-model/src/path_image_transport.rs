@@ -457,6 +457,12 @@ impl<'a> PathImageTransportLedger<'a> {
         }
         Ok(())
     }
+    pub(super) fn prepare_ready(&self) -> bool {
+        self.phase == Phase::NeedPrepare
+    }
+    pub(super) fn awaiting_validation(&self) -> bool {
+        self.phase == Phase::NeedValidation
+    }
     pub(super) fn acquired_bytes(&self) -> &[u8] {
         &self.acquired
     }
