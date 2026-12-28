@@ -548,45 +548,67 @@ impl Watch {
             .pending
             .as_ref()
             .ok_or("unexpected implicit syscall outside runtime")?;
-        if n == 9 && mem(cpu)?.implicit_remaining()? == 0 {
-            let len = cpu.reg(R::RSI)?;
-            if cpu.reg(R::RDI)? != 0
-                || !(1..=64).contains(&len)
-                || cpu.reg(R::RDX)? != 3
-                || cpu.reg(R::R10)? != 0x22
-                || cpu.reg(R::R8)? != u64::MAX
-                || cpu.reg(R::R9)? != 0
-            {
-                return err("implicit missing raw mmap ABI differs");
+        match n {
+            9 => {
+                let len = cpu.reg(R::RSI)?;
+                if cpu.reg(R::RDI)? != 0
+                    || !(1..=64).contains(&len)
+                    || cpu.reg(R::RDX)? != 3
+                    || cpu.reg(R::R10)? != 0x22
+                    || cpu.reg(R::R8)? != u64::MAX
+                    || cpu.reg(R::R9)? != 0
+                {
+                    return err("implicit raw mmap ABI differs");
+                }
+                let args = &pending.entry.args;
+                let requested = match pending.entry.runtime {
+                    Runtime::New => args[0],
+                    Runtime::Grow => args[1],
+                    Runtime::Append => (self.handle(args[0])?.len as u64)
+                        .checked_add(args[3])
+                        .ok_or("implicit append extent")?,
+                    _ => return err("implicit allocation from unexpected runtime"),
+                };
+                if len != requested {
+                    return err("implicit actual mapping request differs");
+                }
+                if mem(cpu)?.implicit_remaining()? == 0 {
+                    return self.missing_response(cpu, Need::Allocation(len));
+                }
             }
-            let args = &pending.entry.args;
-            let requested = match pending.entry.runtime {
-                Runtime::New => args[0],
-                Runtime::Grow => args[1],
-                Runtime::Append => (self.handle(args[0])?.len as u64)
-                    .checked_add(args[3])
-                    .ok_or("implicit append extent")?,
-                _ => return err("implicit missing allocation from unexpected runtime"),
-            };
-            if len != requested {
-                return err("implicit missing actual mapping request differs");
+            11 => {
+                if !matches!(
+                    pending.entry.runtime,
+                    Runtime::Grow | Runtime::Append | Runtime::Release
+                ) {
+                    return err("implicit release from unexpected runtime");
+                }
+                let old = self.handle(pending.entry.args[0])?;
+                if cpu.reg(R::RDI)? != old.base || cpu.reg(R::RSI)? != old.cap {
+                    return err("implicit actual old mapping release differs");
+                }
             }
-            return self.missing_response(cpu, Need::Allocation(len));
-        }
-        if (n == 0 && self.replies.read.is_none()) || (n == 1 && self.replies.write.is_none()) {
-            if cpu.reg(R::RDI)? != n
-                || cpu.reg(R::RDX)? != 1
-                || pending.entry.runtime
-                    != if n == 0 {
-                        Runtime::ReadStdin
-                    } else {
-                        Runtime::WriteStdout
-                    }
-            {
-                return err("implicit missing raw stdio ABI differs");
+            0 | 1 => {
+                if cpu.reg(R::RDI)? != n
+                    || cpu.reg(R::RDX)? != 1
+                    || pending.entry.runtime
+                        != if n == 0 {
+                            Runtime::ReadStdin
+                        } else {
+                            Runtime::WriteStdout
+                        }
+                {
+                    return err("implicit actual raw stdio ABI differs");
+                }
+                Cpu::stack_range(cpu.reg(R::RSI)?, 1)?;
+                if (n == 0 && self.replies.read.is_none())
+                    || (n == 1 && self.replies.write.is_none())
+                {
+                    return self
+                        .missing_response(cpu, if n == 0 { Need::Read } else { Need::Write });
+                }
             }
-            Cpu::stack_range(cpu.reg(R::RSI)?, 1)?;
-            return self.missing_response(cpu, if n == 0 { Need::Read } else { Need::Write });
+            _ => return err("implicit unexpected runtime syscall"),
         }
         Ok(())
     }
@@ -605,6 +627,9 @@ impl Watch {
                 return err("implicit unexpected outside-caller syscall");
             }
             return Ok(());
+        }
+        if i.mnemonic() == M::Syscall {
+            return err("implicit unmediated caller syscall");
         }
         if self.base.is_none() {
             return err("implicit main entry not observed");
@@ -653,6 +678,7 @@ impl Watch {
                         args: p.entry.args,
                         reply,
                     });
+                return Ok(());
             } else {
                 if (self.main.0..self.main.1).contains(&cpu.ip) {
                     return err("implicit runtime bypassed actual continuation");
