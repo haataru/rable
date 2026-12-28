@@ -83,8 +83,9 @@ fn guard_operands(
     runtime: Option<&ActiveRuntime>,
     callback: Option<(&Callback, u64)>,
     handoff_sp: u64,
-    info_factory: &mut InstructionInfoFactory,
+    decoder: (&PathImageMachineCatalog, &mut InstructionInfoFactory),
 ) -> Result<(), String> {
+    let (catalog, info_factory) = decoder;
     let info = info_factory.info(i);
     for k in 0..i.op_count() {
         if i.op_kind(k) != K::Memory || i.mnemonic() == M::Lea {
@@ -133,8 +134,27 @@ fn guard_operands(
             if !allowed {
                 return err("actual stack operand outside active caller/callee ownership window");
             }
-        } else if write && runtime.is_none() {
-            return err("private driver/ordinary graph wrote non-stack memory");
+        } else if runtime.is_none() {
+            // In a pure callback, the only non-stack operands are compiler
+            // literals. Never admit writable Buffer state/mappings, arbitrary
+            // image bytes, instruction immediates or another function's data.
+            let f = frames.last().ok_or("empty path frame")?;
+            let r = actual_range(catalog, f, i.ip())?;
+            if write
+                || f.origin != Origin::Ordinary
+                || !i.is_ip_rel_memory_operand()
+                || !matches!(width, 1 | 2 | 4 | 8 | 16)
+                || !range_contains((r.start, r.end), lo, hi)
+            {
+                return err("non-stack operand outside private ordinary inline literal");
+            }
+            // x86 instructions are at most 15 bytes. Reject overlapping
+            // reachable code even when its first byte precedes the literal.
+            for pc in lo.saturating_sub(14)..hi {
+                if catalog.contains_instruction(pc) && cpu.image.instr(pc)?.next_ip() > lo {
+                    return err("ordinary inline literal overlaps reachable instruction");
+                }
+            }
         }
     }
     // Implicit stack mutations through push/pop must not cross the
@@ -299,7 +319,7 @@ pub fn model_closed_path_image_elf(
             runtime.as_ref().map(|(_, a)| a),
             callback.as_ref().map(|(c, sp)| (c, *sp)),
             handoff_sp,
-            &mut info_factory,
+            (&catalog, &mut info_factory),
         )
         .map_err(|why| format!("{} at {pc:#x} ({:?}): {why}", frame.name, i.code()))?;
         if i.mnemonic() == M::Call {
