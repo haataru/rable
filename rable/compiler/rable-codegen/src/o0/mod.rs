@@ -5,6 +5,7 @@ mod asm;
 mod elf;
 mod lower;
 mod validate;
+mod word_width;
 
 use rable_logic::VerifiedProgram;
 use rable_mir::{Place, Program, Statement, Terminator, Ty};
