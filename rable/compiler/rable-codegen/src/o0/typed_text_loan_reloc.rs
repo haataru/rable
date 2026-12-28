@@ -628,24 +628,23 @@ mod tests {
                 );
             }
         }
-        if matches!(kind, Kind::Text | Kind::TextAppend) {
-            if let Some(i) = c
+        if matches!(kind, Kind::Text | Kind::TextAppend)
+            && let Some(i) = c
                 .view
                 .calls
                 .iter()
                 .position(|c| c.callee == TYPED_UTF8_IMPORT)
-            {
-                assert_eq!(c.view.calls[i].statement, TYPED_TERMINATOR_SITE);
-                let mut calls = c.view.calls.clone();
-                calls[i].statement = 0;
-                assert!(
-                    RelocObject::new(RelocText {
-                        calls: &calls,
-                        ..c.view.reloc()
-                    })
-                    .is_err()
-                );
-            }
+        {
+            assert_eq!(c.view.calls[i].statement, TYPED_TERMINATOR_SITE);
+            let mut calls = c.view.calls.clone();
+            calls[i].statement = 0;
+            assert!(
+                RelocObject::new(RelocText {
+                    calls: &calls,
+                    ..c.view.reloc()
+                })
+                .is_err()
+            );
         }
         if kind == Kind::TextAppend {
             assert!(c.view.runtime.contains_key(&TYPED_APPEND_IMPORT));
