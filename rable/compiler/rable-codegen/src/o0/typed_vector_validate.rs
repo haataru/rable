@@ -563,3 +563,6 @@ pub(super) fn fixed_vector_fixtures() -> [(String, usize, u8); 4] {
     ]
     .map(|kind| (kind.source(), kind.growth(), kind.code()))
 }
+
+#[path = "typed_vector_fixed_smoke.rs"]
+mod fixed_smoke;
