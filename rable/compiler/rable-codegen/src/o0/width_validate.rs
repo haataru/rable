@@ -36,7 +36,7 @@ fn expected_guard(e: &Expr) -> Result<Option<(CheckKind, WidthGuardKind)>, Strin
             BinOp::Shl | BinOp::Shr => (
                 CheckKind::Shift,
                 Shift {
-                    bits: a.ty.integer_width().ok_or("width shift type missing")? as u32,
+                    bits: a.ty.integer_width().ok_or("width shift type missing")?,
                     left: *op == BinOp::Shl,
                     signed: a.ty.is_signed_integer(),
                 },
@@ -239,7 +239,7 @@ pub(super) fn validate_emission(
     bytes: &[u8],
     emission: &WidthEmission,
 ) -> Result<ElfObservation, String> {
-    if bytes.get(TEXT..) != Some(&emission.bytes) {
+    if bytes.get(TEXT..) != Some(emission.bytes.as_slice()) {
         return Err("width retained ELF/emission bytes differ".into());
     }
     let plan = guard_witness(proof, emission)?;
