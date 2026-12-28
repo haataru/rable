@@ -558,16 +558,14 @@ pub(in super::super) fn emit_mixed_caller<'r, 'p, 'g>(
             result_store_end,
             ..
         } = r.target
-        {
-            if result_store < r.return_offset
+            && (result_store < r.return_offset
                 || rable_semantics::capture_canonical_mixed_result_store(
                     &bytes,
                     u32::try_from(result_store).map_err(|_| err("result store offset"))?,
                     u32::try_from(result_store_end).map_err(|_| err("result store extent"))?,
-                )? != result_store as u32
-            {
-                return Err(err("independently decoded pure result store differs"));
-            }
+                )? != result_store as u32)
+        {
+            return Err(err("independently decoded pure result store differs"));
         }
     }
     let slot_offset = i32::try_from(plan.layout().frame_bytes())
