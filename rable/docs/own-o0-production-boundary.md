@@ -236,3 +236,15 @@ model and machine decoder are unchanged; no legacy call is part of
 these feature producer/validator paths. Exact non-test compilation and
 no-launch integration/regression acceptance are required before
 publishing this slice.
+
+The expanded five-route non-default feature at `47609b88` passed the
+three normal cfg(test)-false integration tests, feature library and
+integration-test strict Clippy, no-feature library check, 228 private
+O0 no-launch tests, exact original mixed/nested retained-image checks,
+109 x86, 19 semantics and 73 old debug2 reference tests. No generated
+process was repeated. The required compiler_own_o0_experimental CI
+job checks the normal library in feature-off/dev-feature/release-feature
+configurations, strict Clippy, and all three explicitly listed,
+nonignored integration cases. It is included in the final mandatory
+gate alongside the unchanged default and isolated bootstrap corpus
+checks. It is not a switch of the default backend.

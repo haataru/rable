@@ -114,3 +114,40 @@ resource profile, or physical denial/ownership history is claimed.
 All three fixture gates retain their exact private source scope; they do
 not become production experimental resource selections solely because
 the ordinary non-default feature now supports more scalar routes.
+
+## Fixed associative, scoped loan, Text and byte stdio expansion
+
+Exact `af96357f` adds the original narrow heap Map and distinct Set
+callers and the fixed six-image normal acceptance. All 82 complete/short
+original model histories are checked before any physical process;
+the separately approved normal Linux statuses are **93, 41, 0, 81, 1, 1**.
+The typed Map/Set wire catalog is separate from original resource,
+typed vector/mutation, Text/loan, nested and I/O catalogs. This is the
+first narrow own O0 associative route, not proof of all existing heap
+capacity tiers or borrowed iterators.
+
+Exact `1d055551` checks 66 full/short original Text/Append histories
+using actual linked own O0 images and the unchanged original runtime/
+independent comparator. Model-only at this point; no physical Text or
+Append observation is claimed here.
+
+Exact `8240a553` independently checks 25 complete/prefix histories of
+original scoped single and pair loans, including ordered token return,
+restoration of owners and peer identities. The separately approved
+three fixed normal Linux observations returned **173, 42, 42**. No
+forced physical denial histories, retries, or arbitrary loan graph
+admission.
+
+Exact `aee4003c` binds the own O0 byte stdio caller and the original
+checked ordinary companion to actual linked image bytes. The bounded
+byte/stdout and conditionally executed callback models cover the
+original fixed source histories, 516 each in the two model inventories
+(514 original exact cases, 512 callback observations). This is
+model-only until the separately reviewed exact fixed native gate.
+The file-prefix source plan is still separate from actual emission and
+validation.
+
+No admitted ordinary experimental feature route or existing public
+profile is widened by these private fixed effect witnesses. They
+remain separate migration gates towards full replacement; existing
+physical evidence is retained, not repeated in normal tests.
