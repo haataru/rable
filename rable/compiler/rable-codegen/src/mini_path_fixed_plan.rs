@@ -2,7 +2,7 @@
 //! is launched here. Test-only independent expectation and file identity
 //! checks will be consumed by the sealed physical gate after actual model
 //! acceptance. A caller cannot supply a source string or a path.
-use rable_semantics::{ElfObservation, model_linux_elf};
+use rable_semantics::{ElfObservation, model_closed_mini_target_elf};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -166,7 +166,7 @@ pub(super) fn compare_target(
     if actual != modeled || actual != want {
         return Err("fixed actual/model/oracle target bytes differ".into());
     }
-    let observation = model_linux_elf(actual, 1024)?;
+    let observation = model_closed_mini_target_elf(actual, 1024)?;
     let full = spec.full_target_exit.ok_or("fixed target status absent")?;
     if observation.exit_arg != full || observation.exit != full as u8 {
         return Err("fixed decoded target result differs".into());
