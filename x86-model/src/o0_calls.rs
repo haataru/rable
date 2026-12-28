@@ -103,7 +103,7 @@ pub struct WideCallFunction {
     pub width: super::o0_width::WidthGuardPlan,
     pub tails: Vec<WideCallTail>,
 }
-fn wide_word_instruction(i: &Instruction, raw: &[u8]) -> bool {
+pub(super) fn wide_word_instruction(i: &Instruction, raw: &[u8]) -> bool {
     // Additional exact forms emitted by the finite-width encoder only.
     matches!(
         raw,
@@ -375,10 +375,10 @@ fn data_reg(r: R) -> bool {
         R::RAX | R::RCX | R::RDI | R::RSI | R::RDX | R::R8 | R::R9
     )
 }
-fn word_reg(i: &Instruction, k: u32) -> Option<R> {
+pub(super) fn word_reg(i: &Instruction, k: u32) -> Option<R> {
     (i.op_kind(k) == K::Register && data_reg(i.op_register(k))).then(|| i.op_register(k))
 }
-fn memory_slot(i: &Instruction, n: usize) -> Result<usize, String> {
+pub(super) fn memory_slot(i: &Instruction, n: usize) -> Result<usize, String> {
     if i.memory_base() != R::RBP
         || i.memory_index() != R::None
         || i.memory_size().size() != 8
@@ -396,7 +396,7 @@ fn memory_slot(i: &Instruction, n: usize) -> Result<usize, String> {
     }
     Ok(idx)
 }
-fn store(i: &Instruction, n: usize) -> Result<(usize, R), String> {
+pub(super) fn store(i: &Instruction, n: usize) -> Result<(usize, R), String> {
     if i.mnemonic() != M::Mov || i.op0_kind() != K::Memory {
         return err("O0 expected exact frame store");
     }
@@ -405,7 +405,7 @@ fn store(i: &Instruction, n: usize) -> Result<(usize, R), String> {
         word_reg(i, 1).ok_or("O0 frame store source differs")?,
     ))
 }
-fn load(i: &Instruction, n: usize) -> Result<(usize, R), String> {
+pub(super) fn load(i: &Instruction, n: usize) -> Result<(usize, R), String> {
     if i.mnemonic() != M::Mov || i.op1_kind() != K::Memory {
         return err("O0 expected exact frame load");
     }
