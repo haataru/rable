@@ -146,6 +146,11 @@ pub use transport::{ScalarObservation, execute_scalar_entry};
 
 #[doc(hidden)]
 pub use machine::SelectedCopySourceEvent;
+#[doc(hidden)]
+pub use machine::{
+    RankedCopyEdgeKind, RankedCopyEdgeVisit, RankedCopyFunctionScope, RankedCopyGraph,
+    RankedCopyRankVisit, RankedCopyScope, RankedCopySourceEdge, RankedCopyTrace,
+};
 use rable_mir::Program;
 #[doc(hidden)]
 pub fn trace_selected_copy(

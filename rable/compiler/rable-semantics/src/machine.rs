@@ -1,10 +1,17 @@
 use crate::Value;
+mod selected_copy_rank;
 mod selected_copy_trace;
 use num_bigint::BigInt;
 use num_traits::{ToPrimitive, Zero};
 use rable_mir::{
     BinOp as B, CheckKind, Expr, ExprKind as E, Function, MAX_SHARED_SLICE_LEN, Place, Program,
     Statement, Terminator, Ty, UnOp,
+};
+pub use selected_copy_rank::{
+    EdgeKind as RankedCopyEdgeKind, EdgeVisit as RankedCopyEdgeVisit,
+    FunctionScope as RankedCopyFunctionScope, Graph as RankedCopyGraph,
+    RankVisit as RankedCopyRankVisit, RankedCopyScope, RankedTrace as RankedCopyTrace,
+    SourceEdge as RankedCopySourceEdge,
 };
 pub use selected_copy_trace::Event as SelectedCopySourceEvent;
 pub(crate) use selected_copy_trace::run as run_selected_copy_trace;
