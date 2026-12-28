@@ -148,6 +148,17 @@ fn bound(region: &[Instruction], j: usize, constant: u64, value: R, temp: R) -> 
 fn guard(region: &[Instruction], kind: WidthGuardKind, trap: Option<u64>) -> Result<(), String> {
     use WidthCompare::*;
     let jumps = trap_conditions(region, trap)?;
+    let branches = region
+        .iter()
+        .filter(|i| cond(i.mnemonic()).is_some() || i.mnemonic() == M::Jmp)
+        .count();
+    let extra = usize::from(matches!(
+        kind,
+        WidthGuardKind::Division { signed: true, .. }
+    ));
+    if branches != jumps.len() + extra {
+        return err("width unexpected internal branch bypassing guard");
+    }
     let ops = region.iter().map(|i| i.mnemonic()).collect::<Vec<_>>();
     let one = |m: M| ops.iter().filter(|&&a| a == m).count() == 1;
     match kind {
@@ -206,7 +217,11 @@ fn guard(region: &[Instruction], kind: WidthGuardKind, trap: Option<u64>) -> Res
             {
                 return err("width division zero/signed min guard or instruction differs");
             }
-            if remainder && !region.iter().any(|i| regs(i, M::Mov, R::RAX, R::RDX)) {
+            if remainder
+                != region
+                    .last()
+                    .is_some_and(|i| regs(i, M::Mov, R::RAX, R::RDX))
+            {
                 return err("width remainder return lane differs");
             }
         }
