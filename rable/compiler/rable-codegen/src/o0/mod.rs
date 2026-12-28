@@ -20,6 +20,7 @@ mod direct_smoke;
 mod direct_validate;
 mod elf;
 mod file_fold_callback_plan;
+mod file_fold_contract_emit;
 mod file_prefix_lower;
 mod fixed_smoke;
 mod freestanding_object;

@@ -38,7 +38,7 @@ pub(super) struct ContractEmission {
     pub(super) end: usize,
     pub(super) guards: Vec<Guard>,
 }
-fn condition(op: BinOp, k: WordKind) -> R<C> {
+pub(super) fn condition(op: BinOp, k: WordKind) -> R<C> {
     let signed = matches!(
         k,
         WordKind::Integer {
