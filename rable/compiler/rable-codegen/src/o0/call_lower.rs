@@ -582,6 +582,7 @@ fn emit_plan(plan: Plan<'_>) -> Result<DirectText, String> {
 /// no invented function or renamed entry. Reuse the exact parameter-seeded
 /// planner and source-role/checked expression emission. External transport
 /// belongs to the separate checked wrapper, never this body.
+#[cfg(test)]
 pub(super) fn lower_scalar_object_body(
     proof: &VerifiedProgram,
     entry: &str,

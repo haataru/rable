@@ -71,6 +71,7 @@ fn visit(
 /// Exact original IDs from stored calls, including proof-dead sites.
 /// This only selects the closure; build still independently validates
 /// frame shape, source calls, guards, acyclicity and chain limits.
+#[cfg(test)]
 pub(super) fn selected_ids(
     proof: &VerifiedProgram,
     entry: usize,
@@ -143,6 +144,7 @@ impl<'p> WideCallCatalog<'p> {
         Self::build(proof, entry, &scratch)
     }
 
+    #[cfg(test)]
     pub(super) fn from_selected_proof(
         proof: &'p VerifiedProgram,
         entry: usize,

@@ -1,13 +1,19 @@
-//! Non-default ordinary library entry, intentionally closed scalar only.
-//! This consumes the same verified proof and actual independent x86
-//! validators as the private tests. No legacy producer or fallback.
+//! Non-default ordinary library entry for explicitly admitted closed scalar
+//! graphs. Uses the original shared proof-bound own producers and independent
+//! source/actual x86 validators. No legacy producer or fallback.
 use super::{
-    Artifact, build_candidate, validate,
+    Artifact,
+    advanced_artifact::WideCandidate,
+    build_candidate,
+    direct::{DirectArtifact, build_direct_candidate},
+    direct_validate,
+    loop_artifact::{LoopArtifact, build_loop_candidate},
+    loop_validate, validate, wide_validate,
     width::{WidthArtifact, build_width_candidate},
     width_validate,
 };
 use rable_logic::VerifiedProgram;
-use rable_semantics::ElfObservation;
+use rable_semantics::{ElfObservation, O0LoopObservation, O0MachineObservation};
 
 /// Explicit already-model-checked ordinary producer. The caller must
 /// select one route; the feature never retries another route or backend.
@@ -17,6 +23,12 @@ pub enum OwnO0Route {
     ClosedScalar,
     /// Closed acyclic scalar main across all eight widths and Bool.
     ClosedWidth,
+    /// Original closed, acyclic U64/Bool direct-call graph.
+    ClosedScalarDirect,
+    /// Closed, acyclic direct-call graph across all eight widths and Bool.
+    WideDirect,
+    /// Original single-main ranked scalar loops with exact edge chronology.
+    RankedScalarLoop,
 }
 
 /// Experimental error stages. A rejected route, unknown model result,
@@ -40,8 +52,11 @@ impl std::error::Error for OwnO0Error {}
 
 #[derive(Debug)]
 enum Candidate {
-    Scalar(Artifact),
-    Width(WidthArtifact),
+    Scalar(Artifact, ElfObservation),
+    Width(WidthArtifact, ElfObservation),
+    Direct(DirectArtifact, O0MachineObservation),
+    Wide(WideCandidate, O0MachineObservation),
+    Loop(LoopArtifact, O0LoopObservation),
 }
 
 /// Immutable experimental result. It retains the original sealed
@@ -52,30 +67,61 @@ enum Candidate {
 pub struct OwnO0Artifact<'proof> {
     proof: &'proof VerifiedProgram,
     candidate: Candidate,
-    observed: ElfObservation,
 }
 impl OwnO0Artifact<'_> {
     pub fn route(&self) -> OwnO0Route {
         match self.candidate {
-            Candidate::Scalar(_) => OwnO0Route::ClosedScalar,
-            Candidate::Width(_) => OwnO0Route::ClosedWidth,
+            Candidate::Scalar(..) => OwnO0Route::ClosedScalar,
+            Candidate::Width(..) => OwnO0Route::ClosedWidth,
+            Candidate::Direct(..) => OwnO0Route::ClosedScalarDirect,
+            Candidate::Wide(..) => OwnO0Route::WideDirect,
+            Candidate::Loop(..) => OwnO0Route::RankedScalarLoop,
         }
     }
 
     pub fn bytes(&self) -> &[u8] {
         match &self.candidate {
-            Candidate::Scalar(artifact) => artifact.bytes(),
-            Candidate::Width(artifact) => artifact.bytes(),
+            Candidate::Scalar(artifact, _) => artifact.bytes(),
+            Candidate::Width(artifact, _) => artifact.bytes(),
+            Candidate::Direct(artifact, _) => artifact.bytes(),
+            Candidate::Wide(artifact, _) => artifact.bytes(),
+            Candidate::Loop(artifact, _) => artifact.bytes(),
+        }
+    }
+
+    fn observation(&self) -> &ElfObservation {
+        match &self.candidate {
+            Candidate::Scalar(_, observed) | Candidate::Width(_, observed) => observed,
+            Candidate::Direct(_, observed) | Candidate::Wide(_, observed) => &observed.elf,
+            Candidate::Loop(_, observed) => &observed.elf,
         }
     }
 
     /// The full source/model-matched return word, not just Linux's low byte.
     pub fn full_return_word(&self) -> u64 {
-        self.observed.exit_arg
+        self.observation().exit_arg
     }
 
     pub fn modeled_exit_status(&self) -> u8 {
-        self.observed.exit
+        self.observation().exit
+    }
+
+    /// Actual independent modeled direct call, argument and destination
+    /// observations, retained only for an explicitly selected direct route.
+    pub fn direct_observation(&self) -> Option<&O0MachineObservation> {
+        match &self.candidate {
+            Candidate::Direct(_, observed) | Candidate::Wide(_, observed) => Some(observed),
+            _ => None,
+        }
+    }
+
+    /// Actual independent modeled loop edge chronology, retained only for
+    /// the explicit ranked-loop route.
+    pub fn loop_observation(&self) -> Option<&O0LoopObservation> {
+        match &self.candidate {
+            Candidate::Loop(_, observed) => Some(observed),
+            _ => None,
+        }
     }
 
     /// Rebind to the exact original proof token and chosen explicit route.
@@ -92,8 +138,11 @@ impl OwnO0Artifact<'_> {
             ));
         }
         let checked = match &self.candidate {
-            Candidate::Scalar(artifact) => artifact.check_binding(proof),
-            Candidate::Width(artifact) => artifact.check_binding(proof),
+            Candidate::Scalar(artifact, _) => artifact.check_binding(proof),
+            Candidate::Width(artifact, _) => artifact.check_binding(proof),
+            Candidate::Direct(artifact, _) => artifact.check_binding(proof),
+            Candidate::Wide(artifact, _) => artifact.check_binding(proof),
+            Candidate::Loop(artifact, _) => artifact.check_binding(proof),
         };
         checked.map_err(OwnO0Error::BindingRejected)
     }
@@ -107,26 +156,42 @@ pub fn compile_experimental_own_o0(
     proof: &VerifiedProgram,
     route: OwnO0Route,
 ) -> Result<OwnO0Artifact<'_>, OwnO0Error> {
-    let (candidate, observed) = match route {
+    let candidate = match route {
         OwnO0Route::ClosedScalar => {
             let artifact = build_candidate(proof).map_err(OwnO0Error::RouteRejected)?;
             let observed =
                 validate::observe(proof, &artifact).map_err(OwnO0Error::ModelRejected)?;
-            (Candidate::Scalar(artifact), observed)
+            Candidate::Scalar(artifact, observed)
         }
         OwnO0Route::ClosedWidth => {
             let artifact = build_width_candidate(proof).map_err(OwnO0Error::RouteRejected)?;
             let observed =
                 width_validate::validate_emission(proof, artifact.bytes(), artifact.emission())
                     .map_err(OwnO0Error::ModelRejected)?;
-            (Candidate::Width(artifact), observed)
+            Candidate::Width(artifact, observed)
+        }
+        OwnO0Route::ClosedScalarDirect => {
+            let artifact = build_direct_candidate(proof).map_err(OwnO0Error::RouteRejected)?;
+            let observed =
+                direct_validate::validate(proof, &artifact).map_err(OwnO0Error::ModelRejected)?;
+            Candidate::Direct(artifact, observed)
+        }
+        OwnO0Route::WideDirect => {
+            let artifact = WideCandidate::build(proof).map_err(OwnO0Error::RouteRejected)?;
+            let observed =
+                wide_validate::validate_emission(proof, artifact.bytes(), artifact.emission())
+                    .map_err(OwnO0Error::ModelRejected)?;
+            Candidate::Wide(artifact, observed)
+        }
+        OwnO0Route::RankedScalarLoop => {
+            let artifact = build_loop_candidate(proof).map_err(OwnO0Error::RouteRejected)?;
+            let observed =
+                loop_validate::observe_emission(proof, artifact.bytes(), artifact.emission())
+                    .map_err(OwnO0Error::ModelRejected)?;
+            Candidate::Loop(artifact, observed)
         }
     };
-    let result = OwnO0Artifact {
-        proof,
-        candidate,
-        observed,
-    };
+    let result = OwnO0Artifact { proof, candidate };
     result.check_binding(proof, route)?;
     Ok(result)
 }

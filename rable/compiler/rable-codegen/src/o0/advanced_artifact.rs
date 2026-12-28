@@ -2,24 +2,29 @@
 //! Each keeps exact source-derived metadata through independent comparison;
 //! neither authorizes file publication, host execution or public admission.
 use super::{
-    Text,
+    Text, elf, payload,
+    wide_direct::{WideDirectEmission, emit_wide_direct},
+};
+#[cfg(test)]
+use super::{
     copy_emit::dynamic::{DynamicEmission, emit_dynamic_copy},
     copy_validate::dynamic as dynamic_validate,
-    elf, payload,
-    wide_direct::{WideDirectEmission, emit_wide_direct},
     wide_validate,
     width::same_emission,
 };
 use rable_logic::VerifiedProgram;
 use rable_mir::Program;
+#[cfg(test)]
 use rable_semantics::{ElfObservation, O0MachineObservation};
 
 #[derive(Debug)]
+#[cfg(test)]
 struct DynamicCandidate {
     original: Program,
     emission: DynamicEmission,
     bytes: Vec<u8>,
 }
+#[cfg(test)]
 impl DynamicCandidate {
     fn build(proof: &VerifiedProgram) -> Result<Self, String> {
         let emission = emit_dynamic_copy(proof)?;
@@ -52,10 +57,12 @@ impl DynamicCandidate {
 }
 
 #[derive(Debug)]
+#[cfg(test)]
 pub(super) struct DynamicValidated {
     candidate: DynamicCandidate,
     observed: ElfObservation,
 }
+#[cfg(test)]
 impl DynamicValidated {
     pub(super) fn build(proof: &VerifiedProgram) -> Result<Self, String> {
         let candidate = DynamicCandidate::build(proof)?;
@@ -79,13 +86,13 @@ impl DynamicValidated {
 }
 
 #[derive(Debug)]
-struct WideCandidate {
+pub(super) struct WideCandidate {
     original: Program,
     emission: WideDirectEmission,
     bytes: Vec<u8>,
 }
 impl WideCandidate {
-    fn build(proof: &VerifiedProgram) -> Result<Self, String> {
+    pub(super) fn build(proof: &VerifiedProgram) -> Result<Self, String> {
         let emission = emit_wide_direct(proof)?;
         let bytes = super::image(&Text::new(emission.bytes.clone(), 0)?)?;
         let candidate = Self {
@@ -96,7 +103,13 @@ impl WideCandidate {
         candidate.check_binding(proof)?;
         Ok(candidate)
     }
-    fn check_binding(&self, proof: &VerifiedProgram) -> Result<(), String> {
+    pub(super) fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+    pub(super) fn emission(&self) -> &WideDirectEmission {
+        &self.emission
+    }
+    pub(super) fn check_binding(&self, proof: &VerifiedProgram) -> Result<(), String> {
         if self.original != *proof.program() {
             return Err("private wide direct original proof differs".into());
         }
@@ -110,15 +123,17 @@ impl WideCandidate {
 }
 
 #[derive(Debug)]
+#[cfg(test)]
 pub(super) struct WideValidated {
     candidate: WideCandidate,
     observed: O0MachineObservation,
 }
+#[cfg(test)]
 impl WideValidated {
     pub(super) fn build(proof: &VerifiedProgram) -> Result<Self, String> {
         let candidate = WideCandidate::build(proof)?;
         let observed =
-            wide_validate::validate_emission(proof, &candidate.bytes, &candidate.emission)?;
+            wide_validate::validate_emission(proof, candidate.bytes(), candidate.emission())?;
         candidate.check_binding(proof)?;
         Ok(Self {
             candidate,

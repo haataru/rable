@@ -68,12 +68,10 @@ pub(super) struct ParameterWord {
     word: ScalarWord,
 }
 impl ParameterWord {
-    #[cfg(test)]
     pub(super) fn local(self) -> usize {
         self.local
     }
 
-    #[cfg(test)]
     pub(super) fn word(self) -> ScalarWord {
         self.word
     }

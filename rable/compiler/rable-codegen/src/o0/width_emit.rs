@@ -12,7 +12,6 @@ use super::asm::{FunctionId, RelocatableFunction};
 use super::copy_abi::CopyFrame;
 #[cfg(test)]
 use super::copy_lower::CopyPlan;
-#[cfg(test)]
 use super::loop_flow::plan_loop_width;
 #[cfg(test)]
 use super::width_lower::plan_selected_width;
@@ -70,7 +69,6 @@ pub(super) struct LoopEdge {
 }
 
 #[derive(Debug, Eq, PartialEq)]
-#[cfg(test)]
 pub(super) struct LoopHeader {
     pub(super) block: usize,
     pub(super) dead: bool,
@@ -80,7 +78,6 @@ pub(super) struct LoopHeader {
 /// Private raw text, not an accepted image. Ranking/invariants remain in
 /// the original sealed proof, not a machine trip-count or executable guard.
 #[derive(Debug)]
-#[cfg(test)]
 pub(super) struct LoopEmission {
     pub(super) width: WidthEmission,
     pub(super) edges: Vec<LoopEdge>,
@@ -260,7 +257,6 @@ impl<'a, 'p> Emitter<'a, 'p> {
         })
     }
 
-    #[cfg(test)]
     pub(super) fn assembler(&mut self) -> &mut Assembler {
         &mut self.a
     }
@@ -686,11 +682,11 @@ pub(super) fn emit_width(proof: &VerifiedProgram) -> Result<WidthEmission, Strin
 /// Obtain the exact original ranked natural-loop and fixed-point plan.
 /// No caller can furnish a detached plan, altered actions or backedge list.
 /// This separate entry intentionally does not alter width/public admission.
-#[cfg(test)]
 pub(super) fn emit_loop_width(proof: &VerifiedProgram) -> Result<LoopEmission, String> {
     let loop_plan = plan_loop_width(proof)?;
-    let (width, edges, body) = emit_plan(proof, loop_plan.width(), false)?;
-    if body.is_some() {
+    let (width, edges, _body) = emit_plan(proof, loop_plan.width(), false)?;
+    #[cfg(test)]
+    if _body.is_some() {
         return Err(error("loop width unexpectedly relocatable"));
     }
     if loop_plan.initialized_on_entry.len() != width.block_offsets.len() {

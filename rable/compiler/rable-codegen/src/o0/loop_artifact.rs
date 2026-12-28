@@ -1,12 +1,15 @@
 //! Private immutable ranked-loop O0 candidate, separate from the acyclic
 //! width and direct-call gates. No generated process or public admission.
+#[cfg(test)]
+use super::loop_validate;
 use super::{
-    Text, elf, loop_validate, payload,
+    Text, elf, payload,
     width::same_emission,
     width_emit::{LoopEmission, emit_loop_width},
 };
 use rable_logic::VerifiedProgram;
 use rable_mir::Program;
+#[cfg(test)]
 use rable_semantics::ElfObservation;
 
 #[derive(Debug)]
@@ -58,11 +61,13 @@ pub(super) fn build_loop_candidate(proof: &VerifiedProgram) -> Result<LoopArtifa
 /// This sealed result retains the same immutable data candidate after an
 /// independent original-source and decoded edge chronology comparison.
 /// No observed loop count grants general execution authority.
+#[cfg(test)]
 struct LoopValidated {
     artifact: LoopArtifact,
     observation: ElfObservation,
 }
 
+#[cfg(test)]
 fn build_loop_validated(proof: &VerifiedProgram) -> Result<LoopValidated, String> {
     let artifact = build_loop_candidate(proof)?;
     let observation =

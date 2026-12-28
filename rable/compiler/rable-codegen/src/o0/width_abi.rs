@@ -2,7 +2,9 @@
 //! No old scalar gate, ELF generation, or public build selection changes.
 //! The caller/receiver checks are validation, never truncation or repair.
 use super::asm::{FrameLayout, StackSlot};
-use super::word_width::{MathValue, WordKind};
+#[cfg(test)]
+use super::word_width::MathValue;
+use super::word_width::WordKind;
 use rable_logic::VerifiedProgram;
 use rable_mir::{Expr, ExprKind, Function, Statement, Ty};
 
@@ -11,11 +13,14 @@ fn err(reason: &str) -> String {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg(test)]
 pub(super) struct TransportWord {
     kind: WordKind,
     raw: u64,
 }
+#[cfg(test)]
 impl TransportWord {
+    #[cfg(test)]
     pub(super) fn observe(kind: WordKind, raw: u64) -> Result<Self, String> {
         if !kind.canonical(raw) {
             return Err(err("noncanonical full-width word"));
@@ -213,9 +218,11 @@ impl<'p> WideFrame<'p> {
         }
         self.slot(self.locals.len() + self.scratch_words + position)
     }
+    #[cfg(test)]
     pub(super) fn observe_local(&self, local: usize, raw: u64) -> Result<TransportWord, String> {
         TransportWord::observe(self.local_kind(local)?, raw)
     }
+    #[cfg(test)]
     pub(super) fn observe_result(&self, raw: u64) -> Result<TransportWord, String> {
         TransportWord::observe(self.result, raw)
     }
@@ -233,6 +240,7 @@ pub(super) struct WideArgument<'p> {
 impl WideArgument<'_> {
     /// Called by an independent execution validator on actual staged, register,
     /// and callee ingress store words, not inferred from planned metadata.
+    #[cfg(test)]
     pub(super) fn observe(
         &self,
         staged: u64,
@@ -315,6 +323,7 @@ impl<'p> WideCall<'p> {
             result_slot: caller.local(*dest)?,
         })
     }
+    #[cfg(test)]
     pub(super) fn observe_result(
         &self,
         callee_result: u64,

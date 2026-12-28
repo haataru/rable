@@ -95,3 +95,75 @@ fn experimental_selection_is_never_an_implicit_other_producer() {
         }
     }
 }
+
+#[test]
+fn normal_library_direct_and_ranked_routes_retain_actual_full_source_chronology() {
+    use OwnO0Route::*;
+    let narrow = proof(
+        "#[verified] #[total] fn id(x:u64)->u64 ensures{result==x}{return x;} #[verified] #[total] fn helper(x:u64)->u64 ensures{result==x}{return id(x);} #[verified] #[total] fn main()->u64 ensures{result==298}{return helper(298);}",
+    );
+    let narrow_image = compile_experimental_own_o0(&narrow, ClosedScalarDirect).unwrap();
+    assert_eq!(narrow_image.full_return_word(), 298);
+    assert_eq!(narrow_image.modeled_exit_status(), 42);
+    assert_eq!(narrow_image.direct_observation().unwrap().max_depth, 3);
+    assert!(!narrow_image.direct_observation().unwrap().events.is_empty());
+    assert!(narrow_image.loop_observation().is_none());
+    assert!(
+        narrow_image
+            .check_binding(&narrow, ClosedScalarDirect)
+            .is_ok()
+    );
+    assert!(narrow_image.check_binding(&narrow, WideDirect).is_err());
+    assert!(matches!(
+        compile_experimental_own_o0(&narrow, ClosedScalar),
+        Err(OwnO0Error::RouteRejected(_))
+    ));
+
+    let mixed = proof(
+        "#[verified] #[total] fn id(x:i8, yes:bool, other:u16)->i8 ensures{result==x}{return x;} #[verified] #[total] fn main()->i8 ensures{result==-1}{let x:i8=-1;let u:u16=65535;return id(x,true,u);}",
+    );
+    let wide_image = compile_experimental_own_o0(&mixed, WideDirect).unwrap();
+    assert_eq!(wide_image.full_return_word(), u64::MAX);
+    assert_eq!(wide_image.modeled_exit_status(), 255);
+    let observed = wide_image.direct_observation().unwrap();
+    assert_eq!(observed.max_depth, 2);
+    assert!(observed.events.iter().any(|event| matches!(event, rable_semantics::O0CallEvent::Enter { args, .. } if args == &[u64::MAX, 1, 65535])));
+    assert!(wide_image.check_binding(&mixed, WideDirect).is_ok());
+    assert!(matches!(
+        compile_experimental_own_o0(&mixed, ClosedScalarDirect),
+        Err(OwnO0Error::RouteRejected(_))
+    ));
+
+    let looped = proof(
+        "#[verified] #[total] fn main()->u64 ensures{result==3}{let mut x:u64=0;while x<3 invariant{x<=3} decreases{3-x}{x=x+1;}return x;}",
+    );
+    let loop_image = compile_experimental_own_o0(&looped, RankedScalarLoop).unwrap();
+    assert_eq!(loop_image.full_return_word(), 3);
+    assert!(loop_image.direct_observation().is_none());
+    let edges = loop_image.loop_observation().unwrap();
+    assert!(
+        edges
+            .events
+            .iter()
+            .any(|event| matches!(event, rable_semantics::O0LoopEvent::Edge { .. }))
+    );
+    assert!(loop_image.check_binding(&looped, RankedScalarLoop).is_ok());
+    assert!(matches!(
+        compile_experimental_own_o0(&looped, ClosedWidth),
+        Err(OwnO0Error::RouteRejected(_))
+    ));
+    assert!(matches!(
+        compile_experimental_own_o0(&narrow, RankedScalarLoop),
+        Err(OwnO0Error::RouteRejected(_))
+    ));
+
+    let unsupported = proof(
+        "#[verified] #[total] fn main()->u64 ensures{result==42}{let mut a:[u64;2]=[7,42];a=a;return a[1];}",
+    );
+    for route in [ClosedScalarDirect, WideDirect, RankedScalarLoop] {
+        assert!(matches!(
+            compile_experimental_own_o0(&unsupported, route),
+            Err(OwnO0Error::RouteRejected(_))
+        ));
+    }
+}

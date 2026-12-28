@@ -1,9 +1,11 @@
 //! Private closed wide scalar direct-call O0 emitter. Retains the exact
 //! original source function/check/site identities across independently linked
 //! frames; no default/public backend selection, fallback or host execution.
+#[cfg(test)]
+use super::wide_call_catalog::selected_ids;
 use super::{
     asm::{Condition, FunctionId, Register, RelocatableFunction, link_functions},
-    wide_call_catalog::{WideCallCatalog, selected_ids},
+    wide_call_catalog::WideCallCatalog,
     width_emit::{CheckSite, Emitter, GuardEmission},
     width_lower::{
         Action, Adjacent, GuardSite, Planner, Tail, edges, validate_action_guards,
@@ -448,6 +450,7 @@ pub(super) struct RawWideEmission {
     pub(super) max_chain_bytes: usize,
 }
 
+#[cfg(test)]
 pub(super) fn emit_selected_wide(
     proof: &VerifiedProgram,
     entry: usize,

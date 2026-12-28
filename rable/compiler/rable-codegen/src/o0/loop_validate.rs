@@ -4,8 +4,10 @@ use super::width_emit::{LoopEdgeKind, LoopEmission};
 use super::width_validate;
 use rable_logic::VerifiedProgram;
 use rable_mir::Terminator;
+#[cfg(test)]
+use rable_semantics::ElfObservation;
 use rable_semantics::{
-    ElfObservation, O0LoopEdge, O0LoopEdgeKind, O0LoopMachinePlan, O0LoopObservation, Outcome,
+    O0LoopEdge, O0LoopEdgeKind, O0LoopMachinePlan, O0LoopObservation, Outcome,
     compare_model_return, execute, execute_closed_o0_loop, model_closed_o0_loop_elf,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -207,11 +209,11 @@ fn compare(
 }
 /// Private validation seam; caller retains sealed original MIR and exact
 /// linked bytes. Fuel exhaustion is never counted as a comparison success.
-pub(super) fn validate_emission(
+pub(super) fn observe_emission(
     proof: &VerifiedProgram,
     bytes: &[u8],
     emission: &LoopEmission,
-) -> Result<ElfObservation, String> {
+) -> Result<O0LoopObservation, String> {
     let plan = source_witness(proof, emission)?;
     let ordinary = width_validate::validate_emission(proof, bytes, &emission.width)?;
     let actual = compare(proof, bytes, &plan)?;
@@ -220,7 +222,16 @@ pub(super) fn validate_emission(
             "loop full observation disagrees with existing independent scalar decoder".into(),
         );
     }
-    Ok(actual.elf)
+    Ok(actual)
+}
+
+#[cfg(test)]
+pub(super) fn validate_emission(
+    proof: &VerifiedProgram,
+    bytes: &[u8],
+    emission: &LoopEmission,
+) -> Result<ElfObservation, String> {
+    observe_emission(proof, bytes, emission).map(|observation| observation.elf)
 }
 
 #[cfg(test)]

@@ -227,6 +227,7 @@ pub(super) fn validate(
 
 /// Compare an independent model of actual serialized object text in its
 /// fixed test envelope, with the original selected source and call plan.
+#[cfg(test)]
 pub(super) fn validate_selected_image(
     proof: &VerifiedProgram,
     candidate: &DirectArtifact,
