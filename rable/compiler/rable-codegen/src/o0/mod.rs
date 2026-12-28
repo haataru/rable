@@ -3,6 +3,7 @@
 mod abi;
 mod asm;
 mod elf;
+mod fixed_smoke;
 mod lower;
 mod validate;
 
