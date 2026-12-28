@@ -283,7 +283,7 @@ impl RetainedGraphImage {
         self.check_mode(bytes, 0o400)
     }
 
-    fn check_mode(&self, bytes: &[u8], mode: u32) -> Result<(), String> {
+    pub(super) fn check_mode(&self, bytes: &[u8], mode: u32) -> Result<(), String> {
         use std::os::unix::fs::{FileExt, MetadataExt};
         let identity = |meta: &fs::Metadata| {
             meta.is_file()
@@ -317,13 +317,21 @@ impl RetainedGraphImage {
         Ok(())
     }
 
-    fn change_mode(&self, bytes: &[u8], from: u32, to: u32) -> Result<(), String> {
+    pub(super) fn change_mode(&self, bytes: &[u8], from: u32, to: u32) -> Result<(), String> {
         use std::os::unix::fs::PermissionsExt;
         self.check_mode(bytes, from)?;
         self.file
             .set_permissions(fs::Permissions::from_mode(to))
             .map_err(|e| e.to_string())?;
         self.check_mode(bytes, to)
+    }
+
+    // Test-only fixed-source physical gate access. These borrow the same
+    // original held image and its compiler-owned private directory; they do
+    // not create a public or caller-selected process/filename route.
+    #[cfg(test)]
+    pub(super) fn fixed_test_paths(&self) -> (&Path, &Path) {
+        (&self.path, self.directory.path())
     }
 }
 
@@ -438,7 +446,7 @@ impl PreparedGraphFixture<'_, '_, '_> {
 #[path = "closed_resource_graph_check.rs"]
 mod check;
 #[cfg(test)]
-pub(super) use check::compare_canonical_mixed_history;
+pub(super) use check::{compare_canonical_mixed_history, compare_canonical_nested_history};
 
 #[path = "closed_resource_graph_build.rs"]
 mod build;

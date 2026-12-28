@@ -55,8 +55,13 @@ pub use bulk_stdio::{
 };
 pub use closed_resource_fixture::{
     CanonicalMixedMissingResponse, CanonicalMixedResourceObservation, CanonicalMixedResourcePlan,
-    CanonicalMixedResourceRun, MixedPureCallObservation, MixedPureCallSite, MixedPureFunction,
-    MixedPureNestedObservation, MixedReserveSite, capture_canonical_mixed_result_store,
+    CanonicalMixedResourceRun, CanonicalNestedMissingResponse, CanonicalNestedPureObservation,
+    CanonicalNestedPureSite, CanonicalNestedReserveSite, CanonicalNestedResourceObservation,
+    CanonicalNestedResourcePlan, CanonicalNestedResourceReturnObservation,
+    CanonicalNestedResourceReturnSite, CanonicalNestedResourceRun, CanonicalNestedRole,
+    MixedPureCallObservation, MixedPureCallSite, MixedPureFunction, MixedPureNestedObservation,
+    MixedReserveSite, capture_canonical_mixed_result_store,
+    model_closed_canonical_nested_resource_elf_checked,
     model_closed_canonical_resource_elf_checked,
 };
 pub use closed_resource_fixture::{

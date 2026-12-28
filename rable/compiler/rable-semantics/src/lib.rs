@@ -45,8 +45,13 @@ pub use rable_x86_model::{
 };
 pub use rable_x86_model::{
     CanonicalMixedMissingResponse, CanonicalMixedResourceObservation, CanonicalMixedResourcePlan,
-    CanonicalMixedResourceRun, MixedPureCallObservation, MixedPureCallSite, MixedPureFunction,
-    MixedPureNestedObservation, MixedReserveSite, model_closed_canonical_resource_elf_checked,
+    CanonicalMixedResourceRun, CanonicalNestedMissingResponse, CanonicalNestedPureObservation,
+    CanonicalNestedPureSite, CanonicalNestedReserveSite, CanonicalNestedResourceObservation,
+    CanonicalNestedResourcePlan, CanonicalNestedResourceReturnObservation,
+    CanonicalNestedResourceReturnSite, CanonicalNestedResourceRun, CanonicalNestedRole,
+    MixedPureCallObservation, MixedPureCallSite, MixedPureFunction, MixedPureNestedObservation,
+    MixedReserveSite, model_closed_canonical_nested_resource_elf_checked,
+    model_closed_canonical_resource_elf_checked,
 };
 pub use rable_x86_model::{
     ComposedMutationBoundary, ComposedMutationFixtureFrame, ComposedMutationFixturePlan,

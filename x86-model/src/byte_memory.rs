@@ -70,6 +70,7 @@ pub(super) struct Memory {
     heap_map: Option<HeapMapSchedule>,
     append_access: RefCell<Option<Vec<AppendHeapAccess>>>,
     mixed_stack: Cell<Option<(u64, u64, bool)>>,
+    nested_resource_suspended: Cell<Option<u64>>,
     mixed_static_writes: Option<u64>,
 }
 
@@ -98,6 +99,7 @@ impl Memory {
             heap_map: None,
             append_access: RefCell::new(None),
             mixed_stack: Cell::new(None),
+            nested_resource_suspended: Cell::new(None),
             mixed_static_writes: None,
         })
     }
@@ -385,12 +387,29 @@ impl Memory {
         self.mixed_stack.set(bounds);
         Ok(())
     }
+    /// Additional nested resource frame freeze, independent of the pure
+    /// helper stack guard and never armed by legacy resource observers.
+    pub(super) fn nested_resource_suspended(&self, start: Option<u64>) -> Result<(), String> {
+        if start.is_some_and(|s| {
+            self.resource.is_none() || !(super::STACK_LOW..super::STACK_TOP).contains(&s)
+        }) {
+            return Err("nested suspended resource frame extent differs".into());
+        }
+        self.nested_resource_suspended.set(start);
+        Ok(())
+    }
     pub(super) fn check_mixed_access(
         &self,
         addr: u64,
         len: usize,
         write: bool,
     ) -> Result<(), String> {
+        if let Some(start) = self.nested_resource_suspended.get()
+            && addr < super::STACK_TOP
+            && addr.checked_add(len as u64).is_none_or(|end| end > start)
+        {
+            return Err("access to suspended nested resource frame".into());
+        }
         let Some((lo, entry, ret)) = self.mixed_stack.get() else {
             return Ok(());
         };

@@ -33,6 +33,9 @@ mod graph;
 #[cfg(test)]
 #[path = "closed_resource_mixed_fixture.rs"]
 mod mixed;
+#[cfg(test)]
+#[path = "closed_resource_nested_mixed_fixture.rs"]
+mod nested_mixed;
 pub use graph::{ClosedResourceArtifactReport, build_closed_resource_elf};
 
 const TRAP: TrapCode = TrapCode::unwrap_user(1);
@@ -237,7 +240,10 @@ impl<'a> From<&'a ex::FramePlan> for RoleFrame<'a> {
 struct Lower<'a, F> {
     b: FunctionBuilder<'a>,
     frame: RoleFrame<'a>,
-    frames: &'a [ex::FramePlan],
+    // Global role catalog of actual resource frames only. Ordinary source
+    // declarations are None, never fake FramePlans. Legacy callers supply
+    // Some for each existing resource frame.
+    frames: &'a [Option<RoleFrame<'a>>],
     functions: &'a [Option<(F, FuncId)>],
     locals: &'a [Option<ir::FuncRef>],
     runtime_ids: &'a [Option<FuncId>; 7],
@@ -512,9 +518,34 @@ impl<F: Copy> Lower<'_, F> {
         self.put_scalar(success, value)
     }
     fn user_call(&mut self, call: &ex::Call) -> Result<(), String> {
+        self.user_call_marked(call, None)
+    }
+
+    fn store_result(
+        &mut self,
+        index: usize,
+        value: Value,
+        location: Option<ir::SourceLoc>,
+    ) -> Result<(), String> {
+        if let Some(location) = location {
+            self.b.set_srcloc(location);
+        }
+        let result = self.store(index, value);
+        if location.is_some() {
+            self.b.set_srcloc(ir::SourceLoc::default());
+        }
+        result
+    }
+
+    fn user_call_marked(
+        &mut self,
+        call: &ex::Call,
+        location: Option<ir::SourceLoc>,
+    ) -> Result<(), String> {
         let callee = self
             .frames
             .get(call.callee)
+            .and_then(|frame| *frame)
             .ok_or("missing exact resource callee frame")?;
         if call.bindings.len() != callee.params.len() {
             return Err("resource call binding arity mismatch".into());
@@ -610,8 +641,16 @@ impl<F: Copy> Lower<'_, F> {
             .ok_or("missing compiled resource callee reference")?;
         let result = self.call(reference, tag, &args)?;
         match call.result {
-            ex::CallResult::Unit => self.exact(result, 0),
-            ex::CallResult::Scalar(dest) => self.put_scalar(dest, result)?,
+            ex::CallResult::Unit => {
+                if location.is_some() {
+                    return Err("unit resource return has no result store".into());
+                }
+                self.exact(result, 0);
+            }
+            ex::CallResult::Scalar(dest) => {
+                self.canonical(result, self.scalar_type(dest.index())?);
+                self.store_result(dest.index(), result, location)?;
+            }
             ex::CallResult::Owner { dest, identity } => {
                 let positive = self.b.ins().icmp_imm(IntCC::SignedGreaterThan, result, 0);
                 self.require(positive);
@@ -634,7 +673,7 @@ impl<F: Copy> Lower<'_, F> {
                         }
                     }
                 }
-                self.store(dest.index(), result)?;
+                self.store_result(dest.index(), result, location)?;
             }
         }
         Ok(())
@@ -861,10 +900,14 @@ fn lower_frame<F: Copy>(
         .collect::<BTreeMap<_, _>>();
     b.switch_to_block(entry);
     let args = b.block_params(entry).to_vec();
+    let role_frames = frames
+        .iter()
+        .map(|frame| Some(frame.into()))
+        .collect::<Vec<_>>();
     let mut lower = Lower {
         b,
         frame: frame.into(),
-        frames,
+        frames: &role_frames,
         functions,
         locals: &locals,
         runtime_ids,

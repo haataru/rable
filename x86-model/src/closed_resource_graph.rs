@@ -428,6 +428,15 @@ pub(super) fn catalog_mixed_u64(
     )
 }
 
+/// Separate opt-in nested canonical mixed catalog. Legacy and single-frame
+/// callers cannot select this route.
+pub(super) fn catalog_nested_mixed_u64(
+    bytes: &[u8],
+    entry: u16,
+    frames: &[ResourceGraphFrame],
+) -> Result<GraphCatalog, String> {
+    catalog_for_root(bytes, entry, frames, ResourceFixtureRole::U64)
+}
 fn catalog_for_root(
     bytes: &[u8],
     entry: u16,

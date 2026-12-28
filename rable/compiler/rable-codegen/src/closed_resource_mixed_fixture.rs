@@ -28,12 +28,7 @@ fn bind_companion(
     image: &[u8],
     mixed: &CanonicalMixedResourcePlan,
 ) -> Result<(), String> {
-    use cranelift_object::object::{RelocationKind, RelocationTarget, SectionKind};
     crate::freestanding::validate_scalar(object)?;
-    let original = ElfFile64::<cranelift_object::object::Endianness>::parse(object)
-        .map_err(|why| why.to_string())?;
-    let linked = ElfFile64::<cranelift_object::object::Endianness>::parse(image)
-        .map_err(|why| why.to_string())?;
     let mut expected = BTreeMap::<String, Vec<String>>::new();
     expected.insert(SYMBOL.into(), vec![format!("rable_fn_{}", mixed.entry_mir)]);
     for helper in &mixed.helpers {
@@ -52,6 +47,42 @@ fn bind_companion(
             return Err("duplicate ordinary helper symbol in mixed source closure".into());
         }
     }
+    bind_ordinary_functions(object, image, &expected, &[SYMBOL.to_owned()].into())?;
+    pure_byte_io::helper_entry(image)?;
+    bind_mixed_direct_call(image, "rable_main", mixed.pure.offset, SYMBOL)
+}
+
+// Shared closed ordinary object-to-linked-image binding. Global wrappers
+// are the exact compiler-selected root symbols; every other admitted text
+// function is local. No pointer from an unverified caller selects an extent.
+pub(super) fn bind_ordinary_functions(
+    object: &[u8],
+    image: &[u8],
+    expected: &BTreeMap<String, Vec<String>>,
+    global_exports: &BTreeSet<String>,
+) -> Result<(), String> {
+    use cranelift_object::object::{
+        Architecture, ObjectKind, RelocationKind, RelocationTarget, SectionKind,
+    };
+    let original = ElfFile64::<cranelift_object::object::Endianness>::parse(object)
+        .map_err(|why| why.to_string())?;
+    let linked = ElfFile64::<cranelift_object::object::Endianness>::parse(image)
+        .map_err(|why| why.to_string())?;
+    if original.kind() != ObjectKind::Relocatable
+        || linked.kind() != ObjectKind::Executable
+        || original.architecture() != Architecture::X86_64
+        || linked.architecture() != Architecture::X86_64
+        || !original.is_little_endian()
+        || !linked.is_little_endian()
+        || original.dynamic_symbols().next().is_some()
+        || linked.dynamic_symbols().next().is_some()
+        || global_exports.is_empty()
+        || global_exports
+            .iter()
+            .any(|name| !expected.contains_key(name))
+    {
+        return Err("ordinary companion object/image or exact global catalog differs".into());
+    }
     let mut actual = BTreeSet::new();
     for symbol in original
         .symbols()
@@ -66,7 +97,7 @@ fn bind_companion(
         return Err("ordinary companion object text definitions differ from source closure".into());
     }
     let mut object_relocations = 0usize;
-    for (name, calls) in &expected {
+    for (name, calls) in expected {
         let mut objects = original.symbols().filter(|s| s.name() == Ok(name.as_str()));
         let source = objects
             .next()
@@ -79,8 +110,8 @@ fn bind_companion(
             || targets.next().is_some()
             || !target.is_definition()
             || target.kind() != SymbolKind::Text
-            || source.is_global() != (name == SYMBOL)
-            || target.is_global() != (name == SYMBOL)
+            || source.is_global() != global_exports.contains(name.as_str())
+            || target.is_global() != global_exports.contains(name.as_str())
             || source.size() == 0
             || source.size() != target.size()
         {
@@ -251,7 +282,18 @@ fn bind_companion(
     {
         return Err("ordinary companion contains unclassified text relocation".into());
     }
-    let mut mains = linked.symbols().filter(|s| s.name() == Ok("rable_main"));
+    Ok(())
+}
+
+pub(super) fn bind_mixed_direct_call(
+    image: &[u8],
+    caller: &str,
+    offset: u32,
+    wrapper: &str,
+) -> Result<(), String> {
+    let linked = ElfFile64::<cranelift_object::object::Endianness>::parse(image)
+        .map_err(|why| why.to_string())?;
+    let mut mains = linked.symbols().filter(|s| s.name() == Ok(caller));
     let main = mains.next().ok_or("mixed linked caller absent")?;
     if mains.next().is_some() {
         return Err("ambiguous mixed linked caller".into());
@@ -263,8 +305,7 @@ fn bind_companion(
         .data_range(main.address(), main.size())
         .map_err(|why| why.to_string())?
         .ok_or("mixed linked caller bytes absent")?;
-    let at =
-        usize::try_from(mixed.pure.offset).map_err(|_| "mixed ordinary call offset overflow")?;
+    let at = usize::try_from(offset).map_err(|_| "mixed ordinary call offset overflow")?;
     let call = bytes
         .get(at..at + 5)
         .ok_or("mixed ordinary call outside caller")?;
@@ -275,9 +316,16 @@ fn bind_companion(
         .address()
         .checked_add((at + 5) as u64)
         .ok_or("mixed ordinary call PC overflow")?;
-    if call[0] != 0xe8
+    let mut wrappers = linked.symbols().filter(|s| s.name() == Ok(wrapper));
+    let target = wrappers.next().ok_or("linked ordinary wrapper absent")?;
+    if wrappers.next().is_some()
+        || !target.is_definition()
+        || !target.is_global()
+        || target.kind() != SymbolKind::Text
+        || target.size() == 0
+        || call[0] != 0xe8
         || next.checked_add_signed(i64::from(i32::from_le_bytes(displacement)))
-            != Some(pure_byte_io::helper_entry(image)?)
+            != Some(target.address())
     {
         return Err(
             "mixed caller direct target differs from exact ordinary companion entry".into(),
@@ -286,17 +334,17 @@ fn bind_companion(
     Ok(())
 }
 
-fn narrow(n: usize) -> Result<u16, String> {
+pub(super) fn narrow(n: usize) -> Result<u16, String> {
     u16::try_from(n).map_err(|_| "canonical mixed role or site id overflow".into())
 }
-fn scalar_role(ty: rp::ScalarType) -> ResourceFixtureRole {
+pub(super) fn scalar_role(ty: rp::ScalarType) -> ResourceFixtureRole {
     match ty {
         rp::ScalarType::U8 => ResourceFixtureRole::U8,
         rp::ScalarType::U64 => ResourceFixtureRole::U64,
         rp::ScalarType::Bool => ResourceFixtureRole::Bool,
     }
 }
-fn ordinary_role(ty: &Ty) -> Result<ResourceFixtureRole, String> {
+pub(super) fn ordinary_role(ty: &Ty) -> Result<ResourceFixtureRole, String> {
     match ty {
         Ty::U8 => Ok(ResourceFixtureRole::U8),
         Ty::U64 => Ok(ResourceFixtureRole::U64),
@@ -304,7 +352,9 @@ fn ordinary_role(ty: &Ty) -> Result<ResourceFixtureRole, String> {
         _ => Err("unsupported canonical mixed ordinary ABI type".into()),
     }
 }
-fn scalar_argument(operand: ex::ScalarOperand) -> Result<ResourceFixtureArgument, String> {
+pub(super) fn scalar_argument(
+    operand: ex::ScalarOperand,
+) -> Result<ResourceFixtureArgument, String> {
     Ok(match operand {
         ex::ScalarOperand::Slot(slot) => ResourceFixtureArgument::ScalarSlot(narrow(slot.index())?),
         ex::ScalarOperand::U8(value) => ResourceFixtureArgument::ScalarLiteral(u64::from(value)),
@@ -313,7 +363,7 @@ fn scalar_argument(operand: ex::ScalarOperand) -> Result<ResourceFixtureArgument
     })
 }
 
-fn order(frame: &CanonicalFramePlan) -> Result<Vec<usize>, String> {
+pub(super) fn order(frame: &CanonicalFramePlan) -> Result<Vec<usize>, String> {
     fn successors(exit: &ex::Exit) -> [Option<usize>; 2] {
         match exit {
             ex::Exit::Goto(next) => [Some(*next), None],
@@ -978,15 +1028,19 @@ struct PreparedCanonicalMixed<'resource, 'pure, 'source> {
 }
 impl PreparedCanonicalMixed<'_, '_, '_> {
     fn check(&self) -> Result<(), String> {
+        self.check_mode(0o400)
+    }
+
+    fn check_mode(&self, mode: u32) -> Result<(), String> {
         if self.proof.graph().source() != MIXED_SOURCE
             || usize::from(self.mixed.frame.function) != self.proof.graph().entry_id()
         {
             return Err("retained mixed canonical proof identity differs".into());
         }
-        self.original.check(&self.bytes)?;
+        self.original.check_mode(&self.bytes, mode)?;
         self.capture.bind(&self.bytes, true)?;
         bind_companion(&self.companion_object, &self.bytes, &self.mixed)?;
-        self.original.check(&self.bytes)?;
+        self.original.check_mode(&self.bytes, mode)?;
         Ok(())
     }
 
@@ -1025,6 +1079,9 @@ impl PreparedCanonicalMixed<'_, '_, '_> {
         Ok(actual)
     }
 }
+
+#[path = "closed_resource_mixed_physical.rs"]
+mod physical;
 
 fn prepare_mixed<'resource, 'pure, 'source>(
     proof: &'resource VerifiedCanonicalResource<'pure, 'source>,
