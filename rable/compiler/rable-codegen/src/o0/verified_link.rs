@@ -4,7 +4,7 @@
 //! A role-bound relocation object remains pending until the existing
 //! linked-image binders and every independent resource history accept it.
 use super::reloc_object::{
-    self, CHECKED_COMPANION_IMPORT, CallSite, Definition, Flavor, Import, RelocObject, RelocText,
+    CHECKED_COMPANION_IMPORT, CallSite, Definition, Flavor, Import, RelocObject, RelocText,
     RuntimeImport, Signature, Word,
 };
 use super::scalar_wide_object::relocation_view;
