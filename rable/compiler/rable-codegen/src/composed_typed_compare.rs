@@ -54,7 +54,7 @@ macro_rules! same {
 }
 #[path = "composed_mutation_compare.rs"]
 mod mutation;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-effects-experimental"))]
 pub(crate) use mutation::check_descriptor_mixed;
 pub(super) use mutation::compare_mixed_all;
 fn narrow(n: usize) -> Result<u16> {

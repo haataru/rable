@@ -3,11 +3,12 @@
 //! generated code. A full linked history gate is a distinct future route.
 use super::{
     experimental::OwnO0Error,
+    typed_mutation_reloc::{MutationView, TypedMutationObject},
     typed_resource_abi::{TypedProfile, TypedResourceAbi},
     typed_vector_reloc::{TypedVectorObject, View},
 };
-use rable_logic::PreparedComposedTypedMachineLayout;
-use rable_semantics::ComposedTypedFixturePlan;
+use rable_logic::{PreparedComposedMutationMachineLayout, PreparedComposedTypedMachineLayout};
+use rable_semantics::{ComposedMutationFixturePlan, ComposedTypedFixturePlan};
 
 /// Explicit effect-object producer. A distinct sealed proof type cannot
 /// enter the ordinary closed-scalar route, or a future different effect.
@@ -16,6 +17,9 @@ pub enum OwnO0EffectObjectRoute {
     /// Bounded composed typed Vector original graph, unresolved runtime
     /// calls. No linked allocation-history acceptance is implied.
     TypedVector,
+    /// Bounded composed typed Pop/Replace original graph, unresolved runtime
+    /// calls. Requires the distinct original mutation proof type.
+    TypedMutation,
 }
 
 /// Original source proof and exact own ET_REL bytes plus independently
@@ -78,6 +82,9 @@ fn produce(
             candidate.check(&abi)?;
             Ok(candidate.into_unlinked())
         }
+        OwnO0EffectObjectRoute::TypedMutation => {
+            Err("typed mutation requires its original mutation proof".into())
+        }
     }
 }
 
@@ -92,6 +99,80 @@ pub fn compile_experimental_own_effect_object<'p>(
     let result = OwnO0EffectObject {
         proof,
         route,
+        view,
+        object,
+    };
+    result.check_binding(proof, route)?;
+    Ok(result)
+}
+
+/// Separate original mutation proof and exact own ET_REL bytes, with the
+/// independent mutation descriptor including terminal Pop/Replace sites.
+/// No linked effect history, runtime allocation or executable is admitted.
+#[derive(Debug)]
+pub struct OwnO0MutationObject<'proof> {
+    proof: &'proof PreparedComposedMutationMachineLayout<'proof>,
+    view: MutationView,
+    object: Vec<u8>,
+}
+impl OwnO0MutationObject<'_> {
+    pub fn route(&self) -> OwnO0EffectObjectRoute {
+        OwnO0EffectObjectRoute::TypedMutation
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        &self.object
+    }
+
+    /// Original checked source catalogue and mutation exit sites. This is
+    /// not linked machine execution evidence.
+    pub fn machine_descriptor(&self) -> &ComposedMutationFixturePlan {
+        &self.view.descriptor
+    }
+
+    pub fn check_binding(
+        &self,
+        proof: &PreparedComposedMutationMachineLayout<'_>,
+        route: OwnO0EffectObjectRoute,
+    ) -> Result<(), OwnO0Error> {
+        if !std::ptr::eq(self.proof, proof) || self.route() != route {
+            return Err(OwnO0Error::BindingRejected(
+                "original mutation object proof or route differs".into(),
+            ));
+        }
+        let (view, object) =
+            produce_mutation(self.proof, route).map_err(OwnO0Error::BindingRejected)?;
+        if view != self.view || object != self.object {
+            return Err(OwnO0Error::BindingRejected(
+                "reconstructed mutation object or source catalogue differs".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+fn produce_mutation(
+    proof: &PreparedComposedMutationMachineLayout<'_>,
+    route: OwnO0EffectObjectRoute,
+) -> Result<(MutationView, Vec<u8>), String> {
+    if route != OwnO0EffectObjectRoute::TypedMutation {
+        return Err("mutation proof requires the explicit typed mutation route".into());
+    }
+    let abi = TypedResourceAbi::new(TypedProfile::Mutation(proof))?;
+    let candidate = TypedMutationObject::build(&abi)?;
+    candidate.check(&abi)?;
+    Ok(candidate.into_unlinked())
+}
+
+/// Compile the distinct sealed typed mutation proof into an own unlinked
+/// caller ET_REL. No proof conversion, fallback, fixture whitelist, linking,
+/// file writes, external tools or execution.
+pub fn compile_experimental_own_mutation_object<'p>(
+    proof: &'p PreparedComposedMutationMachineLayout<'p>,
+    route: OwnO0EffectObjectRoute,
+) -> Result<OwnO0MutationObject<'p>, OwnO0Error> {
+    let (view, object) = produce_mutation(proof, route).map_err(OwnO0Error::RouteRejected)?;
+    let result = OwnO0MutationObject {
+        proof,
         view,
         object,
     };

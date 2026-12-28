@@ -687,13 +687,6 @@ pub(super) enum Flavor {
     TypedVectorGraph { entry_id: usize },
     /// Original packed mutation graph, separate typed exit sidecar and fixed
     /// write/truncate helper imports, never a Vector admission.
-    #[cfg_attr(
-        not(test),
-        allow(
-            dead_code,
-            reason = "shared exact relocation validator retains test-only flavor constructors"
-        )
-    )]
     TypedMutationGraph { entry_id: usize },
     /// First exact nested mixed source: three resource function definitions,
     /// fixed runtime imports and two distinct checked pure roots.

@@ -26,7 +26,8 @@ pub use o0::experimental::{OwnO0Artifact, OwnO0Error, OwnO0Route, compile_experi
     target_arch = "x86_64"
 ))]
 pub use o0::experimental_effect::{
-    OwnO0EffectObject, OwnO0EffectObjectRoute, compile_experimental_own_effect_object,
+    OwnO0EffectObject, OwnO0EffectObjectRoute, OwnO0MutationObject,
+    compile_experimental_own_effect_object, compile_experimental_own_mutation_object,
 };
 #[cfg(all(
     feature = "own-o0-experimental",

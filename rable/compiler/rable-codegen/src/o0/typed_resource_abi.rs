@@ -28,13 +28,6 @@ fn err(reason: &str) -> String {
 #[derive(Clone, Copy, Debug)]
 pub(super) enum TypedProfile<'a> {
     Vector(&'a PreparedComposedTypedMachineLayout<'a>),
-    #[cfg_attr(
-        not(test),
-        allow(
-            dead_code,
-            reason = "shared typed ABI match retains test-only effect profile"
-        )
-    )]
     Mutation(&'a PreparedComposedMutationMachineLayout<'a>),
     #[cfg_attr(
         not(test),

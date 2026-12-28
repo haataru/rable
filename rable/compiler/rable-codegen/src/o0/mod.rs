@@ -128,9 +128,9 @@ mod selected_companion;
 mod selected_copy_callback;
 #[cfg(test)]
 mod selected_copy_emit;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-effects-experimental"))]
 mod typed_mutation_emit;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-effects-experimental"))]
 mod typed_mutation_reloc;
 #[cfg(test)]
 mod typed_mutation_validate;

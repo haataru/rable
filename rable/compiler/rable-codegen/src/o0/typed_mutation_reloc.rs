@@ -1,5 +1,7 @@
 //! Separate exact typed mutation ET_REL catalog. Original Vector object
 //! admission never accepts Write/TruncateTail or mutation exit sites.
+#[cfg(test)]
+use super::typed_vector_reloc::bind_linked_view;
 use super::{
     asm::typed_resource::Target,
     reloc_object::{
@@ -8,9 +10,7 @@ use super::{
     },
     typed_mutation_emit::{MutationEmission, emit_typed_mutation},
     typed_resource_abi::{Phase, TypedPrimitive as P, TypedProfile, TypedResourceAbi},
-    typed_vector_reloc::{
-        View, bind_linked_view, name, observer_abi, offset, phase, runtime, signature, small,
-    },
+    typed_vector_reloc::{View, name, observer_abi, offset, phase, runtime, signature, small},
 };
 use rable_mir::owned_sequence::{self as ir, LocalKind};
 use rable_semantics::{
@@ -42,9 +42,9 @@ fn mutation_wire(p: P) -> R<(usize, &'static str, Signature, M)> {
     Ok((r.graph_id(), r.name(), r.signature(), m))
 }
 #[derive(Debug, Eq, PartialEq)]
-struct MutationView {
+pub(super) struct MutationView {
     base: View,
-    descriptor: ComposedMutationFixturePlan,
+    pub(super) descriptor: ComposedMutationFixturePlan,
 }
 impl MutationView {
     fn reloc(&self) -> RelocText<'_> {
@@ -319,8 +319,13 @@ impl<'a, 'g> TypedMutationObject<'a, 'g> {
         candidate.check(abi)?;
         Ok(candidate)
     }
+    #[cfg(test)]
     pub(super) fn descriptor(&self) -> &ComposedMutationFixturePlan {
         &self.view.descriptor
+    }
+    #[cfg(feature = "own-o0-effects-experimental")]
+    pub(super) fn into_unlinked(self) -> (MutationView, Vec<u8>) {
+        (self.view, self.object.bytes().to_vec())
     }
     pub(super) fn object(&self) -> &[u8] {
         self.object.bytes()
@@ -341,6 +346,7 @@ impl<'a, 'g> TypedMutationObject<'a, 'g> {
             &["rable_main"].into(),
         )
     }
+    #[cfg(test)]
     pub(super) fn validate_fixed_runtime(&self, runtime: &[u8]) -> R<()> {
         self.check(self.emission.abi)?;
         let mut exports = crate::buffer_link::FUNCTIONS
@@ -350,6 +356,7 @@ impl<'a, 'g> TypedMutationObject<'a, 'g> {
         exports.insert(TYPED_TRUNCATE_TAIL_NAME);
         crate::buffer_link::validate_object(runtime, &BTreeSet::new(), &exports)
     }
+    #[cfg(test)]
     pub(super) fn bind_linked_image(&self, image: &[u8]) -> R<()> {
         self.check(self.emission.abi)?;
         bind_linked_view(&self.view.base, image, true)
