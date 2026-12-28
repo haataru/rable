@@ -247,7 +247,7 @@ fn encode_with_export(input: ClosedText<'_>, export: &str) -> Result<Vec<u8>, St
     for (at, s) in rows.iter_mut().zip(sections) {
         write_section(at, s);
     }
-    validate(&image, input)?;
+    validate_with_export(&image, input, export)?;
     Ok(image)
 }
 
