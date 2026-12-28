@@ -204,3 +204,6 @@ pub fn execute_metered(
         Err(machine::Stop::Trap(reason)) => MeteredOutcome::Trapped(reason),
     }
 }
+
+#[doc(hidden)]
+pub use rable_x86_model::capture_canonical_mixed_result_store;

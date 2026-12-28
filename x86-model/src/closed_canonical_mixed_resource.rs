@@ -104,6 +104,93 @@ fn direct(i: &Instruction, target: u64) -> bool {
         && i.next_ip() == i.ip() + 5
         && i.near_branch64() == target
 }
+fn capture_scalar_reg(r: R) -> bool {
+    matches!(
+        r,
+        R::RAX
+            | R::RBX
+            | R::RCX
+            | R::RDX
+            | R::RSI
+            | R::RDI
+            | R::R8
+            | R::R9
+            | R::R10
+            | R::R11
+            | R::R12
+            | R::R13
+            | R::R14
+            | R::R15
+    )
+}
+fn capture_instruction(i: &Instruction) -> bool {
+    !i.is_invalid()
+        && !i.has_lock_prefix()
+        && !i.has_rep_prefix()
+        && !i.has_repne_prefix()
+        && i.segment_prefix() == R::None
+}
+fn capture_full_store(i: &Instruction) -> bool {
+    capture_instruction(i)
+        && i.mnemonic() == M::Mov
+        && i.op_count() == 2
+        && i.op0_kind() == K::Memory
+        && i.op1_kind() == K::Register
+        && capture_scalar_reg(i.op1_register())
+        && i.memory_size().size() == 8
+        && i.memory_index() == R::None
+}
+/// Locate the exact full caller-word store in one independently captured
+/// source-location range. The only possible preparation is one LEA of the
+/// caller's real stack base into the address register used by this store.
+/// No instruction is skipped, including prefixes, control transfers,
+/// unrelated stores or trailing bytes. The actual observer independently
+/// checks the computed address, destination role and returned scalar.
+#[doc(hidden)]
+pub fn capture_canonical_mixed_result_store(
+    code: &[u8],
+    start: u32,
+    end: u32,
+) -> Result<u32, String> {
+    use iced_x86::{Decoder, DecoderOptions};
+    if start >= end || end - start > 30 {
+        return err("mixed marked store range extent differs");
+    }
+    let bytes = code
+        .get(start as usize..end as usize)
+        .ok_or("mixed marked store outside code")?;
+    let mut decoder = Decoder::with_ip(64, bytes, u64::from(start), DecoderOptions::NONE);
+    let first = decoder.decode();
+    if capture_full_store(&first)
+        && matches!(first.memory_base(), R::RSP | R::RBP)
+        && first.next_ip() == u64::from(end)
+    {
+        return Ok(start);
+    }
+    if !capture_instruction(&first)
+        || first.mnemonic() != M::Lea
+        || first.op_count() != 2
+        || first.op0_kind() != K::Register
+        || !capture_scalar_reg(first.op0_register())
+        || first.op1_kind() != K::Memory
+        || !matches!(first.memory_base(), R::RSP | R::RBP)
+        || first.memory_index() != R::None
+        || first.next_ip() >= u64::from(end)
+    {
+        return err("mixed marked address preparation differs");
+    }
+    let store = decoder.decode();
+    if !capture_full_store(&store)
+        || store.memory_base() != first.op0_register()
+        || store.memory_displacement64() != 0
+        || store.op1_register() == first.op0_register()
+        || store.ip() != first.next_ip()
+        || store.next_ip() != u64::from(end)
+    {
+        return err("mixed marked final store differs");
+    }
+    u32::try_from(store.ip()).map_err(|_| "mixed marked store offset overflow".into())
+}
 fn validate_closure(plan: &CanonicalMixedResourcePlan) -> Result<(), String> {
     let p = &plan.pure;
     if plan.frame.result != ResourceGraphResult::Scalar(ResourceFixtureRole::U64)
@@ -1093,6 +1180,47 @@ mod tests {
         bad.reserves[0].offset = 20;
         assert!(validate_closure(&bad).is_err());
         assert!(model_closed_canonical_resource_elf_checked(&[], 100, &p, &[]).is_err());
+    }
+    #[test]
+    fn exact_marked_stack_result_store_preparation_and_no_other_instructions() {
+        // The observed Cranelift sequence: LEA r10,[rsp+32]; MOV [r10],rdx.
+        let mut code = vec![0x90; 643];
+        code.extend([0x4c, 0x8d, 0x54, 0x24, 0x20, 0x49, 0x89, 0x12]);
+        assert_eq!(
+            capture_canonical_mixed_result_store(&code, 643, 651),
+            Ok(648)
+        );
+        assert_eq!(
+            capture_canonical_mixed_result_store(&[0x48, 0x89, 0x54, 0x24, 0x20], 0, 5),
+            Ok(0)
+        );
+        for change in [
+            (650, 0x13),
+            (649, 0x88),
+            (647, 0x21),
+            (644, 0x89),
+            (648, 0x90),
+        ] {
+            let mut wrong = code.clone();
+            wrong[change.0] = change.1;
+            // A different displacement still has stack-derived provenance;
+            // the actual decoder rejects it against the destination role.
+            if change.0 == 647 {
+                assert_eq!(
+                    capture_canonical_mixed_result_store(&wrong, 643, 651),
+                    Ok(648)
+                );
+            } else {
+                assert!(capture_canonical_mixed_result_store(&wrong, 643, 651).is_err());
+            }
+        }
+        let mut trailing = code.clone();
+        trailing.push(0x90);
+        assert!(capture_canonical_mixed_result_store(&trailing, 643, 652).is_err());
+        assert!(capture_canonical_mixed_result_store(&code, 643, 650).is_err());
+        assert!(capture_canonical_mixed_result_store(&code, 648, 651).is_err()); // no LEA witness
+        assert!(capture_canonical_mixed_result_store(&code, 652, 651).is_err());
+        assert!(capture_canonical_mixed_result_store(&[0x48, 0x89, 0x10], 0, 3).is_err()); // arbitrary base
     }
     #[test]
     fn isolated_current_stack_window_and_same_value_static_audit() {
