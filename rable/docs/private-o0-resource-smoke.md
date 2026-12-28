@@ -86,3 +86,31 @@ It retains the original object, linked image, complete correspondence
 facts and all actual full/short machine observations or independently
 checked exhaustion diagnostics. Other typed resource modes remain
 separate; no public/default change or runtime replacement.
+
+## Fixed composed typed mutation and nested canonical resource
+
+Exact `c6b7cc88` adds actual own O0 typed mutation for the original
+composed Replace/Pop graph and a second adjacent-element case. The
+private typed mutation ET_REL import family remains distinct from the
+Vector family; complete and short schedules preserve the old copied
+value, untouched peer, selected nominal identity, and (in the adjacent
+case) the other live element of the same owner. The existing independent
+observer and both source proofs check the original linked images.
+Across both fixed images, 30 full/short histories are modeled. The
+separately approved exact `e34e1450` normal Linux observations returned
+**41, 41**. No forced physical allocation denial or physical byte/event
+trace is asserted.
+
+Exact `560d6742` accepts the independent fixed three-frame nested
+canonical resource caller and two actual own-selected ordinary roots.
+The same original retained linked ELF was checked against all seven
+source/role/machine histories, including four complete and three missing
+response prefixes, seven modeled pure call observations and four resource
+returns; complete exits are 0 and 73. The separately approved fixed
+normal Linux observation returned **73**, with empty stdout/stderr and
+the original inode and bytes restored to 0400. No repeated run, alternate
+resource profile, or physical denial/ownership history is claimed.
+
+All three fixture gates retain their exact private source scope; they do
+not become production experimental resource selections solely because
+the ordinary non-default feature now supports more scalar routes.

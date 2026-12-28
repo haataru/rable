@@ -213,3 +213,26 @@ Cranelift replacement. Rable-written stage1 and stage2 source-to-ELF
 bootstrap, dependency closure and deterministic self-compilation are
 additional separate milestones. O1-O3 are subsequent optional optimizations
 of this same owned backend, not prerequisites for self-hosting.
+
+## Implemented non-default library seam
+
+The signed closed-scalar feature slice `51267eb8` was built with
+cfg(test) false, passed both feature integration cases and strict normal
+library/default Clippy checks, and retained the existing private O0
+regressions. The feature name is own-o0-experimental; the explicit
+compile_experimental_own_o0 function returns immutable bytes plus modeled
+full return and proof identity. No launcher, output publisher, default
+switch or legacy fallback was added.
+
+The next feature slice promotes the original independently verified
+ClosedScalarDirect, WideDirect and RankedScalarLoop routes. Their
+artifact retains the complete independent actual call/argument/return/
+destination or loop edge observations, in addition to the full modeled
+return and exact original bytes. Separate route selection and the same
+original proof-instance check remain mandatory. Existing effectful,
+selected-object, aggregate Copy and fixed physical fixture modules stay
+test-only until their own production acceptance. The ordinary source
+model and machine decoder are unchanged; no legacy call is part of
+these feature producer/validator paths. Exact non-test compilation and
+no-launch integration/regression acceptance are required before
+publishing this slice.
