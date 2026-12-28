@@ -685,7 +685,7 @@ impl CanonicalMixedWatch {
                 .ok_or("mixed pure call target outside sealed ordinary closure")?;
             let h = self.helper(id)?;
             if !direct(i, r.0)
-                || p.frames.len() >= MAX_PURE_FUNCTIONS + 1
+                || p.frames.len() > MAX_PURE_FUNCTIONS
                 || p.frames.iter().any(|f| f.mir == Some(id))
             {
                 return err("mixed pure recursive or non-direct call");
