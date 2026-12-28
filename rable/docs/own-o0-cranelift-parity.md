@@ -254,3 +254,24 @@ The first executable and subsequent parity milestones remain explicitly
 private until their independent gates are accepted. Full replacement is
 complete only after O0-4, regardless of partial private successes. O0-5 and
 bootstrap are separately tracked goals rather than hidden claims about O0-4.
+
+### Further retained model and fixed native evidence
+
+The tiered and typed heap Map caller (27d5bb4b) retains the original
+source/proof/runtime catalogs and exact sparsity-bound rejection.
+The independently accepted normal Linux smoke at 202e3ddb checked 111
+retained model histories before a single controlled run of nine images.
+Observed normal low statuses: 116, 211, 77, 105, 77, 1, 77, 1, 73.
+No physical allocation-denial sweep or arbitrary-source capability
+is inferred. Borrowed iterator caller f41dfc7c similarly retains the
+original model gate; it is not a generally admitted cursor interface.
+
+The exact byte-stdio source-bound model and retained smoke gate at
+5ebf8afa compare both original images against 516 cases each (514
+distinct, 512 callback cases), including all source bytes, EOF and
+explicit I/O errors. The accepted fixed physical suite separately
+observed the eight fixed input/output cases on each of the two images.
+No new physical launch is performed by this integration; those harnesses
+remain explicitly ignored opt-in gates. These are additions to private
+evidence and do not change the default backend, public build selection,
+or the scope of the real experimental ordinary library.
