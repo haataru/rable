@@ -18,7 +18,7 @@ use rable_semantics::TypedGraphShape;
 use std::{collections::BTreeSet, ops::Range};
 
 const CAP: u64 = 64;
-const PRIVATE_WORDS: usize = 8; // fixed four ABI stages, two Take/loan snapshots, two scratch
+const FIXED_PRIVATE_WORDS: usize = 8; // four ABI stages, two Take/loan snapshots, two scratch
 fn err(reason: &str) -> String {
     format!("private typed resource O0 ABI: {reason}")
 }
@@ -637,6 +637,62 @@ pub(super) struct ActiveByte {
     pub(super) slot: StackSlot,
     pub(super) within_word: u8,
 }
+/// Private dense byte storage whose words are in ascending physical address
+/// order. It is not a source local, owner/holder, or observed role. A stage
+/// carries bytes for the exact nominal shape bound at the source packet;
+/// possessing this storage grants neither authority nor a new shape.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct PackedStage {
+    layout: FrameLayout,
+    first_slot: usize,
+    capacity_bytes: usize,
+}
+impl PackedStage {
+    fn new(layout: FrameLayout, first_slot: usize, capacity_bytes: usize) -> Result<Self, String> {
+        if capacity_bytes == 0 || capacity_bytes > CAP as usize {
+            return Err(err("packed stage capacity outside dense nominal stride"));
+        }
+        if first_slot < FIXED_PRIVATE_WORDS
+            || first_slot
+                .checked_add(capacity_bytes.div_ceil(8))
+                .filter(|&end| end <= layout.slot_count())
+                .is_none()
+        {
+            return Err(err("packed stage outside private frame extent"));
+        }
+        Ok(Self {
+            layout,
+            first_slot,
+            capacity_bytes,
+        })
+    }
+    pub(super) fn capacity_bytes(self) -> usize {
+        self.capacity_bytes
+    }
+    pub(super) fn word_count(self) -> usize {
+        self.capacity_bytes.div_ceil(8)
+    }
+    /// A word may include tail storage. Only active bytes are initialized
+    /// by dense value capture; callers must not load a partial last word as
+    /// an initialized full value. Use `byte` for exact dense extents.
+    pub(super) fn word(self, ordinal: usize) -> Result<StackSlot, String> {
+        if ordinal >= self.word_count() {
+            return Err(err("packed stage word outside reserved extent"));
+        }
+        self.layout
+            .slot(self.first_slot + self.word_count() - 1 - ordinal)
+            .map_err(|why| format!("O0 typed packed stage: {why:?}"))
+    }
+    pub(super) fn byte(self, index: usize) -> Result<ActiveByte, String> {
+        if index >= self.capacity_bytes {
+            return Err(err("packed stage byte outside active maximum stride"));
+        }
+        Ok(ActiveByte {
+            slot: self.word(index / 8)?,
+            within_word: (index % 8) as u8,
+        })
+    }
+}
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Role {
     pub(super) local: usize,
@@ -726,6 +782,8 @@ pub(super) struct TypedFrame<'a> {
     slot_offset: u32,
     slot_words: u16,
     marker_slot: StackSlot,
+    new_payload: PackedStage,
+    old_result: PackedStage,
     roles: Vec<Role>,
     markers: Vec<Marker>,
     abi: TypedAbi,
@@ -760,8 +818,25 @@ impl<'a> TypedFrame<'a> {
             .filter(|n| *n <= 256 * 8)
             .ok_or_else(|| err("existing observer role extent exceeded"))?
             / 8;
+        // Every operation's actual packed operand or result has a source
+        // role of that nominal shape in this frame, including an owner/loan
+        // whose element type can be wider than its opaque token. Reserve two
+        // independent complete-value banks so Replace can retain old bytes
+        // and new bytes simultaneously throughout primitive calls.
+        let stage_capacity = source.locals.iter().try_fold(0usize, |max, decl| {
+            let shape = profile
+                .layout(decl.kind.shape())
+                .ok_or_else(|| err("packed stage has no exact nominal shape"))?;
+            let stride = shape.stride() as usize;
+            if stride == 0 || stride > CAP as usize {
+                return Err(err("packed stage nominal stride outside profile"));
+            }
+            Ok(max.max(stride))
+        })?;
+        let stage_words = stage_capacity.div_ceil(8);
+        let private_words = FIXED_PRIVATE_WORDS + 2 * stage_words;
         let words = (slot_words as usize)
-            .checked_add(PRIVATE_WORDS)
+            .checked_add(private_words)
             .filter(|&n| n <= 256)
             .ok_or_else(|| err("O0 private frame total word budget exceeded"))?;
         let layout =
@@ -773,6 +848,9 @@ impl<'a> TypedFrame<'a> {
             .frame_bytes()
             .checked_sub((words * 8) as u32)
             .ok_or_else(|| err("observer slot base underflow"))?;
+        let new_payload = PackedStage::new(layout, FIXED_PRIVATE_WORDS, stage_capacity)?;
+        let old_result =
+            PackedStage::new(layout, FIXED_PRIVATE_WORDS + stage_words, stage_capacity)?;
         let mut next = 0u32;
         let mut roles = Vec::new();
         for (local, (rel, decl)) in relative.into_iter().zip(&source.locals).enumerate() {
@@ -828,7 +906,7 @@ impl<'a> TypedFrame<'a> {
             return Err(err("marker not immediately after exact padded roles"));
         }
         let marker_slot = layout
-            .slot(PRIVATE_WORDS)
+            .slot(private_words)
             .map_err(|why| format!("O0 marker slot: {why:?}"))?;
         if marker_slot.displacement()
             != -(layout.frame_bytes() as i32) + slot_offset as i32 + marker as i32
@@ -912,6 +990,8 @@ impl<'a> TypedFrame<'a> {
             slot_offset,
             slot_words: slot_words as u16,
             marker_slot,
+            new_payload,
+            old_result,
             roles,
             markers,
             abi,
@@ -987,6 +1067,12 @@ impl<'a> TypedFrame<'a> {
         self.layout
             .slot(6 + index)
             .map_err(|why| format!("O0 typed scratch: {why:?}"))
+    }
+    pub(super) fn new_payload(&self) -> PackedStage {
+        self.new_payload
+    }
+    pub(super) fn old_result(&self) -> PackedStage {
+        self.old_result
     }
     /// Actual observed ingress/return pair words; source Unit does not grant
     /// a zero result convention for a private loan-token return. The caller
@@ -1329,9 +1415,96 @@ mod tests {
                 assert!(std::ptr::eq(shape.layout(), abi.layout(shape.id).unwrap()));
                 assert_eq!(shape.observer().shape as usize, shape.id);
             }
+            let capacity = f
+                .roles()
+                .iter()
+                .map(|r| abi.shape(r.source.kind.shape()).unwrap().layout().stride() as usize)
+                .max()
+                .unwrap();
+            let new = f.new_payload();
+            let old = f.old_result();
+            assert_eq!(new.capacity_bytes(), capacity);
+            assert_eq!(old.capacity_bytes(), capacity);
+            // Fixed private word indices and observer role-relative layout
+            // retain the exact pre-extension geometry including alignment pad.
+            let original_words = f.slot_words() as usize + FIXED_PRIVATE_WORDS;
+            assert_eq!(f.slot_offset(), (original_words % 2 * 8) as u32);
+            assert_eq!(
+                f.layout().slot_count(),
+                original_words + 2 * new.word_count()
+            );
+            let mut cells = BTreeSet::new();
+            for i in 0..4 {
+                assert!(cells.insert(f.stage(i).unwrap().displacement()));
+            }
+            for i in 0..2 {
+                assert!(cells.insert(f.layout().slot(4 + i).unwrap().displacement()));
+                assert!(cells.insert(f.scratch(i).unwrap().displacement()));
+            }
+            for bank in [new, old] {
+                for i in 0..bank.word_count() {
+                    let slot = bank.word(i).unwrap();
+                    assert!(cells.insert(slot.displacement()));
+                    assert_eq!(
+                        slot.displacement(),
+                        bank.word(0).unwrap().displacement() + 8 * i as i32
+                    );
+                }
+                for i in 0..capacity {
+                    let byte = bank.byte(i).unwrap();
+                    assert_eq!(
+                        byte.slot.displacement() + i32::from(byte.within_word),
+                        bank.word(0).unwrap().displacement() + i as i32
+                    );
+                }
+                assert!(bank.byte(capacity).is_err());
+                assert!(bank.word(bank.word_count()).is_err());
+            }
+            assert_eq!(
+                old.word(0).unwrap().displacement(),
+                f.marker_slot().displacement() + 8
+            );
+            assert!(cells.insert(f.marker_slot().displacement()));
+            for role in f.roles() {
+                for i in 0..role.reserved as usize / 8 {
+                    assert!(cells.insert(role.word(i).unwrap().displacement()));
+                }
+            }
+            assert_eq!(cells.len(), f.layout().slot_count());
             assert!(f.stage(4).is_err());
             assert!(f.scratch(2).is_err());
         }
+    }
+
+    #[test]
+    fn packed_stage_covers_each_stride_through_64_without_padding_access() {
+        for capacity in 1usize..=64 {
+            let words = capacity.div_ceil(8);
+            let layout = FrameLayout::new(FIXED_PRIVATE_WORDS + 2 * words + 2).unwrap();
+            let new = PackedStage::new(layout, FIXED_PRIVATE_WORDS, capacity).unwrap();
+            let old = PackedStage::new(layout, FIXED_PRIVATE_WORDS + words, capacity).unwrap();
+            let marker = layout.slot(FIXED_PRIVATE_WORDS + 2 * words).unwrap();
+            let mut bytes = BTreeSet::new();
+            for bank in [new, old] {
+                assert_eq!(bank.word_count(), words);
+                for i in 0..capacity {
+                    let b = bank.byte(i).unwrap();
+                    let addr = b.slot.displacement() + i32::from(b.within_word);
+                    assert!(addr >= marker.displacement() + 8);
+                    assert!(addr < layout.slot(FIXED_PRIVATE_WORDS - 1).unwrap().displacement());
+                    assert!(bytes.insert(addr));
+                }
+                assert!(bank.byte(capacity).is_err());
+                assert!(bank.word(words).is_err());
+            }
+            assert_eq!(bytes.len(), 2 * capacity);
+        }
+        let layout = FrameLayout::new(26).unwrap();
+        assert!(PackedStage::new(layout, 8, 0).is_err());
+        assert!(PackedStage::new(layout, 8, 65).is_err());
+        assert!(PackedStage::new(layout, 7, 8).is_err());
+        assert!(PackedStage::new(layout, usize::MAX, 1).is_err());
+        assert!(PackedStage::new(layout, 25, 16).is_err());
     }
 
     #[test]
