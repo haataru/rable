@@ -1,13 +1,46 @@
 //! Exact fixed nested canonical mixed own O0 link and model acceptance.
 //! All three resource frames and both ordinary selected roots use own O0.
 //! The existing compiler-owned runtime/start, object link and independent
-//! nested observer remain unchanged. No generated process can be launched.
+//! nested observer remain unchanged. Only the separately ignored fixed normal
+//! test can launch the retained original, after all seven model histories.
 use super::*;
-use crate::o0::{nested_companion_union as companion, nested_resource_actual as caller};
-use std::os::unix::fs::PermissionsExt;
+use crate::o0::{
+    nested_companion_union as companion, nested_own_validate::audit_nested_companions,
+    nested_resource_actual as caller,
+};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+// A one-use marker, constructed only after full same-original model and
+// independent companion guard audit. The existing bounded child runner
+// accepts only the compiler-owned private held descriptor and bytes.
+struct FixedReady<'a> {
+    original: &'a graph::RetainedGraphImage,
+    bytes: &'a [u8],
+}
+impl FixedReady<'_> {
+    fn run(self) -> Result<u8, String> {
+        self.original.check(self.bytes)?;
+        self.original.change_mode(self.bytes, 0o400, 0o500)?;
+        let observed = graph::run_fixed_own_o0_original(self.original, self.bytes);
+        let restored = self.original.change_mode(self.bytes, 0o500, 0o400);
+        restored?;
+        self.original.check(self.bytes)?;
+        observed
+    }
+}
 
 #[test]
 fn actual_own_o0_nested_resource_two_roots_all_seven_original_histories_no_launch() {
+    fixed_acceptance(false);
+}
+
+#[test]
+#[ignore = "requires separate explicit approval for one fixed original nested own O0 normal Linux process"]
+fn own_o0_fixed_nested_mixed_original_linux_once() {
+    fixed_acceptance(true);
+}
+
+fn fixed_acceptance(physical: bool) {
     use ReserveResponse::{Available as A, Denied as D};
     let source = rable_mir::canonical_program::lower_source(NESTED_SOURCE).unwrap();
     let pure = rable_logic::canonical_pure::verify_canonical_pure(&source).unwrap();
@@ -22,7 +55,10 @@ fn actual_own_o0_nested_resource_two_roots_all_seven_original_histories_no_launc
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir()
         .unwrap();
-    let output = directory.path().join("model-only-own-o0-nested-mixed");
+    let directory_path = fs::canonicalize(directory.path()).unwrap();
+    let held_directory = fs::File::open(&directory_path).unwrap();
+    let baseline_directory = held_directory.metadata().unwrap();
+    let output = directory_path.join("model-only-own-o0-nested-mixed");
     assert!(!output.exists());
     link_parts_inner(
         caller.object(),
@@ -33,14 +69,50 @@ fn actual_own_o0_nested_resource_two_roots_all_seven_original_histories_no_launc
     )
     .unwrap();
     let (original, bytes) = graph::retain_graph_image(directory, &output).unwrap();
+    let baseline_image = fs::symlink_metadata(&output).unwrap();
     let check = || -> Result<(), String> {
+        let io = |e: std::io::Error| e.to_string();
+        let same_directory = |m: &fs::Metadata| {
+            m.is_dir()
+                && m.dev() == baseline_directory.dev()
+                && m.ino() == baseline_directory.ino()
+                && m.uid() == baseline_directory.uid()
+                && m.gid() == baseline_directory.gid()
+                && m.nlink() == baseline_directory.nlink()
+                && m.mode() & 0o7777 == 0o700
+        };
+        let inventory = fs::read_dir(&directory_path)
+            .map_err(io)?
+            .map(|e| e.map(|e| e.file_name()))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(io)?;
+        let named = fs::symlink_metadata(&output).map_err(io)?;
+        if !same_directory(&held_directory.metadata().map_err(io)?)
+            || !same_directory(&fs::symlink_metadata(&directory_path).map_err(io)?)
+            || fs::canonicalize(&directory_path).map_err(io)? != directory_path
+            || inventory.len() != 1
+            || inventory[0]
+                != output
+                    .file_name()
+                    .ok_or("own nested fixed original name absent")?
+            || named.dev() != baseline_image.dev()
+            || named.ino() != baseline_image.ino()
+            || named.uid() != baseline_image.uid()
+            || named.gid() != baseline_image.gid()
+        {
+            return Err(
+                "own nested fixed original private directory/inode identity differs".into(),
+            );
+        }
         original.check(&bytes)?;
         caller.bind_linked_image(&proof, &companion, &bytes)?;
         bind_nested_companion(companion.object(), &bytes, caller.plan())?;
+        audit_nested_companions(&proof, &companion, &bytes)?;
         original.check(&bytes)
     };
     check().unwrap();
     let mut exits = BTreeSet::new();
+    let mut normal_available = 0;
     let (mut complete, mut prefix, mut pure_calls, mut returns) = (0, 0, 0, 0);
     for history in proof.histories() {
         check().unwrap();
@@ -81,6 +153,9 @@ fn actual_own_o0_nested_resource_two_roots_all_seven_original_histories_no_launc
                     (73, 73)
                 );
                 assert_eq!(actual.returns.len(), 2);
+                if history.responses() == [A, A, A] {
+                    normal_available += 1;
+                }
                 assert_eq!(
                     actual
                         .pure
@@ -125,6 +200,7 @@ fn actual_own_o0_nested_resource_two_roots_all_seven_original_histories_no_launc
     }
     assert_eq!((complete, prefix, pure_calls, returns), (4, 3, 7, 4));
     assert_eq!(exits, [0, 73].into());
+    assert_eq!(normal_available, 1);
     let file = ElfFile64::<cranelift_object::object::Endianness>::parse(&*bytes).unwrap();
     let offset = |name: &str| {
         let symbol = file.symbols().find(|s| s.name() == Ok(name)).unwrap();
@@ -157,6 +233,16 @@ fn actual_own_o0_nested_resource_two_roots_all_seven_original_histories_no_launc
         bad[at] ^= 1;
         assert!(caller.bind_linked_image(&proof, &companion, &bad).is_err());
     }
+    for name in [
+        "rable_entry_scalar_0",
+        "rable_entry_scalar_2",
+        "rable_fn_0",
+        "rable_fn_1",
+    ] {
+        let mut bad = bytes.clone();
+        bad[offset(name)] ^= 1;
+        assert!(audit_nested_companions(&proof, &companion, &bad).is_err());
+    }
     check().unwrap();
     eprintln!(
         "own O0 original nested resource+two ordinary roots ELF {} bytes: {} exact histories (4 complete,3 prefix), exits {:?}, {} actual pure calls, {} resource returns, same retained original; no Linux launch",
@@ -166,4 +252,19 @@ fn actual_own_o0_nested_resource_two_roots_all_seven_original_histories_no_launc
         pure_calls,
         returns
     );
+    if physical {
+        // No physical denial sweep, retries or alternate source/path. The
+        // only physical expectation is the fixed normal all-available exit.
+        check().unwrap();
+        let ready = FixedReady {
+            original: &original,
+            bytes: &bytes,
+        };
+        let status = ready.run();
+        check().unwrap();
+        assert_eq!(status.unwrap(), 73);
+        eprintln!(
+            "own O0 fixed nested mixed original Linux normal exit 73; empty stdout/stderr, same inode and bytes restored to 0400"
+        );
+    }
 }

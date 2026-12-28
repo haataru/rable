@@ -29,6 +29,7 @@ pub(crate) mod mixed_resource_reloc;
 pub(crate) mod nested_companion_union;
 mod nested_mixed_lower;
 mod nested_mixed_reloc;
+pub(crate) mod nested_own_validate;
 pub(crate) mod nested_resource_actual;
 mod object;
 mod reloc_object;
