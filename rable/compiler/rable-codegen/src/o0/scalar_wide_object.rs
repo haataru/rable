@@ -397,8 +397,9 @@ mod tests {
     }
     #[test]
     fn selected_width_exact_guard_and_full_result() {
-        let p =
-            proof("#[verified] #[total] fn selected(x:i16)->i16 ensures{result==x/2}{return x/2;}");
+        let p = proof(
+            "#[verified] #[total] fn selected(x:i16)->i16 ensures{result>=-16384 && result<=16383}{return x/2;}",
+        );
         let c = Candidate::build(&p, "selected").unwrap();
         assert!(!c.body.emission.guards.is_empty());
         assert_eq!(
