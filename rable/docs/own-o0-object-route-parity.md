@@ -195,3 +195,19 @@ positions in the opt-in selected transport. Aggregate, borrow, ranked-loop
 and Unit body parity, arbitrary external callers and all production/default
 object routes remain open. No files/linker/host or generated execution. New
 normal feature integration checks are source-only until the guard passes.
+## Selected no-argument wide and empty Unit candidate
+
+The separate source-only `freestanding_width_unit_object` cohort extends the
+closed (not checked) ET_REL object body to all eight scalar widths plus Bool,
+using the existing original selected-width body lowering and exact actual
+body/guard reader. No checked `rable_entry_scalar` wrapper is substituted for
+`rable_entry`. Unit is modeled as its own original source `Ty::Unit` and
+`ExprKind::Unit` complete return, not synthetic numeric MIR. The first Unit
+subset requires a parameterless one-block empty body with no locals,
+statements, calls, loops or extra CFG; its canonical full RAX zero is checked
+against an independent actual instruction grammar and original source Unit
+execution. Nonempty Unit and checked Unit remain explicit gaps.
+The explicit normal-library feature exposes these two distinct closed
+routes as ClosedWidth and ClosedEmptyUnit. Neither route changes the
+legacy publishing API, permits execution, retries other routes or implies
+general body parity. The combined source candidate must pass the guard.

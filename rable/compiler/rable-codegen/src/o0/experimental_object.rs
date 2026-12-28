@@ -3,7 +3,7 @@
 //! production or publication authority. No legacy producer or fallback.
 use super::{
     experimental::OwnO0Error, freestanding_object, freestanding_wide_direct_object,
-    scalar_wide_object, width_abi::ScalarTransport,
+    freestanding_width_unit_object, scalar_wide_object, width_abi::ScalarTransport,
 };
 use rable_logic::VerifiedProgram;
 use rable_semantics::{ElfObservation, O0MachineObservation, ScalarObservation};
@@ -15,6 +15,12 @@ use rable_semantics::{ElfObservation, O0MachineObservation, ScalarObservation};
 pub enum OwnO0ObjectRoute {
     /// Original parameterless single-body u64/Bool selected entry.
     ClosedScalar,
+    /// Original parameterless noncalling acyclic selected body across all
+    /// eight integer widths and Bool.
+    ClosedWidth,
+    /// Original parameterless, one-block empty Unit body, canonical wire 0.
+    /// No statements, locals, calls or additional graph blocks.
+    ClosedEmptyUnit,
     /// Original parameterless u64/Bool acyclic direct-call closure.
     ClosedScalarDirect,
     /// Original parameterless all-width scalar acyclic direct-call closure,
@@ -34,6 +40,8 @@ pub enum OwnO0ObjectRoute {
 #[derive(Debug)]
 enum Candidate {
     Closed(freestanding_object::Candidate, ElfObservation),
+    ClosedWidth(freestanding_width_unit_object::Candidate, ElfObservation),
+    ClosedEmptyUnit(freestanding_width_unit_object::Candidate, ElfObservation),
     Direct(freestanding_object::DirectCandidate, O0MachineObservation),
     WideDirect(
         freestanding_wide_direct_object::Candidate,
@@ -60,6 +68,8 @@ fn selected_id(
 ) -> Result<usize, String> {
     let source = match route {
         OwnO0ObjectRoute::ClosedScalar
+        | OwnO0ObjectRoute::ClosedWidth
+        | OwnO0ObjectRoute::ClosedEmptyUnit
         | OwnO0ObjectRoute::ClosedScalarDirect
         | OwnO0ObjectRoute::ClosedWideDirect
         | OwnO0ObjectRoute::ClosedWideDirectStack8
@@ -81,6 +91,8 @@ impl OwnO0ObjectArtifact<'_> {
     pub fn route(&self) -> OwnO0ObjectRoute {
         match self.candidate {
             Candidate::Closed(..) => OwnO0ObjectRoute::ClosedScalar,
+            Candidate::ClosedWidth(..) => OwnO0ObjectRoute::ClosedWidth,
+            Candidate::ClosedEmptyUnit(..) => OwnO0ObjectRoute::ClosedEmptyUnit,
             Candidate::Direct(..) => OwnO0ObjectRoute::ClosedScalarDirect,
             Candidate::WideDirect(ref c, _) => match c.transport() {
                 ScalarTransport::Register6 => OwnO0ObjectRoute::ClosedWideDirect,
@@ -94,6 +106,7 @@ impl OwnO0ObjectArtifact<'_> {
     pub fn bytes(&self) -> &[u8] {
         match &self.candidate {
             Candidate::Closed(c, _) => c.bytes(),
+            Candidate::ClosedWidth(c, _) | Candidate::ClosedEmptyUnit(c, _) => c.bytes(),
             Candidate::Direct(c, _) => c.bytes(),
             Candidate::WideDirect(c, _) => c.bytes(),
             Candidate::Checked(c, _) => c.bytes(),
@@ -113,7 +126,9 @@ impl OwnO0ObjectArtifact<'_> {
     /// Full original return of the closed entry, not Linux's eight-bit exit.
     pub fn closed_return_word(&self) -> Option<u64> {
         match &self.candidate {
-            Candidate::Closed(_, o) => Some(o.exit_arg),
+            Candidate::Closed(_, o)
+            | Candidate::ClosedWidth(_, o)
+            | Candidate::ClosedEmptyUnit(_, o) => Some(o.exit_arg),
             Candidate::Direct(_, o) | Candidate::WideDirect(_, o) => Some(o.elf.exit_arg),
             Candidate::Checked(..) => None,
         }
@@ -156,6 +171,14 @@ impl OwnO0ObjectArtifact<'_> {
         }
         let result = match &self.candidate {
             Candidate::Closed(c, _) => c.check_binding(proof, entry),
+            Candidate::ClosedWidth(c, _) => {
+                c.check_binding(proof, entry, freestanding_width_unit_object::Kind::Width)
+            }
+            Candidate::ClosedEmptyUnit(c, _) => c.check_binding(
+                proof,
+                entry,
+                freestanding_width_unit_object::Kind::EmptyUnit,
+            ),
             Candidate::Direct(c, _) => c.check_binding(proof, entry),
             Candidate::WideDirect(c, _) => c.check_binding(proof, entry),
             Candidate::Checked(c, _) => c.check_binding(proof, entry),
@@ -191,6 +214,27 @@ pub fn compile_experimental_own_o0_object<'proof>(
                 .observe(proof, entry)
                 .map_err(OwnO0Error::ModelRejected)?;
             Candidate::Closed(artifact, observed)
+        }
+        OwnO0ObjectRoute::ClosedWidth | OwnO0ObjectRoute::ClosedEmptyUnit => {
+            use freestanding_width_unit_object::Kind;
+            let kind = match route {
+                OwnO0ObjectRoute::ClosedWidth => Kind::Width,
+                OwnO0ObjectRoute::ClosedEmptyUnit => Kind::EmptyUnit,
+                _ => {
+                    return Err(OwnO0Error::RouteRejected(
+                        "explicit closed body route required".into(),
+                    ));
+                }
+            };
+            let artifact = freestanding_width_unit_object::Candidate::build(proof, entry, kind)
+                .map_err(OwnO0Error::RouteRejected)?;
+            let observed = artifact
+                .observe(proof, entry, kind)
+                .map_err(OwnO0Error::ModelRejected)?;
+            match kind {
+                Kind::Width => Candidate::ClosedWidth(artifact, observed),
+                Kind::EmptyUnit => Candidate::ClosedEmptyUnit(artifact, observed),
+            }
         }
         OwnO0ObjectRoute::ClosedScalarDirect => {
             let artifact = freestanding_object::DirectCandidate::build(proof, entry)

@@ -137,7 +137,7 @@ fn region(bytes: &[u8], offset: u64, len: u64) -> Result<&[u8], String> {
 /// serialized ET_REL header/section/symbol records. No compiler-supplied
 /// entry offset or cached Text is used. Closed single-function objects have
 /// only the null and one global text symbol; no relocation is permitted.
-fn extract_closed(bytes: &[u8]) -> Result<(&[u8], usize), String> {
+pub(super) fn extract_closed(bytes: &[u8]) -> Result<(&[u8], usize), String> {
     if bytes.get(..7) != Some(b"\x7fELF\x02\x01\x01")
         || u16_at(bytes, 16)? != 1
         || u16_at(bytes, 18)? != 62
@@ -202,6 +202,25 @@ fn observe_object(
     bytes: &[u8],
 ) -> Result<ElfObservation, String> {
     let selected = selected_id(proof, entry)?;
+    observe_closed_actual(proof, entry, selected, bytes)
+}
+/// Original parameterless selected entry and actual extracted ET_REL model.
+/// Every producer must first validate its own immutable exact body binding.
+pub(super) fn observe_closed_actual(
+    proof: &VerifiedProgram,
+    entry: &str,
+    selected: usize,
+    bytes: &[u8],
+) -> Result<ElfObservation, String> {
+    let source = rable_mir::freestanding_entry(proof.program(), entry)?;
+    if proof
+        .program()
+        .functions
+        .get(selected)
+        .is_none_or(|f| !std::ptr::eq(f, source))
+    {
+        return Err("actual closed object selected original source differs".into());
+    }
     let (text, offset) = extract_closed(bytes)?;
     let ranges = [object::FunctionRange {
         source_id: selected,
