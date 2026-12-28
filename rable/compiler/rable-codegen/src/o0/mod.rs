@@ -16,6 +16,8 @@ mod call_lower;
 mod copy_abi;
 #[cfg(any(test, feature = "own-o0-experimental"))]
 mod copy_artifact;
+#[cfg(test)]
+mod copy_call_abi;
 #[cfg(any(test, feature = "own-o0-experimental"))]
 mod copy_emit;
 #[cfg(test)]
@@ -108,6 +110,8 @@ mod scalar_object;
 mod scalar_wide_object;
 #[cfg(test)]
 mod selected_companion;
+#[cfg(test)]
+mod selected_copy_emit;
 #[cfg(test)]
 mod typed_mutation_emit;
 #[cfg(test)]

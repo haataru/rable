@@ -27,6 +27,9 @@ pub(super) mod nested_mixed;
 #[path = "asm/resource.rs"]
 pub(super) mod resource;
 #[cfg(test)]
+#[path = "asm/sret.rs"]
+pub(super) mod sret;
+#[cfg(test)]
 pub(super) use copy_stack::DispatchArm;
 #[cfg(any(test, feature = "own-o0-effects-experimental"))]
 pub(super) use copy_stack::{CellWidth, RawCell};

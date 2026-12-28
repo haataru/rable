@@ -3,8 +3,10 @@
 //! Failed internal domain transport traps; checked outer wrapper handles raw
 //! external noncanonical values separately. Data only, no host execution.
 use super::{
-    asm::{Condition as C, Label, Register as G},
-    line_callback_plan::{Predicate, ScalarLine},
+    asm::{Condition as C, Label, Register as G, StackSlot},
+    copy_call_abi::{ReturnKind, WirePosition},
+    copy_lower::selected::SelectedBodyPlan,
+    line_callback_plan::{Frame, Predicate, ScalarLine, prepare},
     width_abi::WideFrame,
     width_emit::Emitter,
     word_width::{MathValue, Signedness, Width, WordKind},
@@ -58,7 +60,29 @@ fn condition(op: BinOp, k: WordKind) -> R<C> {
         _ => return Err(err("unsupported typed compare")),
     })
 }
-fn expr(emit: &mut Emitter<'_, '_>, frame: &WideFrame<'_>, p: &Predicate, depth: usize) -> R<()> {
+#[derive(Clone, Copy)]
+struct GuardFormal {
+    local: usize,
+    position: usize,
+    kind: WordKind,
+    received_in: StackSlot,
+}
+struct GuardHomes {
+    parameters: Vec<GuardFormal>,
+    scratch: Vec<StackSlot>,
+}
+impl GuardHomes {
+    fn parameters(&self) -> &[GuardFormal] {
+        &self.parameters
+    }
+    fn scratch(&self, index: usize) -> R<StackSlot> {
+        self.scratch
+            .get(index)
+            .copied()
+            .ok_or_else(|| err("contract scratch outside exact frame bank"))
+    }
+}
+fn expr(emit: &mut Emitter<'_, '_>, frame: &GuardHomes, p: &Predicate, depth: usize) -> R<()> {
     match p {
         Predicate::Argument { position, kind } => {
             let param = frame
@@ -126,6 +150,147 @@ pub(super) fn guard_entry(
         || frame.scratch_words() < line.scratch_words(id)?
     {
         return Err(err("exact original line source frame differs"));
+    }
+    let homes = GuardHomes {
+        parameters: frame
+            .parameters()
+            .iter()
+            .map(|p| GuardFormal {
+                local: p.local,
+                position: p.position,
+                kind: p.kind,
+                received_in: p.received_in,
+            })
+            .collect(),
+        scratch: (0..frame.scratch_words())
+            .map(|i| frame.scratch(i))
+            .collect::<R<Vec<_>>>()?,
+    };
+    guard_homes(emit, source, id, &homes)
+}
+/// Exact selected Copy callback contract adapter. This current shape admits
+/// scalar formal words, including a body returning a separate hidden record.
+/// Aggregate-formal predicates/guards remain fail-closed; hidden result pointer
+/// transport is the distinct ABI obligation, not a source scalar predicate.
+pub(super) fn guard_selected_copy_entry(
+    emit: &mut Emitter<'_, '_>,
+    plan: &SelectedBodyPlan<'_>,
+    id: usize,
+) -> R<ContractEmission> {
+    let rebound = prepare(plan.selected.source)?;
+    if !std::ptr::eq(rebound.ordinary, plan.selected.ordinary)
+        || !std::ptr::eq(rebound.ordinary, plan.abi.proof())
+        || rebound.selected != plan.selected.selected
+        || rebound.selected != plan.abi.entry()
+    {
+        return Err(err("selected Copy original proof identity differs"));
+    }
+    let source = rebound
+        .frames
+        .get(&id)
+        .ok_or_else(|| err("selected original contract source absent"))?;
+    let retained = plan
+        .selected
+        .frames
+        .get(&id)
+        .ok_or_else(|| err("selected retained contract source absent"))?;
+    let body = plan
+        .bodies
+        .get(&id)
+        .ok_or_else(|| err("selected original Copy body absent"))?;
+    let frame = plan
+        .abi
+        .frame(id)
+        .ok_or_else(|| err("selected original Copy frame absent"))?;
+    if !std::ptr::eq(source.source, retained.source)
+        || !std::ptr::eq(source.source, body.source)
+        || !std::ptr::eq(source.source, frame.source())
+        || source.cyclic
+        || source.contracts.len() != retained.contracts.len()
+        || source
+            .contracts
+            .iter()
+            .zip(&retained.contracts)
+            .any(|(a, b)| !std::ptr::eq(a.source, b.source) || a.predicate != b.predicate)
+        || frame.parameters().len() != source.source.params.len()
+    {
+        return Err(err("selected Copy exact contract/frame identity differs"));
+    }
+    let hidden = usize::from(matches!(frame.result_kind(), ReturnKind::Hidden(_)));
+    let mut parameters = vec![];
+    for (position, param) in frame.parameters().iter().enumerate() {
+        let local = source.source.params[position];
+        let decl = &source.source.locals[local];
+        let kind = WordKind::from_ty(&decl.ty).map_err(|_| {
+            err("aggregate formal ingress guard outside first selected Copy callback")
+        })?;
+        let [lane] = param.lanes.as_slice() else {
+            return Err(err("exact selected scalar formal must occupy one lane"));
+        };
+        let ordinal = hidden + position;
+        if decl.mutable
+            || param.formal != local
+            || param.shape.ty() != &decl.ty
+            || param.shape.lanes() != [kind]
+            || param.first_wire != ordinal
+            || lane.ordinal != ordinal
+            || lane.position != WirePosition::Register(ordinal)
+            || lane.kind != kind
+            || lane.received_in != frame.local_word(local, 0)?
+        {
+            return Err(err("selected original scalar formal geometry differs"));
+        }
+        parameters.push(GuardFormal {
+            local,
+            position,
+            kind,
+            received_in: lane.received_in,
+        });
+    }
+    let scratch = (0..body.scalar_words)
+        .map(|depth| {
+            frame.scratch(
+                body.stage_words
+                    .checked_add(depth)
+                    .ok_or_else(|| err("selected contract scratch offset overflow"))?,
+            )
+        })
+        .collect::<R<Vec<_>>>()?;
+    let homes = GuardHomes {
+        parameters,
+        scratch,
+    };
+    // Reject aliasing of any contract evaluation slot with a source formal
+    // or the complete aggregate stage, even if a future frame is malformed.
+    let mut offsets = std::collections::BTreeSet::new();
+    for p in &homes.parameters {
+        if !offsets.insert(p.received_in.displacement()) {
+            return Err(err("selected formal slots alias"));
+        }
+    }
+    for i in 0..body.stage_words {
+        if !offsets.insert(frame.scratch(i)?.displacement()) {
+            return Err(err("selected aggregate stage aliases formal"));
+        }
+    }
+    for &slot in &homes.scratch {
+        if !offsets.insert(slot.displacement()) {
+            return Err(err("selected contract scratch aliases stage/formal"));
+        }
+    }
+    guard_homes(emit, source, id, &homes)
+}
+fn guard_homes(
+    emit: &mut Emitter<'_, '_>,
+    source: &Frame<'_>,
+    id: usize,
+    frame: &GuardHomes,
+) -> R<ContractEmission> {
+    if source.id != id
+        || source.contracts.len() != source.source.requires.len()
+        || frame.parameters().len() != source.source.params.len()
+    {
+        return Err(err("original bound contract/home inventory differs"));
     }
     let start = emit.a.position();
     let mut guards = vec![];

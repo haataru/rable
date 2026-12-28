@@ -153,6 +153,12 @@ enum ScalarSlots<'a, 'p> {
         stage_words: usize,
         scalar_words: usize,
     },
+    #[cfg(test)]
+    SelectedCopy {
+        frame: &'a super::copy_call_abi::CopyCallFrame<'p>,
+        stage_words: usize,
+        scalar_words: usize,
+    },
 }
 
 /// Proof view used only inside the scalar opcode emitter. Prefix conditional
@@ -315,6 +321,46 @@ impl<'a, 'p> Emitter<'a, 'p> {
         })
     }
 
+    #[cfg(test)]
+    pub(super) fn for_selected_copy(
+        proof: &'p VerifiedProgram,
+        frame: &'a super::copy_call_abi::CopyCallFrame<'p>,
+        stage_words: usize,
+        scalar_words: usize,
+    ) -> Result<Self, String> {
+        let source = frame.source();
+        if !proof
+            .program()
+            .functions
+            .iter()
+            .any(|f| std::ptr::eq(f, source))
+            || !source.verified
+            || !source.total
+        {
+            return Err(error("selected Copy scalar source differs"));
+        }
+        let total = stage_words
+            .checked_add(scalar_words)
+            .ok_or_else(|| error("selected Copy scalar bank overflow"))?;
+        if (total > 0 && frame.scratch(total - 1).is_err()) || frame.scratch(total).is_ok() {
+            return Err(error("selected Copy scalar bank extent differs"));
+        }
+        Ok(Self {
+            a: Assembler::new(),
+            frame: frame.layout(),
+            proof: ScalarProof::Ordinary(proof),
+            function: &source.name,
+            slots: ScalarSlots::SelectedCopy {
+                frame,
+                stage_words,
+                scalar_words,
+            },
+            trap: None,
+            check_sites: vec![],
+            guards: vec![],
+        })
+    }
+
     #[cfg(any(test, feature = "own-o0-experimental"))]
     pub(super) fn assembler(&mut self) -> &mut Assembler {
         &mut self.a
@@ -348,6 +394,14 @@ impl<'a, 'p> Emitter<'a, 'p> {
                 }
                 local.word(0)
             }
+            #[cfg(test)]
+            ScalarSlots::SelectedCopy { frame, .. } => {
+                let shape = frame.local_shape(i)?;
+                if shape.lanes() != [kind] || WordKind::from_ty(shape.ty()).ok() != Some(kind) {
+                    return Err(error("selected Copy scalar local not exact scalar type"));
+                }
+                frame.local_word(i, 0)
+            }
         }
     }
 
@@ -380,6 +434,21 @@ impl<'a, 'p> Emitter<'a, 'p> {
                     .checked_add(i)
                     .ok_or_else(|| error("Copy scalar scratch index overflow"))?;
                 frame.scratch(offset)
+            }
+            #[cfg(test)]
+            ScalarSlots::SelectedCopy {
+                frame,
+                stage_words,
+                scalar_words,
+            } => {
+                if i >= scalar_words {
+                    return Err(error("selected scalar scratch outside exact bank"));
+                }
+                frame.scratch(
+                    stage_words
+                        .checked_add(i)
+                        .ok_or_else(|| error("selected scratch overflow"))?,
+                )
             }
         }
     }
