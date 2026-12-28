@@ -1245,6 +1245,14 @@ pub(super) struct OwnWatch<'p> {
 }
 impl<'p> OwnWatch<'p> {
     fn new(outer: Watch, plan: &'p super::OwnFoldCopyPlan, fuel: u64) -> Result<Self, String> {
+        Self::new_mode(outer, plan, None, fuel)
+    }
+    fn new_mode(
+        outer: Watch,
+        plan: &'p super::OwnFoldCopyPlan,
+        stack: Option<&'p super::StackedCopyPlan>,
+        fuel: u64,
+    ) -> Result<Self, String> {
         use super::{FoldCopyRoot as Root, own_fold_copy::RootBinding};
         let site = |offset: Option<u32>| -> Result<Option<u64>, String> {
             offset
@@ -1282,7 +1290,10 @@ impl<'p> OwnWatch<'p> {
                 target: report.formatter,
             });
         }
-        let inner = super::own_fold_copy::Watch::new(plan, &bindings, fuel)?;
+        let inner = match stack {
+            Some(s) => super::own_fold_copy::Watch::new_stacked(plan, s, &bindings, fuel, 12)?,
+            None => super::own_fold_copy::Watch::new(plan, &bindings, fuel)?,
+        };
         Ok(Self { outer, inner })
     }
     pub(super) fn entry(&self) -> u64 {
@@ -1330,6 +1341,28 @@ pub fn model_closed_own_fold_copy_elf(
     descriptor: &FileFoldFrame,
     closure: &super::OwnFoldCopyPlan,
 ) -> Result<OwnFoldCopyObservation, String> {
+    model_own_fold_copy_mode(bytes, fuel, policy, descriptor, closure, None)
+}
+/// Separate original Fold12 ABI; legacy register-only admission stays closed.
+#[doc(hidden)]
+pub fn model_closed_own_stacked_fold_copy_elf(
+    bytes: &[u8],
+    fuel: u64,
+    policy: FileValidatorPolicy<'_>,
+    descriptor: &FileFoldFrame,
+    closure: &super::OwnFoldCopyPlan,
+    stack: &super::StackedCopyPlan,
+) -> Result<OwnFoldCopyObservation, String> {
+    model_own_fold_copy_mode(bytes, fuel, policy, descriptor, closure, Some(stack))
+}
+fn model_own_fold_copy_mode(
+    bytes: &[u8],
+    fuel: u64,
+    policy: FileValidatorPolicy<'_>,
+    descriptor: &FileFoldFrame,
+    closure: &super::OwnFoldCopyPlan,
+    stack: Option<&super::StackedCopyPlan>,
+) -> Result<OwnFoldCopyObservation, String> {
     if bytes.len() > 16 * 1024 * 1024
         || fuel > 5_000_000
         || policy.max_bytes > 4096
@@ -1343,7 +1376,10 @@ pub fn model_closed_own_fold_copy_elf(
         policy.max_bytes,
         policy.allow_mmap_at_most,
     )?;
-    let mut watch = OwnWatch::new(watch, closure, fuel)?;
+    let mut watch = match stack {
+        Some(s) => OwnWatch::new_mode(watch, closure, Some(s), fuel)?,
+        None => OwnWatch::new(watch, closure, fuel)?,
+    };
     let (elf, _, _, _, file) = model_observed(
         bytes,
         fuel,
@@ -1379,6 +1415,37 @@ pub fn model_closed_own_fold_copy_report_elf(
     writes: &[ReportWriteReply],
     closure: &super::OwnFoldCopyPlan,
 ) -> Result<OwnFoldCopyReportObservation, String> {
+    model_own_fold_copy_report_mode(bytes, fuel, policy, descriptor, writes, closure, None)
+}
+#[doc(hidden)]
+pub fn model_closed_own_stacked_fold_copy_report_elf(
+    bytes: &[u8],
+    fuel: u64,
+    policy: FileValidatorPolicy<'_>,
+    descriptor: &FileFoldReportFrame,
+    writes: &[ReportWriteReply],
+    closure: &super::OwnFoldCopyPlan,
+    stack: &super::StackedCopyPlan,
+) -> Result<OwnFoldCopyReportObservation, String> {
+    model_own_fold_copy_report_mode(
+        bytes,
+        fuel,
+        policy,
+        descriptor,
+        writes,
+        closure,
+        Some(stack),
+    )
+}
+fn model_own_fold_copy_report_mode(
+    bytes: &[u8],
+    fuel: u64,
+    policy: FileValidatorPolicy<'_>,
+    descriptor: &FileFoldReportFrame,
+    writes: &[ReportWriteReply],
+    closure: &super::OwnFoldCopyPlan,
+    stack: Option<&super::StackedCopyPlan>,
+) -> Result<OwnFoldCopyReportObservation, String> {
     if bytes.len() > 16 * 1024 * 1024
         || fuel > 5_000_000
         || policy.max_bytes > 4096
@@ -1393,7 +1460,10 @@ pub fn model_closed_own_fold_copy_report_elf(
         policy.max_bytes,
         policy.allow_mmap_at_most,
     )?;
-    let mut watch = OwnWatch::new(outer, closure, fuel)?;
+    let mut watch = match stack {
+        Some(s) => OwnWatch::new_mode(outer, closure, Some(s), fuel)?,
+        None => OwnWatch::new(outer, closure, fuel)?,
+    };
     let (elf, _, stream, _, file) = model_observed(
         bytes,
         fuel,

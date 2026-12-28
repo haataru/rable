@@ -70,7 +70,8 @@ mod own_fold_copy;
 pub use own_fold_copy::{
     FoldCopyActivity, FoldCopyBlock, FoldCopyBranch, FoldCopyCall, FoldCopyEdge, FoldCopyEdgeKind,
     FoldCopyEvent, FoldCopyFrame, FoldCopyId, FoldCopyNamespace, FoldCopyOrigin, FoldCopyResult,
-    FoldCopyRoot, FoldCopyStats, OwnFoldCopyPlan, decode_fold_copy_branches,
+    FoldCopyRoot, FoldCopyStats, OwnFoldCopyPlan, StackedCopyCall, StackedCopyIngress,
+    StackedCopyInstall, StackedCopyPlan, decode_fold_copy_branches,
 };
 mod file_fold_report_ledger;
 mod file_fold_scratch;
@@ -84,7 +85,8 @@ pub use file_fold::{
     FileFoldFrame, FileFoldObservation, FileFoldReportObservation, FileFoldStep,
     OwnFoldCopyObservation, OwnFoldCopyReportObservation, model_closed_file_fold_elf,
     model_closed_file_fold_report_elf, model_closed_own_fold_copy_elf,
-    model_closed_own_fold_copy_report_elf,
+    model_closed_own_fold_copy_report_elf, model_closed_own_stacked_fold_copy_elf,
+    model_closed_own_stacked_fold_copy_report_elf,
 };
 pub use file_fold_report_ledger::FileFoldReportFrame;
 pub use file_io::{
