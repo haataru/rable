@@ -578,6 +578,79 @@ fn emit_plan(plan: Plan<'_>) -> Result<DirectText, String> {
     DirectText::new(bytes, entries, calls)
 }
 
+/// Original selected parameterized scalar body, no calls (even proof-dead),
+/// no invented function or renamed entry. Reuse the exact parameter-seeded
+/// planner and source-role/checked expression emission. External transport
+/// belongs to the separate checked wrapper, never this body.
+pub(super) fn lower_scalar_object_body(
+    proof: &VerifiedProgram,
+    entry: &str,
+) -> Result<(usize, super::asm::RelocatableFunction), String> {
+    let source = rable_mir::freestanding_scalar_entry(proof.program(), entry)?;
+    let id = proof
+        .program()
+        .functions
+        .iter()
+        .position(|f| std::ptr::eq(f, source))
+        .ok_or_else(|| error("selected scalar function identity absent"))?;
+    if id >= 63
+        || source
+            .blocks
+            .iter()
+            .flat_map(|b| &b.statements)
+            .any(|s| matches!(s, Statement::Call { .. }))
+    {
+        return Err(error(
+            "checked scalar object requires noncalling source and reserved wrapper ID",
+        ));
+    }
+    let body = body(proof, source)?;
+    if body.staging != 0 {
+        return Err(error("unexpected scalar object staging"));
+    }
+    let frame = FunctionFrame::new(body.locals, body.scratch, 0)?;
+    let mut a = Assembler::new();
+    let labels = (0..body.blocks.len())
+        .map(|_| a.new_label().map_err(asm_error))
+        .collect::<Result<Vec<_>, _>>()?;
+    a.prologue(frame.layout()).map_err(asm_error)?;
+    for (position, &local) in source.params.iter().enumerate() {
+        a.store(frame.local(local)?, reg(position)?)
+            .map_err(asm_error)?;
+    }
+    a.jmp(labels[source.entry]).map_err(asm_error)?;
+    for (id, b) in body.blocks.iter().enumerate() {
+        a.bind(labels[id]).map_err(asm_error)?;
+        for step in &b.steps {
+            match step {
+                Step::Checked(check) if proof.check_proved(&source.name, *check) => {}
+                Step::Checked(_) => return Err(error("selected scalar object proof check absent")),
+                Step::Assign(actions) => emit_expr(&mut a, &frame, actions)?,
+                Step::Call { .. } => return Err(error("selected scalar object unexpected call")),
+            }
+        }
+        match &b.tail {
+            Tail::Jump(to) => a.jmp(labels[*to]).map_err(asm_error)?,
+            Tail::Branch { condition, yes, no } => {
+                emit_expr(&mut a, &frame, condition)?;
+                a.test(Register::Rax, Register::Rax).map_err(asm_error)?;
+                a.jcc(Condition::Ne, labels[*yes]).map_err(asm_error)?;
+                a.jmp(labels[*no]).map_err(asm_error)?;
+            }
+            Tail::Return(actions) => {
+                emit_expr(&mut a, &frame, actions)?;
+                a.epilogue().map_err(asm_error)?;
+            }
+            Tail::Trap => a.trap().map_err(asm_error)?,
+        }
+    }
+    Ok((
+        id,
+        a.finish_relocatable(AssemblyId::new(id))
+            .map_err(asm_error)?,
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

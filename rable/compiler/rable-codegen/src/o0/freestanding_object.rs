@@ -329,6 +329,18 @@ fn extract_direct(
     bytes: &[u8],
     selected: usize,
 ) -> Result<(&[u8], Vec<object::FunctionRange>), String> {
+    extract_direct_for(bytes, selected, false)
+}
+pub(super) fn extract_checked_scalar(
+    bytes: &[u8],
+) -> Result<(&[u8], Vec<object::FunctionRange>), String> {
+    extract_direct_for(bytes, object::SCALAR_WRAPPER_ID, true)
+}
+fn extract_direct_for(
+    bytes: &[u8],
+    selected: usize,
+    scalar: bool,
+) -> Result<(&[u8], Vec<object::FunctionRange>), String> {
     if bytes.get(..7) != Some(b"\x7fELF\x02\x01\x01")
         || u16_at(bytes, 16)? != 1
         || u16_at(bytes, 18)? != 62
@@ -387,7 +399,13 @@ fn extract_direct(
         let name =
             std::str::from_utf8(&name[..end]).map_err(|_| "private O0 actual symbol name UTF8")?;
         let source_id = if global {
-            if name != "rable_entry" {
+            if name
+                != if scalar {
+                    "rable_entry_scalar"
+                } else {
+                    "rable_entry"
+                }
+            {
                 return Err("private O0 direct object actual export name differs".into());
             }
             selected
@@ -425,14 +443,16 @@ fn extract_direct(
         });
     }
     ranges.sort_by_key(|r| r.start);
-    object::validate(
-        bytes,
-        object::ClosedText {
-            text,
-            functions: &ranges,
-            entry_id: selected,
-        },
-    )?;
+    let input = object::ClosedText {
+        text,
+        functions: &ranges,
+        entry_id: selected,
+    };
+    if scalar {
+        object::validate_scalar(bytes, input)?;
+    } else {
+        object::validate(bytes, input)?;
+    }
     Ok((text, ranges))
 }
 

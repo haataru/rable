@@ -10,6 +10,7 @@ mod elf;
 mod freestanding_object;
 mod lower;
 mod object;
+mod scalar_object;
 mod validate;
 
 use rable_logic::VerifiedProgram;

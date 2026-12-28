@@ -47,7 +47,7 @@ pub(super) struct FunctionFrame {
     staging: usize,
 }
 impl FunctionFrame {
-    fn new(locals: usize, scratch: usize, staging: usize) -> Result<Self, String> {
+    pub(super) fn new(locals: usize, scratch: usize, staging: usize) -> Result<Self, String> {
         if staging > 6 {
             return Err(err("stack-argument transport is not designed"));
         }
