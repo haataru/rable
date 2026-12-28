@@ -503,4 +503,45 @@ mod tests {
         let bad = "#[verified] #[total] fn main()->u64 ensures{result==0}{let mut x:u64=3;while x>0 invariant{x<=3} decreases{x}{x=x;}return x;}";
         assert!(verify(bad).is_err());
     }
+    #[test]
+    fn nested_and_unsigned_range_headers_keep_separate_initialization_and_ranking() {
+        let nested = "#[verified] #[total] fn main()->u64 ensures{result==2}{let mut outer:u64=0;while outer<2 invariant{outer<=2} decreases{2-outer}{let mut inner:u64=0;while inner<2 invariant{inner<=2} decreases{2-inner}{inner=inner+1;}outer=outer+1;}return outer;}";
+        let proof = verify(nested).unwrap();
+        let p = plan_loop_width(&proof).unwrap();
+        assert_eq!(p.headers.len(), 2);
+        assert!(p.headers.iter().all(|h| !h.dead && !h.backedges.is_empty()));
+        let f = &proof.program().functions[0];
+        let inner = f.locals.iter().position(|l| l.name == "inner").unwrap();
+        let outer = f.locals.iter().position(|l| l.name == "outer").unwrap();
+        assert!(p.headers.iter().any(|h| {
+            !p.initialized_on_entry[h.block]
+                .as_ref()
+                .unwrap()
+                .contains(&inner)
+        }));
+        assert!(p.headers.iter().any(|h| {
+            p.initialized_on_entry[h.block]
+                .as_ref()
+                .unwrap()
+                .contains(&inner)
+        }));
+        assert!(p.headers.iter().all(|h| {
+            p.initialized_on_entry[h.block]
+                .as_ref()
+                .unwrap()
+                .contains(&outer)
+        }));
+        let unsigned=verify("#[verified] #[total] fn main()->u8 ensures{result==42}{for i:u8 in 0..4 {let n:u8=i;}return 42;}").unwrap();
+        let p = plan_loop_width(&unsigned).unwrap();
+        assert_eq!(p.headers.len(), 1);
+        assert!(!p.headers[0].backedges.is_empty());
+    }
+    #[test]
+    fn zero_iteration_while_has_header_but_no_live_backedge() {
+        let p=verify("#[verified] #[total] fn main()->u64 ensures{result==42}{while false invariant{true} decreases{0}{let impossible:u64=1;}return 42;}").unwrap();
+        let loop_plan = plan_loop_width(&p).unwrap();
+        assert_eq!(loop_plan.headers.len(), 1);
+        assert!(!loop_plan.headers[0].dead);
+        assert!(loop_plan.headers[0].backedges.is_empty());
+    }
 }
