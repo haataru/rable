@@ -437,7 +437,7 @@ fn edges(tail: &Tail) -> Vec<BlockId> {
 // Independently check planned local/scratch reads and typed accumulator
 // flow. Scratch is scoped to one expression, not available across MIR
 // statements. The checks do not execute arithmetic; they validate roles.
-fn actions(
+pub(super) fn actions(
     plan: &WidthPlan<'_>,
     ops: &[Action],
     initialized: &mut BTreeSet<usize>,
@@ -836,7 +836,6 @@ fn source_body<'p>(proof: &'p VerifiedProgram, f: &Function) -> Result<WidthPlan
         blocks,
     };
     validate_guard_bindings(&plan)?;
-    validate_flow(&plan)?;
     Ok(plan)
 }
 
@@ -844,6 +843,17 @@ fn source_body<'p>(proof: &'p VerifiedProgram, f: &Function) -> Result<WidthPlan
 /// call gate remains separate until the width ABI and assembler have their
 /// own independent acceptance. No public/wider code path is created.
 pub(super) fn plan_width(proof: &VerifiedProgram) -> Result<WidthPlan<'_>, String> {
+    let draft = draft_width_plan(proof)?;
+    validate_flow(&draft)?;
+    Ok(draft)
+}
+
+/// Internal typed body draft for the separate loop CFG planner only.
+/// The exact source/check bindings are checked, but CFG definite-init and
+/// termination-shape policy have NOT been checked here. A consumer must
+/// use the appropriate full plan (scalar acyclic or ranked loop), never
+/// emit bytes directly from this draft.
+pub(super) fn draft_width_plan(proof: &VerifiedProgram) -> Result<WidthPlan<'_>, String> {
     let [f] = proof.program().functions.as_slice() else {
         return Err(error("exact one function width pilot"));
     };

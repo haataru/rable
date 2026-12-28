@@ -18,7 +18,7 @@ fn bounds(t: &Ty) -> Result<(i128, i128), String> {
     t.integer_bounds()
         .ok_or("width guard expected integer sort".into())
 }
-fn expected_guard(e: &Expr) -> Result<Option<(CheckKind, WidthGuardKind)>, String> {
+pub(super) fn expected_guard(e: &Expr) -> Result<Option<(CheckKind, WidthGuardKind)>, String> {
     use WidthGuardKind::*;
     let (check, g) = match &e.kind {
         ExprKind::Binary(op, a, _) => match op {
@@ -65,7 +65,7 @@ fn expected_guard(e: &Expr) -> Result<Option<(CheckKind, WidthGuardKind)>, Strin
     };
     Ok(Some((check, g)))
 }
-fn guard_witness(
+pub(super) fn guard_witness(
     proof: &VerifiedProgram,
     emission: &WidthEmission,
 ) -> Result<WidthGuardPlan, String> {

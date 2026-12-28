@@ -1363,8 +1363,13 @@ impl Frame<'_, '_> {
     fn validate_exclusive_store(&self, local: usize, index: &Ty, value: &Ty) -> Result<()> {
         validate_exclusive_store(self.f, local, index, value)
     }
-    fn set(&mut self, place: &Place, value: &Expr) -> Result<()> {
+    fn set(&mut self, place: &Place, value: &Expr, capture_rhs: bool) -> Result<Option<Value>> {
         let v = self.eval(value, Mode::Machine)?;
+        let rhs = if capture_rhs {
+            Some(v.clone().export(&value.ty)?)
+        } else {
+            None
+        };
         match place {
             Place::Local(id) => {
                 if contains_ref(&value.ty)
@@ -1482,7 +1487,7 @@ impl Frame<'_, '_> {
                     .ok_or_else(|| Stop::Trap("index out of bounds".into()))? = v;
             }
         }
-        Ok(())
+        Ok(rhs)
     }
 }
 
@@ -2800,11 +2805,13 @@ struct Invocation {
 }
 // Opt-in independent scalar trace. The normal interpreter passes None and
 // keeps its original semantics and fuel count. No machine metadata enters.
-use rable_x86_model::{O0CallEvent, O0CallSiteId};
+use rable_x86_model::{O0CallEvent, O0CallSiteId, O0LoopEdgeKind, O0LoopEvent};
 struct ScalarTrace<'p> {
     ids: BTreeMap<&'p str, usize>,
     next: usize,
     events: Vec<O0CallEvent>,
+    loop_events: Option<Vec<O0LoopEvent>>,
+    copy_events: Option<Vec<crate::CopySourceEvent>>,
 }
 fn scalar_word(v: &Value) -> Result<u64> {
     match v {
@@ -2856,9 +2863,128 @@ pub(crate) fn execute_closed_o0_calls(
             .collect(),
         next: 0,
         events: vec![],
+        loop_events: None,
+        copy_events: None,
     });
     let value = invoke_traced(&names, f, &[], &mut fuel, 1, &mut trace, None)?.value;
     Ok((value, trace.unwrap().events))
+}
+// Separate opt-in root CFG trace. Uses the same interpreter and fuel, and
+// reports no trace for a trapped or incomplete invocation.
+fn loop_word(v: &Value) -> Result<u64> {
+    Ok(match v {
+        Value::I8(v) => *v as u64,
+        Value::I16(v) => *v as u64,
+        Value::I32(v) => *v as u64,
+        Value::I64(v) => *v as u64,
+        Value::U8(v) => u64::from(*v),
+        Value::U16(v) => u64::from(*v),
+        Value::U32(v) => u64::from(*v),
+        Value::U64(v) => *v,
+        Value::Bool(v) => u64::from(*v),
+        _ => return trap("O0 loop non-scalar return"),
+    })
+}
+fn loop_event(trace: &mut Option<ScalarTrace<'_>>, e: O0LoopEvent) -> Result<()> {
+    if let Some(events) = trace.as_mut().and_then(|t| t.loop_events.as_mut()) {
+        if events.len() >= 200_000 {
+            return Err(Stop::Limit);
+        }
+        events.push(e);
+    }
+    Ok(())
+}
+fn copy_slots(frame: &Frame<'_, '_>) -> Result<Vec<Option<Value>>> {
+    frame
+        .slots
+        .iter()
+        .zip(&frame.f.locals)
+        .map(|(data, local)| {
+            data.as_ref()
+                .map(|value| value.clone().export(&local.ty))
+                .transpose()
+        })
+        .collect()
+}
+fn copy_snapshot(
+    trace: &Option<ScalarTrace<'_>>,
+    frame: &Frame<'_, '_>,
+) -> Result<Option<Vec<Option<Value>>>> {
+    if trace.as_ref().is_some_and(|t| t.copy_events.is_some()) {
+        Ok(Some(copy_slots(frame)?))
+    } else {
+        Ok(None)
+    }
+}
+fn copy_record(trace: &mut Option<ScalarTrace<'_>>, event: crate::CopySourceEvent) -> Result<()> {
+    if let Some(events) = trace.as_mut().and_then(|t| t.copy_events.as_mut()) {
+        if events.len() >= 16_384 {
+            return Err(Stop::Limit);
+        }
+        events.push(event);
+    }
+    Ok(())
+}
+pub(crate) fn execute_closed_o0_copy(
+    program: &Program,
+    mut fuel: u64,
+) -> Result<(Value, Vec<crate::CopySourceEvent>)> {
+    let [f] = program.functions.as_slice() else {
+        return trap("Copy trace single main required");
+    };
+    if fuel > 100_000 || f.locals.len() > 256 || f.blocks.len() > 256 {
+        return Err(Stop::Limit);
+    }
+    if f.name != "main"
+        || !f.params.is_empty()
+        || f.blocks
+            .iter()
+            .flat_map(|b| &b.statements)
+            .any(|s| matches!(s, Statement::Call { .. }))
+    {
+        return trap("Copy trace unsupported source root");
+    }
+    let names = call_graph(program)?;
+    let mut trace = Some(ScalarTrace {
+        ids: BTreeMap::new(),
+        next: 0,
+        events: vec![],
+        loop_events: None,
+        copy_events: Some(vec![]),
+    });
+    let value = invoke_traced(&names, f, &[], &mut fuel, 1, &mut trace, None)?.value;
+    Ok((value, trace.and_then(|t| t.copy_events).ok_or(Stop::Limit)?))
+}
+
+pub(crate) fn execute_closed_o0_loop(
+    program: &Program,
+    mut fuel: u64,
+) -> Result<(Value, Vec<O0LoopEvent>)> {
+    let [f] = program.functions.as_slice() else {
+        return trap("O0 loop single main required");
+    };
+    if fuel > 1_000_000 {
+        return Err(Stop::Limit);
+    }
+    if f.name != "main"
+        || !f.params.is_empty()
+        || f.locals
+            .iter()
+            .any(|l| !l.ty.is_integer() && l.ty != Ty::Bool)
+        || !f.ret.is_integer() && f.ret != Ty::Bool
+    {
+        return trap("O0 loop scalar source profile differs");
+    }
+    let names = call_graph(program)?;
+    let mut trace = Some(ScalarTrace {
+        ids: BTreeMap::new(),
+        next: 0,
+        events: vec![],
+        loop_events: Some(vec![]),
+        copy_events: None,
+    });
+    let value = invoke_traced(&names, f, &[], &mut fuel, 1, &mut trace, None)?.value;
+    Ok((value, trace.and_then(|t| t.loop_events).ok_or(Stop::Limit)?))
 }
 fn invoke(
     names: &Functions<'_>,
@@ -2904,7 +3030,10 @@ fn invoke_traced(
     for e in &f.requires {
         frame.check(e, "precondition false")?;
     }
-    let activation = if let Some(trace) = trace.as_mut() {
+    let activation = if let Some(trace) = trace
+        .as_mut()
+        .filter(|t| t.loop_events.is_none() && t.copy_events.is_none())
+    {
         if depth > 8 {
             return Err(Stop::Limit);
         }
@@ -2932,6 +3061,8 @@ fn invoke_traced(
         for e in &block.invariants {
             frame.check(e, "loop invariant false")?;
         }
+        loop_event(trace, O0LoopEvent::Enter { block: pc })?;
+        copy_record(trace, crate::CopySourceEvent::Enter(pc))?;
         for (stmt_index, s) in block.statements.iter().enumerate() {
             frame.tick()?;
             match s {
@@ -2940,6 +3071,9 @@ fn invoke_traced(
                     function,
                     args,
                 } => {
+                    if trace.as_ref().is_some_and(|t| t.loop_events.is_some()) {
+                        return trap("O0 loop trace cannot call");
+                    }
                     let Some(&callee) = names.get(function.as_str()) else {
                         return trap("unknown callee");
                     };
@@ -3007,7 +3141,24 @@ fn invoke_traced(
                         })?;
                     }
                 }
-                Statement::Assign { place, value } => frame.set(place, value)?,
+                Statement::Assign { place, value } => {
+                    let before = copy_snapshot(trace, &frame)?;
+                    let rhs = frame.set(place, value, before.is_some())?;
+                    if let (Some(before), Some(rhs)) = (before, rhs) {
+                        copy_record(
+                            trace,
+                            crate::CopySourceEvent::Stage {
+                                site: crate::CopySourceSite::Assign {
+                                    block: pc,
+                                    statement: stmt_index,
+                                },
+                                before,
+                                rhs,
+                                after: copy_slots(&frame)?,
+                            },
+                        )?;
+                    }
+                }
                 Statement::Check {
                     id,
                     kind,
@@ -3028,23 +3179,58 @@ fn invoke_traced(
             }
         }
         match &block.terminator {
-            Terminator::Goto(next) => pc = *next,
+            Terminator::Goto(next) => {
+                loop_event(
+                    trace,
+                    O0LoopEvent::Edge {
+                        from: pc,
+                        to: *next,
+                        kind: O0LoopEdgeKind::Jump,
+                    },
+                )?;
+                pc = *next;
+            }
             Terminator::Branch {
                 condition,
                 then_block,
                 else_block,
             } => {
-                pc = if frame.eval(condition, Mode::Machine)?.boolean()? {
-                    *then_block
+                let condition_value = frame.eval(condition, Mode::Machine)?.boolean()?;
+                if let Some(before) = copy_snapshot(trace, &frame)? {
+                    copy_record(
+                        trace,
+                        crate::CopySourceEvent::Stage {
+                            site: crate::CopySourceSite::Branch { block: pc },
+                            rhs: Value::Bool(condition_value),
+                            after: before.clone(),
+                            before,
+                        },
+                    )?;
+                }
+                let (to, kind) = if condition_value {
+                    (*then_block, O0LoopEdgeKind::BranchTrue)
                 } else {
-                    *else_block
+                    (*else_block, O0LoopEdgeKind::BranchFalse)
                 };
+                loop_event(trace, O0LoopEvent::Edge { from: pc, to, kind })?;
+                pc = to;
             }
             Terminator::Return(expr) => {
                 if expr.ty != f.ret {
                     return trap("return type mismatch");
                 }
                 let value = frame.eval(expr, Mode::Machine)?;
+                if let Some(before) = copy_snapshot(trace, &frame)? {
+                    copy_record(
+                        trace,
+                        crate::CopySourceEvent::Stage {
+                            site: crate::CopySourceSite::Return { block: pc },
+                            rhs: value.clone().export(&expr.ty)?,
+                            after: before.clone(),
+                            before,
+                        },
+                    )?;
+                }
                 frame.result = Some(value.clone());
                 for post in &f.ensures {
                     frame.check(post, "postcondition false")?;
@@ -3078,7 +3264,19 @@ fn invoke_traced(
                     }
                 }
                 let value = value.export(&f.ret)?;
-                if let Some(trace) = trace.as_mut() {
+                if trace.as_ref().is_some_and(|t| t.loop_events.is_some()) {
+                    loop_event(
+                        trace,
+                        O0LoopEvent::Return {
+                            block: pc,
+                            word: loop_word(&value)?,
+                        },
+                    )?;
+                }
+                if let Some(trace) = trace
+                    .as_mut()
+                    .filter(|t| t.loop_events.is_none() && t.copy_events.is_none())
+                {
                     trace.emit(O0CallEvent::Return {
                         activation: activation.ok_or(Stop::Limit)?,
                         value: scalar_word(&value)?,
