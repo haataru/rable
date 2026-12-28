@@ -455,7 +455,7 @@ mod tests {
             hidden_words: None,
             local_words: 8,
             entry_block: 0,
-            entry_jump: 45,
+            entry_jump: 46,
             blocks: BTreeMap::from([(
                 50,
                 FoldCopyBlock {
@@ -465,7 +465,7 @@ mod tests {
                 },
             )]),
             branches: BTreeMap::from([(
-                45,
+                46,
                 FoldCopyBranch {
                     target: 50,
                     conditional: false,

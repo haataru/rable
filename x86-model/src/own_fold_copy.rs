@@ -177,7 +177,7 @@ struct Activation {
 }
 enum After {
     Call {
-        activation: Activation,
+        activation: Box<Activation>,
         root: bool,
     },
     Return,
@@ -651,17 +651,16 @@ impl<'p> Watch<'p> {
                     }
                     _ => {}
                 }
-                if let Some(d) = f.local_writes.get(&off) {
-                    if i.mnemonic() != M::Mov
+                if let Some(d) = f.local_writes.get(&off)
+                    && (i.mnemonic() != M::Mov
                         || i.op0_kind() != K::Memory
                         || i.op1_kind() != K::Register
                         || i.memory_base() != R::RBP
                         || i.memory_index() != R::None
                         || i.memory_displacement64() as i64 != i64::from(*d)
-                        || Cpu::width(&i, 0)? != 8
-                    {
-                        return err("own fold Copy static local write differs");
-                    }
+                        || Cpu::width(&i, 0)? != 8)
+                {
+                    return err("own fold Copy static local write differs");
                 }
                 if f.hidden_stores.contains_key(&off)
                     && (i.mnemonic() != M::Mov
@@ -935,7 +934,7 @@ impl<'p> Watch<'p> {
                 self.pending = Some((
                     i.ip(),
                     After::Call {
-                        activation,
+                        activation: Box::new(activation),
                         root: true,
                     },
                 ));
@@ -1000,7 +999,7 @@ impl<'p> Watch<'p> {
                 }
                 let activation = self.entering(cpu, i, s.callee, Some(origin), s.hidden_base)?;
                 After::Call {
-                    activation,
+                    activation: Box::new(activation),
                     root: false,
                 }
             }
@@ -1131,7 +1130,7 @@ impl<'p> Watch<'p> {
                 {
                     return err("own fold Copy actual CALL transfer differs");
                 }
-                self.active.push(a);
+                self.active.push(*a);
                 if root {
                     self.stats.roots += 1;
                 } else {
