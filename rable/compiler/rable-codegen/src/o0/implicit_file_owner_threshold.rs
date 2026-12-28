@@ -6,7 +6,7 @@ use rable_logic::{
     ProofFileOpenOutcome as OpenResult, ProofFileReadObservation as Read,
     ProofFileReadOutcome as ReadResult, ProofValue, VerifiedFileBuffer,
 };
-use rable_mir::ownership::byte_buffer::{self as ir, Op};
+use rable_mir::ownership::byte_buffer::Op;
 use rable_semantics::{
     DescriptorEvent, DescriptorRole, ElfFileObservation, FileClosePolicy, FileOpenObservation,
     FileOpenOutcome, FileOpenPolicy, FilePolicy, FileReadObservation, FileReadPolicy, OpenFailure,
