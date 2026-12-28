@@ -440,6 +440,44 @@ mod tests {
         assert!(compare_image(&p2, &noncanonical, &plan2).is_err());
         validate_emission(&p, &elf, &e).unwrap();
         validate_emission(&p2, &elf2, &e2).unwrap();
+        // Loosening a checked narrowing cast's source bound changes no
+        // value in this valid case. Exact source-derived guard still rejects.
+        let cast = proof(
+            "#[verified] #[total] fn main()->i8 ensures{result==-128}{let a:i16=-128;return cast::<i8>(a);}",
+        );
+        let (ce, ci) = candidate(&cast);
+        let cp = guard_witness(&cast, &ce).unwrap();
+        let mut bad = ci.clone();
+        let at = bad[TEXT..]
+            .windows(10)
+            .position(|w| w[..2] == [0x48, 0xb9] && w[2..] == ((-128i64) as u64).to_le_bytes())
+            .unwrap()
+            + TEXT;
+        bad[at + 2] = 0x7f;
+        assert_eq!(
+            model_linux_elf(&bad, FUEL).unwrap().exit_arg,
+            (-128i64) as u64
+        );
+        assert!(compare_image(&cast, &bad, &cp).is_err());
+        // The narrow signed MIN/-1 branch is NOT executed for divisor 3.
+        // Its altered minimum must nevertheless fail independent decoding.
+        let div = proof(
+            "#[verified] #[total] fn main()->i16 ensures{result==-2}{let a:i16=-7;let b:i16=3;return a/b;}",
+        );
+        let (de, di) = candidate(&div);
+        let dp = guard_witness(&div, &de).unwrap();
+        let mut bad = di.clone();
+        let at = bad[TEXT..]
+            .windows(10)
+            .position(|w| w[..2] == [0x48, 0xb9] && w[2..] == ((-32768i64) as u64).to_le_bytes())
+            .unwrap()
+            + TEXT;
+        bad[at + 2] = 1;
+        assert_eq!(
+            model_linux_elf(&bad, FUEL).unwrap().exit_arg,
+            (-2i64) as u64
+        );
+        assert!(compare_image(&div, &bad, &dp).is_err());
     }
     #[test]
     fn invalid_source_width_operations_never_acquire_emission() {
