@@ -18,7 +18,7 @@ pub(super) struct WidthArtifact {
     bytes: Vec<u8>,
 }
 
-fn same_emission(left: &WidthEmission, right: &WidthEmission) -> bool {
+pub(super) fn same_emission(left: &WidthEmission, right: &WidthEmission) -> bool {
     left.bytes == right.bytes
         && left.frame_bytes == right.frame_bytes
         && left.block_offsets == right.block_offsets
