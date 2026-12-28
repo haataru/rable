@@ -51,9 +51,12 @@ fn cell_depths(bytes: &[u8]) -> Result<Vec<usize>, String> {
     let mut initialized = [false; 4];
     let mut depth = 0usize;
     let mut depths = vec![];
-    let cells = bytes[FIRST_CELL..].chunks_exact(8);
+    let (cells, tail) = bytes[FIRST_CELL..].as_chunks::<8>();
+    if !tail.is_empty() {
+        return err("tiny target instruction cell remainder differs");
+    }
     let count = cells.len();
-    for (index, cell) in cells.enumerate() {
+    for (index, cell) in cells.iter().enumerate() {
         let last = index + 1 == count;
         let slot = |offset: u8| -> Result<usize, String> {
             if offset > 24 || !offset.is_multiple_of(8) {
