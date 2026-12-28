@@ -12,9 +12,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod module;
 pub use module::{
-    LoanBinding, LoanPlace, SequenceModuleArgument, SequenceModuleEvent, SequenceModuleObservation,
+    CanonicalSequenceHistory, CanonicalTypedSequenceError, LoanBinding, LoanPlace,
+    SequenceModuleArgument, SequenceModuleEvent, SequenceModuleObservation,
     SequenceModuleProofError, SequenceModuleResult, SequenceModuleSite, SequenceOwnerSnapshot,
-    TextConversionKind, VerifiedSequenceModule, verify_sequence_module,
+    TextConversionKind, VerifiedCanonicalTypedSequence, VerifiedSequenceModule,
+    verify_canonical_typed_sequence, verify_sequence_module,
 };
 
 const MAX_PATHS: usize = 8192;

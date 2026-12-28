@@ -10,6 +10,49 @@ fn diag(block: Option<BlockId>, op: Option<usize>, issue: Issue) -> Diagnostic {
     Diagnostic { block, op, issue }
 }
 
+// Shared structural resource flow. A canonical ordinary target has only a
+// Copy signature and never a SequenceFunction or invented return relation.
+#[derive(Clone, Copy)]
+enum ModuleView<'a> {
+    Standalone(&'a SequenceModule),
+    Canonical(&'a CanonicalSequenceBodies),
+}
+impl<'a> ModuleView<'a> {
+    fn len(self) -> usize {
+        match self {
+            Self::Standalone(m) => m.functions.len(),
+            Self::Canonical(m) => m.len(),
+        }
+    }
+    fn entry(self) -> FunctionId {
+        match self {
+            Self::Standalone(m) => m.entry,
+            Self::Canonical(m) => m.entry(),
+        }
+    }
+    fn shapes(self) -> &'a [Ty] {
+        match self {
+            Self::Standalone(m) => &m.shapes,
+            Self::Canonical(m) => m.shapes(),
+        }
+    }
+    fn body(self, id: FunctionId) -> Option<&'a SequenceFunction> {
+        match self {
+            Self::Standalone(m) => m.functions.get(id),
+            Self::Canonical(m) => m.body(id),
+        }
+    }
+    fn pure(self, id: FunctionId) -> Option<&'a SequencePureSignature> {
+        match self {
+            Self::Standalone(_) => None,
+            Self::Canonical(m) => m.pure_signature(id),
+        }
+    }
+    fn typed(self) -> impl Iterator<Item = (FunctionId, &'a SequenceFunction)> {
+        (0..self.len()).filter_map(move |id| self.body(id).map(|body| (id, body)))
+    }
+}
+
 struct Frame<'a> {
     shapes: &'a [Ty],
     locals: &'a [LocalDecl],
@@ -116,7 +159,7 @@ impl<'a> Frame<'a> {
         &self,
         op: &Op,
         metadata: &mut usize,
-        module: Option<&SequenceModule>,
+        module: Option<ModuleView<'_>>,
     ) -> R<Option<LocalId>> {
         let written = match op {
             Op::Copy { dest, value } => {
@@ -225,11 +268,29 @@ impl<'a> Frame<'a> {
             }
             Op::Call { callee, args, dest } => {
                 let module = module.ok_or(Issue::UnsupportedCall)?;
-                let target = module
-                    .functions
-                    .get(*callee)
-                    .ok_or(Issue::InvalidFunction)?;
-                require(*callee != module.entry, Issue::InvalidFunction)?;
+                require(*callee != module.entry(), Issue::InvalidFunction)?;
+                if let Some(signature) = module.pure(*callee) {
+                    require(
+                        args.len() == signature.params.len(),
+                        Issue::InvalidParameter,
+                    )?;
+                    shape::charge(metadata, args.len())?;
+                    for (arg, &param) in args.iter().zip(&signature.params) {
+                        let CallArg::Copy(operand) = arg else {
+                            return Err(Issue::WrongType);
+                        };
+                        require(
+                            self.operand_shape(operand, metadata)? == param,
+                            Issue::WrongType,
+                        )?;
+                    }
+                    let CallDest::Copy(id) = *dest else {
+                        return Err(Issue::InvalidReturn);
+                    };
+                    require(self.copy_shape(id)? == signature.result, Issue::WrongType)?;
+                    return Ok(Some(id));
+                }
+                let target = module.body(*callee).ok_or(Issue::InvalidFunction)?;
                 require(args.len() == target.params.len(), Issue::InvalidParameter)?;
                 shape::charge(metadata, args.len())?;
                 let formal = Frame::function(self.shapes, target);
@@ -406,7 +467,7 @@ fn successors(exit: &Exit) -> [Option<BlockId>; 2] {
 fn preflight(
     p: &Frame<'_>,
     metadata: &mut usize,
-    module: Option<&SequenceModule>,
+    module: Option<ModuleView<'_>>,
 ) -> Checked<(Vec<BlockId>, usize)> {
     let setup = |issue| diag(None, None, issue);
     require(p.entry < p.blocks.len(), Issue::InvalidEntry).map_err(setup)?;
@@ -764,7 +825,7 @@ fn check_flow(
     order: Vec<BlockId>,
     work: usize,
     callees: Option<&[Option<CheckedSequence>]>,
-    module: Option<&SequenceModule>,
+    module: Option<ModuleView<'_>>,
 ) -> Checked<CheckedSequence> {
     let mut peak = 0usize;
     let mut cells = 0usize;
@@ -807,12 +868,29 @@ fn check_flow(
             let at = |issue| diag(Some(block), Some(index), issue);
             let created = Origin::Created { block, op: index };
             if let Op::Call { callee, args, dest } = op {
+                // No owner transfer, suspension or fake pure summary. The
+                // structural check above established only copy scalar roles.
+                if module.and_then(|m| m.pure(*callee)).is_some() {
+                    for arg in args {
+                        let CallArg::Copy(operand) = arg else {
+                            return Err(at(Issue::WrongType));
+                        };
+                        flow.read(operand).map_err(at)?;
+                    }
+                    let CallDest::Copy(id) = *dest else {
+                        return Err(at(Issue::InvalidReturn));
+                    };
+                    flow.values.insert(id);
+                    flow.measure(p, shapes, &mut peak, &mut cells, (0, 0))
+                        .map_err(at)?;
+                    continue;
+                }
                 let summary = callees
                     .and_then(|checked| checked.get(*callee))
                     .and_then(Option::as_ref)
                     .ok_or_else(|| at(Issue::UnsupportedCall))?;
                 let target = module
-                    .and_then(|m| m.functions.get(*callee))
+                    .and_then(|m| m.body(*callee))
                     .ok_or_else(|| at(Issue::UnsupportedCall))?;
                 // Count caller prestate, then suspended nonpassed owners
                 // and formal loans plus the callee peak (which includes
@@ -1066,7 +1144,7 @@ fn function_name(name: &str) -> bool {
 
 // Static calls in all blocks contribute to both the effect set and the
 // nonrecursive graph. Do not ignore a dead call's type or graph edge.
-fn call_edges(module: &SequenceModule, f: &SequenceFunction) -> R<BTreeSet<FunctionId>> {
+fn call_edges(module: ModuleView<'_>, f: &SequenceFunction) -> R<BTreeSet<FunctionId>> {
     let mut edges = BTreeSet::new();
     let mut alloc = matches!(f.result, FunctionResult::Owner(_))
         || f.params.iter().any(|&p| {
@@ -1077,12 +1155,11 @@ fn call_edges(module: &SequenceModule, f: &SequenceFunction) -> R<BTreeSet<Funct
             match op {
                 Op::Copy { .. } | Op::Project { .. } => {}
                 Op::Call { callee, .. } => {
-                    let target = module
-                        .functions
-                        .get(*callee)
-                        .ok_or(Issue::InvalidFunction)?;
-                    alloc |= target.effects.as_slice() == [Effect::Alloc];
-                    edges.insert(*callee);
+                    if module.pure(*callee).is_none() {
+                        let target = module.body(*callee).ok_or(Issue::InvalidFunction)?;
+                        alloc |= target.effects.as_slice() == [Effect::Alloc];
+                        edges.insert(*callee);
+                    }
                 }
                 _ => alloc = true,
             }
@@ -1100,17 +1177,17 @@ fn call_edges(module: &SequenceModule, f: &SequenceFunction) -> R<BTreeSet<Funct
     Ok(edges)
 }
 
-pub fn check_module(module: &SequenceModule) -> ModuleChecked<CheckedSequenceModule> {
+fn check_module_view(module: ModuleView<'_>) -> ModuleChecked<CheckedCanonicalSequenceBodies> {
     let setup = |issue| module_issue(None, issue);
-    let count = module.functions.len();
+    let count = module.len();
     require(count <= MAX_FUNCTIONS, Issue::Limit).map_err(setup)?;
-    require(module.entry < count, Issue::InvalidEntry).map_err(setup)?;
+    require(module.entry() < count, Issue::InvalidEntry).map_err(setup)?;
 
     // Before visiting variable-size metadata, check aggregate static caps.
     let mut locals = 0usize;
     let mut blocks = 0usize;
     let mut ops = 0usize;
-    for (id, f) in module.functions.iter().enumerate() {
+    for (id, f) in module.typed() {
         let at = |issue| module_issue(Some(id), issue);
         locals = locals
             .checked_add(f.locals.len())
@@ -1132,9 +1209,33 @@ pub fn check_module(module: &SequenceModule) -> ModuleChecked<CheckedSequenceMod
     }
 
     let mut metadata = MAX_WORK;
-    let shapes = check_shapes(&module.shapes, &mut metadata).map_err(setup)?;
+    let shapes = check_shapes(module.shapes(), &mut metadata).map_err(setup)?;
     let mut names = BTreeSet::new();
-    for (id, f) in module.functions.iter().enumerate() {
+    for id in 0..count {
+        if let Some(pure) = module.pure(id) {
+            let at = |issue| module_issue(Some(id), issue);
+            let scalar = |id| matches!(module.shapes().get(id), Some(Ty::U8 | Ty::U64 | Ty::Bool));
+            require(
+                pure.name.len() <= MAX_NAME_BYTES
+                    && function_name(&pure.name)
+                    && names.insert(&pure.name),
+                Issue::InvalidFunction,
+            )
+            .map_err(at)?;
+            require(
+                pure.params.len() <= MAX_PARAMS
+                    && pure.params.iter().all(|&id| scalar(id))
+                    && scalar(pure.result),
+                Issue::WrongType,
+            )
+            .map_err(at)?;
+            shape::charge(&mut metadata, pure.name.len()).map_err(at)?;
+            shape::charge(&mut metadata, pure.params.len()).map_err(at)?;
+        } else {
+            require(module.body(id).is_some(), Issue::InvalidFunction).map_err(setup)?;
+        }
+    }
+    for (id, f) in module.typed() {
         let at = |issue| module_issue(Some(id), issue);
         require(
             f.name.len() <= MAX_NAME_BYTES && function_name(&f.name) && names.insert(&f.name),
@@ -1149,7 +1250,7 @@ pub fn check_module(module: &SequenceModule) -> ModuleChecked<CheckedSequenceMod
             Issue::InvalidEffect,
         )
         .map_err(at)?;
-        let frame = Frame::function(&module.shapes, f);
+        let frame = Frame::function(module.shapes(), f);
         // Prevalidate formal signatures used by all callers.
         let mut params = BTreeSet::new();
         for &param in &f.params {
@@ -1163,8 +1264,10 @@ pub fn check_module(module: &SequenceModule) -> ModuleChecked<CheckedSequenceMod
         check_relation(f, &frame, &shapes, &mut metadata).map_err(at)?;
     }
 
-    let entry = &module.functions[module.entry];
-    let entry_site = |issue| module_issue(Some(module.entry), issue);
+    let entry = module
+        .body(module.entry())
+        .ok_or_else(|| setup(Issue::InvalidEntry))?;
+    let entry_site = |issue| module_issue(Some(module.entry()), issue);
     require(
         entry.name == "main"
             && entry.params.is_empty()
@@ -1174,11 +1277,11 @@ pub fn check_module(module: &SequenceModule) -> ModuleChecked<CheckedSequenceMod
     .map_err(entry_site)?;
     require(entry.effects == [Effect::Alloc], Issue::InvalidEffect).map_err(entry_site)?;
 
-    let mut frames = Vec::with_capacity(count);
-    let mut edges = Vec::with_capacity(count);
+    let mut frames = vec![None; count];
+    let mut edges = vec![BTreeSet::new(); count];
     let mut work = 0usize;
-    for (id, f) in module.functions.iter().enumerate() {
-        let frame = Frame::function(&module.shapes, f);
+    for (id, f) in module.typed() {
+        let frame = Frame::function(module.shapes(), f);
         let (order, local_work) =
             preflight(&frame, &mut metadata, Some(module)).map_err(|d| module_diag(Some(id), d))?;
         work = work
@@ -1186,8 +1289,8 @@ pub fn check_module(module: &SequenceModule) -> ModuleChecked<CheckedSequenceMod
             .ok_or_else(|| setup(Issue::Limit))?;
         require(work <= MAX_WORK, Issue::Limit).map_err(setup)?;
         let calls = call_edges(module, f).map_err(|issue| module_issue(Some(id), issue))?;
-        edges.push(calls);
-        frames.push(Some((order, local_work)));
+        edges[id] = calls;
+        frames[id] = Some((order, local_work));
     }
 
     // Process leaves first, then callers. A bounded deterministic search
@@ -1196,10 +1299,12 @@ pub fn check_module(module: &SequenceModule) -> ModuleChecked<CheckedSequenceMod
     let mut checked: Vec<Option<CheckedSequence>> = vec![None; count];
     let mut depths = vec![0usize; count];
     let mut stack_locals = vec![0usize; count];
-    for _ in 0..count {
+    for _ in 0..module.typed().count() {
         let id = (0..count)
             .find(|&id| {
-                checked[id].is_none() && edges[id].iter().all(|&callee| checked[callee].is_some())
+                frames[id].is_some()
+                    && checked[id].is_none()
+                    && edges[id].iter().all(|&callee| checked[callee].is_some())
             })
             .ok_or_else(|| setup(Issue::CallCycle))?;
         let at = |issue| module_issue(Some(id), issue);
@@ -1215,14 +1320,15 @@ pub fn check_module(module: &SequenceModule) -> ModuleChecked<CheckedSequenceMod
             .map(|&callee| stack_locals[callee])
             .max()
             .unwrap_or(0);
-        stack_locals[id] = module.functions[id]
+        let body = module.body(id).ok_or_else(|| at(Issue::InvalidFunction))?;
+        stack_locals[id] = body
             .locals
             .len()
             .checked_add(child_locals)
             .ok_or_else(|| at(Issue::Limit))?;
         require(stack_locals[id] <= MAX_LOCALS, Issue::Limit).map_err(at)?;
 
-        let frame = Frame::function(&module.shapes, &module.functions[id]);
+        let frame = Frame::function(module.shapes(), body);
         let (order, local_work) = frames[id]
             .take()
             .ok_or_else(|| at(Issue::InvalidFunction))?;
@@ -1238,20 +1344,50 @@ pub fn check_module(module: &SequenceModule) -> ModuleChecked<CheckedSequenceMod
         checked[id] = Some(bounds);
     }
 
-    let functions: Vec<CheckedSequence> = checked
-        .into_iter()
-        .collect::<Option<_>>()
-        .ok_or_else(|| setup(Issue::InvalidFunction))?;
-    let peak_owners = functions.iter().map(|f| f.peak_owners).max().unwrap_or(0);
-    let peak_cells = functions.iter().map(|f| f.peak_cells).max().unwrap_or(0);
-    Ok(CheckedSequenceModule {
+    let peak_owners = checked
+        .iter()
+        .flatten()
+        .map(|f| f.peak_owners)
+        .max()
+        .unwrap_or(0);
+    let peak_cells = checked
+        .iter()
+        .flatten()
+        .map(|f| f.peak_cells)
+        .max()
+        .unwrap_or(0);
+    Ok(CheckedCanonicalSequenceBodies {
         shapes,
-        functions,
+        functions: checked,
         peak_owners,
         peak_cells,
-        peak_locals: stack_locals.into_iter().max().unwrap_or(0),
-        call_depth: depths.into_iter().max().unwrap_or(0),
-        work,
+        peak_sequence_locals: stack_locals.into_iter().max().unwrap_or(0),
+        sequence_call_depth: depths.into_iter().max().unwrap_or(0),
+        sequence_work: work,
+    })
+}
+
+pub(crate) fn check_canonical_bodies(
+    module: &CanonicalSequenceBodies,
+) -> ModuleChecked<CheckedCanonicalSequenceBodies> {
+    check_module_view(ModuleView::Canonical(module))
+}
+
+pub fn check_module(module: &SequenceModule) -> ModuleChecked<CheckedSequenceModule> {
+    let checked = check_module_view(ModuleView::Standalone(module))?;
+    let functions = checked
+        .functions
+        .into_iter()
+        .collect::<Option<_>>()
+        .ok_or_else(|| module_issue(None, Issue::InvalidFunction))?;
+    Ok(CheckedSequenceModule {
+        shapes: checked.shapes,
+        functions,
+        peak_owners: checked.peak_owners,
+        peak_cells: checked.peak_cells,
+        peak_locals: checked.peak_sequence_locals,
+        call_depth: checked.sequence_call_depth,
+        work: checked.sequence_work,
     })
 }
 

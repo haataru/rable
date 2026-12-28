@@ -471,3 +471,80 @@ pub struct CheckedSequenceModule {
     pub call_depth: usize,
     pub work: usize,
 }
+
+/// Ordinary pure ABI only. The actual function body remains in ordinary MIR;
+/// it is never fabricated as an owned-sequence frame or proof relation.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SequencePureSignature {
+    pub(crate) name: String,
+    pub(crate) params: Vec<ShapeId>,
+    pub(crate) result: ShapeId,
+}
+impl SequencePureSignature {
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    pub fn params(&self) -> &[ShapeId] {
+        &self.params
+    }
+    pub fn result(&self) -> ShapeId {
+        self.result
+    }
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum CanonicalSequenceBody {
+    Sequence(SequenceFunction),
+    Pure(SequencePureSignature),
+}
+
+/// Canonical declaration IDs are the global source IDs, not indices into an
+/// independently accepted SequenceModule. This representation has no legacy
+/// execution/conversion authority.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CanonicalSequenceBodies {
+    pub(crate) shapes: Vec<Ty>,
+    pub(crate) bodies: Vec<CanonicalSequenceBody>,
+    pub(crate) entry: FunctionId,
+}
+impl CanonicalSequenceBodies {
+    pub fn shapes(&self) -> &[Ty] {
+        &self.shapes
+    }
+    pub fn len(&self) -> usize {
+        self.bodies.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.bodies.is_empty()
+    }
+    pub fn entry(&self) -> FunctionId {
+        self.entry
+    }
+    pub fn body(&self, id: FunctionId) -> Option<&SequenceFunction> {
+        match self.bodies.get(id)? {
+            CanonicalSequenceBody::Sequence(body) => Some(body),
+            CanonicalSequenceBody::Pure(_) => None,
+        }
+    }
+    pub fn pure_signature(&self, id: FunctionId) -> Option<&SequencePureSignature> {
+        match self.bodies.get(id)? {
+            CanonicalSequenceBody::Pure(signature) => Some(signature),
+            CanonicalSequenceBody::Sequence(_) => None,
+        }
+    }
+}
+pub(crate) use crate::lower::sequence::lower_canonical_bodies;
+pub(crate) use check::check_canonical_bodies;
+
+/// Resource-side structural bounds only. Pure helper body locals, work and
+/// depth are deliberately not included; a separate ordinary proof/metered
+/// replay must establish mixed execution. Pure declaration slots remain None.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CheckedCanonicalSequenceBodies {
+    pub shapes: Vec<ElementShape>,
+    pub functions: Vec<Option<CheckedSequence>>,
+    pub peak_owners: usize,
+    pub peak_cells: usize,
+    pub peak_sequence_locals: usize,
+    pub sequence_call_depth: usize,
+    pub sequence_work: usize,
+}

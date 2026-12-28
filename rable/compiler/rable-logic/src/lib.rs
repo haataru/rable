@@ -172,11 +172,13 @@ pub use typed_machine_layout::{
 pub mod owned;
 mod owned_sequence;
 pub use owned_sequence::{
-    LoanBinding, LoanPlace, OwnedSequenceProofError, SequenceGrowthDecision, SequenceGrowthOutcome,
-    SequenceModuleArgument, SequenceModuleEvent, SequenceModuleObservation,
-    SequenceModuleProofError, SequenceModuleResult, SequenceModuleSite, SequenceNormalObservation,
-    SequenceOwnerSnapshot, SequenceSite, TextConversionKind, VerifiedOwnedSequence,
-    VerifiedSequenceModule, verify_owned_sequence, verify_sequence_module,
+    CanonicalSequenceHistory, CanonicalTypedSequenceError, LoanBinding, LoanPlace,
+    OwnedSequenceProofError, SequenceGrowthDecision, SequenceGrowthOutcome, SequenceModuleArgument,
+    SequenceModuleEvent, SequenceModuleObservation, SequenceModuleProofError, SequenceModuleResult,
+    SequenceModuleSite, SequenceNormalObservation, SequenceOwnerSnapshot, SequenceSite,
+    TextConversionKind, VerifiedCanonicalTypedSequence, VerifiedOwnedSequence,
+    VerifiedSequenceModule, verify_canonical_typed_sequence, verify_owned_sequence,
+    verify_sequence_module,
 };
 pub mod portable;
 pub mod read_prefix_rule;

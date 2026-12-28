@@ -3,6 +3,8 @@
 //! descriptors. A loan is never a second owning slot. All quantities
 //! here are mathematical values; no external storage is accessed.
 use super::*;
+use crate::{MeteredOutcome, Value as OrdinaryValue, execute_metered};
+use rable_mir::canonical_program::{CallKind, CallSite, sequence::CanonicalSequenceProgram};
 
 mod relation;
 use relation::{argument_cost, prefix_cost, relation_holds, result_cost};
@@ -142,6 +144,108 @@ pub struct ModuleReport {
     pub executed_work: usize,
 }
 
+/// Qualified typed backing descriptor, observation only (no owner authority).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CanonicalSequenceOwner {
+    pub function: ir::FunctionId,
+    pub activation: usize,
+    pub local: LocalId,
+    pub identity: u64,
+    pub shape: ir::ShapeId,
+    pub flavor: ir::OwnerFlavor,
+    pub capacity: u64,
+    pub initialized: Vec<ir::Value>,
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CanonicalSequenceCall {
+    pub site: CallSite,
+    pub activation: usize,
+    pub destination: LocalId,
+    pub arguments: Vec<TypedValue>,
+    pub result: TypedValue,
+    pub used_fuel: u64,
+    /// Number of completed resource proof-relevant events before this call.
+    pub resource_events: usize,
+    pub live: Vec<CanonicalSequenceOwner>,
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CanonicalSequenceMissing {
+    pub site: ModuleSite,
+    pub owner: LocalId,
+    pub success: LocalId,
+    pub target: u64,
+    pub resource_events: usize,
+    pub live: Vec<CanonicalSequenceOwner>,
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CanonicalSequenceReport {
+    pub resource: ModuleReport,
+    pub ordinary_calls: Vec<CanonicalSequenceCall>,
+    pub missing_reserve: Option<CanonicalSequenceMissing>,
+}
+
+/// The same resource rules run over either exact legacy closed bodies or
+/// sealed canonical source bodies. A pure signature never enters a frame.
+#[derive(Clone, Copy)]
+enum ModuleView<'a> {
+    Closed(&'a ir::SequenceModule),
+    Canonical(&'a CanonicalSequenceProgram),
+}
+impl<'a> ModuleView<'a> {
+    fn shapes(self) -> &'a [Ty] {
+        match self {
+            Self::Closed(m) => &m.shapes,
+            Self::Canonical(p) => p.sequence_bodies().shapes(),
+        }
+    }
+    fn body(self, id: usize) -> Option<&'a ir::SequenceFunction> {
+        match self {
+            Self::Closed(m) => m.functions.get(id),
+            Self::Canonical(p) => p.sequence_function(id),
+        }
+    }
+    fn entry(self) -> usize {
+        match self {
+            Self::Closed(m) => m.entry,
+            Self::Canonical(p) => p.entry_id(),
+        }
+    }
+    fn canonical(self) -> Option<&'a CanonicalSequenceProgram> {
+        match self {
+            Self::Closed(_) => None,
+            Self::Canonical(p) => Some(p),
+        }
+    }
+}
+fn proof_event(event: &ModuleEvent) -> bool {
+    match event {
+        ModuleEvent::Call {
+            arguments, dest, ..
+        } => {
+            matches!(dest, ir::CallDest::Owner(_))
+                || arguments.iter().any(|a| {
+                    matches!(
+                        a,
+                        ModuleArgument::Take(_) | ModuleArgument::Share(_) | ModuleArgument::Mut(_)
+                    )
+                })
+        }
+        ModuleEvent::LoanStart { .. }
+        | ModuleEvent::LoanEnd { .. }
+        | ModuleEvent::Return { .. } => true,
+        ModuleEvent::Operation(
+            Event::Reserve {
+                response: Some(_), ..
+            }
+            | Event::TextAppend {
+                response: Some(_), ..
+            }
+            | Event::TextConversion { .. },
+        ) => true,
+        _ => false,
+    }
+}
+
 type MProgress<T> = Result<T, ModuleCompletion>;
 
 struct Context {
@@ -181,7 +285,7 @@ struct Suspended<'a> {
 }
 
 struct ModuleModel<'a> {
-    module: &'a ir::SequenceModule,
+    module: ModuleView<'a>,
     inner: Model<'a>,
     context: Context,
     suspended: Vec<Suspended<'a>>,
@@ -191,11 +295,14 @@ struct ModuleModel<'a> {
     peak_depth: usize,
     local_bound: usize,
     depth_bound: usize,
+    ordinary_calls: Vec<CanonicalSequenceCall>,
+    missing_reserve: Option<CanonicalSequenceMissing>,
+    resource_events: usize,
 }
 
-fn graph<'a>(module: &'a ir::SequenceModule, f: &'a ir::SequenceFunction) -> FrameProgram<'a> {
+fn graph<'a>(module: ModuleView<'a>, f: &'a ir::SequenceFunction) -> FrameProgram<'a> {
     FrameProgram {
-        shapes: &module.shapes,
+        shapes: module.shapes(),
         locals: &f.locals,
         entry: f.entry,
         blocks: &f.blocks,
@@ -366,6 +473,12 @@ impl ModuleModel<'_> {
     fn observe(&mut self, site: ModuleSite, event: ModuleEvent) -> MProgress<()> {
         let cost = self.observation_cost()?;
         self.inner.charge(cost)?;
+        if self.module.canonical().is_some() && proof_event(&event) {
+            self.resource_events = self
+                .resource_events
+                .checked_add(1)
+                .ok_or(ModuleCompletion::Incomplete(Incomplete::Fuel))?;
+        }
         self.steps.push(ModuleStep {
             site,
             event,
@@ -374,8 +487,129 @@ impl ModuleModel<'_> {
         Ok(())
     }
 
+    fn canonical_live(&self) -> Vec<CanonicalSequenceOwner> {
+        self.live()
+            .into_iter()
+            .map(|row| CanonicalSequenceOwner {
+                function: row.function,
+                activation: row.activation,
+                local: row.owner.local,
+                identity: row.owner.id.generation(),
+                shape: row.owner.shape,
+                flavor: row.owner.flavor,
+                capacity: row.owner.capacity,
+                initialized: row.owner.initialized,
+            })
+            .collect()
+    }
+
+    fn ordinary_call(
+        &mut self,
+        site: ModuleSite,
+        callee: usize,
+        args: &[ir::CallArg],
+        dest: ir::CallDest,
+    ) -> MProgress<()> {
+        let graph = self
+            .module
+            .canonical()
+            .ok_or(ModuleCompletion::Fault(Fault::WrongRole))?;
+        let site_id = CallSite {
+            caller: site.function,
+            callee,
+            block: site.block,
+            operation: site.op.ok_or(ModuleCompletion::Fault(Fault::WrongRole))?,
+            kind: CallKind::ResourceToPure,
+        };
+        if !graph.calls().contains(&site_id) {
+            return Err(ModuleCompletion::Fault(Fault::WrongRole));
+        }
+        let sig = graph
+            .sequence_bodies()
+            .pure_signature(callee)
+            .ok_or(ModuleCompletion::Fault(Fault::WrongRole))?;
+        let ir::CallDest::Copy(destination) = dest else {
+            return Err(ModuleCompletion::Fault(Fault::WrongRole));
+        };
+        if self.inner.value_shape(destination)? != sig.result() || args.len() != sig.params().len()
+        {
+            return Err(ModuleCompletion::Fault(Fault::WrongType));
+        }
+        let mut arguments = Vec::new();
+        let mut typed = Vec::new();
+        for (arg, &shape) in args.iter().zip(sig.params()) {
+            let ir::CallArg::Copy(operand) = arg else {
+                return Err(ModuleCompletion::Fault(Fault::WrongRole));
+            };
+            let v = self.inner.operand(operand)?;
+            if v.shape != shape {
+                return Err(ModuleCompletion::Fault(Fault::WrongType));
+            }
+            typed.push(match (&graph.sequence_bodies().shapes()[shape], &v.value) {
+                (Ty::U8, ir::Value::U8(n)) => OrdinaryValue::U8(*n),
+                (Ty::U64, ir::Value::U64(n)) => OrdinaryValue::U64(*n),
+                (Ty::Bool, ir::Value::Bool(b)) => OrdinaryValue::Bool(*b),
+                _ => return Err(ModuleCompletion::Fault(Fault::WrongType)),
+            });
+            arguments.push(v);
+        }
+        if !self.inner.local_decl(destination)?.mutable {
+            self.inner.vacant(destination)?;
+        }
+        let f = graph
+            .pure_function_index(callee)
+            .and_then(|i| graph.pure_program().functions.get(i))
+            .ok_or(ModuleCompletion::Fault(Fault::WrongRole))?;
+        let (value, used_fuel) =
+            match execute_metered(graph.pure_program(), &f.name, &typed, self.inner.fuel) {
+                MeteredOutcome::Returned { value, used_fuel }
+                    if used_fuel > 0 && used_fuel <= self.inner.fuel =>
+                {
+                    (value, used_fuel)
+                }
+                MeteredOutcome::Returned { .. } | MeteredOutcome::StepLimit => {
+                    return Err(ModuleCompletion::Incomplete(Incomplete::Fuel));
+                }
+                MeteredOutcome::Trapped(_) => {
+                    return Err(ModuleCompletion::Fault(Fault::Invariant));
+                }
+            };
+        self.inner.charge(used_fuel)?;
+        let value = match (&graph.sequence_bodies().shapes()[sig.result()], value) {
+            (Ty::U8, OrdinaryValue::U8(n)) => ir::Value::U8(n),
+            (Ty::U64, OrdinaryValue::U64(n)) => ir::Value::U64(n),
+            (Ty::Bool, OrdinaryValue::Bool(b)) => ir::Value::Bool(b),
+            _ => return Err(ModuleCompletion::Fault(Fault::WrongType)),
+        };
+        let result = TypedValue {
+            shape: sig.result(),
+            value,
+        };
+        let cost = self.observation_cost()?;
+        self.inner.charge(
+            cost.checked_add(arguments.len() as u64 + 1)
+                .ok_or(ModuleCompletion::Incomplete(Incomplete::Fuel))?,
+        )?;
+        let live = self.canonical_live();
+        self.inner.assign(destination, &result)?;
+        self.ordinary_calls.push(CanonicalSequenceCall {
+            site: site_id,
+            activation: site.activation,
+            destination,
+            arguments,
+            result,
+            used_fuel,
+            resource_events: self.resource_events,
+            live,
+        });
+        Ok(())
+    }
+
     fn enter(&mut self) -> MProgress<()> {
-        let f = &self.module.functions[self.context.function];
+        let f = self
+            .module
+            .body(self.context.function)
+            .ok_or(ModuleCompletion::Fault(Fault::WrongRole))?;
         if f.params.len() != self.context.arguments.len() {
             return Err(ModuleCompletion::Fault(Fault::WrongType));
         }
@@ -446,8 +680,7 @@ impl ModuleModel<'_> {
     ) -> MProgress<()> {
         let f = self
             .module
-            .functions
-            .get(callee)
+            .body(callee)
             .ok_or(ModuleCompletion::Fault(Fault::WrongRole))?;
         let expected = match dest {
             ir::CallDest::Unit => ir::FunctionResult::Unit,
@@ -679,7 +912,10 @@ impl ModuleModel<'_> {
     }
 
     fn owner_result(&mut self, local: LocalId) -> MProgress<ModuleResult> {
-        let f = &self.module.functions[self.context.function];
+        let f = self
+            .module
+            .body(self.context.function)
+            .ok_or(ModuleCompletion::Fault(Fault::WrongRole))?;
         let ir::FunctionResult::Owner(ty) = f.result else {
             return Err(ModuleCompletion::Fault(Fault::WrongType));
         };
@@ -710,7 +946,10 @@ impl ModuleModel<'_> {
         &self,
         caller: &Suspended<'_>,
     ) -> MProgress<Vec<(ModuleLoanBinding, Snapshot)>> {
-        let f = &self.module.functions[self.context.function];
+        let f = self
+            .module
+            .body(self.context.function)
+            .ok_or(ModuleCompletion::Fault(Fault::WrongRole))?;
         let mut result = Vec::new();
         for (&formal, arg) in f.params.iter().zip(&self.context.arguments) {
             let (before, mode) = match arg {
@@ -775,7 +1014,10 @@ impl ModuleModel<'_> {
         site: ModuleSite,
         mut result: ModuleResult,
     ) -> MProgress<Option<ModuleSite>> {
-        let f = &self.module.functions[self.context.function];
+        let f = self
+            .module
+            .body(self.context.function)
+            .ok_or(ModuleCompletion::Fault(Fault::WrongRole))?;
         let expected = match &result {
             ModuleResult::Unit => ir::FunctionResult::Unit,
             ModuleResult::Copy(value) => ir::FunctionResult::Copy(value.shape),
@@ -961,11 +1203,46 @@ impl ModuleModel<'_> {
                 self.inner.work()?;
                 let site = self.context.site(block, Some(op));
                 if let ir::Op::Call { callee, args, dest } = instruction {
-                    self.enter_call(site, *callee, args, *dest)?;
-                    block = self.inner.program.entry;
-                    op = 0;
+                    if self
+                        .module
+                        .canonical()
+                        .is_some_and(|p| p.sequence_bodies().pure_signature(*callee).is_some())
+                    {
+                        self.ordinary_call(site, *callee, args, *dest)?;
+                        op += 1;
+                    } else {
+                        self.enter_call(site, *callee, args, *dest)?;
+                        block = self.inner.program.entry;
+                        op = 0;
+                    }
                 } else {
-                    let event = self.inner.transition(instruction)?;
+                    let event = match self.inner.transition(instruction) {
+                        Ok(event) => event,
+                        Err(stop) => {
+                            if self.module.canonical().is_some()
+                                && stop
+                                    == Completion::Incomplete(Incomplete::MissingReserveResponse)
+                                && let ir::Op::ReserveTo {
+                                    owner,
+                                    target,
+                                    success,
+                                } = instruction
+                            {
+                                let target = scalar_u64(&self.inner.operand(target)?)?;
+                                let cost = self.observation_cost()?;
+                                self.inner.charge(cost)?;
+                                self.missing_reserve = Some(CanonicalSequenceMissing {
+                                    site,
+                                    owner: *owner,
+                                    success: *success,
+                                    target,
+                                    resource_events: self.resource_events,
+                                    live: self.canonical_live(),
+                                });
+                            }
+                            return Err(stop.into());
+                        }
+                    };
                     self.observe(site, ModuleEvent::Operation(event))?;
                     op += 1;
                 }
@@ -1018,13 +1295,60 @@ pub fn run_module(
     fuel: u64,
 ) -> Result<ModuleReport, ModuleRejected> {
     let checked = ir::check_module(module).map_err(ModuleRejected::Structural)?;
-    let f = &module.functions[module.entry];
+    Ok(run_view(
+        ModuleView::Closed(module),
+        checked.shapes,
+        checked.peak_owners,
+        checked.peak_cells,
+        checked.peak_locals,
+        checked.call_depth,
+        responses,
+        fuel,
+    )
+    .resource)
+}
+
+/// Independent actual scalar MIR and typed resource execution, with no supplied
+/// callback. The result is observation only and not an ordinary proof token.
+pub fn run_canonical_module(
+    graph: &CanonicalSequenceProgram,
+    responses: &[ReserveResponse],
+    fuel: u64,
+) -> Result<CanonicalSequenceReport, Vec<rable_mir::Diagnostic>> {
+    graph.check_reconstruction()?;
+    let b = graph.sequence_bounds();
+    Ok(run_view(
+        ModuleView::Canonical(graph),
+        b.shapes.clone(),
+        b.peak_owners,
+        b.peak_cells,
+        b.peak_sequence_locals,
+        b.sequence_call_depth,
+        responses,
+        fuel,
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_view(
+    module: ModuleView<'_>,
+    shapes: Vec<ir::ElementShape>,
+    peak_owners: usize,
+    peak_cells: usize,
+    peak_locals: usize,
+    depth: usize,
+    responses: &[ReserveResponse],
+    fuel: u64,
+) -> CanonicalSequenceReport {
+    let f = module
+        .body(module.entry())
+        .expect("structurally checked entry");
     let fuel = fuel.min(ir::MAX_WORK as u64);
     let mut m = ModuleModel {
         module,
         inner: Model {
             program: graph(module, f),
-            shapes: checked.shapes,
+            shapes,
             locals: vacant_slots(f.locals.len()),
             next_id: 0,
             responses,
@@ -1034,16 +1358,13 @@ pub fn run_module(
             steps: vec![],
             peak_owners: 0,
             peak_cells: 0,
-            owner_bound: checked.peak_owners,
-            cell_bound: checked.peak_cells,
-            // The checker reports static aggregate graph size, not the
-            // dynamic expansion bound of repeated helper activations.
-            // One global fuel/work limit covers every activation.
+            owner_bound: peak_owners,
+            cell_bound: peak_cells,
             work_bound: ir::MAX_WORK,
             work: 0,
         },
         context: Context {
-            function: module.entry,
+            function: module.entry(),
             activation: 0,
             caller: None,
             arguments: vec![],
@@ -1055,23 +1376,30 @@ pub fn run_module(
         steps: vec![],
         peak_locals: 0,
         peak_depth: 0,
-        local_bound: checked.peak_locals,
-        depth_bound: checked.call_depth,
+        local_bound: peak_locals,
+        depth_bound: depth,
+        ordinary_calls: vec![],
+        missing_reserve: None,
+        resource_events: 0,
     };
     let completion = match m.execute() {
         Ok(value) => ModuleCompletion::Returned(value),
         Err(stop) => stop,
     };
-    Ok(ModuleReport {
-        completion,
-        live: m.live(),
-        steps: m.steps,
-        reserves_consumed: m.inner.cursor,
-        peak_owners: m.inner.peak_owners,
-        peak_cells: m.inner.peak_cells,
-        peak_locals: m.peak_locals,
-        peak_depth: m.peak_depth,
-        fuel_used: m.inner.initial_fuel - m.inner.fuel,
-        executed_work: m.inner.work,
-    })
+    CanonicalSequenceReport {
+        resource: ModuleReport {
+            completion,
+            live: m.live(),
+            steps: m.steps,
+            reserves_consumed: m.inner.cursor,
+            peak_owners: m.inner.peak_owners,
+            peak_cells: m.inner.peak_cells,
+            peak_locals: m.peak_locals,
+            peak_depth: m.peak_depth,
+            fuel_used: m.inner.initial_fuel - m.inner.fuel,
+            executed_work: m.inner.work,
+        },
+        ordinary_calls: m.ordinary_calls,
+        missing_reserve: m.missing_reserve,
+    }
 }
