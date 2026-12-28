@@ -15,6 +15,7 @@ mod heap_associative_lower;
 mod heap_associative_reloc;
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod heap_associative_validate;
+mod implicit_byte_owner;
 mod lower;
 mod object;
 mod reloc_object;
