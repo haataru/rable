@@ -519,8 +519,7 @@ mod tests {
         assert!(model(&other, &caller, &companion, &image).is_err());
         assert_eq!(report.calls, 512);
     }
-    #[test]
-    fn actual_linked_own_modular_byte_stdio_selected_private_callee() {
+    fn modular_proof() -> VerifiedPureByteIo {
         let root = ROOT.replace("mod ascii_case;", "mod ascii_case;\nmod other;");
         let helper = r#"#[verified] #[total] fn private_map(x:u8)->u8 ensures{result==255-x}{return 255-x;}
 #[verified] #[total] pub fn uppercase_ascii(x:u8)->u8 ensures{result==255-x}{return private_map(x);}"#;
@@ -537,7 +536,14 @@ mod tests {
             unit(vec!["other".into()], other, 20000),
         ])
         .unwrap();
-        let p = verify_pure_byte_io(&body).unwrap();
-        assert_eq!(checked(&p).1.cases, 516);
+        verify_pure_byte_io(&body).unwrap()
+    }
+    #[test]
+    fn actual_linked_own_modular_byte_stdio_selected_private_callee() {
+        assert_eq!(checked(&modular_proof()).1.cases, 516);
+    }
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    mod fixed_smoke {
+        include!("byte_stdio_smoke.rs");
     }
 }
