@@ -188,6 +188,13 @@ fn bind_scope(original: &Plan<'_>, c: &StreamEmission<'_>) -> R<()> {
     for (i, root) in c.plan.abi.roots.iter().enumerate() {
         let h = &original.caller.plan.helpers[i];
         let f = &original.caller.plan.frame;
+        let root_frame = c
+            .plan
+            .abi
+            .frames
+            .get(&root.identity.source)
+            .ok_or_else(|| err("root frame missing"))?;
+        let ingress = super::copy_call_abi::stack_packet::Ingress::from_frame(root_frame)?;
         if root.identity != original.callback.roots[i]
             || !std::ptr::eq(root.source, h.body)
             || root.caller_layout != f.layout
@@ -197,17 +204,26 @@ fn bind_scope(original: &Plan<'_>, c: &StreamEmission<'_>) -> R<()> {
             || root.pointer_stage != f.slot(f.stages.word(0)?)?
             || root.result_words.len() != h.result.words
             || root.source_transfers.len() + 1 != h.args.len()
+            || Some(root.pointer_home) != ingress.hidden_home
+            || root.capture.len() != root.result_words.len()
+            || root.stack_install != ingress.stack_ordinals
+            || root.register_install != ingress.register_ordinals
+            || root
+                .source_transfers
+                .iter()
+                .map(|t| t.incoming.ordinal)
+                .ne(1..h.args.len())
         {
             return Err(err("exact original root/caller hidden transport differs"));
         }
         for (i, &w) in root.result_words.iter().enumerate() {
-            if w != f.slot(h.result.word(i)?)? {
+            if w != f.slot(h.result.word(i)?)? || root.capture[i] != root_frame.result_capture(i)? {
                 return Err(err("root result destination differs"));
             }
         }
         for t in &root.source_transfers {
             let ordinal = t.incoming.ordinal;
-            if t.stage != f.slot(f.stages.word(ordinal)?)? {
+            if t.stage != f.slot(f.stages.word(ordinal)?)? || t.incoming != ingress.lane(ordinal)? {
                 return Err(err("root actual stage differs"));
             }
             let (arg, wire) = h
@@ -226,6 +242,8 @@ fn bind_scope(original: &Plan<'_>, c: &StreamEmission<'_>) -> R<()> {
             let actual_wire = match *wire {
                 Transport::Register(r) => {
                     t.outgoing.is_none()
+                        && t.incoming.position
+                            == super::copy_call_abi::WirePosition::Register(ordinal)
                         && super::asm::Register::sysv_argument(ordinal).ok() == Some(r)
                 }
                 Transport::Stack { caller, callee } => {
