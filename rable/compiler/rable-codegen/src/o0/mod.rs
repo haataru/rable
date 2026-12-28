@@ -11,6 +11,7 @@ mod elf;
 mod fixed_smoke;
 mod freestanding_object;
 mod loop_artifact;
+mod loop_fixed_smoke;
 mod loop_flow;
 mod loop_validate;
 mod lower;
