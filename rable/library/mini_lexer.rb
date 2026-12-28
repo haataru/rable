@@ -85,6 +85,23 @@ fn classify_word(b:[u8;6],length:u64)->u8
 
 #[verified]
 #[total]
+fn finish_word(b:[u8;6],start:u64,end:u64)->Token
+    requires { start<end && end<=64 }
+    ensures { result.start==start && result.next==end }
+    ensures { result.kind==LET || result.kind==RETURN || result.kind==NAME || result.kind==BAD }
+    ensures { result.kind!=NAME || (result.value>=97 && result.value<=100) }
+    ensures { result.kind==NAME || result.value==0 }
+    ensures { (result.kind==NAME)==(end-start==1 && b[0]>=97 && b[0]<=100) }
+    ensures { (result.kind==LET)==(end-start==3 && b[0]==108 && b[1]==101 && b[2]==116) }
+    ensures { (result.kind==RETURN)==(end-start==6 && b[0]==114 && b[1]==101 && b[2]==116 && b[3]==117 && b[4]==114 && b[5]==110) }
+{
+    let kind=classify_word(b,end-start);
+    if kind==NAME {return new Token{kind,value:b[0],start,next:end};}
+    return new Token{kind,value:0,start,next:end};
+}
+
+#[verified]
+#[total]
 fn recognized_word(src:[u64;8],start:u64,end:u64)->Token
     requires { start<end && end<=64 }
     ensures { result.start==start && result.next==end }
@@ -92,10 +109,7 @@ fn recognized_word(src:[u64;8],start:u64,end:u64)->Token
     ensures { result.kind!=NAME || (result.value>=97 && result.value<=100) }
     ensures { result.kind==NAME || result.value==0 }
 {
-    let b=word_bytes(src,start,end);
-    let kind=classify_word(b,end-start);
-    if kind==NAME {return new Token{kind,value:b[0],start,next:end};}
-    return new Token{kind,value:0,start,next:end};
+    return finish_word(word_bytes(src,start,end),start,end);
 }
 #[verified]
 #[total]
