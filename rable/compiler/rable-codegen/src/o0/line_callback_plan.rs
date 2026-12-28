@@ -246,7 +246,6 @@ fn successors(f: &Function, id: usize) -> R<Vec<usize>> {
             ..
         } => vec![*then_block, *else_block],
         Terminator::Return(_) | Terminator::Unreachable => vec![],
-        _ => return Err(err("unsupported ordinary callback terminator")),
     })
 }
 fn cyclic(f: &Function) -> R<bool> {
