@@ -11,6 +11,8 @@ use std::collections::{BTreeMap, BTreeSet};
 type R<T> = Result<T, String>;
 const A: Register = Register::Rax;
 const C: Register = Register::Rcx;
+#[path = "implicit_bulk_stream_emit.rs"]
+pub(in super::super) mod bulk_stream;
 #[path = "implicit_file_owner_emit.rs"]
 pub(in super::super) mod file;
 fn err(s: &str) -> String {
