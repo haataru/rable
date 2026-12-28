@@ -65,6 +65,7 @@ struct BlockPlan {
 #[derive(Debug)]
 struct Plan<'p> {
     proof: &'p VerifiedProgram,
+    function: usize,
     entry: BlockId,
     locals: usize,
     slots: usize,
@@ -291,8 +292,24 @@ fn plan(proof: &VerifiedProgram) -> Result<Plan<'_>, String> {
     let [f] = proof.program().functions.as_slice() else {
         return Err(error("exactly one closed main required"));
     };
-    if f.name != "main"
-        || !f.params.is_empty()
+    if f.name != "main" {
+        return Err(error(
+            "main signature/contract/shape outside closed total scalar subset",
+        ));
+    }
+    plan_for(proof, 0)
+}
+
+// Select the function by index in the retained original proof. The public
+// Linux route still uses the main-only wrapper above; the private object
+// route obtains its index from the shared original freestanding policy.
+fn plan_for(proof: &VerifiedProgram, function: usize) -> Result<Plan<'_>, String> {
+    let f = proof
+        .program()
+        .functions
+        .get(function)
+        .ok_or_else(|| error("selected source function absent"))?;
+    if !f.params.is_empty()
         || !f.verified
         || !f.total
         || !scalar(&f.ret)
@@ -306,7 +323,7 @@ fn plan(proof: &VerifiedProgram) -> Result<Plan<'_>, String> {
             .any(|p| p.ty != Ty::Bool || p.kind != ExprKind::Bool(true))
     {
         return Err(error(
-            "main signature/contract/shape outside closed total scalar subset",
+            "entry signature/contract/shape outside closed total scalar subset",
         ));
     }
     let mut p = Planner {
@@ -385,6 +402,7 @@ fn plan(proof: &VerifiedProgram) -> Result<Plan<'_>, String> {
     }
     let plan = Plan {
         proof,
+        function,
         entry: f.entry,
         locals: f.locals.len(),
         slots: p.slots,
@@ -450,6 +468,28 @@ fn emit_actions(a: &mut Assembler, frame: &ClosedFrame, actions: &[Action]) -> R
 pub(super) fn lower(proof: &VerifiedProgram) -> Result<Text, String> {
     let plan = plan(proof)?;
     let frame = ClosedFrame::new(&plan.proof.program().functions[0], plan.slots - plan.locals)?;
+    emit_plan(&plan, &frame)
+}
+
+/// Separate selected original entry, no synthetic `main`, source clone or
+/// proof regeneration. Restrict to a closed function with no calls in this
+/// first object subset. All unreachable/unselected source still belongs to
+/// the same original proof-bearing program.
+pub(super) fn lower_selected(proof: &VerifiedProgram, name: &str) -> Result<(usize, Text), String> {
+    let program = proof.program();
+    let selected = rable_mir::freestanding_entry(program, name)?;
+    let function = program
+        .functions
+        .iter()
+        .position(|f| std::ptr::eq(f, selected))
+        .ok_or_else(|| error("selected function is not in original proof"))?;
+    let plan = plan_for(proof, function)?;
+    let frame = ClosedFrame::new_selected(selected, plan.slots - plan.locals)?;
+    Ok((function, emit_plan(&plan, &frame)?))
+}
+
+fn emit_plan(plan: &Plan<'_>, frame: &ClosedFrame) -> Result<Text, String> {
+    let source = &plan.proof.program().functions[plan.function];
     if frame.local_count() != plan.locals || frame.scratch_words() != plan.slots - plan.locals {
         return Err(error(
             "ABI frame role geometry differs from verified scalar plan",
@@ -466,23 +506,23 @@ pub(super) fn lower(proof: &VerifiedProgram) -> Result<Text, String> {
         for s in &b.statements {
             match s {
                 StatementPlan::Checked(check) => {
-                    if !plan.proof.check_proved("main", *check) {
+                    if !plan.proof.check_proved(&source.name, *check) {
                         return Err(error("retained check proof differs during emission"));
                     }
                 }
-                StatementPlan::Assign(actions) => emit_actions(&mut a, &frame, actions)?,
+                StatementPlan::Assign(actions) => emit_actions(&mut a, frame, actions)?,
             }
         }
         match &b.tail {
             Tail::Jump(to) => a.jmp(labels[*to]).map_err(asm_error)?,
             Tail::Branch { condition, yes, no } => {
-                emit_actions(&mut a, &frame, condition)?;
+                emit_actions(&mut a, frame, condition)?;
                 a.test(Register::Rax, Register::Rax).map_err(asm_error)?;
                 a.jcc(Condition::Ne, labels[*yes]).map_err(asm_error)?;
                 a.jmp(labels[*no]).map_err(asm_error)?;
             }
             Tail::Return(actions) => {
-                emit_actions(&mut a, &frame, actions)?;
+                emit_actions(&mut a, frame, actions)?;
                 a.epilogue().map_err(asm_error)?;
             }
             Tail::Trap => a.trap().map_err(asm_error)?,

@@ -3,7 +3,9 @@
 mod abi;
 mod asm;
 mod elf;
+mod freestanding_object;
 mod lower;
+mod object;
 mod validate;
 
 use rable_logic::VerifiedProgram;
