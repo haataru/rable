@@ -3,7 +3,7 @@
 //! exact ordinary MIR must be covered by an actual VerifiedProgram.
 use super::*;
 use cranelift_codegen::ir::{
-    AbiParam, FuncRef, Inst, InstBuilder, TrapCode, Value, condcodes::IntCC, types::I64,
+    AbiParam, Inst, InstBuilder, TrapCode, Value, condcodes::IntCC, types::I64,
 };
 use cranelift_module::FuncId;
 
@@ -168,10 +168,14 @@ impl<'a> ScalarCompanion<'a> {
     /// capture can bind the precise call site, not just an import name.
     fn call(
         &self,
+        module: &mut ObjectModule,
         b: &mut FunctionBuilder<'_>,
-        callee: FuncRef,
         args: &[Value],
     ) -> Result<(Inst, Value), String> {
+        // Derive the FuncRef in this exact caller. No outside table entry
+        // with the same ABI can be substituted for the selected companion.
+        let declaration = self.declaration(module)?;
+        let callee = module.declare_func_in_func(declaration, b.func);
         let signature = &b.func.dfg.signatures[b.func.dfg.ext_funcs[callee].signature];
         if args.len() != self.abi.params.len() || *signature != self.abi.signature() {
             return Err("mixed scalar call signature mismatch".into());
@@ -229,11 +233,9 @@ mod tests {
         let entry = module
             .declare_function("rable_main", Linkage::Export, &sig)
             .map_err(|why| why.to_string())?;
-        let helper = companion.declaration(&mut module)?;
         let mut context = module.make_context();
         context.func =
             ir::Function::with_name_signature(ir::UserFuncName::user(0, entry.as_u32()), sig);
-        let helper = module.declare_func_in_func(helper, &mut context.func);
         let mut fctx = FunctionBuilderContext::new();
         let mut b = FunctionBuilder::new(&mut context.func, &mut fctx);
         let start = b.create_block();
@@ -242,7 +244,7 @@ mod tests {
             .iter()
             .map(|&v| b.ins().iconst(I64, v as i64))
             .collect::<Vec<_>>();
-        let (_, value) = companion.call(&mut b, helper, &args)?;
+        let (_, value) = companion.call(&mut module, &mut b, &args)?;
         b.ins().return_(&[value]);
         b.seal_all_blocks();
         b.finalize();
