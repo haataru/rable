@@ -262,3 +262,7 @@ fn exact_own_o0_wide_map_all_original_tiered_and_typed_linked_histories_without_
         [93, 41, 0, 81, 116, 211, 77, 105, 77, 1, 1, 77, 0, 1, 73]
     );
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[path = "wide_map_fixed_smoke.rs"]
+mod fixed_smoke;
