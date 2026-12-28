@@ -295,6 +295,7 @@ struct Cpu<'a> {
     r: [Reg; 16],
     stack: BTreeMap<u64, u8>,
     file_fold_window: Option<file_fold_scratch::Window>,
+    mini_stack: Option<mini_compiler_fixture::StackGuard>,
     // Only the fixed aggregate fixture observer arms this bounded write bitmap.
     fixture_result: Option<closed_stream_fixture::ResultSlot>,
     repeated_state_slot: Option<closed_stream_fixture::ResultSlot>,
@@ -429,6 +430,9 @@ impl Cpu<'_> {
         Ok(())
     }
     fn mem(&self, a: u64, w: usize) -> Result<u64, String> {
+        if let Some(guard) = &self.mini_stack {
+            guard.access(a, w, false)?;
+        }
         mask(w)?;
         let mut bytes = [0; 8];
         if self
@@ -465,6 +469,9 @@ impl Cpu<'_> {
         Ok(v)
     }
     fn setmem(&mut self, a: u64, w: usize, v: u64) -> Result<(), String> {
+        if let Some(guard) = &self.mini_stack {
+            guard.access(a, w, true)?;
+        }
         mask(w)?;
         if self
             .memory
@@ -479,6 +486,9 @@ impl Cpu<'_> {
         Self::stack_range(a, w)?;
         if let Some(window) = &self.file_fold_window {
             window.note(a, w, file_fold_scratch::Direction::Write, v)?;
+        }
+        if let Some(guard) = &mut self.mini_stack {
+            guard.note_write(a, w);
         }
         for (j, b) in v.to_le_bytes()[..w].iter().enumerate() {
             self.stack.insert(a + j as u64, *b);
@@ -1724,6 +1734,7 @@ fn model_observed<'a>(
         r: [Reg::default(); 16],
         stack: BTreeMap::new(),
         file_fold_window: None,
+        mini_stack: None,
         fixture_result: None,
         repeated_state_slot: None,
         resource_frames: Vec::new(),
@@ -1808,6 +1819,7 @@ mod heap_map_sign_conditions {
             r: [Reg::default(); 16],
             stack: BTreeMap::new(),
             file_fold_window: None,
+            mini_stack: None,
             fixture_result: None,
             repeated_state_slot: None,
             resource_frames: vec![],

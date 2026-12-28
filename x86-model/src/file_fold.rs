@@ -1306,6 +1306,7 @@ mod report_cpu_tests {
             r: [Reg::default(); 16],
             stack: BTreeMap::new(),
             file_fold_window: Some(Window::new_report(SLOT, size).unwrap()),
+            mini_stack: None,
             fixture_result: None,
             repeated_state_slot: None,
             resource_frames: vec![],

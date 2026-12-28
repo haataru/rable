@@ -1521,6 +1521,7 @@ fn model_closed_assoc_elf(
         r: [Default::default(); 16],
         stack: BTreeMap::new(),
         file_fold_window: None,
+        mini_stack: None,
         fixture_result: None,
         repeated_state_slot: None,
         resource_frames: vec![],

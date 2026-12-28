@@ -681,6 +681,20 @@ pub(super) fn fixed_fixture_symbols<const N: usize>(
     bytes: &[u8],
     names: [(&[u8], u8); N],
 ) -> Result<[(u64, u64); N], String> {
+    bounded_fixture_symbols(bytes, &names)?
+        .try_into()
+        .map_err(|_| "fixed fixture symbol extent differs".into())
+}
+
+// The mini compiler has a source-derived numeric closure of variable size;
+// fixed observers still pass their exact original static symbol arrays.
+pub(super) fn bounded_fixture_symbols(
+    bytes: &[u8],
+    names: &[(&[u8], u8)],
+) -> Result<Vec<(u64, u64)>, String> {
+    if names.is_empty() || names.len() > 256 {
+        return err("fixture symbol catalog exceeds bound");
+    }
     if bytes.get(..7) != Some(b"\x7fELF\x02\x01\x01") {
         return err("fixture symbols require little-endian ELF64");
     }
@@ -735,7 +749,7 @@ pub(super) fn fixed_fixture_symbols<const N: usize>(
     if !symbols.len().is_multiple_of(24) || symbols.len() / 24 > 65_536 {
         return err("fixture symbol budget exceeded");
     }
-    let mut results = [None; N];
+    let mut results = vec![None; names.len()];
     for symbol in symbols.as_chunks::<24>().0 {
         let name = word(symbol, 0, 4)? as usize;
         if name >= strings.len() {
@@ -772,7 +786,7 @@ pub(super) fn fixed_fixture_symbols<const N: usize>(
             return err("invalid or ambiguous fixed fixture function definition");
         }
     }
-    let mut ranges = [(0, 0); N];
+    let mut ranges = vec![(0, 0); names.len()];
     for (out, entry) in ranges.iter_mut().zip(results) {
         *out = entry.ok_or("missing fixed fixture function definition")?;
     }
@@ -877,6 +891,7 @@ mod tests {
             r: [Reg::default(); 16],
             stack: BTreeMap::new(),
             file_fold_window: None,
+            mini_stack: None,
             fixture_result: None,
             repeated_state_slot: None,
             resource_frames: Vec::new(),
