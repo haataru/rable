@@ -2,6 +2,7 @@
 //! all existing public profiles remain unchanged. No file/host launch API.
 mod abi;
 mod asm;
+mod byte_stdio_lower;
 mod backend;
 mod call_lower;
 mod copy_abi;
