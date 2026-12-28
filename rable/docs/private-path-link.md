@@ -35,3 +35,20 @@ does not establish the compiler output, filesystem behavior,
 runtime resource correctness or native admission. This source
 depends on the exact separate helper object builder and is not
 compiled/linked yet.
+
+## Independent static decode catalog
+
+The held image also supplies a separate x86-model static authenticator
+with exact object-origin-tagged functions, cross-object call sites and
+sole exit PC. It independently resolves every symbol and decodes each
+bounded function through its actual byte extent. Every direct call
+must target a known exact symbol start, and the cross-object subset
+must equal the linked relocation inventory. Indirect control flow and
+cross-origin tail transfers are refused. Same-origin tail transfers
+are recorded for the later CPU observer. Every decoded syscall must be
+the sole startup exit or lie in an exact runtime function range; syscall
+PCs are enumerated by actual instruction decode, not raw byte search.
+A runtime-role table constrains eligible syscall numbers, but the
+future observer must also prove the active runtime ancestry, exact
+arguments, owner and descriptor lifecycle, and response. This catalog
+does not by itself authorize an effect.

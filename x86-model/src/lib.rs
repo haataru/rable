@@ -18,6 +18,8 @@ pub use closed_heap_map::{
     model_closed_heap_set_elf_checked,
 };
 mod closed_text_append_observation;
+mod path_image_catalog;
+pub use path_image_catalog::{PathImageMachineOrigin,PathImageMachineRange,PathImageMachineCall,PathImageMachinePlan,PathImageMachineCatalog,PathImageSyscallSite,PathImageTailTransfer,PathRuntimeEffectRole,authenticate_path_image_machine_catalog};
 mod path_pair_start;
 pub use path_pair_start::{
     PathPairClassification, PathPairStartObservation, model_closed_path_pair_start,

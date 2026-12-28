@@ -4,6 +4,7 @@ use super::path_pair_preparation as fixed;
 use crate::mini_compiler_fixture::{MiniPathHelpers,build_mini_path_helpers};
 use cranelift_object::object::{Endianness,RelocationKind,RelocationTarget,SectionIndex};
 use std::io::{Read,Seek,SeekFrom,Write};
+use rable_semantics::{PathImageMachineOrigin,PathImageMachineRange,PathImageMachineCall,PathImageMachinePlan,PathImageMachineCatalog,authenticate_path_image_machine_catalog};
 use std::os::unix::fs::{MetadataExt,OpenOptionsExt,PermissionsExt};
 
 type Obj<'a>=ElfFile64<'a,Endianness>;
@@ -38,6 +39,24 @@ pub(crate) struct PathLinkMetadata {
     pub internal_relocations:usize,
 }
 
+impl PathLinkMetadata {
+    fn machine_plan(&self)->Result<PathImageMachinePlan,String>{
+        let origin=|name|match name {
+            "start"=>Ok(PathImageMachineOrigin::Startup),
+            "driver"=>Ok(PathImageMachineOrigin::Driver),
+            "runtime"=>Ok(PathImageMachineOrigin::Runtime),
+            "ordinary"=>Ok(PathImageMachineOrigin::Ordinary),
+            _=>Err("unknown path image object origin".to_string()),
+        };
+        let functions=self.functions.iter().map(|r|Ok(PathImageMachineRange{
+            name:r.name.clone(),start:r.start,end:r.end,global:r.global,origin:origin(r.origin)?
+        })).collect::<Result<Vec<_>,String>>()?;
+        let import_calls=self.import_calls.iter().map(|c|Ok(PathImageMachineCall{
+            caller:c.caller.clone(),callee:c.callee.clone(),instruction:c.instruction,return_to:c.return_to,origin:origin(c.origin)?
+        })).collect::<Result<Vec<_>,String>>()?;
+        Ok(PathImageMachinePlan{functions,import_calls,exit_pc:self.exit_pc})
+    }
+}
 #[derive(Clone)]
 struct Func{start:u64,size:u64,section:SectionIndex,global:bool}
 fn funcs(file:&Obj<'_>)->Result<BTreeMap<String,Func>,String>{
@@ -226,9 +245,19 @@ pub(crate) struct PrivatePathLink {
     original:fs::File,
     bytes:Vec<u8>,
     metadata:PathLinkMetadata,
+    catalog:PathImageMachineCatalog,
+    helpers:MiniPathHelpers,
 }
 
 impl PrivatePathLink {
+    pub(crate) fn checked_catalog(&self)->Result<(&[u8],&PathImageMachineCatalog),String>{
+        let (bytes,metadata)=self.checked_image()?;
+        if self.catalog.plan()!=&metadata.machine_plan()?{
+            return Err("retained path decode catalog differs from exact link metadata".into());
+        }
+        Ok((bytes,&self.catalog))
+    }
+    pub(crate) fn helper_proof(&self)->&VerifiedProgram{self.helpers.proof()}
     pub(crate) fn checked_image(&self)->Result<(&[u8],&PathLinkMetadata),String>{
         let path=self.canonical_directory.join("candidate");
         if fs::canonicalize(self.directory.path()).map_err(|e|e.to_string())?!=self.canonical_directory
@@ -291,7 +320,9 @@ pub(crate) fn link_private_path_image()->Result<PrivatePathLink,String>{
     // Exercise negatives on a private memory clone; never alter the held
     // original or execute either image.
     reject_link_tamper(objects,&bytes,helpers.ordinary_functions(),&metadata)?;
-    let result=PrivatePathLink{directory,canonical_directory,original,bytes,metadata};
+    let plan=metadata.machine_plan()?;
+    let catalog=authenticate_path_image_machine_catalog(&bytes,&plan)?;
+    let result=PrivatePathLink{directory,canonical_directory,original,bytes,metadata,catalog,helpers};
     result.checked_image()?;
     Ok(result)
 }
@@ -325,6 +356,17 @@ fn private_path_link_retained_exact_four_objects_no_launch(){
     let linked=link_private_path_image().unwrap();
     let (image,metadata)=linked.checked_image().unwrap();
     assert!(image.starts_with(b"\x7fELF"));
+    let (same,catalog)=linked.checked_catalog().unwrap();
+    assert_eq!(same,image);
+    assert!(!catalog.runtime_syscalls().is_empty());
+    assert!(catalog.direct_calls().len()>=catalog.plan().import_calls.len());
+    assert!(linked.helper_proof().program().functions.len()>2);
+    let mut invalid=catalog.plan().clone();
+    invalid.exit_pc^=1;
+    assert!(authenticate_path_image_machine_catalog(image,&invalid).is_err());
+    let mut invalid=catalog.plan().clone();
+    invalid.import_calls.pop();
+    assert!(authenticate_path_image_machine_catalog(image,&invalid).is_err());
     for name in ROOTS.into_iter().chain(["rable_path_pair_handoff","rable_file_create_new","rable_file_write_from","rable_file_writer_close"]){
         assert!(metadata.import_calls.iter().any(|s|s.callee==name));
     }
