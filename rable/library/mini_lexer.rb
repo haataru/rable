@@ -45,28 +45,54 @@ fn octet(src:[u64;8],i:u64)->u8
 { return cast::<u8>((src[i>>3] >> ((i&7)<<3))&255); }
 #[verified]
 #[total]
-fn recognized_word(src:[u64;8], start:u64, end:u64)->Token
+fn word_bytes(src:[u64;8],start:u64,end:u64)->[u8;6]
+    requires { start<end && end<=64 }
+    ensures { result[0]==cast::<u8>((src[start>>3] >> ((start&7)<<3))&255) }
+    ensures { end-start<2 || result[1]==cast::<u8>((src[(start+1)>>3] >> (((start+1)&7)<<3))&255) }
+    ensures { end-start<3 || result[2]==cast::<u8>((src[(start+2)>>3] >> (((start+2)&7)<<3))&255) }
+    ensures { end-start<4 || result[3]==cast::<u8>((src[(start+3)>>3] >> (((start+3)&7)<<3))&255) }
+    ensures { end-start<5 || result[4]==cast::<u8>((src[(start+4)>>3] >> (((start+4)&7)<<3))&255) }
+    ensures { end-start<6 || result[5]==cast::<u8>((src[(start+5)>>3] >> (((start+5)&7)<<3))&255) }
+    ensures { forall k:u64 in 0..6 { k<end-start || result[k]==0 } }
+{
+    let mut b:[u8;6]=[0,0,0,0,0,0];
+    b[0]=octet(src,start);
+    if end-start>=2 {b[1]=octet(src,start+1);}
+    if end-start>=3 {b[2]=octet(src,start+2);}
+    if end-start>=4 {b[3]=octet(src,start+3);}
+    if end-start>=5 {b[4]=octet(src,start+4);}
+    if end-start>=6 {b[5]=octet(src,start+5);}
+    return b;
+}
+
+#[verified]
+#[total]
+fn classify_word(b:[u8;6],len:u64)->u8
+    ensures { result==LET || result==RETURN || result==NAME || result==BAD }
+    ensures { (result==NAME)==(len==1 && b[0]>=97 && b[0]<=100) }
+    ensures { (result==LET)==(len==3 && b[0]==108 && b[1]==101 && b[2]==116) }
+    ensures { (result==RETURN)==(len==6 && b[0]==114 && b[1]==101 && b[2]==116 && b[3]==117 && b[4]==114 && b[5]==110) }
+{
+    if len==1 && b[0]>=97 && b[0]<=100 {return NAME;}
+    if len==3 && b[0]==108 && b[1]==101 && b[2]==116 {return LET;}
+    if len==6 && b[0]==114 && b[1]==101 && b[2]==116 && b[3]==117 && b[4]==114 && b[5]==110 {return RETURN;}
+    return BAD;
+}
+
+#[verified]
+#[total]
+fn recognized_word(src:[u64;8],start:u64,end:u64)->Token
     requires { start<end && end<=64 }
     ensures { result.start==start && result.next==end }
     ensures { result.kind==LET || result.kind==RETURN || result.kind==NAME || result.kind==BAD }
     ensures { result.kind!=NAME || (result.value>=97 && result.value<=100) }
     ensures { result.kind==NAME || result.value==0 }
-    ensures { (result.kind==NAME) == (end-start==1 && cast::<u8>((src[(start)>>3] >> (((start)&7)<<3))&255)>=97 && cast::<u8>((src[(start)>>3] >> (((start)&7)<<3))&255)<=100) }
-    ensures { (result.kind==LET) == (end-start==3 && cast::<u8>((src[(start)>>3] >> (((start)&7)<<3))&255)==108 && cast::<u8>((src[(start+1)>>3] >> (((start+1)&7)<<3))&255)==101 && cast::<u8>((src[(start+2)>>3] >> (((start+2)&7)<<3))&255)==116) }
-    ensures { (result.kind==RETURN) == (end-start==6 && cast::<u8>((src[(start)>>3] >> (((start)&7)<<3))&255)==114 && cast::<u8>((src[(start+1)>>3] >> (((start+1)&7)<<3))&255)==101 && cast::<u8>((src[(start+2)>>3] >> (((start+2)&7)<<3))&255)==116 && cast::<u8>((src[(start+3)>>3] >> (((start+3)&7)<<3))&255)==117 && cast::<u8>((src[(start+4)>>3] >> (((start+4)&7)<<3))&255)==114 && cast::<u8>((src[(start+5)>>3] >> (((start+5)&7)<<3))&255)==110) }
 {
-    if end-start==1 && octet(src,start)>=97 && octet(src,start)<=100 {
-        return new Token {kind:NAME,value:octet(src,start),start,next:end};
-    }
-    if end-start==3 && octet(src,start)==108 && octet(src,start+1)==101 && octet(src,start+2)==116 {
-        return new Token {kind:LET,value:0,start,next:end};
-    }
-    if end-start==6 && octet(src,start)==114 && octet(src,start+1)==101 && octet(src,start+2)==116 && octet(src,start+3)==117 && octet(src,start+4)==114 && octet(src,start+5)==110 {
-        return new Token {kind:RETURN,value:0,start,next:end};
-    }
-    return new Token {kind:BAD,value:0,start,next:end};
+    let b=word_bytes(src,start,end);
+    let kind=classify_word(b,end-start);
+    if kind==NAME {return new Token{kind,value:b[0],start,next:end};}
+    return new Token{kind,value:0,start,next:end};
 }
-
 #[verified]
 #[total]
 pub fn lex(src:[u64;8],used:u64,cursor:u64)->Token
@@ -76,12 +102,14 @@ pub fn lex(src:[u64;8],used:u64,cursor:u64)->Token
     ensures { (result.kind==EOF) == (result.start==used) }
     ensures { result.kind!=NAME || (result.value>=97 && result.value<=100) }
     ensures { result.kind==NAME || result.kind==NUMBER || result.value==0 }
-    ensures { forall k:u64 in 0..64 { k<cursor || k>=result.start || cast::<u8>((src[(k)>>3] >> (((k)&7)<<3))&255)==32 || cast::<u8>((src[(k)>>3] >> (((k)&7)<<3))&255)==9 || cast::<u8>((src[(k)>>3] >> (((k)&7)<<3))&255)==10 || cast::<u8>((src[(k)>>3] >> (((k)&7)<<3))&255)==13 } }
+    ensures { forall k:u64 in 0..64 { k<cursor || k>=result.start || cast::<u8>((src[k>>3] >> ((k&7)<<3))&255)==32 || (cast::<u8>((src[k>>3] >> ((k&7)<<3))&255)>=9 && cast::<u8>((src[k>>3] >> ((k&7)<<3))&255)<=13) } }
+    ensures { forall k:u64 in 0..64 { k<cursor || k>=result.start || (cast::<u8>((src[k>>3] >> ((k&7)<<3))&255)!=11 && cast::<u8>((src[k>>3] >> ((k&7)<<3))&255)!=12) } }
 {
     let mut at:u64=cursor;
     while at<used
         invariant { cursor<=at && at<=used }
-        invariant { forall k:u64 in 0..64 { k<cursor || k>=at || cast::<u8>((src[k>>3] >> ((k&7)<<3))&255)==32 || cast::<u8>((src[k>>3] >> ((k&7)<<3))&255)==9 || cast::<u8>((src[k>>3] >> ((k&7)<<3))&255)==10 || cast::<u8>((src[k>>3] >> ((k&7)<<3))&255)==13 } }
+        invariant { forall k:u64 in 0..64 { k<cursor || k>=at || cast::<u8>((src[k>>3] >> ((k&7)<<3))&255)==32 || (cast::<u8>((src[k>>3] >> ((k&7)<<3))&255)>=9 && cast::<u8>((src[k>>3] >> ((k&7)<<3))&255)<=13) } }
+        invariant { forall k:u64 in 0..64 { k<cursor || k>=at || (cast::<u8>((src[k>>3] >> ((k&7)<<3))&255)!=11 && cast::<u8>((src[k>>3] >> ((k&7)<<3))&255)!=12) } }
         decreases { used-at }
     {
         if !space(octet(src,at)) { break; }
