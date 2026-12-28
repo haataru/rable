@@ -270,9 +270,19 @@ impl<'p> Candidate<'p> {
             let contract = &body.contracts;
             if contract.function != id
                 || contract.start != body.ingress.end
-                || contract.end + 5 != body.blocks[frame.source().entry]
+                || contract.end + 5 != body.blocks[0]
             {
                 return Err(err("original ingress extent"));
+            }
+            let jump = bytes
+                .get(r.start + contract.end..r.start + contract.end + 5)
+                .ok_or_else(|| err("original entry transfer absent"))?;
+            if jump[0] != 0xe9
+                || (contract.end + 5) as i64
+                    + i64::from(i32::from_le_bytes(jump[1..5].try_into().unwrap()))
+                    != body.blocks[frame.source().entry] as i64
+            {
+                return Err(err("actual original entry transfer differs"));
             }
             let mut prior = contract.start;
             for g in &contract.guards {
@@ -763,6 +773,10 @@ mod tests {
         let p = proof();
         let c = Candidate::build(Source::Report(&p)).unwrap();
         assert_eq!(c.ranges().len(), 4);
+        assert_eq!(c.wrapper().identity().index(), SCALAR_WRAPPER_ID);
+        assert_eq!(c.selected(), c.emission().plan.abi.entry());
+        assert_eq!(c.bytes().len(), c.ranges().last().unwrap().end);
+        assert_eq!(c.calls().len(), c.model.sites.len());
         for kind in 0..=4 {
             for used in [0, 1, 7, 8, 15, 16, 17] {
                 for selector in 0..=4 {
