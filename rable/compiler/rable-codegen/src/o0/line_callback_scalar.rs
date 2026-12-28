@@ -6,7 +6,9 @@ use super::{
     line_callback_plan::{ScalarLine, Source},
     line_contract_emit::{ContractEmission, GuardKind},
     object::SCALAR_WRAPPER_ID,
+    reloc_object::{CallSite as ObjectCall, Definition, Flavor, RelocObject, RelocText, Signature},
     selected_companion::{IngressGuard, line_scalar_wrapper},
+    verified_link::word,
     wide_direct::{RawWideEmission, WideFunction, WideLinkedSite, emit_line_scalar},
     word_width::{Signedness, Width, WordKind},
 };
@@ -25,6 +27,8 @@ pub(super) struct Candidate<'p> {
     calls: Vec<WideLinkedSite>,
     ingress: Vec<IngressGuard>,
     invalid_offset: usize,
+    object: RelocObject,
+    expected: BTreeMap<String, Vec<String>>,
 }
 impl<'p> Candidate<'p> {
     pub(super) fn build(source: Source<'p>) -> R<Self> {
@@ -60,6 +64,94 @@ impl<'p> Candidate<'p> {
             return Err(err("original checked wrapper target differs"));
         }
         let wrap_offset = wrap.opcode_offset;
+        // Serialize the same original unresolved functions before local link.
+        // Wrapper first, selected body second, other exact original IDs sorted.
+        let signature = |id: usize| -> R<Signature> {
+            let id = if id == SCALAR_WRAPPER_ID {
+                plan.selected
+            } else {
+                id
+            };
+            let f = plan
+                .frames
+                .get(&id)
+                .ok_or_else(|| err("source object signature absent"))?
+                .source;
+            let typed = |t: &rable_mir::Ty| {
+                WordKind::from_ty(t)
+                    .map(word)
+                    .map_err(|why| format!("{why:?}"))
+            };
+            Ok(Signature {
+                params: f
+                    .params
+                    .iter()
+                    .map(|&i| typed(&f.locals[i].ty))
+                    .collect::<R<Vec<_>>>()?,
+                result: typed(&f.ret)?,
+            })
+        };
+        let mut object_text = vec![];
+        let mut defs = vec![];
+        let mut object_calls = vec![];
+        let mut expected = BTreeMap::<String, Vec<String>>::new();
+        let name = |id| {
+            if id == SCALAR_WRAPPER_ID {
+                "rable_entry_scalar".into()
+            } else {
+                format!("rable_fn_{id}")
+            }
+        };
+        functions.sort_by_key(|f| (f.identity().index() != plan.selected, f.identity().index()));
+        for f in std::iter::once(&wrapper).chain(functions.iter()) {
+            let id = f.identity().index();
+            let start = object_text.len();
+            let mut targets = vec![];
+            for call in f.call_sites() {
+                let callee = call.target.index();
+                let (block, statement) = if id == SCALAR_WRAPPER_ID {
+                    (0, 0)
+                } else {
+                    let site = calls
+                        .get(&(id, call.opcode_offset))
+                        .ok_or_else(|| err("source object call site absent"))?;
+                    if site.callee != callee {
+                        return Err(err("source object callee differs"));
+                    }
+                    (site.block, site.statement)
+                };
+                object_calls.push(ObjectCall {
+                    caller: id,
+                    block,
+                    statement,
+                    callee,
+                    opcode_offset: start + call.opcode_offset,
+                    next_offset: start + call.return_offset,
+                    signature: signature(callee)?,
+                });
+                targets.push(name(callee));
+            }
+            expected.insert(name(id), targets);
+            object_text.extend(f.bytes());
+            defs.push(Definition {
+                id,
+                start,
+                end: object_text.len(),
+                signature: signature(id)?,
+                export: id == SCALAR_WRAPPER_ID,
+            });
+        }
+        let object = RelocObject::new(RelocText {
+            text: &object_text,
+            definitions: &defs,
+            imports: &[],
+            calls: &object_calls,
+            flavor: Flavor::CheckedScalarClosure {
+                wrapper_id: SCALAR_WRAPPER_ID,
+                source_id: plan.selected,
+            },
+        })?;
+        crate::freestanding::validate_scalar(object.bytes())?;
         functions.push(wrapper);
         let (bytes, ranges, linked) = link_functions(functions, FunctionId::new(SCALAR_WRAPPER_ID))
             .map_err(|why| format!("{why:?}"))?
@@ -110,12 +202,46 @@ impl<'p> Candidate<'p> {
             calls: actual_calls,
             ingress,
             invalid_offset,
+            object,
+            expected,
         };
         candidate.check_layout()?;
         Ok(candidate)
     }
     pub(super) fn bytes(&self) -> &[u8] {
         &self.bytes
+    }
+    pub(super) fn object(&self) -> &[u8] {
+        self.object.bytes()
+    }
+    pub(super) fn audit_linked_image(
+        &self,
+        proof: &rable_logic::LineExitProof,
+        image: &[u8],
+    ) -> R<()> {
+        if !matches!(self.line.plan().source,Source::Exit(p) if std::ptr::eq(p,proof)) {
+            return Err(err("original retained line exit proof differs"));
+        }
+        let fresh = Self::build(Source::Exit(proof))?;
+        if fresh.bytes != self.bytes
+            || fresh.object() != self.object()
+            || fresh.ranges != self.ranges
+            || fresh.contracts != self.contracts
+            || fresh.expected != self.expected
+            || fresh.calls != self.calls
+            || fresh.bodies != self.bodies
+            || fresh.ingress != self.ingress
+            || fresh.invalid_offset != self.invalid_offset
+        {
+            return Err(err("original retained selected line object differs"));
+        }
+        self.check_layout()?;
+        crate::closed_resource_fixture::bind_ordinary_functions(
+            self.object(),
+            image,
+            &self.expected,
+            &["rable_entry_scalar".to_owned()].into(),
+        )
     }
     pub(super) fn selected(&self) -> usize {
         self.line.plan().selected
