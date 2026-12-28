@@ -497,9 +497,10 @@ mod tests {
     fn verify(source: &str) -> VerifiedProgram {
         let parsed = rable_syntax::parse(source).unwrap();
         let mir = rable_mir::lower(&parsed).unwrap();
-        rable_logic::verify(&mir)
+        let report = rable_logic::verify(&mir);
+        report
             .verified
-            .expect("verified original source")
+            .unwrap_or_else(|| panic!("verified original source {source}: {:?}", report.findings))
     }
     #[test]
     fn scalar_plan_checks_exact_mir_and_stack_evaluation_order() {
@@ -543,14 +544,24 @@ mod tests {
             "#[verified] #[total] fn main()->i64 ensures{result==1}{return 1;}",
             "#[verified] #[total] fn main()->u8 ensures{result==1}{return 1;}",
             "#[verified] #[total] fn main(x:u64)->u64 ensures{result==x}{return x;}",
-            "#[verified] #[total] fn main()->u64 requires{false} ensures{result==1}{return 1;}",
             "#[verified] #[total] fn main()->u64 ensures{result==1}{let a:[u64;1]=[1];return a[0];}",
             "#[verified] #[total] fn main()->u64 ensures{result==2}{let mut x:u64=0;while x<2 invariant{x<=2} decreases{2-x}{x=x+1;}return x;}",
             "#[verified] #[total] fn helper()->u64 ensures{result==1}{return 1;} #[verified] #[total] fn main()->u64 ensures{result==1}{return helper();}",
         ] {
             let proof = verify(source);
-            assert!(plan(&proof).is_err());
+            assert!(
+                plan(&proof).is_err(),
+                "unsupported source admitted: {source}"
+            );
         }
+        // A contradictory entry precondition is not a verified program at
+        // all: the original verifier already refuses vacuous assumptions.
+        let source = rable_syntax::parse(
+            "#[verified] #[total] fn main()->u64 requires{false} ensures{result==1}{return 1;}",
+        )
+        .unwrap();
+        let mir = rable_mir::lower(&source).unwrap();
+        assert!(rable_logic::verify(&mir).verified.is_none());
     }
     #[test]
     fn exact_bitwise_condition_and_checked_arithmetic_scope() {
