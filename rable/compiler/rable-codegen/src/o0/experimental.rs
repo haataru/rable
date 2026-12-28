@@ -3,8 +3,10 @@
 //! source/actual x86 validators. No legacy producer or fallback.
 use super::{
     Artifact,
-    advanced_artifact::WideCandidate,
+    advanced_artifact::{DynamicCandidate, WideCandidate},
     build_candidate,
+    copy_artifact::CopyCandidate,
+    copy_validate,
     direct::{DirectArtifact, build_direct_candidate},
     direct_validate,
     loop_artifact::{LoopArtifact, build_loop_candidate},
@@ -13,7 +15,9 @@ use super::{
     width_validate,
 };
 use rable_logic::VerifiedProgram;
-use rable_semantics::{ElfObservation, O0LoopObservation, O0MachineObservation};
+use rable_semantics::{
+    CopyMachineObservation, ElfObservation, O0LoopObservation, O0MachineObservation,
+};
 
 /// Explicit already-model-checked ordinary producer. The caller must
 /// select one route; the feature never retries another route or backend.
@@ -29,6 +33,10 @@ pub enum OwnO0Route {
     WideDirect,
     /// Original single-main ranked scalar loops with exact edge chronology.
     RankedScalarLoop,
+    /// Original closed acyclic canonical Copy arrays and nominal records.
+    FixedCopy,
+    /// Closed acyclic Copy with finite checked i64/u64 index selection.
+    DynamicCopy,
 }
 
 /// Experimental error stages. A rejected route, unknown model result,
@@ -57,6 +65,8 @@ enum Candidate {
     Direct(DirectArtifact, O0MachineObservation),
     Wide(WideCandidate, O0MachineObservation),
     Loop(LoopArtifact, O0LoopObservation),
+    Copy(CopyCandidate, CopyMachineObservation),
+    Dynamic(DynamicCandidate, CopyMachineObservation),
 }
 
 /// Immutable experimental result. It retains the original sealed
@@ -76,6 +86,8 @@ impl OwnO0Artifact<'_> {
             Candidate::Direct(..) => OwnO0Route::ClosedScalarDirect,
             Candidate::Wide(..) => OwnO0Route::WideDirect,
             Candidate::Loop(..) => OwnO0Route::RankedScalarLoop,
+            Candidate::Copy(..) => OwnO0Route::FixedCopy,
+            Candidate::Dynamic(..) => OwnO0Route::DynamicCopy,
         }
     }
 
@@ -86,6 +98,8 @@ impl OwnO0Artifact<'_> {
             Candidate::Direct(artifact, _) => artifact.bytes(),
             Candidate::Wide(artifact, _) => artifact.bytes(),
             Candidate::Loop(artifact, _) => artifact.bytes(),
+            Candidate::Copy(artifact, _) => artifact.bytes(),
+            Candidate::Dynamic(artifact, _) => artifact.bytes(),
         }
     }
 
@@ -94,6 +108,7 @@ impl OwnO0Artifact<'_> {
             Candidate::Scalar(_, observed) | Candidate::Width(_, observed) => observed,
             Candidate::Direct(_, observed) | Candidate::Wide(_, observed) => &observed.elf,
             Candidate::Loop(_, observed) => &observed.elf,
+            Candidate::Copy(_, observed) | Candidate::Dynamic(_, observed) => &observed.elf,
         }
     }
 
@@ -124,6 +139,15 @@ impl OwnO0Artifact<'_> {
         }
     }
 
+    /// Actual matched chronological Copy stages (full before/RHS/after lanes)
+    /// and dynamic index selection, only in the two explicit Copy routes.
+    pub fn copy_observation(&self) -> Option<&CopyMachineObservation> {
+        match &self.candidate {
+            Candidate::Copy(_, observed) | Candidate::Dynamic(_, observed) => Some(observed),
+            _ => None,
+        }
+    }
+
     /// Rebind to the exact original proof token and chosen explicit route.
     /// No detached proof, even another proof of identical source, can
     /// replace the retained proof identity.
@@ -143,6 +167,8 @@ impl OwnO0Artifact<'_> {
             Candidate::Direct(artifact, _) => artifact.check_binding(proof),
             Candidate::Wide(artifact, _) => artifact.check_binding(proof),
             Candidate::Loop(artifact, _) => artifact.check_binding(proof),
+            Candidate::Copy(artifact, _) => artifact.check_binding(proof),
+            Candidate::Dynamic(artifact, _) => artifact.check_binding(proof),
         };
         checked.map_err(OwnO0Error::BindingRejected)
     }
@@ -189,6 +215,23 @@ pub fn compile_experimental_own_o0(
                 loop_validate::observe_emission(proof, artifact.bytes(), artifact.emission())
                     .map_err(OwnO0Error::ModelRejected)?;
             Candidate::Loop(artifact, observed)
+        }
+        OwnO0Route::FixedCopy => {
+            let artifact = CopyCandidate::build(proof).map_err(OwnO0Error::RouteRejected)?;
+            let observed =
+                copy_validate::observe_emission(proof, artifact.bytes(), artifact.emission())
+                    .map_err(OwnO0Error::ModelRejected)?;
+            Candidate::Copy(artifact, observed)
+        }
+        OwnO0Route::DynamicCopy => {
+            let artifact = DynamicCandidate::build(proof).map_err(OwnO0Error::RouteRejected)?;
+            let observed = copy_validate::dynamic::observe_emission(
+                proof,
+                artifact.bytes(),
+                artifact.emission(),
+            )
+            .map_err(OwnO0Error::ModelRejected)?;
+            Candidate::Dynamic(artifact, observed)
         }
     };
     let result = OwnO0Artifact { proof, candidate };

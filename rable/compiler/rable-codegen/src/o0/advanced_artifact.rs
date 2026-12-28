@@ -5,28 +5,31 @@ use super::{
     Text, elf, payload,
     wide_direct::{WideDirectEmission, emit_wide_direct},
 };
-#[cfg(test)]
 use super::{
     copy_emit::dynamic::{DynamicEmission, emit_dynamic_copy},
-    copy_validate::dynamic as dynamic_validate,
-    wide_validate,
     width::same_emission,
 };
+#[cfg(test)]
+use super::{copy_validate::dynamic as dynamic_validate, wide_validate};
 use rable_logic::VerifiedProgram;
 use rable_mir::Program;
 #[cfg(test)]
 use rable_semantics::{ElfObservation, O0MachineObservation};
 
 #[derive(Debug)]
-#[cfg(test)]
-struct DynamicCandidate {
+pub(super) struct DynamicCandidate {
     original: Program,
     emission: DynamicEmission,
     bytes: Vec<u8>,
 }
-#[cfg(test)]
 impl DynamicCandidate {
-    fn build(proof: &VerifiedProgram) -> Result<Self, String> {
+    pub(super) fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+    pub(super) fn emission(&self) -> &DynamicEmission {
+        &self.emission
+    }
+    pub(super) fn build(proof: &VerifiedProgram) -> Result<Self, String> {
         let emission = emit_dynamic_copy(proof)?;
         let bytes = super::image(&Text::new(emission.core.bytes.clone(), 0)?)?;
         let candidate = Self {
@@ -37,7 +40,7 @@ impl DynamicCandidate {
         candidate.check_binding(proof)?;
         Ok(candidate)
     }
-    fn check_binding(&self, proof: &VerifiedProgram) -> Result<(), String> {
+    pub(super) fn check_binding(&self, proof: &VerifiedProgram) -> Result<(), String> {
         if self.original != *proof.program() {
             return Err("private dynamic Copy original proof differs".into());
         }
@@ -67,7 +70,7 @@ impl DynamicValidated {
     pub(super) fn build(proof: &VerifiedProgram) -> Result<Self, String> {
         let candidate = DynamicCandidate::build(proof)?;
         let observed =
-            dynamic_validate::validate_emission(proof, &candidate.bytes, &candidate.emission)?;
+            dynamic_validate::validate_emission(proof, candidate.bytes(), candidate.emission())?;
         candidate.check_binding(proof)?;
         Ok(Self {
             candidate,

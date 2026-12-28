@@ -9,7 +9,7 @@ pub(super) mod heap_associative;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-experimental"))]
 #[path = "asm/copy_stack.rs"]
 mod copy_stack;
 #[cfg(test)]
@@ -22,9 +22,9 @@ pub(super) mod nested_mixed;
 #[path = "asm/resource.rs"]
 pub(super) mod resource;
 #[cfg(test)]
-pub(super) use copy_stack::{
-    CellWidth, DispatchArm, DispatchSite, FrameRegion, IndexSign, IndexedProjection, RawCell,
-};
+pub(super) use copy_stack::{CellWidth, DispatchArm, RawCell};
+#[cfg(any(test, feature = "own-o0-experimental"))]
+pub(super) use copy_stack::{DispatchSite, FrameRegion, IndexSign, IndexedProjection};
 
 #[cfg(test)]
 #[path = "asm/typed_resource.rs"]
@@ -285,34 +285,34 @@ pub(super) enum AsmError {
     MissingFrame,
     FrameNotAtStart,
     SlotFrameMismatch,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-experimental"))]
     InvalidRegion {
         first: usize,
         words: usize,
         slots: usize,
     },
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-experimental"))]
     InvalidProjection {
         offset: usize,
         words: usize,
         extent: usize,
     },
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-experimental"))]
     InvalidRawCell {
         offset: usize,
         bytes: usize,
     },
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-experimental"))]
     RegionFrameMismatch,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-experimental"))]
     RegionLengthMismatch,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-experimental"))]
     OverlappingRegions,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-experimental"))]
     InvalidIndexedProjection,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-experimental"))]
     InvalidIndexSlot,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-experimental"))]
     IndexAliasesRegion,
     UnsupportedScratchRegister(Register),
     InvalidArgumentRegister(usize),
@@ -352,7 +352,7 @@ impl fmt::Display for AsmError {
             Self::SlotFrameMismatch => {
                 f.write_str("O0 stack slot belongs to a different frame layout")
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "own-o0-experimental"))]
             Self::InvalidRegion {
                 first,
                 words,
@@ -363,7 +363,7 @@ impl fmt::Display for AsmError {
                     "O0 region at word {first} of length {words} is outside frame of {slots}"
                 )
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "own-o0-experimental"))]
             Self::InvalidProjection {
                 offset,
                 words,
@@ -374,30 +374,30 @@ impl fmt::Display for AsmError {
                     "O0 region projection at {offset} of length {words} is outside {extent} words"
                 )
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "own-o0-experimental"))]
             Self::InvalidRawCell { offset, bytes } => {
                 write!(
                     f,
                     "O0 raw cell of {bytes} bytes at lane offset {offset} is unaligned or crosses its lane"
                 )
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "own-o0-experimental"))]
             Self::RegionFrameMismatch => f.write_str("O0 region belongs to another frame layout"),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "own-o0-experimental"))]
             Self::RegionLengthMismatch => {
                 f.write_str("O0 fixed copy regions have different word lengths")
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "own-o0-experimental"))]
             Self::OverlappingRegions => f.write_str("O0 fixed copy regions overlap"),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "own-o0-experimental"))]
             Self::InvalidIndexedProjection => {
                 f.write_str("O0 dynamic fixed-array projection geometry differs")
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "own-o0-experimental"))]
             Self::InvalidIndexSlot => {
                 f.write_str("O0 dynamic index is not an exact scalar frame slot")
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "own-o0-experimental"))]
             Self::IndexAliasesRegion => {
                 f.write_str("O0 dynamic index aliases an array or staging region")
             }

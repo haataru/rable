@@ -8,9 +8,9 @@ use super::asm::{
 };
 #[cfg(test)]
 use super::asm::{FunctionId, RelocatableFunction};
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-experimental"))]
 use super::copy_abi::CopyFrame;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-experimental"))]
 use super::copy_lower::CopyPlan;
 use super::loop_flow::plan_loop_width;
 #[cfg(test)]
@@ -149,7 +149,7 @@ enum ScalarSlots<'a, 'p> {
         source: &'p rable_mir::Function,
         scratch_words: usize,
     },
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-experimental"))]
     Copy {
         frame: &'a CopyFrame<'p>,
         stage_words: usize,
@@ -219,12 +219,12 @@ impl<'a, 'p> Emitter<'a, 'p> {
         })
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-experimental"))]
     pub(super) fn for_copy(plan: &'a CopyPlan<'p>) -> Result<Self, String> {
         Self::for_copy_frame(plan.proof, &plan.frame, plan.stage_words, plan.scalar_words)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-experimental"))]
     pub(super) fn for_copy_frame(
         proof: &'p VerifiedProgram,
         frame: &'a CopyFrame<'p>,
@@ -257,7 +257,7 @@ impl<'a, 'p> Emitter<'a, 'p> {
         })
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-experimental"))]
     pub(super) fn assembler(&mut self) -> &mut Assembler {
         &mut self.a
     }
@@ -280,7 +280,7 @@ impl<'a, 'p> Emitter<'a, 'p> {
                 }
                 self.frame.slot(i).map_err(asm_error)
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "own-o0-experimental"))]
             ScalarSlots::Copy { frame, .. } => {
                 let local = frame.local(i)?;
                 if local.shape().lanes() != [kind].as_slice()
@@ -309,7 +309,7 @@ impl<'a, 'p> Emitter<'a, 'p> {
                     .ok_or_else(|| error("scratch slot index overflow"))?;
                 self.frame.slot(offset).map_err(asm_error)
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "own-o0-experimental"))]
             ScalarSlots::Copy {
                 frame,
                 stage_words,

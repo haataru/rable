@@ -8,7 +8,9 @@ use super::{AsmError, Assembler, FrameLayout, Register, StackSlot};
 
 #[path = "copy_stack/dynamic.rs"]
 mod dynamic;
-pub(in super::super) use dynamic::{DispatchArm, DispatchSite, IndexSign, IndexedProjection};
+#[cfg(test)]
+pub(in super::super) use dynamic::DispatchArm;
+pub(in super::super) use dynamic::{DispatchSite, IndexSign, IndexedProjection};
 
 /// A checked interval of whole logical frame slots. Empty regions are
 /// allowed at a boundary and never authorize a word or byte access.
@@ -117,8 +119,11 @@ impl FrameRegion {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum CellWidth {
+    #[cfg(test)]
     B1,
+    #[cfg(test)]
     B2,
+    #[cfg(test)]
     B4,
     B8,
 }
@@ -126,8 +131,11 @@ pub(crate) enum CellWidth {
 impl CellWidth {
     pub(in super::super) const fn bytes(self) -> usize {
         match self {
+            #[cfg(test)]
             Self::B1 => 1,
+            #[cfg(test)]
             Self::B2 => 2,
+            #[cfg(test)]
             Self::B4 => 4,
             Self::B8 => 8,
         }
@@ -169,12 +177,18 @@ fn encode_cell(cell: RawCell, register: Register, load: bool) -> Result<EncodedC
     let modrm = 0x85 | (register.low() << 3);
     let mut bytes = [0; 8];
     let prefix: &[u8] = match (load, cell.width()) {
+        #[cfg(test)]
         (true, CellWidth::B1) => &[0x48, 0x0f, 0xb6, modrm],
+        #[cfg(test)]
         (true, CellWidth::B2) => &[0x48, 0x0f, 0xb7, modrm],
+        #[cfg(test)]
         (true, CellWidth::B4) => &[0x8b, modrm], // 32-bit write zero-extends
         (true, CellWidth::B8) => &[0x48, 0x8b, modrm],
+        #[cfg(test)]
         (false, CellWidth::B1) => &[0x88, modrm],
+        #[cfg(test)]
         (false, CellWidth::B2) => &[0x66, 0x89, modrm],
+        #[cfg(test)]
         (false, CellWidth::B4) => &[0x89, modrm],
         (false, CellWidth::B8) => &[0x48, 0x89, modrm],
     };
@@ -194,6 +208,7 @@ impl Assembler {
 
     /// Unsigned raw cell load. Narrow reads zero-extend the exact bytes
     /// selected by the cell; this is not canonical signed scalar transport.
+    #[cfg(test)]
     pub(in super::super) fn load_raw_cell(
         &mut self,
         dst: Register,
@@ -205,6 +220,7 @@ impl Assembler {
 
     /// Raw cell store writes exactly the selected low bytes. Do not use
     /// this to store a canonical aggregate leaf at narrow width.
+    #[cfg(test)]
     pub(in super::super) fn store_raw_cell(
         &mut self,
         cell: RawCell,
@@ -246,6 +262,7 @@ impl Assembler {
     /// Zero exactly the fixed word interval, without touching neighbors,
     /// saved RBP, return address, or alignment padding. Empty is a no-op.
     /// RAX is scratch if any words are emitted.
+    #[cfg(test)]
     pub(in super::super) fn zero_words(&mut self, dst: FrameRegion) -> Result<(), AsmError> {
         self.require_region_frame(dst.frame)?;
         if dst.word_count() == 0 {
