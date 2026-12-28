@@ -4,7 +4,7 @@ use super::path_pair_preparation as fixed;
 use crate::mini_compiler_fixture::{MiniPathHelpers,build_mini_path_helpers};
 use cranelift_object::object::{Endianness,RelocationKind,RelocationTarget,SectionIndex};
 use std::io::{Read,Seek,SeekFrom,Write};
-use rable_semantics::{PathImageMachineOrigin,PathImageMachineRange,PathImageMachineCall,PathImageMachinePlan,PathImageMachineCatalog,authenticate_path_image_machine_catalog};
+use rable_semantics::{PathImageBufferStateRange,PathImageMachineOrigin,PathImageMachineRange,PathImageMachineCall,PathImageMachinePlan,PathImageMachineCatalog,authenticate_path_image_machine_catalog};
 use std::os::unix::fs::{MetadataExt,OpenOptionsExt,PermissionsExt};
 
 type Obj<'a>=ElfFile64<'a,Endianness>;
@@ -33,6 +33,7 @@ pub(crate) struct PathLinkMetadata {
     pub functions:Vec<PathFunctionRange>,
     pub import_calls:Vec<PathImportCall>,
     pub exit_pc:u64,
+    pub buffer_state:PathImageBufferStateRange,
     // Internal explicit relocation fields are excluded from byte
     // comparison; their final target semantics remain part of the decoded
     // same-image observer, not a fully verified linker claim.
@@ -54,7 +55,7 @@ impl PathLinkMetadata {
         let import_calls=self.import_calls.iter().map(|c|Ok(PathImageMachineCall{
             caller:c.caller.clone(),callee:c.callee.clone(),instruction:c.instruction,return_to:c.return_to,origin:origin(c.origin)?
         })).collect::<Result<Vec<_>,String>>()?;
-        Ok(PathImageMachinePlan{functions,import_calls,exit_pc:self.exit_pc})
+        Ok(PathImageMachinePlan{functions,import_calls,exit_pc:self.exit_pc,buffer_state:self.buffer_state})
     }
 }
 #[derive(Clone)]
@@ -201,9 +202,21 @@ fn capture(objects:[&[u8];4],image:&[u8],ordinary_functions:&[u16])->Result<Path
     check_image_header(image,catalog.get("_start").ok_or("missing exact start")?.start)?;
     let imports=[["rable_path_pair_handoff"].into(),fixed::driver_imports(),BTreeSet::new(),BTreeSet::new()];
     let exports=[["_start"].into(),["rable_path_pair_handoff"].into(),fixed::exports(),ROOTS.into()];
-    let mut meta=PathLinkMetadata{functions:vec![],import_calls:vec![],exit_pc:0,internal_relocations:0};
+    let mut states=linked.symbols().filter(|s|s.name()==Ok("rable_path_buffer_state"));
+    let state=states.next().ok_or("missing path buffer state")?;
+    let section=linked.section_by_index(state.section_index().ok_or("missing path buffer state section")?).map_err(|why|why.to_string())?;
+    let data=section.data_range(state.address(),state.size()).map_err(|why|why.to_string())?.ok_or("missing path buffer state bytes")?;
+    if states.next().is_some()||!state.is_global()||!state.is_definition()||state.kind()!=SymbolKind::Data
+        || section.kind()!=SectionKind::Data||section.align()<8||!state.address().is_multiple_of(8)||state.size()!=520
+        ||data.len()!=520||data[..512].iter().any(|b|*b!=0)||data[512..]!=1u64.to_le_bytes(){
+        return Err("linked path buffer state identity differs".into());
+    }
+    let buffer_state=PathImageBufferStateRange{start:state.address(),end:state.address().checked_add(520).ok_or("path state extent")?};
+    let mut meta=PathLinkMetadata{functions:vec![],import_calls:vec![],exit_pc:0,buffer_state,internal_relocations:0};
     for (idx,origin) in ["start","driver","runtime","ordinary"].into_iter().enumerate(){
-        validate_object(objects[idx],&imports[idx],&exports[idx])?;
+        if idx==2{
+            validate_object_mode(objects[idx],&imports[idx],&exports[idx],ObjectMode::PathPair)?;
+        }else{validate_object(objects[idx],&imports[idx],&exports[idx])?;}
         let original=Obj::parse(objects[idx]).map_err(|why|why.to_string())?;
         if idx==3{
             let expected:BTreeSet<_>=ordinary_functions.iter().map(|id|format!("rable_fn_{id}")).collect();

@@ -1,7 +1,7 @@
 //! Static authentication for the private path compiler's same-image
 //! machine catalog. It does not execute instructions, introduce syscall
 //! behavior, or change any other model's instruction set.
-use super::{Image,STACK_TOP,closed_stream_fixture::fixed_fixture_symbols,err};
+use super::{Image,STACK_TOP,byte_memory,closed_stream_fixture::fixed_fixture_symbols,err,word};
 use iced_x86::{Decoder,DecoderOptions,FlowControl,Mnemonic,OpKind};
 use std::collections::{BTreeMap,BTreeSet};
 
@@ -23,11 +23,14 @@ pub struct PathImageMachineCall {
     pub return_to:u64,
     pub origin:PathImageMachineOrigin,
 }
+#[derive(Clone,Copy,Debug,Eq,PartialEq)]
+pub struct PathImageBufferStateRange { pub start:u64,pub end:u64 }
 #[derive(Clone,Debug,Eq,PartialEq)]
 pub struct PathImageMachinePlan {
     pub functions:Vec<PathImageMachineRange>,
     pub import_calls:Vec<PathImageMachineCall>,
     pub exit_pc:u64,
+    pub buffer_state:PathImageBufferStateRange,
 }
 #[derive(Clone,Debug,Eq,PartialEq)]
 pub struct PathImageSyscallSite {pub function:String,pub pc:u64}
@@ -116,6 +119,67 @@ const DRIVER_IMPORTS:[&str;15]=[
     "rable_file_create_new","rable_file_write_from","rable_file_writer_close","rable_mini_path_prepare","rable_mini_path_word_at",
 ];
 
+// Authenticate the exact opt-in state marker independently of the link
+// metadata, including actual initial bytes and their writable LOAD mapping.
+fn state_range(bytes:&[u8])->Result<PathImageBufferStateRange,String>{
+    let shoff=usize::try_from(word(bytes,40,8)?).map_err(|_|"path state section offset")?;
+    let count=word(bytes,60,2)? as usize;
+    if word(bytes,58,2)?!=64 || count==0 || count>1024{return err("path state section table budget");}
+    let end=shoff.checked_add(count*64).ok_or("path state section overflow")?;
+    let table=bytes.get(shoff..end).ok_or("truncated path state section table")?;
+    let section=|i:usize|->Result<&[u8],String>{
+        if i>=count{return err("path state section missing");}
+        Ok(&table[i*64..(i+1)*64])
+    };
+    let section_bytes=|h:&[u8]|->Result<&[u8],String>{
+        let start=usize::try_from(word(h,24,8)?).map_err(|_|"path state file offset")?;
+        let size=usize::try_from(word(h,32,8)?).map_err(|_|"path state size")?;
+        bytes.get(start..start.checked_add(size).ok_or("path state file overflow")?).ok_or_else(||"truncated path state file data".to_string())
+    };
+    let mut symtab=None;
+    for h in table.as_chunks::<64>().0{
+        if word(h,4,4)?==2&&symtab.replace(h).is_some(){return err("duplicate path state symbol table");}
+    }
+    let symtab=symtab.ok_or("path state symbol table absent")?;
+    if word(symtab,56,8)?!=24{return err("path state symbol width");}
+    let strings=section(word(symtab,40,4)? as usize)?;
+    if word(strings,4,4)?!=3{return err("path state strings invalid");}
+    let strings=section_bytes(strings)?;
+    let symbols=section_bytes(symtab)?;
+    if !symbols.len().is_multiple_of(24)||symbols.len()/24>65536{return err("path state symbol budget");}
+    let mut found=None;
+    for sym in symbols.as_chunks::<24>().0 {
+        let name=word(sym,0,4)? as usize;
+        if !strings.get(name..).is_some_and(|s|s.starts_with(b"rable_path_buffer_state\0")){continue;}
+        let h=section(word(sym,6,2)? as usize)?;
+        let start=word(sym,8,8)?;
+        let size=word(sym,16,8)?;
+        let offset=usize::try_from(start.checked_sub(word(h,16,8)?).ok_or("path state symbol offset")?).map_err(|_|"path state symbol offset")?;
+        if sym[4]!=0x11||sym[5]!=0||size!=520||!start.is_multiple_of(8)||word(h,4,4)?!=1
+            || word(h,8,8)?&7!=3||word(h,48,8)?<8{return err("path state symbol type/layout differs");}
+        let data=section_bytes(h)?.get(offset..offset.checked_add(520).ok_or("path state extent")?).ok_or("state outside data section")?;
+        if data[..512].iter().any(|b|*b!=0)||data[512..]!=1u64.to_le_bytes(){return err("path state initial bytes differ");}
+        let end=start.checked_add(520).ok_or("path state extent")?;
+        if found.replace((PathImageBufferStateRange{start,end},data)).is_some(){return err("duplicate path state symbol");}
+    }
+    let (state,data)=found.ok_or("missing exact path buffer state")?;
+    let off=usize::try_from(word(bytes,32,8)?).map_err(|_|"path state LOAD offset")?;
+    let count=word(bytes,56,2)? as usize;
+    if count==0||count>256||word(bytes,54,2)?!=56{return err("path state LOAD budget");}
+    let phdr=bytes.get(off..off.checked_add(count*56).ok_or("path state LOAD overflow")?).ok_or("path state LOAD truncated")?;
+    let mut mapped=false;
+    for h in phdr.as_chunks::<56>().0{
+        if word(h,0,4)?!=1||word(h,4,4)?!=6{continue;}
+        let base=word(h,16,8)?;
+        if state.start<base||state.end>base.checked_add(word(h,32,8)?).ok_or("path state LOAD extent")?{continue;}
+        let at=usize::try_from(word(h,8,8)?.checked_add(state.start-base).ok_or("path state LOAD file offset")?).map_err(|_|"path state LOAD file offset")?;
+        if mapped||bytes.get(at..at.checked_add(520).ok_or("state mapping file extent")?)!=Some(data){return err("path state linked mapping differs");}
+        mapped=true;
+    }
+    if !mapped{return err("path state not in exact writable file-backed LOAD");}
+    Ok(state)
+}
+
 /// Authenticate exact actual linked symbols and instruction boundaries.
 /// No host filesystem, descriptors, path lookup or syscall execution.
 /// Reject indirect control transfers and cross-origin tail calls rather
@@ -126,7 +190,14 @@ pub fn authenticate_path_image_machine_catalog(bytes:&[u8],plan:&PathImageMachin
     if bytes.len()>16*1024*1024 || plan.functions.len()>1024 || plan.import_calls.len()>4096{
         return err("private path machine catalog budget exceeded");
     }
-    let image=Image::new(bytes,None)?;
+    let mut static_memory=byte_memory::Memory::new(0)?;
+    let image=Image::new(bytes,Some(&mut static_memory))?;
+    if state_range(bytes)?!=plan.buffer_state{return err("path buffer state range identity differs");}
+    let mut initial=[0u8;520];
+    if !static_memory.read(plan.buffer_state.start,&mut initial)
+        || initial[..512].iter().any(|b|*b!=0) || initial[512..]!=1u64.to_le_bytes(){
+        return err("actual mapped path buffer state differs");
+    }
     let mut by_start=BTreeMap::new();
     let mut names=BTreeSet::new();
     let mut ranges=plan.functions.iter().collect::<Vec<_>>();

@@ -35,7 +35,7 @@ pub mod typed_heap_map_bridge;
 pub mod typed_heap_map_observation;
 pub mod typed_map_reference;
 pub use observation::{compare_linux_exit, compare_model_return, expected_linux_exit};
-pub use rable_x86_model::{PathImageMachineOrigin,PathImageMachineRange,PathImageMachineCall,PathImageMachinePlan,PathImageMachineCatalog,PathImageSyscallSite,PathImageTailTransfer,PathRuntimeEffectRole,authenticate_path_image_machine_catalog};
+pub use rable_x86_model::{PathImageBufferStateRange,PathImageMachineOrigin,PathImageMachineRange,PathImageMachineCall,PathImageMachinePlan,PathImageMachineCatalog,PathImageSyscallSite,PathImageTailTransfer,PathRuntimeEffectRole,authenticate_path_image_machine_catalog};
 pub use rable_x86_model::{
     BulkResponseKind, BulkStdin, BulkStreamPolicy, ClosedStreamFixtureFrame,
     ClosedStreamFixtureObservation, ElfBulkStreamObservation, RepeatedStreamFixtureFrame,

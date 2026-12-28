@@ -46,7 +46,7 @@ unchanged outside this explicit mode.
   0 success, -10 ordinary close error after consumption, -11 protocol,
   -2 invalid token. Never retry.
 
-The build-only object checks exact sixteen exports (base eight,
+The build-only object checks exact sixteen function exports (base eight,
 readonly three, path predicate one, new four), no unresolved imports,
 incompatible config rejection and separate old readonly object.
 A native prefix/driver, independent syscall observer, exact full/short
@@ -56,3 +56,11 @@ This is not a namespace sandbox: trust the caller's parent directory
 and kernel regular-file semantics; external mutation and durability
 remain outside this protocol. A partial write may leave an accepted
 prefix in the new file and a close error is not proof of persistence.
+
+The path-pair-only Buffer and State use repr(C), with compile-time
+32-byte row geometry (token/base/capacity/len at offsets 0/8/16/24)
+and 16 rows plus next-token word = 520 bytes, initialized all zero
+except next-token=1. The linked symbol is exact writable data, not a
+source-facing capability. The observer must inspect actual mapped bytes
+at every ownership boundary; the label does not grant authority.
+The old readonly/buffer layouts and exports are unchanged.

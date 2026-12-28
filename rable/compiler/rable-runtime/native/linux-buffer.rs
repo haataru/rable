@@ -145,7 +145,7 @@ const RELEASE: i64 = -8;
 const CAPACITY_MAX: u64 = 1024 * 1024;
 const LIVE_MAX: usize = 16;
 
-#[cfg_attr(rable_buffer_heap_map, repr(C))]
+#[cfg_attr(any(rable_buffer_heap_map, rable_buffer_path_pair), repr(C))]
 struct Buffer {
     handle: u64,
     data: *mut u8,
@@ -162,19 +162,20 @@ impl Buffer {
     };
 }
 
-#[cfg_attr(rable_buffer_heap_map, repr(C))]
+#[cfg_attr(any(rable_buffer_heap_map, rable_buffer_path_pair), repr(C))]
 struct State {
     buffers: [Buffer; LIVE_MAX],
     next_handle: u64,
 }
 
 #[cfg_attr(rable_buffer_heap_map, unsafe(export_name = "rable_map_state"))]
+#[cfg_attr(rable_buffer_path_pair, unsafe(export_name = "rable_path_buffer_state"))]
 static mut STATE: State = State {
     buffers: [const { Buffer::EMPTY }; LIVE_MAX],
     next_handle: 1,
 };
 
-#[cfg(rable_buffer_heap_map)]
+#[cfg(any(rable_buffer_heap_map, rable_buffer_path_pair))]
 const _: () = {
     assert!(core::mem::size_of::<Buffer>() == 32);
     assert!(core::mem::align_of::<Buffer>() == 8);

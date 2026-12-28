@@ -27,7 +27,7 @@ pub(super) fn compile_path_pair_runtime()->Result<Vec<u8>,String>{
         "runtime.rs","-o","runtime.o",
     ]))?;
     let object=fs::read(work.path().join("runtime.o")).map_err(|e|e.to_string())?;
-    validate_object(&object,&BTreeSet::new(),&exports())?;
+    validate_object_mode(&object,&BTreeSet::new(),&exports(),ObjectMode::PathPair)?;
     Ok(object)
 }
 
@@ -40,7 +40,8 @@ fn private_path_pair_runtime_exports_are_distinct_and_not_admitted(){
     assert!(validate_object(&object,&BTreeSet::new(),&readonly).is_err());
     let old=compile_buffer_runtime_config(false,false,true,true).unwrap();
     validate_object(&old,&BTreeSet::new(),&readonly).unwrap();
-    assert!(validate_object(&old,&BTreeSet::new(),&exports()).is_err());
+    assert!(validate_object_mode(&old,&BTreeSet::new(),&exports(),ObjectMode::PathPair).is_err());
+    assert!(validate_object(&object,&BTreeSet::new(),&exports()).is_err());
 }
 #[test]
 fn private_path_pair_runtime_requires_exclusive_file_and_path_config(){
