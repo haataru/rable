@@ -690,6 +690,8 @@ mod tests {
     const SELF: &str = "#[verified] #[total] fn main()->u64 ensures{result==42}{let mut a:[u64;2]=[7,42];a=a;return a[1];}";
     const SCALAR: &str = "struct P{a:u16,b:u16} #[verified] #[total] fn main()->u16 ensures{result==42}{let p:P=new P{a:40,b:2};let x:u16=p.a;let y:u16=p.b;return x+y;}";
     const EMPTY: &str = "#[verified] #[total] fn main()->u64 ensures{result==0}{let a:[u8;0]=[];let b:[u8;0]=a;return b.len();}";
+    const RECORD_ARRAY: &str = "struct Cell{x:u16,valid:bool} struct State{cells:[Cell;2],tag:u8} #[verified] #[total] fn main()->u16 ensures{result==42}{let mut s:State=new State{cells:[new Cell{x:7,valid:false},new Cell{x:42,valid:true}],tag:1};s.cells[0]=s.cells[1];return s.cells[0].x;}";
+    const BRANCH: &str = "struct P{x:i8,b:bool} struct Q{x:i8,b:bool} #[verified] #[total] fn main()->i8 ensures{result==-128}{let p:P=new P{x:-128,b:true};let q:Q=new Q{x:1,b:false};if p.b{return p.x;}else{return q.x;}}";
     #[test]
     fn actual_copy_full_stage_trace_original_and_old_backend() {
         for (src, want) in [
@@ -698,6 +700,8 @@ mod tests {
             (SELF, 42),
             (SCALAR, 42),
             (EMPTY, 0),
+            (RECORD_ARRAY, 42),
+            (BRANCH, (-128i8) as u64),
         ] {
             let p = proof(src);
             let e = emit_copy(&p).unwrap();
@@ -732,6 +736,25 @@ mod tests {
         let bytes = image(&Text::new(e.core.bytes.clone(), 0).unwrap()).unwrap();
         assert_eq!(model_linux_elf(&bytes, FUEL).unwrap().exit_arg, 42);
         assert!(validate_emission(&p, &bytes, &e).is_err());
+        let mut e = emit_copy(&p).unwrap();
+        let st = e
+            .stages
+            .iter()
+            .flat_map(|s| &s.fills)
+            .find(|fill| matches!(&fill.kind,FillKind::Copy(r)if r.word_count==4))
+            .unwrap();
+        let at = st.start + 14 + 3; // second lane load (unused Bool) points to adjacent lane
+        let mut offset = [0; 4];
+        offset.copy_from_slice(&e.core.bytes[at..at + 4]);
+        let altered = i32::from_le_bytes(offset) - 8;
+        e.core.bytes[at..at + 4].copy_from_slice(&altered.to_le_bytes());
+        let bytes = image(&Text::new(e.core.bytes.clone(), 0).unwrap()).unwrap();
+        assert_eq!(model_linux_elf(&bytes, FUEL).unwrap().exit_arg, 42);
+        assert!(
+            validate_emission(&p, &bytes, &e)
+                .unwrap_err()
+                .contains("lane access")
+        );
         let mut e = emit_copy(&p).unwrap();
         let st = e
             .stages
