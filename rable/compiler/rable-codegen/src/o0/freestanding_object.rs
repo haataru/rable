@@ -370,8 +370,12 @@ fn extract_direct(
     if symbols[..24].iter().any(|&v| v != 0) || names.first() != Some(&0) {
         return Err("private O0 direct object actual null symbol differs".into());
     }
+    let (records, remainder) = symbols[24..].as_chunks::<24>();
+    if !remainder.is_empty() {
+        return Err("private O0 direct object actual incomplete symbol record".into());
+    }
     let mut ranges = Vec::new();
-    for (i, symbol) in symbols[24..].chunks_exact(24).enumerate() {
+    for (i, symbol) in records.iter().enumerate() {
         let global = i == count - 1;
         let name = names
             .get(u32_at(symbol, 0)? as usize..)
