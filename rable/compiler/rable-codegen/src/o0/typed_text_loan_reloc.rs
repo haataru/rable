@@ -485,6 +485,9 @@ impl<'a, 'g> Candidate<'a, 'g> {
             exports.insert(TYPED_UTF8_NAME);
         }
         if self.kind() == Kind::TextAppend {
+            // The existing fixed bulk runtime exports reserve as well as append.
+            // No own caller import or admission is added for reserve.
+            exports.insert("rable_buffer_reserve_additional");
             exports.insert(TYPED_APPEND_NAME);
         }
         crate::buffer_link::validate_object(runtime, &BTreeSet::new(), &exports)
