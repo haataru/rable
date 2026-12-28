@@ -174,7 +174,9 @@ pub(super) struct CallSite {
 pub(super) enum Flavor {
     /// Existing closed freestanding shape: one fixed `rable_entry` export,
     /// no imports and only direct calls to defined local functions.
-    Closed { entry_id: usize },
+    Closed {
+        entry_id: usize,
+    },
     /// Explicit internal companion part, no process entry. Exports/imports
     /// use only canonical ID-derived companion names, not arbitrary strings.
     Companion,
@@ -187,10 +189,20 @@ pub(super) enum Flavor {
     },
     /// First source-bound resource caller, one rable_main, exact reserved
     /// base-runtime or checked-companion imports. No arbitrary symbol names.
-    RuntimeMain { entry_id: usize },
+    /// One checked wrapper and its original verified ordinary call closure.
+    /// All definitions local except the existing checked scalar export.
+    CheckedScalarClosure {
+        wrapper_id: usize,
+        source_id: usize,
+    },
+    RuntimeMain {
+        entry_id: usize,
+    },
     /// Original bounded resource graph source IDs 0..64 and disjoint fixed
     /// runtime import IDs 64..72. Only root exported, helpers local.
-    ResourceGraph { entry_id: usize },
+    ResourceGraph {
+        entry_id: usize,
+    },
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct RelocText<'a> {
@@ -343,6 +355,40 @@ fn bounds(input: RelocText<'_>) -> Result<(), String> {
                 }
             }
         }
+        Flavor::CheckedScalarClosure {
+            wrapper_id,
+            source_id,
+        } => {
+            let root = defs
+                .get(&source_id)
+                .ok_or("O0 checked closure original selected source absent")?;
+            if wrapper_id != 63
+                || source_id >= 63
+                || !imports.is_empty()
+                || input.definitions.len() < 2
+                || exports.len() != 1
+                || exports[0].id != wrapper_id
+                || input.definitions[0].id != wrapper_id
+                || input.definitions[1].id != source_id
+                || root.signature != exports[0].signature
+                || input.definitions.iter().any(|d| !d.signature.scalar())
+                || input.calls.iter().any(|c| c.callee == wrapper_id)
+            {
+                return Err("O0 checked closure wrapper/source catalog differs".into());
+            }
+            let wrapper_calls = input
+                .calls
+                .iter()
+                .filter(|c| c.caller == wrapper_id)
+                .collect::<Vec<_>>();
+            if wrapper_calls.len() != 1
+                || wrapper_calls[0].callee != source_id
+                || wrapper_calls[0].block != 0
+                || wrapper_calls[0].statement != 0
+            {
+                return Err("O0 checked closure exact wrapper call differs".into());
+            }
+        }
         Flavor::CheckedScalar {
             wrapper_id,
             source_id,
@@ -470,6 +516,11 @@ fn bounds(input: RelocText<'_>) -> Result<(), String> {
 }
 
 fn name(id: usize, global: bool, flavor: Flavor) -> String {
+    if let Flavor::CheckedScalarClosure { wrapper_id, .. } = flavor
+        && id == wrapper_id
+    {
+        return "rable_entry_scalar".into();
+    }
     if let Flavor::ResourceGraph { entry_id } = flavor {
         if id == entry_id {
             return "rable_main".into();
