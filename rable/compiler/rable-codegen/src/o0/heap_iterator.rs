@@ -1,12 +1,10 @@
 //! Private own O0 borrowed map cursor caller. Exact retained iterator proof;
 //! no other graph conversion, runtime implementation, or executable admission.
-use super::{
-    asm::{AsmError, Assembler, Condition, FrameLayout, Register, StackSlot},
-    reloc_object::{
-        CallSite, Definition, Flavor, HeapIteratorImport as H, HeapRuntimeImport as M, Import,
-        RelocObject, RelocText, Signature, Word,
-    },
+use super::super::reloc_object::{
+    CallSite, Definition, Flavor, HeapIteratorImport as H, HeapRuntimeImport as M, Import,
+    RelocObject, RelocText, Signature, Word,
 };
+use super::{AsmError, Assembler, Condition, FrameLayout, Register, StackSlot};
 use rable_logic::heap_map_proof::VerifiedMapIterator;
 use rable_mir::{
     heap_map_graph::{

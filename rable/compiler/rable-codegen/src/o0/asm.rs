@@ -4,6 +4,8 @@
 //! source checking, machine validation and ELF packaging are separate.
 
 pub(super) mod heap_associative;
+#[path = "heap_iterator.rs"]
+pub(super) mod heap_iterator;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
