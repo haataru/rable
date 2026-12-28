@@ -853,3 +853,7 @@ fn explore_checked(
     }
     Ok(result)
 }
+
+#[doc(hidden)]
+#[path = "implicit_byte_trace.rs"]
+pub mod implicit_trace;
