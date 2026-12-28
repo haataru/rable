@@ -8,6 +8,10 @@ mod reloc_object;
 #[cfg(test)]
 mod typed_mutation_emit;
 #[cfg(test)]
+mod typed_mutation_reloc;
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+mod typed_mutation_validate;
+#[cfg(test)]
 mod typed_resource_abi;
 #[cfg(test)]
 mod typed_resource_lower;

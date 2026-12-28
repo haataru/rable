@@ -140,6 +140,16 @@ impl RuntimeImport {
     }
 }
 pub(super) const CHECKED_COMPANION_IMPORT: usize = 56;
+// Disjoint from all existing base resource and companion imports. Only the
+// sealed typed Mutation flavor can use this fixed existing runtime helper.
+pub(super) const TYPED_TRUNCATE_TAIL_IMPORT: usize = 72;
+pub(super) const TYPED_TRUNCATE_TAIL_NAME: &str = "rable_buffer_truncate_tail";
+pub(super) fn typed_truncate_tail_signature() -> Signature {
+    Signature {
+        params: vec![Word::BufferHandle, Word::U64, Word::U64],
+        result: Word::StatusOrError,
+    }
+}
 
 /// The exact source declaration ID plus its bound machine extent. A producer
 /// must derive this from original verified MIR, not user-supplied names.
@@ -209,6 +219,11 @@ pub(super) enum Flavor {
     TypedVectorGraph {
         entry_id: usize,
     },
+    /// Original packed mutation graph, separate typed exit sidecar and fixed
+    /// write/truncate helper imports, never a Vector admission.
+    TypedMutationGraph {
+        entry_id: usize,
+    },
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct RelocText<'a> {
@@ -266,7 +281,9 @@ impl RelocObject {
 }
 
 fn bounds(input: RelocText<'_>) -> Result<(), String> {
-    let catalog_limit = if matches!(
+    let catalog_limit = if matches!(input.flavor, Flavor::TypedMutationGraph { .. }) {
+        73
+    } else if matches!(
         input.flavor,
         Flavor::ResourceGraph { .. } | Flavor::TypedVectorGraph { .. }
     ) {
@@ -325,7 +342,9 @@ fn bounds(input: RelocText<'_>) -> Result<(), String> {
         return Err("O0 legacy relocation signature outside u64/bool register ABI".into());
     }
     match input.flavor {
-        Flavor::ResourceGraph { entry_id } | Flavor::TypedVectorGraph { entry_id } => {
+        Flavor::ResourceGraph { entry_id }
+        | Flavor::TypedVectorGraph { entry_id }
+        | Flavor::TypedMutationGraph { entry_id } => {
             if exports.len() != 1
                 || exports[0].id != entry_id
                 || !exports[0].signature.params.is_empty()
@@ -336,8 +355,10 @@ fn bounds(input: RelocText<'_>) -> Result<(), String> {
                 return Err("O0 bounded resource graph entry/import catalog differs".into());
             }
             for d in input.definitions {
-                if matches!(input.flavor, Flavor::TypedVectorGraph { .. })
-                    && d.id != entry_id
+                if matches!(
+                    input.flavor,
+                    Flavor::TypedVectorGraph { .. } | Flavor::TypedMutationGraph { .. }
+                ) && d.id != entry_id
                     && (d.signature.result != Word::OwnedResult
                         || !matches!(d.signature.params.as_slice(), [] | [Word::TakeOwner]))
                 {
@@ -364,9 +385,18 @@ fn bounds(input: RelocText<'_>) -> Result<(), String> {
                 }
             }
             for i in input.imports {
+                let mutation = matches!(input.flavor, Flavor::TypedMutationGraph { .. });
+                if mutation && i.id == TYPED_TRUNCATE_TAIL_IMPORT {
+                    if i.signature != typed_truncate_tail_signature() {
+                        return Err("O0 fixed typed truncate signature differs".into());
+                    }
+                    continue;
+                }
                 let runtime = RuntimeImport::from_graph_id(i.id)
                     .ok_or("O0 unknown resource graph runtime import")?;
-                if runtime == RuntimeImport::Write || i.signature != runtime.signature() {
+                if (!mutation && runtime == RuntimeImport::Write)
+                    || i.signature != runtime.signature()
+                {
                     return Err("O0 resource graph fixed runtime role ABI differs".into());
                 }
             }
@@ -501,15 +531,19 @@ fn bounds(input: RelocText<'_>) -> Result<(), String> {
                 if matches!(
                     input.flavor,
                     Flavor::RuntimeMain { .. } | Flavor::ResourceGraph { .. }
-                ) || (matches!(input.flavor, Flavor::TypedVectorGraph { .. })
-                    && imports.contains_key(&c.callee))
+                ) || (matches!(
+                    input.flavor,
+                    Flavor::TypedVectorGraph { .. } | Flavor::TypedMutationGraph { .. }
+                ) && imports.contains_key(&c.callee))
                 {
                     c.callee
                 } else {
                     usize::MAX
                 },
-                if matches!(input.flavor, Flavor::TypedVectorGraph { .. })
-                    && imports.contains_key(&c.callee)
+                if matches!(
+                    input.flavor,
+                    Flavor::TypedVectorGraph { .. } | Flavor::TypedMutationGraph { .. }
+                ) && imports.contains_key(&c.callee)
                 {
                     c.opcode_offset
                 } else {
@@ -546,9 +580,15 @@ fn name(id: usize, global: bool, flavor: Flavor) -> String {
     {
         return "rable_entry_scalar".into();
     }
-    if let Flavor::ResourceGraph { entry_id } | Flavor::TypedVectorGraph { entry_id } = flavor {
+    if let Flavor::ResourceGraph { entry_id }
+    | Flavor::TypedVectorGraph { entry_id }
+    | Flavor::TypedMutationGraph { entry_id } = flavor
+    {
         if id == entry_id {
             return "rable_main".into();
+        }
+        if matches!(flavor, Flavor::TypedMutationGraph { .. }) && id == TYPED_TRUNCATE_TAIL_IMPORT {
+            return TYPED_TRUNCATE_TAIL_NAME.into();
         }
         if let Some(runtime) = RuntimeImport::from_graph_id(id) {
             return runtime.name().into();

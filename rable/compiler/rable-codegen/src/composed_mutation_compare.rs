@@ -259,7 +259,7 @@ pub(super) fn compare_group(
         None => Ok(None),
     }
 }
-fn check_descriptor_mixed(
+pub(crate) fn check_descriptor_mixed(
     plan: &rable_logic::PreparedComposedMutationMachineLayout<'_>,
     desc: &ComposedMutationFixturePlan,
 ) -> Result<()> {
