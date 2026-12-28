@@ -379,6 +379,7 @@ pub(super) fn lower_direct_selected(
 
 fn emit_plan(plan: Plan<'_>) -> Result<DirectText, String> {
     let abi = &plan.abi;
+    let proof = abi.proof();
     let mut relocatable = vec![];
     let mut local_sites = BTreeMap::new();
     for (index, body) in plan.bodies.iter().enumerate() {
