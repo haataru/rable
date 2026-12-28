@@ -1154,12 +1154,8 @@ impl Cpu<'_> {
                         addr.checked_add(8).ok_or("vector stack extent overflow")?,
                         8,
                     )?;
-                    for (n, lane) in val.chunks_exact(8).enumerate() {
-                        self.setmem(
-                            addr + n as u64 * 8,
-                            8,
-                            u64::from_le_bytes(lane.try_into().unwrap()),
-                        )?;
+                    for (n, lane) in val.as_chunks::<8>().0.iter().enumerate() {
+                        self.setmem(addr + n as u64 * 8, 8, u64::from_le_bytes(*lane))?;
                     }
                 }
             }
