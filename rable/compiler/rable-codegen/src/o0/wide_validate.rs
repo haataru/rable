@@ -260,7 +260,7 @@ fn scratch_need(e: &Expr) -> usize {
         _ => 0,
     }
 }
-fn guard_function(
+pub(super) fn guard_function(
     p: &VerifiedProgram,
     f: &Function,
     e: &WideFunction,
