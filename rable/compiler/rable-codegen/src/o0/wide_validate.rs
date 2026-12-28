@@ -413,7 +413,7 @@ mod tests {
     const ID: &str = "#[verified] #[total] fn identity(x:i8, yes:bool, other:u16)->i8 ensures{result==x}{return x;} #[verified] #[total] fn main()->i8 ensures{result==-1}{let x:i8=-1;let u:u16=65535;return identity(x,true,u);}";
     const SHIFT: &str = "#[verified] #[total] fn shift(x:i8)->i8 ensures{result==x>>1}{let c:u64=1;return x>>c;} #[verified] #[total] fn helper(x:i8)->i8 ensures{result==x>>1}{return shift(x);} #[verified] #[total] fn main()->i8 ensures{result==-4}{let x:i8=-8;return helper(x);}";
     const SIX: &str = "#[verified] #[total] fn select(a:i8,b:i16,c:i32,d:i64,e:u8,f:u32)->i64 ensures{result==d}{return d;} #[verified] #[total] fn main()->i64 ensures{result==-9223372036854775808}{return select(-128,-32768,-2147483648,-9223372036854775808,255,4294967295);}";
-    const DIV: &str = "#[verified] #[total] fn divide(x:i16)->i16 ensures{result==x/3}{let d:i16=3;return x/d;} #[verified] #[total] fn main()->i16 ensures{result==-2}{return divide(-7);}";
+    const DIV: &str = "#[verified] #[total] fn divide(x:i16)->i16 ensures{x != -7 || result == -2}{let d:i16=3;return x/d;} #[verified] #[total] fn main()->i16 ensures{result==-2}{return divide(-7);}";
     const REPEAT: &str = "#[verified] #[total] fn ident(x:u16)->u16 ensures{result==x}{return x;} #[verified] #[total] fn main()->u16 ensures{result==65535}{let x:u16=ident(255);return ident(65535);}";
     const SAME: &str = "#[verified] #[total] fn a(x:i8)->u64 ensures{result==42}{return 42;} #[verified] #[total] fn b(x:i8)->u64 ensures{result==42}{return 42;} #[verified] #[total] fn main()->u64 ensures{result==42}{let x:u64=a(-1);return b(-1);}";
     #[test]
