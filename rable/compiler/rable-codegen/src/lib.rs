@@ -5,6 +5,8 @@
 mod freestanding;
 mod lower;
 mod scalar_entry;
+#[cfg(all(test,target_os="linux",target_arch="x86_64"))]
+mod path_pair_start_fixture;
 mod shared_ref;
 
 use cranelift_codegen::{ir, isa, settings};
