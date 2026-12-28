@@ -222,7 +222,7 @@ impl<'p> Candidate<'p> {
         if !matches!(self.line.plan().source,Source::Exit(p) if std::ptr::eq(p,proof)) {
             return Err(err("original retained line exit proof differs"));
         }
-        let fresh = Self::build(Source::Exit(proof))?;
+        let fresh = Candidate::build(Source::Exit(proof))?;
         if fresh.bytes != self.bytes
             || fresh.object() != self.object()
             || fresh.ranges != self.ranges
