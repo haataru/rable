@@ -16,7 +16,7 @@ type R<T> = Result<T, String>;
 fn err(s: &str) -> String {
     format!("implicit O0 relocatable: {s}")
 }
-fn resolve<'a>(steps: &'a [Step], path: &[usize]) -> R<&'a Step> {
+pub(super) fn resolve<'a>(steps: &'a [Step], path: &[usize]) -> R<&'a Step> {
     let (&index, rest) = path
         .split_first()
         .ok_or_else(|| err("missing source microstep"))?;
@@ -41,7 +41,7 @@ fn resolve<'a>(steps: &'a [Step], path: &[usize]) -> R<&'a Step> {
         rest,
     )
 }
-fn call_sites(
+pub(super) fn call_sites(
     steps: &[Step],
     packet: usize,
     parent: &[usize],
