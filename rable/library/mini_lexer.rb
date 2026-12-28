@@ -187,6 +187,74 @@ fn skip_spaces(src:[u64;8],used:u64,cursor:u64)->u64
 }
 #[verified]
 #[total]
+fn number(src:[u64;8],used:u64,start:u64)->Token
+    requires { start<used && used<=64 }
+    ensures { result.start==start && start<result.next && result.next<=used }
+    ensures { result.kind==NUMBER || result.kind==BAD }
+    ensures { result.kind!=BAD || result.value==0 }
+    ensures { result.kind!=NUMBER || result.next-start<=3 }
+{
+    let mut at:u64=start;
+    let mut magnitude:u64=0;
+    while at<used
+        invariant { start<=at && at<=used && magnitude<=255 && at-start<=3 }
+        decreases { used-at }
+    {
+        let c=octet(src,at);
+        if !digit(c) {break;}
+        if at-start==3 { return new Token {kind:BAD,value:0,start,next:at+1}; }
+        let n:u64=magnitude*10+cast::<u64>(c)-48;
+        if n>255 { return new Token {kind:BAD,value:0,start,next:at+1}; }
+        magnitude=n;
+        at=at+1;
+    }
+    if at==start {return new Token {kind:BAD,value:0,start,next:start+1};}
+    return new Token {kind:NUMBER,value:cast::<u8>(magnitude),start,next:at};
+}
+
+#[verified]
+#[total]
+fn name_word(src:[u64;8],used:u64,start:u64)->Token
+    requires { start<used && used<=64 }
+    ensures { result.start==start && start<result.next && result.next<=used }
+    ensures { result.kind==LET || result.kind==RETURN || result.kind==NAME || result.kind==BAD }
+    ensures { result.kind!=NAME || (result.value>=97 && result.value<=100) }
+    ensures { result.kind==NAME || result.value==0 }
+{
+    let mut at:u64=start+1;
+    while at<used
+        invariant { start<at && at<=used }
+        decreases { used-at }
+    {
+        if !word_byte(octet(src,at)) {break;}
+        at=at+1;
+    }
+    return recognized_word(src,start,at);
+}
+
+// Dispatch receives the already decoded octet. Its proof need not carry
+// packed-index bitvector constraints through the token grammar branches.
+#[verified]
+#[total]
+fn dispatch(src:[u64;8],used:u64,start:u64,b:u8)->Token
+    requires { start<used && used<=64 }
+    ensures { result.start==start && start<result.next && result.next<=used }
+    ensures { result.kind>EOF && result.kind<=BAD }
+    ensures { result.kind!=NAME || (result.value>=97 && result.value<=100) }
+    ensures { result.kind==NAME || result.kind==NUMBER || result.value==0 }
+{
+    if b==61 { return new Token {kind:EQUAL,value:0,start,next:start+1}; }
+    if b==59 { return new Token {kind:SEMICOLON,value:0,start,next:start+1}; }
+    if b==43 { return new Token {kind:PLUS,value:0,start,next:start+1}; }
+    if b==45 { return new Token {kind:MINUS,value:0,start,next:start+1}; }
+    if b==42 { return new Token {kind:STAR,value:0,start,next:start+1}; }
+    if digit(b) {return number(src,used,start);}
+    if word_start(b) {return name_word(src,used,start);}
+    return new Token {kind:BAD,value:0,start,next:start+1};
+}
+
+#[verified]
+#[total]
 pub fn lex(src:[u64;8],used:u64,cursor:u64)->Token
     requires { cursor<=used && used<=64 }
     ensures { cursor<=result.start && result.start<=result.next && result.next<=used }
@@ -195,43 +263,7 @@ pub fn lex(src:[u64;8],used:u64,cursor:u64)->Token
     ensures { result.kind!=NAME || (result.value>=97 && result.value<=100) }
     ensures { result.kind==NAME || result.kind==NUMBER || result.value==0 }
 {
-    let mut at:u64=skip_spaces(src,used,cursor);
-    let start:u64=at;
-    if at==used { return new Token {kind:EOF,value:0,start,next:start}; }
-    let b:u8=octet(src,at);
-    if b==61 { return new Token {kind:EQUAL,value:0,start,next:at+1}; }
-    if b==59 { return new Token {kind:SEMICOLON,value:0,start,next:at+1}; }
-    if b==43 { return new Token {kind:PLUS,value:0,start,next:at+1}; }
-    if b==45 { return new Token {kind:MINUS,value:0,start,next:at+1}; }
-    if b==42 { return new Token {kind:STAR,value:0,start,next:at+1}; }
-    if digit(b) {
-        let mut magnitude:u64=0;
-        while at<used
-            invariant { start<=at && at<=used && magnitude<=255 && at-start<=3 }
-            decreases { used-at }
-        {
-            if !digit(octet(src,at)) { break; }
-            if at-start==3 { return new Token {kind:BAD,value:0,start,next:at+1}; }
-            let n:u64=magnitude*10+cast::<u64>(octet(src,at))-48;
-            if n>255 { return new Token {kind:BAD,value:0,start,next:at+1}; }
-            magnitude=n;
-            at=at+1;
-        }
-        // The first byte was a digit; the defensive guard preserves totality
-        // without relying on an implicit loop-entry assertion.
-        if at==start { return new Token {kind:BAD,value:0,start,next:start+1}; }
-        return new Token {kind:NUMBER,value:cast::<u8>(magnitude),start,next:at};
-    }
-    if word_start(b) {
-        at=at+1;
-        while at<used
-            invariant { start<at && at<=used }
-            decreases { used-at }
-        {
-            if !word_byte(octet(src,at)) { break; }
-            at=at+1;
-        }
-        return recognized_word(src,start,at);
-    }
-    return new Token {kind:BAD,value:0,start,next:at+1};
+    let start=skip_spaces(src,used,cursor);
+    if start==used {return new Token{kind:EOF,value:0,start,next:start};}
+    return dispatch(src,used,start,octet(src,start));
 }
