@@ -10,6 +10,7 @@ mod direct_validate;
 mod elf;
 mod fixed_smoke;
 mod freestanding_object;
+mod heap_associative_lower;
 mod lower;
 mod object;
 mod validate;
