@@ -128,8 +128,10 @@ capacity tiers or borrowed iterators.
 
 Exact `1d055551` checks 66 full/short original Text/Append histories
 using actual linked own O0 images and the unchanged original runtime/
-independent comparator. Model-only at this point; no physical Text or
-Append observation is claimed here.
+independent comparator. The separately approved fixed original normal
+Linux gate at exact `5aee8b9f` then returned **42, 43, 42, 42, 42, 44**
+for all six retained images. No physical denied-allocation sweep or
+physical byte/event chronology is claimed.
 
 Exact `8240a553` independently checks 25 complete/prefix histories of
 original scoped single and pair loans, including ordered token return,
