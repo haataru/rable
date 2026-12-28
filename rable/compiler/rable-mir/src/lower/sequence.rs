@@ -1422,7 +1422,7 @@ pub fn lower_source(program: &ast::Program) -> Result<SourceResult, Vec<Diagnost
     lower(program)
 }
 
-fn module_signature(program: &ast::Program) -> R<seq::FunctionId> {
+fn module_signature(program: &ast::Program, canonical: bool) -> R<seq::FunctionId> {
     let span = program
         .functions
         .first()
@@ -1443,14 +1443,25 @@ fn module_signature(program: &ast::Program) -> R<seq::FunctionId> {
             f.span,
             "duplicate or reserved owned sequence function name",
         )?;
+        let ordinary = canonical && f.effects.is_empty();
         need(
             f.verified
-                && !f.total
                 && !f.is_generic()
-                && f.decreases.is_none()
-                && (f.effects.is_empty() || f.effects == [ast::Effect::Alloc]),
+                && if ordinary {
+                    // The exact ordinary MIR boundary is checked separately by
+                    // the canonical constructor. Do not lower its body here.
+                    f.total
+                } else {
+                    !f.total
+                        && f.decreases.is_none()
+                        && (f.effects.is_empty() || f.effects == [ast::Effect::Alloc])
+                },
             f.span,
-            "owned sequence module functions require #[verified], no generics/totality, and only abstract Alloc or no effects",
+            if canonical {
+                "owned sequence declaration requires verified closed effects and matching domain totality"
+            } else {
+                "owned sequence module functions require #[verified], no generics/totality, and only abstract Alloc or no effects"
+            },
         )?;
         need(
             f.params.len() <= seq::MAX_PARAMS,
@@ -1465,7 +1476,9 @@ fn module_signature(program: &ast::Program) -> R<seq::FunctionId> {
                 "owned sequence module parameters must be distinct immutable copy, owner or scoped loan bindings",
             )?;
         }
-        contract_shape(f, owner_type(&f.ret))?;
+        if !ordinary {
+            contract_shape(f, owner_type(&f.ret))?;
+        }
         if f.name == "main" {
             need(
                 f.params.is_empty() && f.effects == [ast::Effect::Alloc] && !owner_type(&f.ret),
@@ -1479,12 +1492,19 @@ fn module_signature(program: &ast::Program) -> R<seq::FunctionId> {
 }
 
 type BlockSpans = (Vec<Span>, Span);
+struct LoweredBodies {
+    shapes: Vec<Ty>,
+    bodies: Vec<seq::CanonicalSequenceBody>,
+    entry: seq::FunctionId,
+    locations: Vec<Vec<BlockSpans>>,
+}
 
 fn lower_module_concrete(
     program: &ast::Program,
     entry: seq::FunctionId,
     nominals: &Nominals,
-) -> R<seq::SequenceModule> {
+    canonical: bool,
+) -> R<LoweredBodies> {
     // All signatures are interned against the same table, before lowering
     // any call site. Extend that table monotonically as local types occur.
     let mut catalog = SourceBuilder::new(nominals);
@@ -1525,6 +1545,43 @@ fn lower_module_concrete(
     let mut op_count = 0usize;
     for f in &program.functions {
         let sig = &signatures[f.name.as_str()];
+        if canonical && f.effects.is_empty() {
+            let params = sig
+                .params
+                .iter()
+                .map(|kind| match kind {
+                    seq::LocalKind::Value(shape)
+                        if matches!(shapes.get(*shape), Some(Ty::U8 | Ty::U64 | Ty::Bool)) =>
+                    {
+                        Ok(*shape)
+                    }
+                    _ => Err(error(
+                        f.span,
+                        "canonical ordinary parameter must be exact scalar Copy",
+                    )),
+                })
+                .collect::<R<Vec<_>>>()?;
+            let seq::FunctionResult::Copy(result) = sig.result else {
+                return Err(error(
+                    f.span,
+                    "canonical ordinary result must be exact scalar Copy",
+                ));
+            };
+            need(
+                matches!(shapes.get(result), Some(Ty::U8 | Ty::U64 | Ty::Bool)),
+                f.span,
+                "canonical ordinary result must be exact scalar Copy",
+            )?;
+            functions.push(seq::CanonicalSequenceBody::Pure(
+                seq::SequencePureSignature {
+                    name: f.name.clone(),
+                    params,
+                    result,
+                },
+            ));
+            locations.push(Vec::new());
+            continue;
+        }
         let mut b = SourceBuilder::new(nominals);
         b.shapes = shapes;
         b.work = work;
@@ -1603,46 +1660,54 @@ fn lower_module_concrete(
                 })
                 .collect(),
         );
-        functions.push(seq::SequenceFunction {
-            name: f.name.clone(),
-            params,
-            locals: b.locals,
-            entry: 0,
-            blocks: b
-                .blocks
-                .into_iter()
-                .map(|draft| seq::Block {
-                    ops: draft.ops,
-                    exit: draft.exit.expect("terminated").0,
-                })
-                .collect(),
-            result: b.result,
-            effects: f.effects.clone(),
-            returns,
-        });
+        functions.push(seq::CanonicalSequenceBody::Sequence(
+            seq::SequenceFunction {
+                name: f.name.clone(),
+                params,
+                locals: b.locals,
+                entry: 0,
+                blocks: b
+                    .blocks
+                    .into_iter()
+                    .map(|draft| seq::Block {
+                        ops: draft.ops,
+                        exit: draft.exit.expect("terminated").0,
+                    })
+                    .collect(),
+                result: b.result,
+                effects: f.effects.clone(),
+                returns,
+            },
+        ));
         shapes = b.shapes;
         work = b.work;
     }
 
-    let module = seq::SequenceModule {
+    Ok(LoweredBodies {
         shapes,
-        functions,
+        bodies: functions,
         entry,
-    };
-    seq::check_module(&module).map_err(|d| {
-        let mut span = program.functions[entry].span;
-        if let Some(id) = d.function {
-            span = program.functions[id].span;
-            if let Some((ops, exit)) = d.block.and_then(|block| locations[id].get(block)) {
-                span = d.op.and_then(|i| ops.get(i)).copied().unwrap_or(*exit);
-            }
+        locations,
+    })
+}
+
+fn module_diagnostic(
+    program: &ast::Program,
+    entry: seq::FunctionId,
+    locations: &[Vec<BlockSpans>],
+    d: seq::ModuleDiagnostic,
+) -> Diagnostic {
+    let mut span = program.functions[entry].span;
+    if let Some(id) = d.function {
+        span = program.functions[id].span;
+        if let Some((ops, exit)) = d.block.and_then(|block| locations[id].get(block)) {
+            span = d.op.and_then(|i| ops.get(i)).copied().unwrap_or(*exit);
         }
-        error(
-            span,
-            format!("owned sequence module structural check: {:?}", d.issue),
-        )
-    })?;
-    Ok(module)
+    }
+    error(
+        span,
+        format!("owned sequence module structural check: {:?}", d.issue),
+    )
 }
 
 /// Explicit source route for the closed typed sequence module. No source
@@ -1650,9 +1715,9 @@ fn lower_module_concrete(
 /// remains distinct. This is structural admission, not a proof of any
 /// dynamic helper postcondition or execution authority.
 pub fn lower_module(program: &ast::Program) -> Result<seq::SequenceModule, Vec<Diagnostic>> {
-    module_signature(program).map_err(|e| vec![e])?;
+    module_signature(program, false).map_err(|e| vec![e])?;
     let concrete = mono::preprocess_sequence_module(program).map_err(|e| vec![e])?;
-    let entry = module_signature(&concrete.program).map_err(|e| vec![e])?;
+    let entry = module_signature(&concrete.program, false).map_err(|e| vec![e])?;
     let declarations = concrete
         .program
         .functions
@@ -1667,5 +1732,92 @@ pub fn lower_module(program: &ast::Program) -> Result<seq::SequenceModule, Vec<D
         &concrete.function_arguments,
         false,
     )?;
-    lower_module_concrete(&concrete.program, entry, &nominals).map_err(|e| vec![e])
+    let lowered =
+        lower_module_concrete(&concrete.program, entry, &nominals, false).map_err(|e| vec![e])?;
+    let functions = lowered
+        .bodies
+        .into_iter()
+        .map(|body| match body {
+            seq::CanonicalSequenceBody::Sequence(body) => Ok(body),
+            seq::CanonicalSequenceBody::Pure(_) => Err(error(
+                Span::default(),
+                "unexpected external signature in closed sequence",
+            )),
+        })
+        .collect::<R<Vec<_>>>()
+        .map_err(|e| vec![e])?;
+    let module = seq::SequenceModule {
+        shapes: lowered.shapes,
+        functions,
+        entry: lowered.entry,
+    };
+    seq::check_module(&module).map_err(|d| {
+        vec![module_diagnostic(
+            &concrete.program,
+            entry,
+            &lowered.locations,
+            d,
+        )]
+    })?;
+    Ok(module)
+}
+
+/// Private lowering seam for one canonical source snapshot. It receives the
+/// same parsed declarations used by the ordinary projection, not a rewritten
+/// source string or a caller-provided signature table.
+pub(crate) fn lower_canonical_bodies(
+    program: &ast::Program,
+) -> Result<
+    (
+        seq::CanonicalSequenceBodies,
+        seq::CheckedCanonicalSequenceBodies,
+    ),
+    Vec<Diagnostic>,
+> {
+    let source_entry = module_signature(program, true).map_err(|e| vec![e])?;
+    let concrete = mono::preprocess_sequence_module(program).map_err(|e| vec![e])?;
+    let entry = module_signature(&concrete.program, true).map_err(|e| vec![e])?;
+    need(
+        source_entry == entry
+            && concrete.program.functions.len() == program.functions.len()
+            && concrete
+                .program
+                .functions
+                .iter()
+                .zip(&program.functions)
+                .all(|(a, b)| a.name == b.name && a.effects == b.effects),
+        Span::default(),
+        "canonical sequence specialization may not change function identities",
+    )
+    .map_err(|e| vec![e])?;
+    let declarations = concrete
+        .program
+        .functions
+        .iter()
+        .map(|f| (f.name.as_str(), f))
+        .collect();
+    let nominals = resolve_nominal_catalog(
+        &concrete.program,
+        &declarations,
+        &concrete.record_arguments,
+        &concrete.sum_arguments,
+        &concrete.function_arguments,
+        false,
+    )?;
+    let lowered =
+        lower_module_concrete(&concrete.program, entry, &nominals, true).map_err(|e| vec![e])?;
+    let module = seq::CanonicalSequenceBodies {
+        shapes: lowered.shapes,
+        bodies: lowered.bodies,
+        entry: lowered.entry,
+    };
+    let checked = seq::check_canonical_bodies(&module).map_err(|d| {
+        vec![module_diagnostic(
+            &concrete.program,
+            entry,
+            &lowered.locations,
+            d,
+        )]
+    })?;
+    Ok((module, checked))
 }

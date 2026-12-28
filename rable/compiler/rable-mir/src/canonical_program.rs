@@ -14,6 +14,8 @@ use std::collections::BTreeMap;
 
 pub const MAX_SOURCE_BYTES: usize = 64 * 1024;
 
+pub mod sequence;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BodyKind {
     Pure { mir_index: usize },
