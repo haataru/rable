@@ -1028,15 +1028,19 @@ struct PreparedCanonicalMixed<'resource, 'pure, 'source> {
 }
 impl PreparedCanonicalMixed<'_, '_, '_> {
     fn check(&self) -> Result<(), String> {
+        self.check_mode(0o400)
+    }
+
+    fn check_mode(&self, mode: u32) -> Result<(), String> {
         if self.proof.graph().source() != MIXED_SOURCE
             || usize::from(self.mixed.frame.function) != self.proof.graph().entry_id()
         {
             return Err("retained mixed canonical proof identity differs".into());
         }
-        self.original.check(&self.bytes)?;
+        self.original.check_mode(&self.bytes, mode)?;
         self.capture.bind(&self.bytes, true)?;
         bind_companion(&self.companion_object, &self.bytes, &self.mixed)?;
-        self.original.check(&self.bytes)?;
+        self.original.check_mode(&self.bytes, mode)?;
         Ok(())
     }
 
@@ -1075,6 +1079,9 @@ impl PreparedCanonicalMixed<'_, '_, '_> {
         Ok(actual)
     }
 }
+
+#[path = "closed_resource_mixed_physical.rs"]
+mod physical;
 
 fn prepare_mixed<'resource, 'pure, 'source>(
     proof: &'resource VerifiedCanonicalResource<'pure, 'source>,
