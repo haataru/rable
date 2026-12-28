@@ -47,6 +47,22 @@ pub(super) mod experimental_object;
 #[cfg(feature = "own-o0-effects-experimental")]
 pub(super) mod experimental_scoped;
 #[cfg(test)]
+mod file_fold_abi;
+#[cfg(test)]
+mod file_fold_callback_plan;
+#[cfg(test)]
+mod file_fold_contract_emit;
+#[cfg(test)]
+mod file_fold_emit;
+#[cfg(test)]
+mod file_fold_link_plan;
+#[cfg(test)]
+mod file_fold_linked;
+#[cfg(test)]
+mod file_fold_observer_adapter;
+#[cfg(test)]
+mod file_fold_source_trace;
+#[cfg(test)]
 pub(crate) mod file_prefix_companion;
 #[cfg(test)]
 mod file_prefix_emit;
@@ -56,6 +72,8 @@ mod file_prefix_lower;
 pub(crate) mod file_prefix_reloc;
 #[cfg(test)]
 mod fixed_smoke;
+#[cfg(test)]
+mod fold_aggregate_emit;
 mod freestanding_object;
 #[cfg(any(test, feature = "own-o0-experimental"))]
 mod freestanding_wide_direct_object;

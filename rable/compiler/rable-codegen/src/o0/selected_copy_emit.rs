@@ -126,7 +126,7 @@ pub(super) struct SelectedCopyEmission<'p> {
     pub(super) frames: Vec<BodyEmission>,
 }
 
-fn canonical_acc(e: &mut Emitter<'_, '_>, kind: WordKind) -> R<()> {
+pub(super) fn canonical_acc(e: &mut Emitter<'_, '_>, kind: WordKind) -> R<()> {
     if matches!(
         kind,
         WordKind::Integer {
@@ -174,12 +174,12 @@ fn canonical_acc(e: &mut Emitter<'_, '_>, kind: WordKind) -> R<()> {
         trap,
     ))
 }
-fn zero_sentinel(e: &mut Emitter<'_, '_>) -> R<()> {
+pub(super) fn zero_sentinel(e: &mut Emitter<'_, '_>) -> R<()> {
     let trap = e.guard_trap_label()?;
     asm(e.a.test(G::Rax, G::Rax))?;
     asm(e.a.jcc(Condition::Ne, trap))
 }
-fn source_region(
+pub(super) fn source_region(
     frame: &CopyCallFrame<'_>,
     region: &Region<'_>,
 ) -> R<(FrameRegion, RegionWitness)> {
@@ -221,12 +221,12 @@ fn source_region(
         },
     ))
 }
-fn lane_slots(region: FrameRegion) -> R<Vec<StackSlot>> {
+pub(super) fn lane_slots(region: FrameRegion) -> R<Vec<StackSlot>> {
     (0..region.word_count())
         .map(|i| asm(region.word(i)))
         .collect()
 }
-fn copy_slots(a: &mut Assembler, from: &[StackSlot], to: &[StackSlot]) -> R<()> {
+pub(super) fn copy_slots(a: &mut Assembler, from: &[StackSlot], to: &[StackSlot]) -> R<()> {
     if from.len() != to.len() || from.iter().any(|slot| to.contains(slot)) {
         return Err(err(
             "selected staged source/destination overlap or extent differs",

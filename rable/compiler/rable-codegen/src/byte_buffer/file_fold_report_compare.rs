@@ -8,7 +8,7 @@ use rable_semantics::{
     bounded_file_report_reference::{Completion, WriteCompletion, WriteReply},
 };
 
-pub(super) fn compare_report(
+pub(crate) fn compare_report(
     p: FileValidatorPolicy<'_>,
     reference: &FileFoldOutputObservation<'_>,
     actual: &FileFoldReportObservation,

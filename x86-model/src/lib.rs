@@ -84,6 +84,13 @@ pub use path_pair_start::{
     PathPairClassification, PathPairStartObservation, model_closed_path_pair_start,
 };
 mod file_fold;
+mod own_fold_copy;
+#[doc(hidden)]
+pub use own_fold_copy::{
+    FoldCopyActivity, FoldCopyBlock, FoldCopyBranch, FoldCopyCall, FoldCopyEdge, FoldCopyEdgeKind,
+    FoldCopyEvent, FoldCopyFrame, FoldCopyId, FoldCopyNamespace, FoldCopyOrigin, FoldCopyResult,
+    FoldCopyRoot, FoldCopyStats, OwnFoldCopyPlan, decode_fold_copy_branches,
+};
 mod file_fold_report_ledger;
 mod file_fold_scratch;
 pub use closed_text_append_observation::{
@@ -94,7 +101,9 @@ mod file_io;
 mod file_prefix_composite;
 pub use file_fold::{
     FileFoldFrame, FileFoldObservation, FileFoldReportObservation, FileFoldStep,
-    model_closed_file_fold_elf, model_closed_file_fold_report_elf,
+    OwnFoldCopyObservation, OwnFoldCopyReportObservation, model_closed_file_fold_elf,
+    model_closed_file_fold_report_elf, model_closed_own_fold_copy_elf,
+    model_closed_own_fold_copy_report_elf,
 };
 pub use file_fold_report_ledger::FileFoldReportFrame;
 pub use file_io::{
@@ -1775,7 +1784,7 @@ pub mod implicit_byte_owner;
 #[doc(hidden)]
 pub mod implicit_file_owner;
 
-enum CallWatch<'w> {
+enum CallWatch<'w, 'p> {
     Byte(&'w mut ByteCallWatch),
     Line(&'w mut line_stdio::LineCallWatch),
     Report(&'w mut line_report_stdio::ReportCallWatch),
@@ -1787,9 +1796,10 @@ enum CallWatch<'w> {
     CanonicalMixed(&'w mut closed_resource_fixture::CanonicalMixedWatch),
     FilePrefixComposite(&'w mut file_prefix_composite::Watch),
     FileFold(&'w mut file_fold::Watch),
+    OwnFoldCopy(&'w mut file_fold::OwnWatch<'p>),
 }
 
-impl CallWatch<'_> {
+impl CallWatch<'_, '_> {
     fn entry(&self) -> u64 {
         match self {
             Self::Byte(watch) => watch.entry,
@@ -1803,6 +1813,7 @@ impl CallWatch<'_> {
             Self::CanonicalMixed(watch) => watch.main_entry(),
             Self::FilePrefixComposite(watch) => watch.entry(),
             Self::FileFold(watch) => watch.entry(),
+            Self::OwnFoldCopy(watch) => watch.entry(),
         }
     }
 
@@ -1817,6 +1828,7 @@ impl CallWatch<'_> {
             Self::CanonicalMixed(watch) => watch.before(cpu, instruction),
             Self::FilePrefixComposite(watch) => watch.before(cpu, instruction),
             Self::FileFold(watch) => watch.before(cpu, instruction),
+            Self::OwnFoldCopy(watch) => watch.before(cpu, instruction),
             _ => Ok(()),
         }
     }
@@ -1834,6 +1846,7 @@ impl CallWatch<'_> {
             Self::CanonicalMixed(watch) => watch.entered(cpu, instruction),
             Self::FilePrefixComposite(watch) => watch.entered(cpu, instruction),
             Self::FileFold(watch) => watch.entered(cpu, instruction),
+            Self::OwnFoldCopy(watch) => watch.entered(cpu, instruction),
         }
     }
 }
@@ -1847,7 +1860,7 @@ fn model_observed<'a>(
     stream: Option<byte_stdio::StreamEnvironment<'a>>,
     bulk: Option<bulk_stdio::Environment<'a>>,
     file: Option<file_io::Environment<'a>>,
-    mut watch: Option<CallWatch<'_>>,
+    mut watch: Option<CallWatch<'_, '_>>,
 ) -> Result<ModelRun<'a>, String> {
     let image = Image::new(bytes, memory.as_mut())?;
     if let Some(watch) = &watch {
@@ -1883,6 +1896,9 @@ fn model_observed<'a>(
         }
         if let CallWatch::FilePrefixComposite(composite) = watch {
             composite.validate_entries(&image)?;
+        }
+        if let CallWatch::OwnFoldCopy(copy) = watch {
+            copy.validate_entries(&image)?;
         }
     }
     let mut cpu = Cpu {
@@ -1922,6 +1938,9 @@ fn model_observed<'a>(
         if let Some(CallWatch::FileFold(fold)) = watch.as_mut() {
             fold.accesses(&cpu, &i)?;
         }
+        if let Some(CallWatch::OwnFoldCopy(copy)) = watch.as_mut() {
+            copy.accesses(&cpu, &i)?;
+        }
         if exit.is_none()
             && let Some(watch) = watch.as_mut()
         {
@@ -1936,6 +1955,9 @@ fn model_observed<'a>(
             }
             if let Some(CallWatch::FileFold(fold)) = &watch {
                 fold.finish(&cpu, exit_arg)?;
+            }
+            if let Some(CallWatch::OwnFoldCopy(copy)) = &watch {
+                copy.finish(&cpu, exit_arg)?;
             }
             if let Some(CallWatch::FilePrefixComposite(composite)) = &watch {
                 composite.finish(&cpu, exit_arg)?;

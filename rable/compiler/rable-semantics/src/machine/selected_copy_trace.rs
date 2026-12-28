@@ -85,7 +85,18 @@ pub(crate) fn run(
     args: &[Value],
     mut fuel: u64,
 ) -> Result<(Value, Vec<Event>)> {
-    if fuel > 100_000 || program.functions.len() > 64 {
+    run_with_budget(program, entry, args, &mut fuel)
+}
+
+/// Shared original execution with the caller's remaining source fuel.
+/// The old trace API retains exactly the same budget and events.
+pub(super) fn run_with_budget(
+    program: &Program,
+    entry: &str,
+    args: &[Value],
+    fuel: &mut u64,
+) -> Result<(Value, Vec<Event>)> {
+    if *fuel > 100_000 || program.functions.len() > 64 {
         return Err(Stop::Limit);
     }
     let names = call_graph(program)?;
@@ -102,7 +113,7 @@ pub(crate) fn run(
         next: 0,
         events: vec![],
     };
-    let value = invoke(&names, f, args, &mut fuel, &mut trace, 1)?;
+    let value = invoke(&names, f, args, fuel, &mut trace, 1)?;
     Ok((value, trace.events))
 }
 fn invoke(

@@ -20,6 +20,9 @@ use std::fmt;
 #[path = "asm/copy_stack.rs"]
 mod copy_stack;
 #[cfg(test)]
+#[path = "asm/fold_frame.rs"]
+pub(super) mod fold_frame;
+#[cfg(test)]
 #[path = "asm/mixed.rs"]
 pub(super) mod mixed;
 #[cfg(test)]
@@ -31,6 +34,9 @@ pub(super) mod resource;
 #[cfg(test)]
 #[path = "asm/sret.rs"]
 pub(super) mod sret;
+#[cfg(test)]
+#[path = "asm/stack_copy.rs"]
+pub(super) mod stack_copy;
 #[cfg(test)]
 pub(super) use copy_stack::DispatchArm;
 #[cfg(any(test, feature = "own-o0-effects-experimental"))]
