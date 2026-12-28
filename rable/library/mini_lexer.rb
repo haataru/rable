@@ -120,14 +120,14 @@ pub fn lex(src:[u64;8],used:u64,cursor:u64)->Token
     ensures { (result.kind==EOF) == (result.start==used) }
     ensures { result.kind!=NAME || (result.value>=97 && result.value<=100) }
     ensures { result.kind==NAME || result.kind==NUMBER || result.value==0 }
-    ensures { forall k:u64 in 0..64 { k<cursor || k>=result.start || cast::<u8>((src[k>>3] >> ((k&7)<<3))&255)==32 || (cast::<u8>((src[k>>3] >> ((k&7)<<3))&255)>=9 && cast::<u8>((src[k>>3] >> ((k&7)<<3))&255)<=13) } }
-    ensures { forall k:u64 in 0..64 { k<cursor || k>=result.start || (cast::<u8>((src[k>>3] >> ((k&7)<<3))&255)!=11 && cast::<u8>((src[k>>3] >> ((k&7)<<3))&255)!=12) } }
+    ensures { forall k:u64 in 0..64 { k<cursor || k>=result.start || ((k>>3)<8 && ((k&7)<<3)<64 && (cast::<u8>((src[k>>3] >> ((k&7)<<3))&255)==32 || (cast::<u8>((src[k>>3] >> ((k&7)<<3))&255)>=9 && cast::<u8>((src[k>>3] >> ((k&7)<<3))&255)<=13))) } }
+    ensures { forall k:u64 in 0..64 { k<cursor || k>=result.start || ((k>>3)<8 && ((k&7)<<3)<64 && ((cast::<u8>((src[k>>3] >> ((k&7)<<3))&255)!=11 && cast::<u8>((src[k>>3] >> ((k&7)<<3))&255)!=12))) } }
 {
     let mut at:u64=cursor;
     while at<used
         invariant { cursor<=at && at<=used }
-        invariant { forall k:u64 in 0..64 { k<cursor || k>=at || cast::<u8>((src[k>>3] >> ((k&7)<<3))&255)==32 || (cast::<u8>((src[k>>3] >> ((k&7)<<3))&255)>=9 && cast::<u8>((src[k>>3] >> ((k&7)<<3))&255)<=13) } }
-        invariant { forall k:u64 in 0..64 { k<cursor || k>=at || (cast::<u8>((src[k>>3] >> ((k&7)<<3))&255)!=11 && cast::<u8>((src[k>>3] >> ((k&7)<<3))&255)!=12) } }
+        invariant { forall k:u64 in 0..64 { k<cursor || k>=at || ((k>>3)<8 && ((k&7)<<3)<64 && (cast::<u8>((src[k>>3] >> ((k&7)<<3))&255)==32 || (cast::<u8>((src[k>>3] >> ((k&7)<<3))&255)>=9 && cast::<u8>((src[k>>3] >> ((k&7)<<3))&255)<=13))) } }
+        invariant { forall k:u64 in 0..64 { k<cursor || k>=at || ((k>>3)<8 && ((k&7)<<3)<64 && ((cast::<u8>((src[k>>3] >> ((k&7)<<3))&255)!=11 && cast::<u8>((src[k>>3] >> ((k&7)<<3))&255)!=12))) } }
         decreases { used-at }
     {
         if !space(octet(src,at)) { break; }
