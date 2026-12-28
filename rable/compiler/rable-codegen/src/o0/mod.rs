@@ -33,6 +33,8 @@ pub(super) mod experimental_object;
 #[cfg(test)]
 mod fixed_smoke;
 mod freestanding_object;
+#[cfg(test)]
+mod freestanding_wide_direct_object;
 mod loop_artifact;
 #[cfg(test)]
 mod loop_fixed_smoke;

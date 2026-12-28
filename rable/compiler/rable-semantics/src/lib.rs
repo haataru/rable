@@ -332,8 +332,23 @@ pub fn execute_closed_o0_wide_calls(
         .map_err(|why| format!("O0 wide source trace incomplete: {why:?}"))
 }
 
+/// Original selected parameterless wide call trace, with source IDs rather
+/// than a manufactured main. Ordinary closed source route unchanged.
 #[doc(hidden)]
-pub use rable_x86_model::{WideCallFunction, WideCallTail, model_closed_o0_wide_calls_elf};
+pub fn execute_selected_o0_wide_calls(
+    program: &Program,
+    entry: &str,
+    fuel: u64,
+) -> Result<(Value, Vec<O0CallEvent>), String> {
+    rable_mir::freestanding_entry(program, entry)?;
+    machine::execute_selected_o0_wide_calls(program, entry, fuel)
+        .map_err(|why| format!("O0 selected wide source trace incomplete: {why:?}"))
+}
+#[doc(hidden)]
+pub use rable_x86_model::{
+    WideCallFunction, WideCallTail, model_closed_o0_wide_calls_elf,
+    model_selected_o0_wide_calls_elf,
+};
 
 #[doc(hidden)]
 pub use rable_x86_model::{

@@ -2861,6 +2861,13 @@ pub(crate) fn execute_closed_o0_wide_calls(
 ) -> Result<(Value, Vec<O0CallEvent>)> {
     execute_o0_call_trace(program, "main", fuel, true)
 }
+pub(crate) fn execute_selected_o0_wide_calls(
+    program: &Program,
+    entry: &str,
+    fuel: u64,
+) -> Result<(Value, Vec<O0CallEvent>)> {
+    execute_o0_call_trace(program, entry, fuel, true)
+}
 fn execute_o0_call_trace(
     program: &Program,
     entry: &str,

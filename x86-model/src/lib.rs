@@ -29,7 +29,10 @@ pub use o0_selected_companion::{
 mod o0_loop;
 
 #[doc(hidden)]
-pub use o0_calls::{WideCallFunction, WideCallTail, model_closed_o0_wide_calls_elf};
+pub use o0_calls::{
+    WideCallFunction, WideCallTail, model_closed_o0_wide_calls_elf,
+    model_selected_o0_wide_calls_elf,
+};
 mod o0_width;
 #[doc(hidden)]
 pub use o0_loop::{

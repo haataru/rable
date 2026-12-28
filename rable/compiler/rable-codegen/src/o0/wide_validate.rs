@@ -13,6 +13,8 @@ use rable_semantics::{
     WidthGuardRegion, compare_model_return, execute, execute_closed_o0_wide_calls,
     model_closed_o0_wide_calls_elf,
 };
+#[cfg(test)]
+use rable_semantics::{execute_selected_o0_wide_calls, model_selected_o0_wide_calls_elf};
 use std::collections::{BTreeMap, BTreeSet};
 const FUEL: u64 = 100_000;
 
@@ -33,6 +35,7 @@ fn kind(t: &Ty) -> Result<O0WordKind, String> {
 fn witness(
     proof: &VerifiedProgram,
     candidate: &WideDirectEmission,
+    selected: Option<&str>,
 ) -> Result<(O0MachinePlan, Vec<WideCallFunction>), String> {
     let source = &proof.program().functions;
     if !(2..=16).contains(&source.len()) {
@@ -44,15 +47,76 @@ fn witness(
             return Err("duplicate function name".into());
         }
     }
-    let root = *names.get("main").ok_or("original main absent")?;
+    let root = if let Some(entry) = selected {
+        let f = rable_mir::freestanding_entry(proof.program(), entry)?;
+        let id = *names.get(entry).ok_or("original selected source absent")?;
+        if !std::ptr::eq(f, &source[id]) || f.name == "main" {
+            return Err("selected original object source differs".into());
+        }
+        id
+    } else {
+        *names.get("main").ok_or("original main absent")?
+    };
     if !source[root].params.is_empty() {
-        return Err("main parameters absent from initial subset".into());
+        return Err(if selected.is_none() {
+            "main parameters absent from initial subset"
+        } else {
+            "selected parameters outside closed object subset"
+        }
+        .into());
+    }
+    // Derive the selected closure independently from the original stored
+    // calls (including proof-dead source sites), not the emitter's catalog.
+    // The ordinary route still requires the whole original function set.
+    let active: BTreeSet<usize> = if selected.is_some() {
+        let mut found = BTreeSet::new();
+        let mut queue = vec![root];
+        while let Some(id) = queue.pop() {
+            if !found.insert(id) {
+                continue;
+            }
+            if source[id].name == "main" || source[id].blocks.len() > super::MAX_BLOCKS {
+                return Err("selected closure main or block extent differs".into());
+            }
+            source[id]
+                .blocks
+                .iter()
+                .try_fold(0usize, |n, b| {
+                    n.checked_add(b.statements.len())
+                        .filter(|&n| n <= super::MAX_STATEMENTS)
+                })
+                .ok_or("selected source statement bound")?;
+            for stmt in source[id].blocks.iter().flat_map(|b| &b.statements) {
+                if let Statement::Call { function, .. } = stmt {
+                    queue.push(
+                        *names
+                            .get(function.as_str())
+                            .ok_or("selected original callee absent")?,
+                    );
+                }
+            }
+        }
+        found
+    } else {
+        (0..source.len()).collect()
+    };
+    if !(2..=16).contains(&active.len())
+        || !candidate
+            .functions
+            .iter()
+            .map(|f| f.function)
+            .eq(std::iter::once(root).chain(active.iter().copied().filter(|&id| id != root)))
+    {
+        return Err("exact original wide function order/closure differs".into());
     }
     let mut live = BTreeMap::new();
     let mut staging = vec![0; source.len()];
     let mut edges = vec![BTreeSet::new(); source.len()];
-    let mut types = vec![];
+    let mut types = vec![None; source.len()];
     for (id, f) in source.iter().enumerate() {
+        if !active.contains(&id) {
+            continue;
+        }
         if !f.verified
             || !f.total
             || f.params.len() > 6
@@ -75,7 +139,7 @@ fn witness(
         {
             return Err("direct O0 invalid original formal".into());
         }
-        types.push((local_types, result));
+        types[id] = Some((local_types, result));
         for (block, b) in f.blocks.iter().enumerate() {
             for (statement, s) in b.statements.iter().enumerate() {
                 if let Statement::Call {
@@ -89,6 +153,7 @@ fn witness(
                         .ok_or("direct O0 original callee absent")?;
                     let g = &source[callee];
                     if callee == root
+                        || !active.contains(&callee)
                         || *dest >= f.locals.len()
                         || f.locals[*dest].ty != g.ret
                         || args.len() != g.params.len()
@@ -144,7 +209,7 @@ fn witness(
     }
     let mut depths = vec![0; source.len()];
     closure(root, &edges, &mut vec![], &mut depths)?;
-    if depths.contains(&0) {
+    if active.iter().any(|&id| depths[id] == 0) {
         return Err("disconnected direct O0 source function".into());
     }
     let mut functions = Vec::new();
@@ -154,7 +219,9 @@ fn witness(
         let f = source
             .get(e.function)
             .ok_or("direct O0 unknown function witness")?;
-        let (locals, result) = &types[e.function];
+        let (locals, result) = types[e.function]
+            .as_ref()
+            .ok_or("unexpected emitted original source function")?;
         if e.staging_words != staging[e.function]
             || super::word_width::WordKind::from_ty(&f.ret).map_err(|why| format!("{why:?}"))?
                 != e.result
@@ -188,7 +255,7 @@ fn witness(
             offset: c.offset,
         });
     }
-    if !live.is_empty() || functions.len() != source.len() {
+    if !live.is_empty() || functions.len() != active.len() {
         return Err("direct O0 machine/source witness missing call or function".into());
     }
     fn stack(
@@ -235,7 +302,7 @@ pub(super) fn validate_emission(
     if bytes.get(193..) != Some(candidate.bytes.as_slice()) {
         return Err("wide call retained bytes differ".into());
     }
-    let (plan, guards) = witness(proof, candidate)?;
+    let (plan, guards) = witness(proof, candidate, None)?;
     let (value, events) = execute_closed_o0_wide_calls(proof.program(), FUEL)?;
     let independent = execute(proof.program(), "main", &[], FUEL);
     if independent != Outcome::Returned(value) {
@@ -253,6 +320,44 @@ pub(super) fn validate_emission(
     Ok(actual)
 }
 
+/// Selected original parameterless freestanding object data model. The own
+/// emitted object text has already been extracted and symbol-bound by the
+/// object gate; compare all original call/argument/result/store chronology.
+#[cfg(test)]
+pub(super) fn validate_selected_emission(
+    proof: &VerifiedProgram,
+    entry: &str,
+    bytes: &[u8],
+    candidate: &WideDirectEmission,
+) -> Result<O0MachineObservation, String> {
+    if bytes.get(193..) != Some(candidate.bytes.as_slice()) {
+        return Err("selected wide actual object bytes differ".into());
+    }
+    let (plan, guards) = witness(proof, candidate, Some(entry))?;
+    let mut ids = plan
+        .functions
+        .iter()
+        .map(|f| f.function)
+        .collect::<Vec<_>>();
+    ids.sort_unstable();
+    let (value, events) = execute_selected_o0_wide_calls(proof.program(), entry, FUEL)?;
+    let independent = execute(proof.program(), entry, &[], FUEL);
+    if independent != Outcome::Returned(value) {
+        return Err("selected wide source return differs".into());
+    }
+    let actual = model_selected_o0_wide_calls_elf(bytes, FUEL, &plan, &guards, &ids)?;
+    compare_model_return(&independent, &actual.elf)?;
+    if actual.elf.exit != actual.elf.exit_arg as u8
+        || actual.events != events
+        || actual.max_depth > candidate.max_depth
+        || actual.max_stack_bytes > candidate.max_chain_bytes
+    {
+        return Err(
+            "selected wide original argument/return/store chronology or stack differs".into(),
+        );
+    }
+    Ok(actual)
+}
 fn scratch_need(e: &Expr) -> usize {
     match &e.kind {
         ExprKind::Binary(_, a, b) => scratch_need(a).max(1 + scratch_need(b)),
@@ -486,9 +591,36 @@ mod tests {
         let b = image(&Text::new(e.bytes.clone(), 0).unwrap()).unwrap();
         assert!(validate_emission(&p, &b, &e).is_err());
         let e = emit_wide_direct(&p).unwrap();
-        let (plan, _) = witness(&p, &e).unwrap();
+        let (plan, _) = witness(&p, &e, None).unwrap();
         let b = image(&Text::new(e.bytes.clone(), 0).unwrap()).unwrap();
         assert!(rable_semantics::model_closed_o0_calls_elf(&b, FUEL, &plan).is_err());
         assert!(rable_semantics::execute_closed_o0_calls(p.program(), FUEL).is_err());
+    }
+    #[test]
+    fn selected_sparse_identity_is_opt_in_and_exact() {
+        let p = proof(
+            "#[verified] #[total] fn unused()->u64 ensures{result==42}{return 42;} #[verified] #[total] fn leaf(x:i16)->i16 ensures{result==x}{return x;} #[verified] #[total] fn chosen()->i16 ensures{result==-32768}{return leaf(-32768);}",
+        );
+        let e = super::super::wide_direct::finish_link(
+            super::super::wide_direct::emit_selected_wide(&p, 2).unwrap(),
+            2,
+        )
+        .unwrap();
+        let b = image(&Text::new(e.bytes.clone(), 0).unwrap()).unwrap();
+        let (plan, guards) = witness(&p, &e, Some("chosen")).unwrap();
+        assert_eq!(plan.root, 2);
+        assert_eq!(
+            validate_selected_emission(&p, "chosen", &b, &e)
+                .unwrap()
+                .elf
+                .exit_arg,
+            (-32768i64) as u64
+        );
+        // The old contiguous observer is deliberately not broadened.
+        assert!(model_closed_o0_wide_calls_elf(&b, FUEL, &plan, &guards).is_err());
+        for wrong in [&[2, 1][..], &[0, 2], &[1, 1], &[1], &[1, 16]] {
+            assert!(model_selected_o0_wide_calls_elf(&b, FUEL, &plan, &guards, wrong).is_err());
+        }
+        assert!(validate_selected_emission(&p, "unused", &b, &e).is_err());
     }
 }

@@ -694,7 +694,10 @@ fn emit_raw(
     })
 }
 
-fn finish_link(raw: RawWideEmission, entry: usize) -> Result<WideDirectEmission, String> {
+pub(super) fn finish_link(
+    raw: RawWideEmission,
+    entry: usize,
+) -> Result<WideDirectEmission, String> {
     let RawWideEmission {
         functions: relocatable,
         mut metadata,

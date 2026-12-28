@@ -146,3 +146,26 @@ full word and unsupported route. Both normal feature and default strict
 checks must pass before any integration; this source candidate has not yet
 been built. Cross-host output scope, Unit/internal calls and other parity gaps
 above remain open.
+
+## Selected rooted wide direct object candidate
+
+The source-only independent selected-root route is distinct from ordinary
+`main` and the checked scalar companion. It uses the original selected
+parameterless freestanding policy, bounded reachable scalar graph (2..16
+source functions, at most six internal words), original source IDs and the
+same own wide body/relocation emitter. It independently derives the stored
+source closure before comparing actual ELF symbol/function partition,
+actual decoded argument stages, CALLs, full return/destination writes and
+original source trace. The selected model accepts an explicit canonical
+bounded sparse original-ID set from that independent source witness; the
+old contiguous ordinary and narrow call observers are unchanged. The actual
+linked local relative calls remain within one .text, so no external linker
+or runtime is required for the ET_REL object. Original selected entry and
+unrelated scalar declarations remain in the proof, with only the exact
+rooted closure emitted. The interpreter still requires all original functions
+in its bounded scalar trace profile; unsupported unrelated aggregates, Unit,
+>6 internal words, recursion and ranked/aggregate bodies fail closed rather
+than using a fallback. Model tests cover sparse original IDs with repeated
+nested calls across all eight widths and Bool, signed division guard and
+actual metadata/byte tamper, exact opt-in sparse identity tests against the
+old model; no host or public/default switch. Candidate source uncompiled.

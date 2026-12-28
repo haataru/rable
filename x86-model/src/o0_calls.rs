@@ -432,6 +432,7 @@ fn catalog<'a>(
     image: &Image<'_>,
     plan: &'a O0MachinePlan,
     wide: bool,
+    selected_ids: Option<&[usize]>,
 ) -> Result<Catalog<'a>, String> {
     header(bytes)?;
     let total = bytes.len() - HEADER - START;
@@ -444,8 +445,25 @@ fn catalog<'a>(
         calls: BTreeMap::new(),
         prologue: BTreeMap::new(),
     };
+    // Closed ordinary observers retain the identical contiguous source ID
+    // catalog. Only the distinct selected-wide data-model entry supplies a
+    // canonical bounded original closure identity set, independently derived
+    // from sealed source by codegen. No source remapping or address aliases.
+    let original_ids = if let Some(selected) = selected_ids {
+        if !wide
+            || selected.len() != plan.functions.len()
+            || selected.windows(2).any(|p| p[0] >= p[1])
+            || selected.last().is_none_or(|&id| id >= 16)
+            || selected.binary_search(&plan.root).is_err()
+        {
+            return err("O0 selected original source ID catalog differs");
+        }
+        selected.to_vec()
+    } else {
+        (0..plan.functions.len()).collect()
+    };
     let order =
-        std::iter::once(plan.root).chain((0..plan.functions.len()).filter(|&id| id != plan.root));
+        std::iter::once(plan.root).chain(original_ids.into_iter().filter(|&id| id != plan.root));
     if !plan.functions.iter().map(|f| f.function).eq(order) {
         return err("O0 original function identity/order differs");
     }
@@ -896,7 +914,7 @@ pub fn model_closed_o0_calls_elf(
     fuel: u64,
     plan: &O0MachinePlan,
 ) -> Result<O0MachineObservation, String> {
-    model_call_graph(bytes, fuel, plan, None)
+    model_call_graph(bytes, fuel, plan, None, None)
 }
 #[doc(hidden)]
 pub fn model_closed_o0_wide_calls_elf(
@@ -905,19 +923,32 @@ pub fn model_closed_o0_wide_calls_elf(
     plan: &O0MachinePlan,
     wide: &[WideCallFunction],
 ) -> Result<O0MachineObservation, String> {
-    model_call_graph(bytes, fuel, plan, Some(wide))
+    model_call_graph(bytes, fuel, plan, Some(wide), None)
+}
+/// Separate model for the exact selected original wide source closure.
+/// This remains observation of supplied bytes, not source proof authority.
+#[doc(hidden)]
+pub fn model_selected_o0_wide_calls_elf(
+    bytes: &[u8],
+    fuel: u64,
+    plan: &O0MachinePlan,
+    wide: &[WideCallFunction],
+    original_ids: &[usize],
+) -> Result<O0MachineObservation, String> {
+    model_call_graph(bytes, fuel, plan, Some(wide), Some(original_ids))
 }
 fn model_call_graph(
     bytes: &[u8],
     fuel: u64,
     plan: &O0MachinePlan,
     wide: Option<&[WideCallFunction]>,
+    selected_ids: Option<&[usize]>,
 ) -> Result<O0MachineObservation, String> {
     if fuel > 1_000_000 {
         return err("O0 call fuel bound (inconclusive)");
     }
     let image = Image::new(bytes, None)?;
-    let cat = catalog(bytes, &image, plan, wide.is_some())?;
+    let cat = catalog(bytes, &image, plan, wide.is_some(), selected_ids)?;
     if let Some(wide) = wide {
         wide_catalog(bytes, &cat, plan, wide)?;
     }

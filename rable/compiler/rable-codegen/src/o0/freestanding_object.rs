@@ -337,7 +337,7 @@ impl DirectCandidate {
 /// symbol byte. Here independently extract the actual symbol ranges and text
 /// from the input object to be modeled; do not construct them from cached
 /// lowering metadata. The symbol-to-source ID map must match the original.
-fn extract_direct(
+pub(super) fn extract_direct(
     bytes: &[u8],
     selected: usize,
 ) -> Result<(&[u8], Vec<object::FunctionRange>), String> {
