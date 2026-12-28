@@ -1,0 +1,1221 @@
+//! Independent exact File source/decoded effect comparison. Fixed original
+//! cap64 cases only: Large remains threshold-only. No new runtime or host run.
+use super::{Candidate, Case, FUEL, R, Retained, err};
+use crate::o0::{
+    asm::implicit_byte_owner::file::FileEmission,
+    implicit_byte_owner::{Cell, Runtime as ByteRuntime, Scratch, Value as Slot},
+    implicit_file_owner::FileRuntime,
+};
+use rable_logic::VerifiedFileBuffer;
+use rable_mir::ownership::{
+    byte_buffer::{Exit, LocalType, Op, Operand},
+    cfg::Location,
+};
+use rable_semantics::{
+    DescriptorEvent, DescriptorRole, FileClosePolicy, FileOpenObservation, FileOpenOutcome,
+    FileOpenPolicy, FileReadObservation, FileReadPolicy, OpenFailure, ResourceFixtureAllocation,
+    byte_buffer_cfg::{
+        FileOpenOutcome as SourceOpen, FileReadOutcome as SourceRead,
+        implicit_file_trace::{self as s, Completion, Effect, FileSlot, History, Need, Snapshot},
+        implicit_trace::{self as b, AllocationChoice, Flow, effect_compare as c},
+    },
+    byte_vec::Value,
+    implicit_file_machine as m,
+};
+fn byte_runtime(r: ByteRuntime) -> R<m::Runtime> {
+    Ok(match r {
+        ByteRuntime::New => m::Runtime::New,
+        ByteRuntime::Grow => m::Runtime::Grow,
+        ByteRuntime::Push => m::Runtime::Push,
+        ByteRuntime::Read => m::Runtime::Read,
+        ByteRuntime::Len => m::Runtime::Len,
+        ByteRuntime::Cap => m::Runtime::Cap,
+        ByteRuntime::Release => m::Runtime::Release,
+        ByteRuntime::Utf8 => m::Runtime::Utf8,
+        ByteRuntime::Append => m::Runtime::Append,
+        ByteRuntime::ReadStdin | ByteRuntime::WriteStdout => {
+            return Err(err("stdio call in original File graph"));
+        }
+    })
+}
+fn file_runtime(r: FileRuntime) -> m::Runtime {
+    match r {
+        FileRuntime::PathValid => m::Runtime::PathValid,
+        FileRuntime::OpenReadonly => m::Runtime::OpenReadonly,
+        FileRuntime::ReadInto => m::Runtime::ReadInto,
+        FileRuntime::Close => m::Runtime::Close,
+    }
+}
+fn word(v: Value) -> u64 {
+    match v {
+        Value::Unit => 0,
+        Value::Bool(b) => b.into(),
+        Value::U8(n) => n.into(),
+        Value::U64(n) => n,
+    }
+}
+fn scalar(s: &Snapshot, v: Operand) -> R<u64> {
+    Ok(match v {
+        Operand::Local(i) => word(
+            s.bytes
+                .scalars
+                .get(i)
+                .copied()
+                .flatten()
+                .ok_or_else(|| err("source File scalar absent"))?,
+        ),
+        Operand::U64(n) => n,
+        Operand::U8(n) => n.into(),
+        Operand::Bool(b) => b.into(),
+    })
+}
+fn typed(v: u64, kind: Option<LocalType>) -> R<Value> {
+    Ok(match kind {
+        None if v == 0 => Value::Unit,
+        Some(LocalType::U64) => Value::U64(v),
+        Some(LocalType::U8) if v <= 255 => Value::U8(v as u8),
+        Some(LocalType::Bool) if v <= 1 => Value::Bool(v != 0),
+        _ => return Err(err("actual File full return word not typed")),
+    })
+}
+fn local(i: usize) -> Slot {
+    Slot::Cell(Cell::Local(i))
+}
+fn operand(v: Operand) -> Slot {
+    match v {
+        Operand::Local(i) => local(i),
+        Operand::U64(n) => Slot::Literal(n),
+        Operand::U8(n) => Slot::Literal(n.into()),
+        Operand::Bool(b) => Slot::Literal(b.into()),
+    }
+}
+fn owner(s: &Snapshot, i: usize) -> R<&b::OwnerSnapshot> {
+    s.bytes
+        .live_owners
+        .iter()
+        .find(|o| o.local == i)
+        .ok_or_else(|| err("original File byte owner absent"))
+}
+fn token(s: &m::Snapshot, i: usize) -> R<u64> {
+    s.words
+        .get(i)
+        .copied()
+        .flatten()
+        .ok_or_else(|| err("actual original File/byte token absent"))
+}
+fn file_token(s: &m::Snapshot, i: usize) -> R<u64> {
+    let t = token(s, i)?;
+    if s.file.token != Some(t) || t <= 1u64 << 63 {
+        return Err(err("actual original File token role differs"));
+    }
+    Ok(t)
+}
+fn loc(e: &FileEmission, id: u16) -> R<Location> {
+    let p = e
+        .body
+        .packets
+        .get(usize::from(id))
+        .ok_or_else(|| err("actual File packet id absent"))?;
+    if p.packet != usize::from(id) {
+        return Err(err("actual File packet identity differs"));
+    }
+    Ok(match p.statement {
+        Some(index) => Location::Event {
+            block: p.block,
+            index,
+        },
+        None => Location::Terminator(p.block),
+    })
+}
+fn packet(e: &FileEmission, location: Location, flow: Option<Flow>) -> R<m::Packet> {
+    let (b, s) = match location {
+        Location::Event { block, index } => (block, Some(index)),
+        Location::Terminator(block) => (block, None),
+        _ => return Err(err("invalid File source packet location")),
+    };
+    let p = e
+        .body
+        .packets
+        .iter()
+        .find(|p| (p.block, p.statement) == (b, s))
+        .ok_or_else(|| err("File source packet absent from actual body"))?;
+    let kind = match flow {
+        Some(Flow::Return(_)) => m::PacketKind::Return,
+        Some(Flow::To(_)) => m::PacketKind::Edge,
+        _ => m::PacketKind::Operation,
+    };
+    Ok(m::Packet {
+        id: u16::try_from(p.packet).map_err(|_| err("File packet id"))?,
+        start: u32::try_from(p.start).map_err(|_| err("File packet start"))?,
+        end: u32::try_from(p.end).map_err(|_| err("File packet end"))?,
+        kind,
+    })
+}
+fn plan(e: &FileEmission, h: &History) -> R<m::Plan> {
+    let mut packets = h
+        .events
+        .iter()
+        .map(|s| packet(e, s.location, Some(s.flow)))
+        .collect::<R<Vec<_>>>()?;
+    if let Completion::Missing { location, .. } = h.completion {
+        packets.push(packet(e, location, None)?);
+    }
+    let mk = |packet: usize, opcode: usize, runtime: m::Runtime| -> R<m::CallSite> {
+        Ok(m::CallSite {
+            packet: u16::try_from(packet).map_err(|_| err("File call packet id"))?,
+            offset: u32::try_from(opcode).map_err(|_| err("File call offset"))?,
+            runtime,
+        })
+    };
+    let mut calls = e
+        .body
+        .calls
+        .iter()
+        .map(|c| mk(c.site.packet, c.opcode, byte_runtime(c.runtime)?))
+        .collect::<R<Vec<_>>>()?;
+    calls.extend(
+        e.file_calls
+            .iter()
+            .map(|c| mk(c.site.packet, c.opcode, file_runtime(c.runtime)))
+            .collect::<R<Vec<_>>>()?,
+    );
+    Ok(m::Plan {
+        frame_bytes: e.body.frame_bytes,
+        locals: u16::try_from(e.body.local_words).map_err(|_| err("File local extent"))?,
+        file_local: u16::try_from(e.file_local).map_err(|_| err("File local id"))?,
+        packets,
+        calls,
+    })
+}
+#[derive(Debug)]
+struct ExpectedCall {
+    runtime: m::Runtime,
+    slots: Vec<Slot>,
+    words: Vec<u64>,
+    out: Scratch,
+    reply: Option<u64>,
+}
+fn ec(
+    runtime: m::Runtime,
+    slots: &[Slot],
+    words: &[u64],
+    out: Scratch,
+    reply: Option<u64>,
+) -> ExpectedCall {
+    ExpectedCall {
+        runtime,
+        slots: slots.into(),
+        words: words.into(),
+        out,
+        reply,
+    }
+}
+#[allow(clippy::too_many_arguments)]
+fn expected_calls(
+    proof: &VerifiedFileBuffer,
+    location: Location,
+    before: &Snapshot,
+    after: Option<&Snapshot>,
+    actual_before: &m::Snapshot,
+    actual_after: Option<&m::Snapshot>,
+    effect: Option<&Effect>,
+    need: Option<Need>,
+) -> R<Vec<ExpectedCall>> {
+    use m::Runtime::*;
+    const DENIED: u64 = (-7i64) as u64;
+    let f = proof.function();
+    let mut out = vec![];
+    let allocation = |size| -> R<Option<bool>> {
+        match (effect, need) {
+            (
+                Some(Effect::Allocation {
+                    requested,
+                    response,
+                }),
+                None,
+            ) if *requested == size => Ok(Some(*response == AllocationChoice::Available)),
+            (None, Some(Need::Allocation { requested })) if requested == size => Ok(None),
+            _ => Err(err("source File allocation effect differs")),
+        }
+    };
+    let positive = |i| -> R<u64> {
+        token(
+            actual_after.ok_or_else(|| err("actual allocated File/byte state absent"))?,
+            i,
+        )
+    };
+    match location {
+        Location::Event { block, index } => match &f.blocks[block].ops[index] {
+            Op::Assign { .. }
+            | Op::Eq { .. }
+            | Op::Empty { .. }
+            | Op::IntoText { .. }
+            | Op::IntoBytes { .. } => {}
+            Op::ReserveTo {
+                owner: i, capacity, ..
+            } => {
+                let old = owner(before, *i)?;
+                let cap = scalar(before, *capacity)?;
+                if old.capacity == 0 {
+                    if cap != 0 {
+                        let r = allocation(cap)?;
+                        let reply = match r {
+                            Some(true) => Some(positive(*i)?),
+                            Some(false) => Some(DENIED),
+                            None => None,
+                        };
+                        out.push(ec(
+                            New,
+                            &[operand(*capacity)],
+                            &[cap],
+                            Scratch::Reply,
+                            reply,
+                        ));
+                    }
+                } else {
+                    let tok = token(actual_before, *i)?;
+                    out.push(ec(
+                        Cap,
+                        &[local(*i)],
+                        &[tok],
+                        Scratch::Count,
+                        Some(old.capacity),
+                    ));
+                    if cap > old.capacity {
+                        let r = allocation(cap)?.map(|ok| if ok { 0 } else { DENIED });
+                        out.push(ec(
+                            Grow,
+                            &[local(*i), operand(*capacity)],
+                            &[tok, cap],
+                            Scratch::Reply,
+                            r,
+                        ));
+                    }
+                }
+            }
+            Op::Push { owner: i, byte, .. } => {
+                let old = owner(before, *i)?;
+                if old.capacity != 0 {
+                    out.push(ec(
+                        Push,
+                        &[local(*i), operand(*byte)],
+                        &[token(actual_before, *i)?, scalar(before, *byte)?],
+                        Scratch::Reply,
+                        Some(if old.initial.len() as u64 == old.capacity {
+                            (-4i64) as u64
+                        } else {
+                            0
+                        }),
+                    ));
+                }
+            }
+            Op::At {
+                owner: i, index, ..
+            } => {
+                let old = owner(before, *i)?;
+                let at = scalar(before, *index)?;
+                let value = *old
+                    .initial
+                    .get(at as usize)
+                    .ok_or_else(|| err("original File indexed byte absent"))?;
+                out.push(ec(
+                    Read,
+                    &[local(*i), operand(*index)],
+                    &[token(actual_before, *i)?, at],
+                    Scratch::Reply,
+                    Some(value.into()),
+                ));
+            }
+            Op::Len { owner: i, .. } => {
+                let old = owner(before, *i)?;
+                if old.capacity != 0 {
+                    out.push(ec(
+                        Len,
+                        &[local(*i)],
+                        &[token(actual_before, *i)?],
+                        Scratch::Reply,
+                        Some(old.initial.len() as u64),
+                    ));
+                }
+            }
+            Op::Drop { owner: i } => {
+                let old = owner(before, *i)?;
+                if old.capacity != 0 {
+                    out.push(ec(
+                        Release,
+                        &[local(*i)],
+                        &[token(actual_before, *i)?],
+                        Scratch::Reply,
+                        Some(0),
+                    ));
+                }
+            }
+            Op::PathValid { path, .. } => {
+                let old = owner(before, *path)?;
+                if old.capacity != 0 {
+                    let valid = !old.initial.is_empty()
+                        && !old.initial.contains(&0)
+                        && std::str::from_utf8(&old.initial).is_ok();
+                    out.push(ec(
+                        PathValid,
+                        &[local(*path)],
+                        &[token(actual_before, *path)?],
+                        Scratch::Reply,
+                        Some(valid.into()),
+                    ));
+                }
+            }
+            Op::FileReadInto {
+                file,
+                owner: i,
+                requested,
+                ..
+            } => {
+                let req = scalar(before, *requested)?;
+                let reply = match (effect, need) {
+                    (Some(Effect::Read(r)), None) => Some(match r.outcome {
+                        SourceRead::Data(_) => 1,
+                        SourceRead::Eof => 0,
+                        SourceRead::Error => (-10i64) as u64,
+                    }),
+                    (None, Some(Need::Read)) => None,
+                    _ => return Err(err("source File read effect differs")),
+                };
+                out.push(ec(
+                    ReadInto,
+                    &[local(*file), local(*i), operand(*requested)],
+                    &[
+                        file_token(actual_before, *file)?,
+                        token(actual_before, *i)?,
+                        req,
+                    ],
+                    Scratch::Reply,
+                    reply,
+                ));
+            }
+            Op::FileClose { file, .. } => {
+                let reply = match (effect, need) {
+                    (Some(Effect::Close(ok)), None) => Some(if *ok { 0 } else { (-10i64) as u64 }),
+                    (None, Some(Need::Close)) => None,
+                    _ => return Err(err("source File close effect differs")),
+                };
+                out.push(ec(
+                    Close,
+                    &[local(*file)],
+                    &[file_token(actual_before, *file)?],
+                    Scratch::Reply,
+                    reply,
+                ));
+            }
+            _ => {
+                return Err(err(
+                    "operation outside independent fixed File fixture call oracle",
+                ));
+            }
+        },
+        Location::Terminator(block) => match f.blocks[block].exit {
+            Exit::TryOpenReadonly { path, file, .. } => {
+                let p = owner(before, path)?;
+                if p.capacity != 0 {
+                    let reply = match (effect, need) {
+                        (Some(Effect::Open(o)), None) => Some(match o.outcome {
+                            SourceOpen::Opened => file_token(
+                                actual_after
+                                    .ok_or_else(|| err("opened File source state absent"))?,
+                                file,
+                            )?,
+                            SourceOpen::Error(code) => code.into(),
+                        }),
+                        (None, Some(Need::Open)) => None,
+                        _ => return Err(err("original File open effect differs")),
+                    };
+                    out.push(ec(
+                        OpenReadonly,
+                        &[local(path)],
+                        &[token(actual_before, path)?],
+                        Scratch::Reply,
+                        reply,
+                    ));
+                }
+            }
+            Exit::Goto(_) | Exit::Branch { .. } | Exit::Return(_) => {}
+            _ => {
+                return Err(err(
+                    "terminal outside independent fixed File fixture call oracle",
+                ));
+            }
+        },
+        _ => return Err(err("invalid original File call location")),
+    }
+    if let Some(after) = after
+        && (actual_after.is_none() || after.bytes.scalars.len() != before.bytes.scalars.len())
+    {
+        return Err(err("source File poststate extent differs"));
+    }
+    Ok(out)
+}
+fn check_call(
+    e: &FileEmission,
+    packet: u16,
+    w: &ExpectedCall,
+    offset: u32,
+    runtime: m::Runtime,
+    args: &[u64],
+    reply: Option<u64>,
+) -> R<()> {
+    if runtime != w.runtime || args != w.words || reply != w.reply {
+        return Err(err(
+            "actual original File runtime full arguments/reply differs",
+        ));
+    }
+    let byte = e
+        .body
+        .calls
+        .iter()
+        .filter(|c| {
+            c.site.packet == usize::from(packet)
+                && c.opcode == offset as usize
+                && byte_runtime(c.runtime).ok() == Some(runtime)
+                && c.args == w.slots
+                && c.out == w.out
+        })
+        .count();
+    let file = e
+        .file_calls
+        .iter()
+        .filter(|c| {
+            c.site.packet == usize::from(packet)
+                && c.opcode == offset as usize
+                && file_runtime(c.runtime) == runtime
+                && c.args == w.slots
+                && c.out == w.out
+        })
+        .count();
+    if byte + file != 1 {
+        return Err(err("actual original File micro-step call site differs"));
+    }
+    Ok(())
+}
+fn compare_calls(
+    proof: &VerifiedFileBuffer,
+    e: &FileEmission,
+    h: &History,
+    actual: &m::Observation,
+) -> R<()> {
+    if h.events.len() != actual.events.len() {
+        return Err(err("File source runtime event extent differs"));
+    }
+    for (s, m) in h.events.iter().zip(&actual.events) {
+        let want = expected_calls(
+            proof,
+            s.location,
+            &s.before,
+            Some(&s.after),
+            &m.before,
+            Some(&m.after),
+            Some(&s.effect),
+            None,
+        )?;
+        if m.calls.len() != want.len() {
+            return Err(err("File complete source runtime call count differs"));
+        }
+        for (c, w) in m.calls.iter().zip(&want) {
+            check_call(e, m.packet, w, c.offset, c.runtime, &c.args, Some(c.reply))?;
+        }
+    }
+    match (&h.completion, &actual.completion) {
+        (Completion::Returned(_), m::Completion::Returned { .. }) => {}
+        (
+            Completion::Missing {
+                location,
+                need,
+                state,
+            },
+            m::Completion::Missing(raw),
+        ) => {
+            let want = expected_calls(
+                proof,
+                *location,
+                state,
+                None,
+                &raw.state,
+                None,
+                None,
+                Some(*need),
+            )?;
+            if want.len() != raw.calls.len() + 1 {
+                return Err(err("File missing source call prefix count differs"));
+            }
+            for (c, w) in raw.calls.iter().zip(&want) {
+                check_call(
+                    e,
+                    raw.packet,
+                    w,
+                    c.offset,
+                    c.runtime,
+                    &c.args,
+                    Some(c.reply),
+                )?;
+            }
+            let p = &raw.pending_call;
+            check_call(
+                e,
+                raw.packet,
+                want.last().unwrap(),
+                p.offset,
+                p.runtime,
+                &p.args,
+                None,
+            )?;
+        }
+        _ => return Err(err("File source/actual runtime completion differs")),
+    }
+    Ok(())
+}
+fn storage(s: m::StorageEvent) -> c::StorageEvent {
+    match s {
+        m::StorageEvent::Allocate { requested, base } => {
+            c::StorageEvent::Allocate { requested, base }
+        }
+        m::StorageEvent::Write { base, offset, byte } => {
+            c::StorageEvent::Write { base, offset, byte }
+        }
+        m::StorageEvent::Release { base, capacity } => c::StorageEvent::Release { base, capacity },
+    }
+}
+fn projected(s: &m::Snapshot, file_local: usize) -> R<c::DecodedSnapshot> {
+    let mut words = s.words.clone();
+    *words
+        .get_mut(file_local)
+        .ok_or_else(|| err("actual File local extent absent"))? = None;
+    Ok(c::DecodedSnapshot {
+        words,
+        mappings: s
+            .mappings
+            .iter()
+            .map(|m| c::DecodedBuffer {
+                token: m.token,
+                base: m.base,
+                capacity: m.capacity,
+                initialized: m.initialized.clone(),
+            })
+            .collect(),
+    })
+}
+fn flow(e: &FileEmission, f: m::Flow) -> R<Flow> {
+    Ok(match f {
+        m::Flow::Next => Flow::NextOperation,
+        m::Flow::Edge { target } => Flow::To(
+            e.body
+                .blocks
+                .iter()
+                .find(|(_, off)| **off == target as usize)
+                .map(|(&id, _)| id)
+                .ok_or_else(|| err("actual File source edge target absent"))?,
+        ),
+        m::Flow::Return(v) => Flow::Return(typed(v, e.body.return_kind)?),
+    })
+}
+fn expected_roles(open: Option<&FileOpenObservation>) -> &'static [DescriptorRole] {
+    use DescriptorRole::{Directory, Probe, Readable};
+    use OpenFailure::*;
+    match open.map(|o| o.outcome) {
+        None | Some(FileOpenOutcome::Denied(ProbeOpen)) => &[],
+        Some(FileOpenOutcome::Denied(
+            ProbeStat
+            | ProbeMissingMask
+            | ProbeNotRegular
+            | ProbeFilesystem
+            | ProbeUnsupportedFilesystem
+            | DirectoryOpen,
+        )) => &[Probe],
+        Some(FileOpenOutcome::Denied(
+            DirectoryFilesystem | DirectoryWrongFilesystem | ReadableOpen,
+        )) => &[Probe, Directory],
+        _ => &[Probe, Directory, Readable],
+    }
+}
+fn descriptor_roles(d: &m::DescriptorState) -> R<()> {
+    use DescriptorRole::{Directory, Probe, Readable};
+    use OpenFailure::*;
+    let mut acquired = vec![];
+    let mut live = vec![];
+    for e in &d.events {
+        match *e {
+            DescriptorEvent::Acquired(role) => {
+                if acquired.contains(&role) {
+                    return Err(err("duplicate File descriptor acquisition"));
+                }
+                acquired.push(role);
+                live.push(role);
+            }
+            DescriptorEvent::Released { role, success } => {
+                let pos = live
+                    .iter()
+                    .position(|&r| r == role)
+                    .ok_or_else(|| err("unacquired or duplicate File descriptor release"))?;
+                live.remove(pos);
+                let fail = matches!(
+                    (d.open.as_ref().map(|o| o.outcome), role),
+                    (Some(FileOpenOutcome::Denied(DirectoryClose)), Directory)
+                        | (Some(FileOpenOutcome::Denied(ProbeClose)), Probe)
+                ) || d.close == Some(FileClosePolicy::Error) && role == Readable;
+                if success == fail {
+                    return Err(err("actual File descriptor release status differs"));
+                }
+            }
+        }
+    }
+    let roles = [
+        live.contains(&Probe),
+        live.contains(&Directory),
+        live.contains(&Readable),
+    ];
+    if acquired != expected_roles(d.open.as_ref()) || roles != d.live {
+        return Err(err("actual File descriptor acquisition/live role differs"));
+    }
+    if matches!(
+        d.open.as_ref().map(|o| o.outcome),
+        Some(FileOpenOutcome::Opened)
+    ) {
+        let mut exact = vec![
+            DescriptorEvent::Acquired(Probe),
+            DescriptorEvent::Acquired(Directory),
+            DescriptorEvent::Acquired(Readable),
+            DescriptorEvent::Released {
+                role: Directory,
+                success: true,
+            },
+            DescriptorEvent::Released {
+                role: Probe,
+                success: true,
+            },
+        ];
+        if let Some(close) = d.close {
+            exact.push(DescriptorEvent::Released {
+                role: Readable,
+                success: close == FileClosePolicy::Closed,
+            });
+        }
+        if d.events != exact {
+            return Err(err("actual opened File descriptor chronology differs"));
+        }
+    }
+    Ok(())
+}
+fn file_snapshot(
+    source: &Snapshot,
+    actual: &m::Snapshot,
+    file_local: usize,
+    open_policy: Option<FileOpenPolicy>,
+    seen: &mut Option<u64>,
+) -> R<()> {
+    let d = &actual.file.descriptors;
+    let raw = actual
+        .words
+        .get(file_local)
+        .copied()
+        .ok_or_else(|| err("File source word absent"))?;
+    let want_open = match source.open.as_ref() {
+        None => None,
+        Some(o) => match o.outcome {
+            SourceOpen::Opened if open_policy == Some(FileOpenPolicy::Opened) => {
+                Some(FileOpenObservation {
+                    path: o.path.clone(),
+                    outcome: FileOpenOutcome::Opened,
+                })
+            }
+            SourceOpen::Error(1) => {
+                let Some(FileOpenPolicy::Deny(f)) = open_policy else {
+                    return Err(err("missing logical denied File stage"));
+                };
+                Some(FileOpenObservation {
+                    path: o.path.clone(),
+                    outcome: FileOpenOutcome::Denied(f),
+                })
+            }
+            SourceOpen::Error(3) => None,
+            _ => return Err(err("unexpected source File open outcome")),
+        },
+    };
+    let want_read = source
+        .read
+        .as_ref()
+        .map(|r| {
+            let (response, count) = match r.outcome {
+                SourceRead::Data(b) => (FileReadPolicy::Data(b), 1),
+                SourceRead::Eof => (FileReadPolicy::Eof, 0),
+                SourceRead::Error => (FileReadPolicy::Error, 0),
+            };
+            let offset = (r.prefix_after.len() as u64)
+                .checked_sub(count)
+                .ok_or_else(|| err("source File read prefix extent"))?;
+            Ok::<_, String>(FileReadObservation {
+                response,
+                actual: count,
+                requested: r.requested,
+                offset,
+                prefix_after: r.prefix_after.clone(),
+            })
+        })
+        .transpose()?;
+    let want_close = source.close.map(|ok| {
+        if ok {
+            FileClosePolicy::Closed
+        } else {
+            FileClosePolicy::Error
+        }
+    });
+    if d.open != want_open || d.read != want_read || d.close != want_close {
+        return Err(err("actual File snapshot open/read/prefix/close differs"));
+    }
+    let (phase, live) = match &want_open {
+        None => (m::FilePhase::Initial, [false; 3]),
+        Some(o) => match o.outcome {
+            FileOpenOutcome::Opened if want_close.is_some() => (m::FilePhase::Closed, [false; 3]),
+            FileOpenOutcome::Opened => (m::FilePhase::Ready, [false, false, true]),
+            FileOpenOutcome::Denied(_) => (m::FilePhase::Denied, [false; 3]),
+        },
+    };
+    if d.phase != phase || d.live != live {
+        return Err(err("actual File descriptor phase/liveness differs"));
+    }
+    descriptor_roles(d)?;
+    match &source.file {
+        FileSlot::Uninitialized => {
+            if raw.is_some() || actual.file.token.is_some() || actual.file.retired {
+                return Err(err("actual uninitialized File slot differs"));
+            }
+        }
+        FileSlot::Live {
+            path,
+            offset,
+            positive_requests,
+        } => {
+            let tok = actual
+                .file
+                .token
+                .filter(|&t| t > 1u64 << 63)
+                .ok_or_else(|| err("actual tagged File token absent"))?;
+            if raw != Some(tok)
+                || actual.file.retired
+                || phase != m::FilePhase::Ready
+                || want_open.as_ref().is_none_or(|o| o.path != *path)
+            {
+                return Err(err("actual live File token/role differs"));
+            }
+            if seen.is_some_and(|t| t != tok) {
+                return Err(err("actual source File token changed"));
+            }
+            *seen = Some(tok);
+            // Source logical offset is not a machine buffer pointer. Only
+            // one positive read response and its initialized prefix is observed.
+            let expected_offset = match want_read.as_ref().map(|r| r.response) {
+                None | Some(FileReadPolicy::Eof) => Some(0),
+                Some(FileReadPolicy::Data(_)) => Some(1),
+                Some(FileReadPolicy::Error) => None,
+            };
+            if *offset != expected_offset || *positive_requests != u64::from(want_read.is_some()) {
+                return Err(err(
+                    "source logical File request/offset differs from single reply",
+                ));
+            }
+        }
+        FileSlot::Retired => {
+            if raw != Some(0)
+                || actual.file.token.is_some()
+                || !actual.file.retired
+                || phase != m::FilePhase::Closed
+                || seen.is_none()
+            {
+                return Err(err("actual retired File token/slot differs"));
+            }
+        }
+    }
+    Ok(())
+}
+fn need(n: Need) -> m::Need {
+    match n {
+        Need::Allocation { requested } => m::Need::Allocation(requested),
+        Need::Open => m::Need::Open,
+        Need::Read => m::Need::Read,
+        Need::Close => m::Need::Close,
+    }
+}
+fn compare_history(
+    e: &FileEmission,
+    h: &History,
+    actual: &m::Observation,
+    owner_locals: &[usize],
+    open: Option<FileOpenPolicy>,
+) -> R<()> {
+    if h.events.len() != actual.events.len() {
+        return Err(err("actual original File event extent differs"));
+    }
+    let mut seen = None;
+    let mut src = vec![];
+    let mut decoded = vec![];
+    let mut last = None;
+    for (s, m) in h.events.iter().zip(&actual.events) {
+        if loc(e, m.packet)? != s.location
+            || flow(e, m.flow)? != s.flow
+            || last.is_some_and(|last: &m::Snapshot| last != &m.before)
+        {
+            return Err(err(
+                "actual original File operation/flow/continuity differs",
+            ));
+        }
+        file_snapshot(&s.before, &m.before, e.file_local, open, &mut seen)?;
+        file_snapshot(&s.after, &m.after, e.file_local, open, &mut seen)?;
+        let effect = if let Effect::Allocation {
+            requested,
+            response,
+        } = s.effect
+        {
+            b::Effect::Allocation {
+                requested,
+                response,
+            }
+        } else {
+            b::Effect::None
+        };
+        src.push(b::Event {
+            location: s.location,
+            before: s.before.bytes.clone(),
+            after: s.after.bytes.clone(),
+            effect,
+            flow: s.flow,
+        });
+        decoded.push(c::DecodedEvent {
+            location: s.location,
+            before: projected(&m.before, e.file_local)?,
+            after: projected(&m.after, e.file_local)?,
+            storage: m.storage.iter().copied().map(storage).collect(),
+            read: None,
+            write: None,
+            flow: s.flow,
+        });
+        last = Some(&m.after);
+    }
+    match (&h.completion, &actual.completion) {
+        (Completion::Returned(source), m::Completion::Returned { elf, file }) => {
+            if elf.exit_arg != word(source.return_value)
+                || elf.exit != word(source.return_value) as u8
+                || last.is_none_or(|last| {
+                    last.file.descriptors != *file
+                        || last.file.token.is_some()
+                        || file.live != [false; 3]
+                })
+            {
+                return Err(err("actual original File return/cleanup differs"));
+            }
+            c::compare_storage_prefix(&src, &decoded, owner_locals, None)?;
+        }
+        (
+            Completion::Missing {
+                location,
+                need: n,
+                state,
+            },
+            m::Completion::Missing(raw),
+        ) => {
+            if loc(e, raw.packet)? != *location
+                || raw.need != need(*n)
+                || last.is_some_and(|last| last != &raw.state)
+                || !raw.storage.is_empty()
+            {
+                return Err(err(
+                    "actual exact missing File response/committed state differs",
+                ));
+            }
+            file_snapshot(state, &raw.state, e.file_local, open, &mut seen)?;
+            let actual = projected(&raw.state, e.file_local)?;
+            c::compare_storage_prefix(
+                &src,
+                &decoded,
+                owner_locals,
+                Some((&state.bytes, &actual, &[])),
+            )?;
+        }
+        _ => return Err(err("actual original File completion differs")),
+    }
+    Ok(())
+}
+#[test]
+fn exact_original_independent_file_source_history_catalog_no_link() {
+    use s::{CloseChoice, OpenChoice, ReadChoice, Replies};
+    let mut total = 0;
+    for case in [
+        Case::Base,
+        Case::Payload,
+        Case::StrictNonUtf8,
+        Case::RawNonUtf8,
+    ] {
+        let p = case.proof().unwrap();
+        let histories = s::enumerate(p.function()).unwrap();
+        let complete = histories
+            .iter()
+            .filter(|h| matches!(h.completion, Completion::Returned(_)))
+            .count();
+        let missing = histories.len() - complete;
+        assert_eq!(complete, p.normal_paths());
+        assert_eq!(
+            (complete, missing),
+            if case == Case::StrictNonUtf8 {
+                (2, 1)
+            } else {
+                (520, 263)
+            }
+        );
+        total += histories.len();
+    }
+    assert_eq!(total, 2352);
+    let p = Case::Base.proof().unwrap();
+    let avail = AllocationChoice::Available;
+    let prefix = Replies {
+        allocations: vec![avail],
+        ..Replies::default()
+    };
+    assert!(matches!(
+        s::replay(p.function(), prefix.clone()).unwrap().completion,
+        Completion::Missing {
+            need: Need::Open,
+            ..
+        }
+    ));
+    let r = Replies {
+        open: Some(OpenChoice::Opened),
+        allocations: vec![avail, avail],
+        ..Replies::default()
+    };
+    assert!(
+        matches!(s::replay(p.function(),r.clone()).unwrap().completion,Completion::Missing{need:Need::Read,state,..} if matches!(state.file,FileSlot::Live{..}))
+    );
+    let r = Replies {
+        read: Some(ReadChoice::Data(42)),
+        ..r
+    };
+    assert!(
+        matches!(s::replay(p.function(),r.clone()).unwrap().completion,Completion::Missing{need:Need::Close,state,..} if matches!(state.file,FileSlot::Live{..})&&state.read.is_some())
+    );
+    assert!(matches!(
+        s::replay(
+            p.function(),
+            Replies {
+                close: Some(CloseChoice::Error),
+                ..r
+            }
+        )
+        .unwrap()
+        .completion,
+        Completion::Returned(_)
+    ));
+    assert!(
+        s::replay(
+            p.function(),
+            Replies {
+                close: Some(CloseChoice::Closed),
+                ..prefix
+            }
+        )
+        .is_err()
+    );
+    let large = Case::Large.proof().unwrap();
+    assert!(s::enumerate(large.function()).is_err());
+}
+#[derive(Default)]
+struct Negatives {
+    word: bool,
+    site: bool,
+    byte: bool,
+    token: bool,
+    descriptor: bool,
+    missing: bool,
+}
+impl Negatives {
+    fn observe(
+        &mut self,
+        proof: &VerifiedFileBuffer,
+        e: &FileEmission,
+        h: &History,
+        a: &m::Observation,
+        owners: &[usize],
+        policy: Option<FileOpenPolicy>,
+    ) {
+        if (!self.word || !self.site)
+            && let Some((i, j)) = a.events.iter().enumerate().find_map(|(i, event)| {
+                event
+                    .calls
+                    .iter()
+                    .position(|c| !c.args.is_empty())
+                    .map(|j| (i, j))
+            })
+        {
+            let mut wrong = a.clone();
+            wrong.events[i].calls[j].args[0] ^= 1 << 56;
+            assert!(compare_calls(proof, e, h, &wrong).is_err());
+            self.word = true;
+            let mut wrong = a.clone();
+            wrong.events[i].calls[j].offset ^= 1;
+            assert!(compare_calls(proof, e, h, &wrong).is_err());
+            self.site = true;
+        }
+        if !self.byte
+            && let Some((i, j)) = a.events.iter().enumerate().find_map(|(i, event)| {
+                if !event
+                    .calls
+                    .iter()
+                    .any(|c| c.runtime == m::Runtime::ReadInto)
+                {
+                    return None;
+                }
+                event
+                    .storage
+                    .iter()
+                    .position(|s| matches!(s, m::StorageEvent::Write { .. }))
+                    .map(|j| (i, j))
+            })
+        {
+            let mut wrong = a.clone();
+            let m::StorageEvent::Write { byte, .. } = &mut wrong.events[i].storage[j] else {
+                unreachable!()
+            };
+            *byte ^= 1;
+            assert!(compare_history(e, h, &wrong, owners, policy).is_err());
+            self.byte = true;
+        }
+        if !self.token
+            && let Some(i) = a.events.iter().position(|e| e.after.file.token.is_some())
+        {
+            let mut wrong = a.clone();
+            wrong.events[i].after.file.token = Some(1);
+            assert!(compare_history(e, h, &wrong, owners, policy).is_err());
+            self.token = true;
+        }
+        if !self.descriptor
+            && let Some(i) = a
+                .events
+                .iter()
+                .position(|e| !e.after.file.descriptors.events.is_empty())
+        {
+            let mut wrong = a.clone();
+            wrong.events[i].after.file.descriptors.events.remove(0);
+            assert!(compare_history(e, h, &wrong, owners, policy).is_err());
+            self.descriptor = true;
+        }
+        if !self.missing
+            && matches!(a.completion,m::Completion::Missing(ref p) if p.need==m::Need::Close)
+        {
+            let mut wrong = a.clone();
+            let m::Completion::Missing(p) = &mut wrong.completion else {
+                unreachable!()
+            };
+            p.state.file.token = None;
+            p.state.file.descriptors.live = [false; 3];
+            assert!(compare_history(e, h, &wrong, owners, policy).is_err());
+            self.missing = true;
+        }
+    }
+    fn finish(self) {
+        assert!(
+            self.word && self.site && self.byte && self.token && self.descriptor && self.missing
+        );
+    }
+}
+#[test]
+fn actual_own_file_buffer_independent_full_source_effect_histories_without_launch() {
+    use s::{CloseChoice, OpenChoice, ReadChoice};
+    let mut logical = 0;
+    let mut completed = 0;
+    let mut machine = 0;
+    let mut negatives = Negatives::default();
+    for case in [
+        Case::Base,
+        Case::Payload,
+        Case::StrictNonUtf8,
+        Case::RawNonUtf8,
+    ] {
+        let proof = case.proof().unwrap();
+        let c = Candidate::build(&proof).unwrap();
+        let config = c.config();
+        let runtime = crate::buffer_link::compile_buffer_runtime_config(
+            config.utf8,
+            config.bulk,
+            true,
+            config.path_valid,
+        )
+        .unwrap();
+        let retained = Retained::link(&c, &runtime).unwrap();
+        let histories = s::enumerate(proof.function()).unwrap();
+        let locals: Vec<_> = proof
+            .function()
+            .locals
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| (*t == LocalType::Owner).then_some(i))
+            .collect();
+        let mut count = 0;
+        let mut full = 0;
+        for h in &histories {
+            if matches!(h.completion, Completion::Returned(_)) {
+                full += 1;
+            }
+            let policies: Vec<_> = match h.replies.open {
+                None => vec![None],
+                Some(OpenChoice::Opened) => vec![Some(FileOpenPolicy::Opened)],
+                Some(OpenChoice::Denied) => OpenFailure::ALL
+                    .into_iter()
+                    .map(|f| Some(FileOpenPolicy::Deny(f)))
+                    .collect(),
+            };
+            for open in policies {
+                retained.check().unwrap();
+                let replies = m::Replies {
+                    path: case.path().to_vec(),
+                    allocations: h
+                        .replies
+                        .allocations
+                        .iter()
+                        .map(|r| match r {
+                            AllocationChoice::Available => ResourceFixtureAllocation::Available,
+                            AllocationChoice::Denied => ResourceFixtureAllocation::Denied,
+                        })
+                        .collect(),
+                    open,
+                    read: h.replies.read.map(|r| match r {
+                        ReadChoice::Data(b) => FileReadPolicy::Data(b),
+                        ReadChoice::Eof => FileReadPolicy::Eof,
+                        ReadChoice::Error => FileReadPolicy::Error,
+                    }),
+                    close: h.replies.close.map(|r| match r {
+                        CloseChoice::Closed => FileClosePolicy::Closed,
+                        CloseChoice::Error => FileClosePolicy::Error,
+                    }),
+                };
+                let actual = m::model_implicit_file_owner(
+                    &retained.bytes,
+                    FUEL,
+                    plan(c.emission(), h).unwrap(),
+                    replies,
+                )
+                .unwrap();
+                compare_history(c.emission(), h, &actual, &locals, open).unwrap();
+                compare_calls(&proof, c.emission(), h, &actual).unwrap();
+                negatives.observe(&proof, c.emission(), h, &actual, &locals, open);
+                retained.check().unwrap();
+                count += 1;
+            }
+        }
+        assert_eq!(full, proof.normal_paths());
+        c.bind_linked_image(&retained.bytes).unwrap();
+        eprintln!(
+            "own O0 implicit File {case:?}: {full} complete + {} missing logical histories; {count} actual decoded rows incl open-stage expansions",
+            histories.len() - full
+        );
+        logical += histories.len();
+        completed += full;
+        machine += count;
+    }
+    assert_eq!((logical, completed, machine), (2352, 1562, 2403));
+    negatives.finish();
+}

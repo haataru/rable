@@ -84,7 +84,7 @@ impl Case {
         rable_logic::verify_byte_buffer_file(&f, &allowed)
             .map_err(|why| format!("fixed File proof: {why:?}"))
     }
-    fn path(self) -> &'static [u8] {
+    pub(super) fn path(self) -> &'static [u8] {
         if matches!(self, Self::StrictNonUtf8 | Self::RawNonUtf8) {
             &[255]
         } else {

@@ -344,6 +344,58 @@ pub fn compare(source: &History, decoded: &DecodedHistory, owner_locals: &[usize
     }
 }
 
+/// Compare a separate profile's byte-owner projection after its other
+/// resource roles are checked independently. This helper observes only
+/// original byte snapshots and ordered storage, not File or stdio outcomes.
+/// No changes are made to the original implicit byte comparison above.
+#[doc(hidden)]
+pub fn compare_storage_prefix(
+    source: &[Event],
+    actual: &[DecodedEvent],
+    owner_locals: &[usize],
+    missing: Option<(&Snapshot, &DecodedSnapshot, &[StorageEvent])>,
+) -> R<()> {
+    if source.len() != actual.len() {
+        return Err(err("projected byte event extent differs"));
+    }
+    let mut ids = Identities {
+        owner_locals: owner_locals.iter().copied().collect(),
+        seen_locals: BTreeSet::new(),
+        tokens: BTreeMap::new(),
+        seen_bases: BTreeSet::new(),
+    };
+    if ids.owner_locals.len() != owner_locals.len() {
+        return Err(err("duplicate projected owner role"));
+    }
+    let mut last = None;
+    for (s, m) in source.iter().zip(actual) {
+        if s.location != m.location
+            || s.flow != m.flow
+            || last.is_some_and(|last: &DecodedSnapshot| last != &m.before)
+        {
+            return Err(err("projected original byte operation/edge differs"));
+        }
+        let before = ids.snapshot(&s.before, &m.before)?;
+        let after = ids.snapshot(&s.after, &m.after)?;
+        if ids.storage(s, &before, &after)? != m.storage {
+            return Err(err("projected actual mapping/write/release order differs"));
+        }
+        last = Some(&m.after);
+    }
+    if let Some((source, actual, storage)) = missing {
+        if !storage.is_empty() || last.is_some_and(|last| last != actual) {
+            return Err(err(
+                "projected committed byte effects after missing response",
+            ));
+        }
+        ids.snapshot(source, actual)?;
+    } else if last.is_none_or(|last| !last.mappings.is_empty()) {
+        return Err(err(
+            "projected source returned with live or unobserved byte mappings",
+        ));
+    }
+    Ok(())
+}
 #[cfg(test)]
 mod tests {
     use super::super::{Replies, replay};

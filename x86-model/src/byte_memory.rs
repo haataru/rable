@@ -47,6 +47,7 @@ struct HeapMapSchedule {
     iter_writes: RefCell<Vec<u16>>,
 }
 struct ImplicitSchedule {
+    file_transfer: bool,
     decisions: Vec<ResourceFixtureAllocation>,
     used: usize,
     events: Option<Vec<super::implicit_byte_owner::StorageEvent>>,
@@ -131,10 +132,22 @@ impl Memory {
         }
         let mut memory = Self::new(64)?;
         memory.implicit = Some(ImplicitSchedule {
+            file_transfer: false,
             decisions: decisions.into(),
             used: 0,
             events: None,
         });
+        Ok(memory)
+    }
+    pub(super) fn new_implicit_file_owner(
+        decisions: &[ResourceFixtureAllocation],
+    ) -> Result<Self, String> {
+        let mut memory = Self::new_implicit_owner(decisions)?;
+        memory
+            .implicit
+            .as_mut()
+            .ok_or("implicit File memory policy absent")?
+            .file_transfer = true;
         Ok(memory)
     }
     pub(super) fn implicit_begin(&mut self) -> Result<(), String> {
@@ -881,11 +894,32 @@ impl Memory {
         bytes: &[u8],
     ) -> Result<(), String> {
         let count = usize::try_from(requested).map_err(|_| "invalid bulk requested range")?;
+        if self.implicit.as_ref().is_some_and(|s| s.file_transfer)
+            && (requested != 1 || bytes.len() != 1)
+        {
+            return Err("implicit File transfer is not exactly one observed data byte".into());
+        }
         if count == 0 || bytes.len() > count {
             return Err("invalid bulk transfer size".into());
         }
         for region in &mut self.maps {
             if let Some(off) = region.offset(addr, count) {
+                // The old bulk/file modes have no independent File packet log.
+                // Only this distinct mode records actual transferred data here.
+                if self.implicit.as_ref().is_some_and(|s| s.file_transfer) {
+                    for (i, &byte) in bytes.iter().enumerate() {
+                        if !Self::implicit_note(
+                            &mut self.implicit,
+                            super::implicit_byte_owner::StorageEvent::Write {
+                                base: region.addr,
+                                offset: (off + i) as u64,
+                                byte,
+                            },
+                        ) {
+                            return Err("implicit File transfer event budget".into());
+                        }
+                    }
+                }
                 region.bytes[off..off + bytes.len()].copy_from_slice(bytes);
                 return Ok(());
             }
@@ -1036,6 +1070,35 @@ impl Memory {
 mod tests {
     use super::*;
 
+    #[test]
+    fn implicit_file_transfer_records_actual_byte_only_in_distinct_mode() {
+        use super::super::implicit_byte_owner::StorageEvent;
+        let mut old = Memory::new_implicit_owner(&[ResourceFixtureAllocation::Available]).unwrap();
+        old.implicit_begin().unwrap();
+        let base = old.map(args(2)).unwrap();
+        old.implicit_finish().unwrap();
+        old.implicit_begin().unwrap();
+        old.write_bulk_prefix(base + 1, 1, &[42]).unwrap();
+        assert!(old.implicit_finish().unwrap().is_empty());
+        let mut file =
+            Memory::new_implicit_file_owner(&[ResourceFixtureAllocation::Available]).unwrap();
+        file.implicit_begin().unwrap();
+        let base = file.map(args(2)).unwrap();
+        file.implicit_finish().unwrap();
+        file.implicit_begin().unwrap();
+        assert!(file.write_bulk_prefix(base, 2, &[99]).is_err());
+        assert!(file.write_bulk_prefix(base, 1, &[]).is_err());
+        file.write_bulk_prefix(base + 1, 1, &[42]).unwrap();
+        assert_eq!(
+            file.implicit_finish().unwrap(),
+            [StorageEvent::Write {
+                base,
+                offset: 1,
+                byte: 42
+            }]
+        );
+        assert_eq!(file.implicit_snapshot(base, 2, 2).unwrap(), [0, 42]);
+    }
     fn args(n: u64) -> [u64; 6] {
         [0, n, 3, 0x22, u64::MAX, 0]
     }

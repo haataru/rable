@@ -1772,6 +1772,8 @@ fn model<'a>(
 
 #[doc(hidden)]
 pub mod implicit_byte_owner;
+#[doc(hidden)]
+pub mod implicit_file_owner;
 
 enum CallWatch<'w> {
     Byte(&'w mut ByteCallWatch),
@@ -1781,6 +1783,7 @@ enum CallWatch<'w> {
     RepeatedStreamFixture(&'w mut repeated_stream_fixture::RepeatedWatch),
     ClosedResource(&'w mut closed_resource_fixture::Watch),
     ImplicitByteOwner(&'w mut implicit_byte_owner::Watch),
+    ImplicitFileOwner(&'w mut implicit_file_owner::Watch),
     CanonicalMixed(&'w mut closed_resource_fixture::CanonicalMixedWatch),
     FilePrefixComposite(&'w mut file_prefix_composite::Watch),
     FileFold(&'w mut file_fold::Watch),
@@ -1796,6 +1799,7 @@ impl CallWatch<'_> {
             Self::RepeatedStreamFixture(watch) => watch.init_entry,
             Self::ClosedResource(watch) => watch.main_entry(),
             Self::ImplicitByteOwner(watch) => watch.entry(),
+            Self::ImplicitFileOwner(watch) => watch.entry(),
             Self::CanonicalMixed(watch) => watch.main_entry(),
             Self::FilePrefixComposite(watch) => watch.entry(),
             Self::FileFold(watch) => watch.entry(),
@@ -1809,6 +1813,7 @@ impl CallWatch<'_> {
             Self::RepeatedStreamFixture(watch) => watch.before(cpu, instruction),
             Self::ClosedResource(watch) => watch.before(cpu, instruction),
             Self::ImplicitByteOwner(watch) => watch.before(cpu, instruction),
+            Self::ImplicitFileOwner(watch) => watch.before(cpu, instruction),
             Self::CanonicalMixed(watch) => watch.before(cpu, instruction),
             Self::FilePrefixComposite(watch) => watch.before(cpu, instruction),
             Self::FileFold(watch) => watch.before(cpu, instruction),
@@ -1825,6 +1830,7 @@ impl CallWatch<'_> {
             Self::RepeatedStreamFixture(watch) => watch.entered(cpu, instruction),
             Self::ClosedResource(watch) => watch.entered(cpu, instruction),
             Self::ImplicitByteOwner(watch) => watch.entered(cpu, instruction),
+            Self::ImplicitFileOwner(watch) => watch.entered(cpu, instruction),
             Self::CanonicalMixed(watch) => watch.entered(cpu, instruction),
             Self::FilePrefixComposite(watch) => watch.entered(cpu, instruction),
             Self::FileFold(watch) => watch.entered(cpu, instruction),
@@ -1922,6 +1928,9 @@ fn model_observed<'a>(
             watch.entered(&mut cpu, &i)?;
         }
         if let Some(exit_arg) = exit {
+            if let Some(CallWatch::ImplicitFileOwner(implicit)) = &watch {
+                implicit.finish(&cpu, exit_arg)?;
+            }
             if let Some(CallWatch::ImplicitByteOwner(implicit)) = &watch {
                 implicit.finish(&cpu, exit_arg)?;
             }
