@@ -5,8 +5,8 @@
 use crate::{
     Diagnostic, Program, Span, Statement, Ty, lower,
     resource_program::{
-        CanonicalResourceBodies, MAX_FUNCTIONS, ParamMode, ResourceFunction, ResourceOp, ResultMode, ScalarType,
-        lower_canonical_resource_bodies,
+        CanonicalResourceBodies, MAX_FUNCTIONS, ParamMode, ResourceFunction, ResourceOp,
+        ResultMode, ScalarType, lower_canonical_resource_bodies,
     },
 };
 use rable_syntax::{self as ast, Effect, ExprKind, Type};
@@ -258,7 +258,10 @@ pub fn lower_source(source: &str) -> Result<CanonicalProgram, Vec<Diagnostic>> {
     }
     let resource = lower_canonical_resource_bodies(&parsed)?;
     if resource.entry() != entry || resource.len() != functions.len() {
-        return Err(error(Span::default(), "canonical resource entry/catalog identity differs"));
+        return Err(error(
+            Span::default(),
+            "canonical resource entry/catalog identity differs",
+        ));
     }
     let mut calls = Vec::new();
     for f in &functions {
@@ -271,8 +274,14 @@ pub fn lower_source(source: &str) -> Result<CanonicalProgram, Vec<Diagnostic>> {
                     ));
                 }
                 let ordinary = &pure.functions[mir_index];
-                let signature = resource.pure_signature(f.id).ok_or_else(|| error(f.span, "canonical pure resource signature absent"))?;
-                let scalar_ty = |kind| match kind {ScalarType::U8=>Ty::U8,ScalarType::U64=>Ty::U64,ScalarType::Bool=>Ty::Bool};
+                let signature = resource
+                    .pure_signature(f.id)
+                    .ok_or_else(|| error(f.span, "canonical pure resource signature absent"))?;
+                let scalar_ty = |kind| match kind {
+                    ScalarType::U8 => Ty::U8,
+                    ScalarType::U64 => Ty::U64,
+                    ScalarType::Bool => Ty::Bool,
+                };
                 if signature.name() != f.name || signature.params().len() != ordinary.params.len()
                     || !matches!(signature.result(), ResultMode::Scalar(t) if scalar_ty(t)==ordinary.ret)
                     || signature.params().iter().zip(&ordinary.params).enumerate().any(|(i,(param,&id))| param.local != i || !matches!(param.mode, ParamMode::Scalar(t) if ordinary.locals.get(id).is_some_and(|l|scalar_ty(t)==l.ty && !l.mutable))) {
