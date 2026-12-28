@@ -1520,6 +1520,3 @@ mod tests {
         assert!(order(&f).is_err());
     }
 }
-
-#[cfg(test)]
-pub(crate) use file_fold_fixture::{compare_own_fold_report, compare_own_fold_trace};

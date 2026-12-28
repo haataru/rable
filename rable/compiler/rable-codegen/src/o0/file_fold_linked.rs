@@ -563,10 +563,10 @@ mod tests {
                     x.closure.roots,
                     2 + bytes.len().div_ceil(16) + usize::from(report)
                 );
-                if let Some(used) = x.output {
-                    if longest.as_ref().is_none_or(|(old, _)| used > *old) {
-                        longest = Some((used, bytes.to_vec()));
-                    }
+                if let Some(used) = x.output
+                    && longest.as_ref().is_none_or(|(old, _)| used > *old)
+                {
+                    longest = Some((used, bytes.to_vec()));
                 }
                 if len == n {
                     let x = run(
@@ -586,10 +586,10 @@ mod tests {
                 let reads = [FileValidatorRead::Data(&other), FileValidatorRead::Eof];
                 let x = run(policy(n, &reads), success)?;
                 assert_eq!(x.closure.backedges, n as usize);
-                if let Some(used) = x.output {
-                    if longest.as_ref().is_none_or(|(old, _)| used > *old) {
-                        longest = Some((used, other));
-                    }
+                if let Some(used) = x.output
+                    && longest.as_ref().is_none_or(|(old, _)| used > *old)
+                {
+                    longest = Some((used, other));
                 }
             }
         }
