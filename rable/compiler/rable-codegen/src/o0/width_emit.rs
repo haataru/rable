@@ -6,14 +6,12 @@ use super::asm::{
     Assembler, Condition, DivisionResult, FrameLayout, IntegerWidth, Label, Register,
     ShiftDirection, Signedness as MachineSign, StackSlot,
 };
-#[cfg(test)]
 use super::asm::{FunctionId, RelocatableFunction};
 #[cfg(test)]
 use super::copy_abi::CopyFrame;
 #[cfg(test)]
 use super::copy_lower::CopyPlan;
 use super::loop_flow::plan_loop_width;
-#[cfg(test)]
 use super::width_lower::plan_selected_width;
 use super::width_lower::{Action, GuardSite, Step, Tail, WidthPlan, plan_width};
 use super::word_width::{MathValue, Signedness, Width, WordKind};
@@ -621,7 +619,6 @@ impl<'a, 'p> Emitter<'a, 'p> {
         Ok(emission)
     }
 
-    #[cfg(test)]
     fn finish_selected(
         self,
         block_offsets: Vec<usize>,
@@ -635,7 +632,7 @@ impl<'a, 'p> Emitter<'a, 'p> {
     }
 
     // One shared machine-text finalization and metadata path. Only the
-    // test-only selected object route can install a relocation finalizer.
+    // explicitly selected object route can install a relocation finalizer.
     fn finish_with<T>(
         mut self,
         block_offsets: Vec<usize>,
@@ -672,9 +669,8 @@ impl<'a, 'p> Emitter<'a, 'p> {
 pub(super) fn emit_width(proof: &VerifiedProgram) -> Result<WidthEmission, String> {
     let plan = plan_width(proof)?;
     // Existing route still obtains only the same acyclic WidthPlan.
-    let (width, _, _body) = emit_plan(proof, &plan, false)?;
-    #[cfg(test)]
-    if _body.is_some() {
+    let (width, _, body) = emit_plan(proof, &plan, false)?;
+    if body.is_some() {
         return Err(error("ordinary width unexpectedly relocatable"));
     }
     Ok(width)
@@ -685,9 +681,8 @@ pub(super) fn emit_width(proof: &VerifiedProgram) -> Result<WidthEmission, Strin
 /// This separate entry intentionally does not alter width/public admission.
 pub(super) fn emit_loop_width(proof: &VerifiedProgram) -> Result<LoopEmission, String> {
     let loop_plan = plan_loop_width(proof)?;
-    let (width, edges, _body) = emit_plan(proof, loop_plan.width(), false)?;
-    #[cfg(test)]
-    if _body.is_some() {
+    let (width, edges, body) = emit_plan(proof, loop_plan.width(), false)?;
+    if body.is_some() {
         return Err(error("loop width unexpectedly relocatable"));
     }
     if loop_plan.initialized_on_entry.len() != width.block_offsets.len() {
@@ -728,7 +723,6 @@ pub(super) fn emit_loop_width(proof: &VerifiedProgram) -> Result<LoopEmission, S
     })
 }
 
-#[cfg(test)]
 pub(super) fn emit_selected_width(
     proof: &VerifiedProgram,
     entry: &str,
@@ -744,10 +738,7 @@ pub(super) fn emit_selected_width(
 // Internal implementation only. The sealed-proof entry points above
 // obtain their own fully validated plans; no arbitrary action list can be
 // supplied by another module.
-#[cfg(test)]
 type SelectedBody = Option<RelocatableFunction>;
-#[cfg(not(test))]
-type SelectedBody = ();
 
 fn emit_plan(
     proof: &VerifiedProgram,
@@ -762,11 +753,9 @@ fn emit_plan(
         .functions
         .get(plan.function)
         .ok_or_else(|| error("width retained source absent"))?;
-    #[cfg(not(test))]
-    if selected || !source.params.is_empty() {
-        return Err(error(
-            "normal experimental library accepts only closed width main",
-        ));
+
+    if !selected && !source.params.is_empty() {
+        return Err(error("closed ordinary width route requires no parameters"));
     }
     if source.params != plan.parameters {
         return Err(error("width retained formals differ"));
@@ -871,7 +860,6 @@ fn emit_plan(
             }
         }
     }
-    #[cfg(test)]
     let (emission, body) = if selected {
         let (emission, body) =
             emitter.finish_selected(block_offsets, plan.result, FunctionId::new(plan.function))?;
@@ -879,8 +867,7 @@ fn emit_plan(
     } else {
         (emitter.finish(block_offsets, plan.result)?, None)
     };
-    #[cfg(not(test))]
-    let (emission, body) = (emitter.finish(block_offsets, plan.result)?, ());
+
     Ok((emission, edges, body))
 }
 

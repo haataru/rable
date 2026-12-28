@@ -6,7 +6,6 @@ use super::width_lower::GuardSite;
 use super::word_width::WordKind;
 use rable_logic::VerifiedProgram;
 use rable_mir::{BinOp, CheckKind, Expr, ExprKind, Statement, Terminator, Ty, UnOp};
-#[cfg(test)]
 use rable_semantics::check_selected_o0_width_guards;
 use rable_semantics::{
     ElfObservation, Outcome, Value, WidthGuardKind, WidthGuardPlan, WidthGuardRegion,
@@ -259,7 +258,6 @@ pub(super) fn validate_emission(
 /// Verify the actual extracted selected width body using independent source
 /// checks and exact static ingress witness. This canonical ELF is only a
 /// data envelope for decoder inspection: no function/host invocation.
-#[cfg(test)]
 pub(super) fn validate_selected_body(
     proof: &VerifiedProgram,
     entry: &str,

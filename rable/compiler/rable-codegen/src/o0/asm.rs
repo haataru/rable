@@ -186,7 +186,6 @@ impl RelocatableFunction {
     }
 }
 
-#[cfg(test)]
 impl RelocatableFunction {
     pub(super) fn raw_text(&self) -> &[u8] {
         &self.text

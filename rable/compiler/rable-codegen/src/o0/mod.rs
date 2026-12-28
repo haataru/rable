@@ -34,11 +34,12 @@ mod dynamic_copy_fixed_smoke;
 mod elf;
 #[cfg(feature = "own-o0-experimental")]
 pub(super) mod experimental;
+#[cfg(feature = "own-o0-experimental")]
+pub(super) mod experimental_object;
 #[cfg(test)]
 mod file_prefix_lower;
 #[cfg(test)]
 mod fixed_smoke;
-#[cfg(test)]
 mod freestanding_object;
 #[cfg(test)]
 mod heap_associative_emit;
@@ -72,8 +73,9 @@ mod nested_mixed_reloc;
 pub(crate) mod nested_own_validate;
 #[cfg(test)]
 pub(crate) mod nested_resource_actual;
-#[cfg(test)]
 mod object;
+#[cfg(test)]
+mod object_route_parity;
 #[cfg(test)]
 mod reloc_object;
 #[cfg(test)]
@@ -84,9 +86,7 @@ mod resource_emit;
 mod resource_lower;
 #[cfg(test)]
 pub(crate) mod resource_reloc;
-#[cfg(test)]
 mod scalar_object;
-#[cfg(test)]
 mod scalar_wide_object;
 #[cfg(test)]
 mod selected_companion;
