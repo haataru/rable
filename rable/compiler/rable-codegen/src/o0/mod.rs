@@ -4,6 +4,10 @@ mod abi;
 mod asm;
 mod elf;
 mod lower;
+#[cfg(test)]
+mod typed_resource_abi;
+#[cfg(test)]
+mod typed_resource_lower;
 mod validate;
 mod width_emit;
 mod width_lower;
