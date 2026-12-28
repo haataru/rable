@@ -154,7 +154,7 @@ pub(super) enum Evidence<'a> {
     Report(PrivateFileFoldReportAbi<'a>),
 }
 impl<'a> Evidence<'a> {
-    fn fold(&self) -> &PrivateFileFoldAbi<'a> {
+    pub(super) fn fold(&self) -> &PrivateFileFoldAbi<'a> {
         match self {
             Self::Fold(a) => a,
             Self::Report(a) => a.fold(),
