@@ -12,6 +12,7 @@ pub struct PathBuffer {
     original: ast::Program,
     projection: Program,
     entry: usize,
+    project: bool,
 }
 
 impl PathBuffer {
@@ -20,7 +21,7 @@ impl PathBuffer {
     }
 
     pub fn checked_entry(&self) -> Result<&Function, String> {
-        let rebuilt = lower_path_buffer_standalone(&self.original)
+        let rebuilt = lower_path_buffer_source(&self.original, self.project)
             .map_err(|why| format!("path buffer reconstruction: {why:?}"))?;
         if self != &rebuilt {
             return Err("path buffer differs from exact source reconstruction".into());
@@ -85,13 +86,76 @@ impl PathBuffer {
 /// Even a failing callback must respect the result extent; its proposed
 /// bytes are never sent to transport on error.
 pub fn lower_path_buffer_standalone(source: &ast::Program) -> Result<PathBuffer, Vec<Diagnostic>> {
+    lower_path_buffer_source(source, false)
+}
+
+// Private project-only route. Generic definitions may be retained by the
+// resolver without any concrete instance. Every actual concrete body is
+// nevertheless required to be verified/total and bound to the exact source.
+pub(super) fn project_ordinary_source(f: &ast::Function) -> bool {
+    ordinary_source(f)
+        || (f.is_generic()
+            && f.total
+            && f.effects.is_empty()
+            && !matches!(f.name.as_str(), "main" | STEP_WRAPPER | FINISH_WRAPPER))
+}
+
+// Exact original concrete graph must be preserved. Only the specified
+// additional postconditions and newly injected wrappers can differ.
+pub(super) fn preserves_concrete(
+    before: &Program,
+    after: &Program,
+    wrappers: &[&str],
+    extra_ensures: &[(&str, usize)],
+) -> bool {
+    if after.functions.len() != before.functions.len() + wrappers.len()
+        || wrappers
+            .iter()
+            .any(|name| before.functions.iter().any(|f| f.name == *name))
+        || wrappers
+            .iter()
+            .any(|name| after.functions.iter().filter(|f| f.name == *name).count() != 1)
+        || extra_ensures
+            .iter()
+            .any(|(name, _)| !before.functions.iter().any(|f| f.name == *name))
+    {
+        return false;
+    }
+    before.functions.iter().all(|f| {
+        let mut found = after.functions.iter().filter(|g| g.name == f.name);
+        let Some(g) = found.next() else {
+            return false;
+        };
+        if found.next().is_some() {
+            return false;
+        }
+        let extra = extra_ensures
+            .iter()
+            .find(|(name, _)| *name == f.name)
+            .map(|(_, n)| *n)
+            .unwrap_or(0);
+        if g.ensures.len() != f.ensures.len() + extra {
+            return false;
+        }
+        let mut normalized = g.clone();
+        normalized.ensures.truncate(f.ensures.len());
+        *f == normalized
+    })
+}
+
+pub(super) fn lower_path_buffer_source(
+    source: &ast::Program,
+    project: bool,
+) -> Result<PathBuffer, Vec<Diagnostic>> {
     let span = Span::default();
     let fail = |m| err(span, m);
-    if source
-        .functions
-        .iter()
-        .any(|f| !ordinary_source(f) || f.name == WRAPPER)
-        || !source.scalar_only_generic_functions.is_empty()
+    if source.functions.iter().any(|f| {
+        !(if project {
+            project_ordinary_source(f)
+        } else {
+            ordinary_source(f)
+        }) || f.name == WRAPPER
+    }) || (!project && !source.scalar_only_generic_functions.is_empty())
         || source.trait_metadata != ast::TraitMetadata::default()
     {
         return Err(fail(
@@ -99,7 +163,7 @@ pub fn lower_path_buffer_standalone(source: &ast::Program) -> Result<PathBuffer,
         ));
     }
     let before = lower(source)?;
-    if before.functions.len() != source.functions.len()
+    if (!project && before.functions.len() != source.functions.len())
         || before.functions.iter().any(|f| !f.total || !f.verified)
     {
         return Err(fail(
@@ -145,12 +209,15 @@ pub fn lower_path_buffer_standalone(source: &ast::Program) -> Result<PathBuffer,
     transformed.functions[active].ensures.push(extent);
     transformed.functions.push(new_wrapper);
     let projection = lower(&transformed)?;
-    if projection.functions.len() != transformed.functions.len()
+    if (!project && projection.functions.len() != transformed.functions.len())
         || projection.functions.iter().any(|f| !f.total || !f.verified)
     {
         return Err(fail(
             "path buffer projection must preserve all declarations",
         ));
+    }
+    if project && !preserves_concrete(&before, &projection, &[WRAPPER], &[(ENTRY, 1)]) {
+        return Err(fail("project path buffer changed original concrete graph"));
     }
     let mut entries = projection
         .functions
@@ -167,6 +234,7 @@ pub fn lower_path_buffer_standalone(source: &ast::Program) -> Result<PathBuffer,
         original: source.clone(),
         projection,
         entry,
+        project,
     };
     plan.entry().map_err(|why| err(span, why))?;
     Ok(plan)
