@@ -4,62 +4,30 @@
 //! publication, or legacy resource admission is provided here.
 use super::*;
 use crate::canonical_mixed_native::{BoundCanonicalCompanion, MIXED_SOURCE, SYMBOL};
-use rable_logic::canonical_resource::VerifiedCanonicalResource;
+use rable_logic::canonical_resource::{CanonicalAllocationHistory, VerifiedCanonicalResource};
 use rable_mir::resource_execution::{
     CanonicalFramePlan, CanonicalInstruction, PureCallPlan, lower_canonical,
 };
 use rable_semantics::{
-    ResourceGraphFrame, ResourceGraphResult, ResourceGraphSite, ResourceGraphTarget,
+    CanonicalMixedResourcePlan, CanonicalMixedResourceRun, MixedPureCallSite, MixedPureFunction,
+    MixedReserveSite, ResourceGraphFrame, ResourceGraphResult, ResourceGraphSite,
+    ResourceGraphTarget,
     byte_vec::Value as SourceValue,
+    model_closed_canonical_resource_elf_checked,
     resource_reference::{Completion, Incomplete, ReserveResponse, StorageRead},
 };
 
 const STORE_LOCATION: u32 = u32::MAX - 2;
 const MIXED_FRAME_LIMIT: u32 = 4096;
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-struct PureSiteCapture {
-    offset: u32,
-    callee_global: u16,
-    block: u16,
-    instruction: u16,
-    arguments: Vec<ResourceFixtureArgument>,
-    dest: u16,
-    params: Vec<ResourceFixtureRole>,
-    result: ResourceFixtureRole,
-    result_store: u32,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-struct ReserveSiteCapture {
-    offset: u32,
-    block: u16,
-    instruction: u16,
-    owner: u16,
-    success: u16,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-struct PureFunctionCapture {
-    global: u16,
-    mir_index: u16,
-    params: Vec<ResourceFixtureRole>,
-    result: ResourceFixtureRole,
-    calls: Vec<u16>,
-}
-
-struct MixedCapture {
-    frame: ResourceGraphFrame,
-    pure: PureSiteCapture,
-    entry_mir: u16,
-    helpers: Vec<PureFunctionCapture>,
-    reserves: Vec<ReserveSiteCapture>,
-}
-
 /// Bind every ordinary text function to the exact linked image. Only the
 /// known direct-call displacement words may change at link time, and each
 /// resolved target must be an exact function entry in the source catalog.
-fn bind_companion(object: &[u8], image: &[u8], mixed: &MixedCapture) -> Result<(), String> {
+fn bind_companion(
+    object: &[u8],
+    image: &[u8],
+    mixed: &CanonicalMixedResourcePlan,
+) -> Result<(), String> {
     use cranelift_object::object::{RelocationKind, RelocationTarget, SectionKind};
     crate::freestanding::validate_scalar(object)?;
     let original = ElfFile64::<cranelift_object::object::Endianness>::parse(object)
@@ -746,7 +714,7 @@ fn lower_mixed_frame(
 fn compiled_catalog(
     proof: &VerifiedCanonicalResource<'_, '_>,
     call: &PureCallPlan,
-) -> Result<(u16, Vec<PureFunctionCapture>), String> {
+) -> Result<(u16, Vec<MixedPureFunction>), String> {
     use rable_mir::canonical_program::BodyKind;
     let source = proof.graph();
     let ordinary = source.pure_program();
@@ -768,7 +736,7 @@ fn compiled_catalog(
                 .iter()
                 .find(|f| f.body() == (BodyKind::Pure { mir_index: index }))
                 .ok_or("ordinary helper absent from source-global catalog")?;
-            Ok(PureFunctionCapture {
+            Ok(MixedPureFunction {
                 global: narrow(global.id())?,
                 mir_index: narrow(index)?,
                 params: function
@@ -792,7 +760,7 @@ fn mixed_object(
     proof: &VerifiedCanonicalResource<'_, '_>,
     frame: &CanonicalFramePlan,
     companion: &BoundCanonicalCompanion<'_, '_>,
-) -> Result<(Vec<u8>, Captured<u16>, MixedCapture), String> {
+) -> Result<(Vec<u8>, Captured<u16>, CanonicalMixedResourcePlan), String> {
     check_fixed_proof(proof, frame)?;
     let order = order(frame)?;
     let needed = storage_imports(frame, &order)?;
@@ -897,7 +865,7 @@ fn mixed_object(
                     if site.owner != Some(narrow(owner.index())?) {
                         return Err("captured Grow has wrong owner role".into());
                     }
-                    reserves.push(ReserveSiteCapture {
+                    reserves.push(MixedReserveSite {
                         offset: site.offset,
                         block: site.block,
                         instruction: site.instruction,
@@ -941,7 +909,7 @@ fn mixed_object(
                         "mixed ordinary machine call differs from exact planned site".into(),
                     );
                 }
-                pure_sites.push(PureSiteCapture {
+                pure_sites.push(MixedPureCallSite {
                     offset: site.offset,
                     callee_global: callee,
                     block: site.block,
@@ -973,7 +941,7 @@ fn mixed_object(
         return_origin: None,
         calls: primitives,
     };
-    let mixed = MixedCapture {
+    let mixed = CanonicalMixedResourcePlan {
         frame,
         pure: pure.clone(),
         entry_mir,
@@ -998,7 +966,7 @@ struct PreparedCanonicalMixed<'resource, 'pure, 'source> {
     proof: &'resource VerifiedCanonicalResource<'pure, 'source>,
     bytes: Vec<u8>,
     capture: Captured<u16>,
-    mixed: MixedCapture,
+    mixed: CanonicalMixedResourcePlan,
     companion_object: Vec<u8>,
     original: graph::RetainedGraphImage,
 }
@@ -1014,6 +982,41 @@ impl PreparedCanonicalMixed<'_, '_, '_> {
         bind_companion(&self.companion_object, &self.bytes, &self.mixed)?;
         self.original.check(&self.bytes)?;
         Ok(())
+    }
+
+    /// Only exact response-prefix histories retained by this resource proof
+    /// may enter the mixed observer. Neither an equal reconstructed report,
+    /// arbitrary schedule, replacement ELF, nor externally asserted success
+    /// can select this model-only gate.
+    fn observe(
+        &self,
+        history: &CanonicalAllocationHistory,
+    ) -> Result<CanonicalMixedResourceRun, String> {
+        if !self
+            .proof
+            .histories()
+            .iter()
+            .any(|known| std::ptr::eq(known, history))
+        {
+            return Err("mixed decoder response history is not retained by exact proof".into());
+        }
+        self.check()?;
+        let choices = history
+            .responses()
+            .iter()
+            .map(|response| match response {
+                ReserveResponse::Available => ResourceFixtureAllocation::Available,
+                ReserveResponse::Denied => ResourceFixtureAllocation::Denied,
+            })
+            .collect::<Vec<_>>();
+        let actual =
+            model_closed_canonical_resource_elf_checked(&self.bytes, FUEL, &self.mixed, &choices);
+        self.check()?;
+        let actual = actual?;
+        // The independent source/ordinary reference comparison receives the
+        // actual decoder observation, not a reconstruction from contracts.
+        graph::compare_canonical_mixed_history(self.proof, &self.mixed, history, &actual)?;
+        Ok(actual)
     }
 }
 
@@ -1130,4 +1133,208 @@ fn private_canonical_mixed_resource_rejects_other_verified_source_without_link()
     let pure = rable_logic::canonical_pure::verify_canonical_pure(&graph).unwrap();
     let proof = rable_logic::canonical_resource::verify_canonical_resource(&pure).unwrap();
     assert!(prepare_mixed(&proof).is_err());
+}
+
+#[test]
+fn private_canonical_mixed_resource_all_three_actual_histories_without_launch() {
+    use rable_semantics::{MixedPureNestedObservation, ResourceFixtureSnapshot};
+    let graph = rable_mir::canonical_program::lower_source(MIXED_SOURCE).unwrap();
+    let pure = rable_logic::canonical_pure::verify_canonical_pure(&graph).unwrap();
+    let proof = rable_logic::canonical_resource::verify_canonical_resource(&pure).unwrap();
+    let artifact = prepare_mixed(&proof).unwrap();
+    assert_eq!(proof.histories().len(), 3);
+    let (mut complete, mut shorter) = (0, 0);
+    for history in proof.histories() {
+        let actual = artifact
+            .observe(history)
+            .unwrap_or_else(|why| panic!("mixed history {:?}: {why}", history.responses()));
+        match (history.responses(), actual) {
+            ([], CanonicalMixedResourceRun::MissingResponse(actual)) => {
+                shorter += 1;
+                assert!(actual.pure.is_none());
+                assert_eq!(actual.allocations_consumed, 0);
+                assert!(actual.retired.is_empty());
+                assert_eq!(actual.site, artifact.mixed.reserves[0]);
+                assert_eq!((actual.owner, actual.target), (1, 1));
+                assert_eq!(
+                    actual.state,
+                    [ResourceFixtureSnapshot {
+                        id: 1,
+                        capacity: 0,
+                        bytes: vec![]
+                    }]
+                );
+                assert_eq!(actual.owners, [(artifact.mixed.reserves[0].owner, 1)]);
+            }
+            ([ReserveResponse::Denied], CanonicalMixedResourceRun::Complete(actual)) => {
+                complete += 1;
+                assert!(actual.pure.is_none());
+                assert_eq!(
+                    (actual.resource.elf.exit_arg, actual.resource.elf.exit),
+                    (0, 0)
+                );
+                assert_eq!(actual.resource.allocations_consumed, 1);
+                assert_eq!(actual.resource.unused_allocations, 0);
+                assert_eq!(actual.resource.retired, [1]);
+            }
+            ([ReserveResponse::Available], CanonicalMixedResourceRun::Complete(actual)) => {
+                complete += 1;
+                assert_eq!(
+                    (actual.resource.elf.exit_arg, actual.resource.elf.exit),
+                    (73, 73)
+                );
+                assert_eq!(actual.resource.allocations_consumed, 1);
+                assert_eq!(actual.resource.unused_allocations, 0);
+                assert_eq!(actual.resource.retired, [1]);
+                let ordinary = actual.pure.expect("real converted ordinary call absent");
+                assert_eq!(ordinary.caller, 1);
+                assert_eq!(ordinary.callee_global, 2);
+                assert_eq!(ordinary.arguments, [1]);
+                assert_eq!((ordinary.status, ordinary.result), (0, 73));
+                assert_eq!(ordinary.dest, artifact.mixed.pure.dest);
+                assert_eq!(ordinary.result_store, artifact.mixed.pure.result_store);
+                assert_eq!(ordinary.offset, artifact.mixed.pure.offset);
+                assert!(ordinary.instructions > 0);
+                assert_eq!(
+                    ordinary.before,
+                    [ResourceFixtureSnapshot {
+                        id: 1,
+                        capacity: 1,
+                        bytes: vec![42]
+                    }]
+                );
+                assert_eq!(ordinary.after, ordinary.before);
+                assert_eq!(
+                    ordinary.owners_before,
+                    [(artifact.mixed.reserves[0].owner, 1)]
+                );
+                assert_eq!(ordinary.owners_after, ordinary.owners_before);
+                assert_eq!(
+                    ordinary.nested,
+                    [
+                        MixedPureNestedObservation {
+                            global: 0,
+                            mir_index: 0,
+                            caller_mir: Some(1),
+                            arguments: vec![1],
+                            result: 73
+                        },
+                        MixedPureNestedObservation {
+                            global: 2,
+                            mir_index: 1,
+                            caller_mir: None,
+                            arguments: vec![1],
+                            result: 73
+                        },
+                    ]
+                );
+            }
+            unexpected => panic!("unexpected exact mixed run {unexpected:?}"),
+        }
+    }
+    assert_eq!((complete, shorter), (2, 1));
+    artifact.check().unwrap();
+}
+
+#[test]
+fn private_canonical_mixed_resource_rejects_changed_decoder_metadata_and_histories_without_launch()
+{
+    use rable_semantics::ResourceFixtureSnapshot;
+    let graph = rable_mir::canonical_program::lower_source(MIXED_SOURCE).unwrap();
+    let pure = rable_logic::canonical_pure::verify_canonical_pure(&graph).unwrap();
+    let proof = rable_logic::canonical_resource::verify_canonical_resource(&pure).unwrap();
+    let artifact = prepare_mixed(&proof).unwrap();
+    let success = proof
+        .histories()
+        .iter()
+        .find(|h| h.responses() == [ReserveResponse::Available])
+        .unwrap();
+    let missing = proof
+        .histories()
+        .iter()
+        .find(|h| h.responses().is_empty())
+        .unwrap();
+    let equal_but_detached = (*success).clone();
+    assert!(artifact.observe(&equal_but_detached).is_err());
+    let complete = artifact.observe(success).unwrap();
+    let shorter = artifact.observe(missing).unwrap();
+    // The following deliberately malformed observations cannot substitute
+    // for the original decoder output; each must fail the independent gate.
+    for mutation in 0..3 {
+        let mut bad = complete.clone();
+        let CanonicalMixedResourceRun::Complete(actual) = &mut bad else {
+            panic!("expected complete fixture")
+        };
+        let ordinary = actual.pure.as_mut().unwrap();
+        match mutation {
+            0 => ordinary.result = 74,
+            1 => ordinary.after.push(ResourceFixtureSnapshot {
+                id: 2,
+                capacity: 1,
+                bytes: vec![99],
+            }),
+            2 => ordinary.owners_after.push((artifact.mixed.pure.dest, 2)),
+            _ => unreachable!(),
+        }
+        assert!(
+            graph::compare_canonical_mixed_history(&proof, &artifact.mixed, success, &bad).is_err()
+        );
+    }
+    for mutation in 0..3 {
+        let mut bad = shorter.clone();
+        let CanonicalMixedResourceRun::MissingResponse(actual) = &mut bad else {
+            panic!("expected shorter fixture")
+        };
+        match mutation {
+            0 => actual.target = 2,
+            1 => actual.site.success = artifact.mixed.pure.dest,
+            2 => actual.state[0].bytes.push(42),
+            _ => unreachable!(),
+        }
+        assert!(
+            graph::compare_canonical_mixed_history(&proof, &artifact.mixed, missing, &bad).is_err()
+        );
+    }
+    for mutation in 0..2 {
+        let mut plan = artifact.mixed.clone();
+        if mutation == 0 {
+            plan.pure.offset += 1;
+        } else {
+            plan.pure.result_store += 1;
+        }
+        // Raw independent decoder negative, never a successful gate input.
+        assert!(
+            model_closed_canonical_resource_elf_checked(
+                &artifact.bytes,
+                FUEL,
+                &plan,
+                &[ResourceFixtureAllocation::Available]
+            )
+            .is_err()
+        );
+    }
+    let file = ElfFile64::<cranelift_object::object::Endianness>::parse(&*artifact.bytes).unwrap();
+    let main = file
+        .symbols()
+        .find(|s| s.name() == Ok("rable_main"))
+        .unwrap();
+    let section = file
+        .section_by_index(main.section_index().unwrap())
+        .unwrap();
+    let (start, _) = section.file_range().unwrap();
+    let offset = usize::try_from(start + main.address() - section.address()).unwrap()
+        + artifact.mixed.pure.offset as usize;
+    let mut bad = artifact.bytes.clone();
+    bad[offset + 1] ^= 1;
+    assert!(bind_companion(&artifact.companion_object, &bad, &artifact.mixed).is_err());
+    assert!(
+        model_closed_canonical_resource_elf_checked(
+            &bad,
+            FUEL,
+            &artifact.mixed,
+            &[ResourceFixtureAllocation::Available]
+        )
+        .is_err()
+    );
+    artifact.check().unwrap();
 }
