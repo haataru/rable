@@ -717,3 +717,9 @@ pub(super) fn run_fixed_own_o0_original(
     image.check_mode(bytes, 0o500)?;
     Ok(status)
 }
+
+#[cfg(test)]
+#[path = "closed_resource_own_model.rs"]
+mod own_model;
+#[cfg(test)]
+pub(crate) use own_model::{FixedMixedModel, FixedRecordModel};

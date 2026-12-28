@@ -1504,3 +1504,6 @@ impl PreparedFixture<'_, '_> {
         observed
     }
 }
+
+#[cfg(test)]
+pub(crate) use graph::{FixedMixedModel, FixedRecordModel};

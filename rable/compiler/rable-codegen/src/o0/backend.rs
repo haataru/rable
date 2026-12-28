@@ -157,6 +157,85 @@ impl ModelledExecutable {
     }
 }
 
+// Resource execution has a distinct sealed proof type and an entire finite
+// history inventory, not one ordinary return. Keep both separate from the
+// scalar routes: no common fallback or implicit route discovery.
+use crate::closed_resource_fixture::{FixedMixedModel, FixedRecordModel};
+use rable_logic::{PreparedBoundedResourceGraph, canonical_resource::VerifiedCanonicalResource};
+use rable_semantics::CanonicalMixedResourceRun;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum VerifiedResourceRoute {
+    FixedByteRecord,
+    FixedCanonicalMixed,
+}
+
+#[derive(Clone, Copy)]
+enum ResourceProof<'a, 'b, 'c> {
+    Byte(&'a PreparedBoundedResourceGraph<'b, 'c>),
+    Mixed(&'a VerifiedCanonicalResource<'b, 'c>),
+}
+
+#[derive(Debug)]
+enum ModelledResource<'a, 'b, 'c> {
+    FixedByteRecord(Box<FixedRecordModel<'a, 'b, 'c>>),
+    FixedCanonicalMixed(Box<FixedMixedModel<'a, 'b, 'c>>),
+}
+impl<'a, 'b, 'c> ModelledResource<'a, 'b, 'c> {
+    fn compile(
+        proof: ResourceProof<'a, 'b, 'c>,
+        route: VerifiedResourceRoute,
+    ) -> Result<Self, String> {
+        let artifact = match (proof, route) {
+            (ResourceProof::Byte(graph), VerifiedResourceRoute::FixedByteRecord) => {
+                Self::FixedByteRecord(Box::new(FixedRecordModel::build(graph)?))
+            }
+            (ResourceProof::Mixed(resource), VerifiedResourceRoute::FixedCanonicalMixed) => {
+                Self::FixedCanonicalMixed(Box::new(FixedMixedModel::build(resource)?))
+            }
+            _ => return Err("private O0 resource explicit route/proof kind differs".into()),
+        };
+        artifact.check_binding(proof, route)?;
+        Ok(artifact)
+    }
+    fn route(&self) -> VerifiedResourceRoute {
+        match self {
+            Self::FixedByteRecord(_) => VerifiedResourceRoute::FixedByteRecord,
+            Self::FixedCanonicalMixed(_) => VerifiedResourceRoute::FixedCanonicalMixed,
+        }
+    }
+    fn bytes(&self) -> &[u8] {
+        match self {
+            Self::FixedByteRecord(artifact) => artifact.bytes(),
+            Self::FixedCanonicalMixed(artifact) => artifact.bytes(),
+        }
+    }
+    fn check_binding(
+        &self,
+        proof: ResourceProof<'_, '_, '_>,
+        route: VerifiedResourceRoute,
+    ) -> Result<(), String> {
+        match (self, proof, route) {
+            (
+                Self::FixedByteRecord(artifact),
+                ResourceProof::Byte(graph),
+                VerifiedResourceRoute::FixedByteRecord,
+            ) => artifact.check_binding(graph),
+            (
+                Self::FixedCanonicalMixed(artifact),
+                ResourceProof::Mixed(proof),
+                VerifiedResourceRoute::FixedCanonicalMixed,
+            ) => artifact.check_binding(proof),
+            _ => Err("private O0 resource retained route/proof kind differs".into()),
+        }
+    }
+    fn mixed_histories(&self) -> Option<&[CanonicalMixedResourceRun]> {
+        match self {
+            Self::FixedCanonicalMixed(artifact) => Some(artifact.histories()),
+            Self::FixedByteRecord(_) => None,
+        }
+    }
+}
 /// Object output is a separate target: an ET_REL file is not a process
 /// image and a checked scalar call is not a process status projection.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -471,5 +550,74 @@ mod tests {
         assert_eq!(valid.direct_observation().unwrap().max_depth, 2);
         assert!(valid.check_binding(&wide, ClosedScalarDirect).is_err());
         assert!(ModelledExecutable::compile(&wide, ClosedScalarDirect).is_err());
+    }
+
+    #[test]
+    #[ignore = "requires explicit fixed no-launch own O0 resource link/model preflight"]
+    fn fixed_resource_route_retains_exact_proof_image_and_history_set_no_launch() {
+        use VerifiedResourceRoute::*;
+        use rable_logic::{
+            prepare_bounded_resource_graph, prepare_closed_resource_plan, verify_resource_program,
+        };
+        use rable_mir::resource_program as rp;
+        let source =
+            include_str!("../../../../tests/spec/resource-record-builder/future-main.rb.txt");
+        let program = rp::lower_source(&rable_syntax::parse(source).unwrap()).unwrap();
+        let verified = verify_resource_program(&program).unwrap();
+        let prepared = prepare_closed_resource_plan(verified.execution_plan().unwrap()).unwrap();
+        let graph = prepare_bounded_resource_graph(&prepared).unwrap();
+        let byte = ResourceProof::Byte(&graph);
+        assert!(ModelledResource::compile(byte, FixedCanonicalMixed).is_err());
+        let model = ModelledResource::compile(byte, FixedByteRecord).unwrap();
+        assert_eq!(model.route(), FixedByteRecord);
+        assert_eq!(&model.bytes()[..4], b"\x7fELF");
+        assert!(model.check_binding(byte, FixedByteRecord).is_ok());
+        assert!(model.check_binding(byte, FixedCanonicalMixed).is_err());
+        assert!(model.mixed_histories().is_none());
+        let ModelledResource::FixedByteRecord(evidence) = &model else {
+            panic!("wrong fixed resource route")
+        };
+        assert_eq!(
+            evidence.summary(),
+            (8, [20, 21, 22, 42].into(), 274, 14, 12, 14)
+        );
+        let other_graph = prepare_bounded_resource_graph(&prepared).unwrap();
+        assert!(
+            model
+                .check_binding(ResourceProof::Byte(&other_graph), FixedByteRecord)
+                .is_err()
+        );
+
+        let canonical =
+            rable_mir::canonical_program::lower_source(crate::canonical_mixed_native::MIXED_SOURCE)
+                .unwrap();
+        let pure = rable_logic::canonical_pure::verify_canonical_pure(&canonical).unwrap();
+        let resource = rable_logic::canonical_resource::verify_canonical_resource(&pure).unwrap();
+        let mixed = ResourceProof::Mixed(&resource);
+        assert!(ModelledResource::compile(mixed, FixedByteRecord).is_err());
+        let model = ModelledResource::compile(mixed, FixedCanonicalMixed).unwrap();
+        assert_eq!(model.route(), FixedCanonicalMixed);
+        assert_eq!(&model.bytes()[..4], b"\x7fELF");
+        assert!(model.check_binding(mixed, FixedCanonicalMixed).is_ok());
+        assert!(model.check_binding(mixed, FixedByteRecord).is_err());
+        let histories = model.mixed_histories().unwrap();
+        assert_eq!(histories.len(), 3);
+        let mut complete = std::collections::BTreeSet::new();
+        let mut prefix = 0;
+        for history in histories {
+            match history {
+                CanonicalMixedResourceRun::Complete(actual) => {
+                    complete.insert(actual.resource.elf.exit_arg);
+                }
+                CanonicalMixedResourceRun::MissingResponse(_) => prefix += 1,
+            }
+        }
+        assert_eq!((complete, prefix), ([0, 73].into(), 1));
+        let other = rable_logic::canonical_resource::verify_canonical_resource(&pure).unwrap();
+        assert!(
+            model
+                .check_binding(ResourceProof::Mixed(&other), FixedCanonicalMixed)
+                .is_err()
+        );
     }
 }

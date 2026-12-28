@@ -29,3 +29,36 @@ all Cranelift and external assembler/linker dependencies. It demonstrates
 one original byte-resource graph through the own machine emitter and exact
 existing bounded resource oracle. Further profiles and the final compiler
 replacement remain separate gates.
+
+## Fixed canonical mixed boundary
+
+The separate exact candidate `b0e6a61f` adds actual own O0 code on both
+sides of the first canonical resource-to-ordinary call. The resource
+caller retains the original owner while invoking the selected ordinary
+companion and its local helper; the pre-existing storage-only runtime,
+startup and trusted linker are unchanged. The proof-bound caller object,
+companion object, linked source roles, relocation targets and independent
+selected-ordinary guard audit all refer to the same original image.
+
+The unchanged canonical mixed observer matched all three original histories:
+the available and denied complete histories return 73 and 0, respectively;
+the missing-response prefix stops at the original reserve and invokes no
+ordinary function. In the successful modeled history the owner has one byte
+(42), both before and after the ordinary call, and the original source
+argument is 1. The inner helper and selected score return 73. These are
+model observations, not physical allocation or call traces.
+
+The separately approved single normal Linux observation on the exact
+retained image returned **73**, with empty stdout/stderr and the original
+inode and bytes restored to 0400. No forced physical allocation denial,
+repeat, or wider canonical admission is claimed.
+
+The private verified-backend migration seam now also has two separate
+explicit resource modes, `FixedByteRecord` and `FixedCanonicalMixed`.
+They require the corresponding sealed proof types and exact accepted
+sources, retain the original proof-bound object candidates, linked ELF
+bytes and all checked finite allocation histories, and reject a different
+proof instance or route. Neither mode provides a path or execution API.
+The separate fixed no-launch interface regression uses the same original
+independent comparators; physical acceptance remains isolated and ignored.
+No existing public/default route changes.
