@@ -390,7 +390,6 @@ impl Planner<'_> {
 /// offsets; prevalidate every expression local against its actual type so
 /// a non-scalar local can never be mistaken for a scalar placeholder.
 /// Scratch indices remain relative to one evaluational expression bank.
-#[cfg(test)]
 pub(super) fn plan_projection_free_scalar(
     source: &Function,
     expr: &Expr,
