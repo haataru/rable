@@ -1123,3 +1123,6 @@ fn private_canonical_nested_resource_tampered_source_image_and_observation_rejec
 
 #[path = "closed_resource_nested_mixed_physical.rs"]
 mod physical;
+
+#[path = "closed_resource_nested_mixed_own_fixture.rs"]
+mod own;

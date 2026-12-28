@@ -213,14 +213,14 @@ fn project(
     Ok(p)
 }
 #[derive(Debug)]
-pub(super) struct Candidate<'r, 'p, 'g> {
+pub(crate) struct Candidate<'r, 'p, 'g> {
     proof: &'r VerifiedCanonicalResource<'p, 'g>,
     emissions: Vec<CompanionEmission<'p, 'g>>,
     projection: Projection,
     object: RelocObject,
 }
 impl<'r, 'p, 'g> Candidate<'r, 'p, 'g> {
-    pub(super) fn build(proof: &'r VerifiedCanonicalResource<'p, 'g>) -> Result<Self, String> {
+    pub(crate) fn build(proof: &'r VerifiedCanonicalResource<'p, 'g>) -> Result<Self, String> {
         let emissions = emit_sites(proof)?;
         let projection = project(proof, &emissions)?;
         let object = Catalog::prepare(proof)?.pending_companion_object(
@@ -237,7 +237,7 @@ impl<'r, 'p, 'g> Candidate<'r, 'p, 'g> {
         c.check(proof)?;
         Ok(c)
     }
-    pub(super) fn check(&self, proof: &VerifiedCanonicalResource<'_, '_>) -> Result<(), String> {
+    pub(crate) fn check(&self, proof: &VerifiedCanonicalResource<'_, '_>) -> Result<(), String> {
         if !std::ptr::eq(self.proof, proof) {
             return Err("own nested selected different retained resource proof".into());
         }
@@ -266,7 +266,7 @@ impl<'r, 'p, 'g> Candidate<'r, 'p, 'g> {
     pub(super) fn emissions(&self) -> &[CompanionEmission<'p, 'g>] {
         &self.emissions
     }
-    pub(super) fn object(&self) -> &[u8] {
+    pub(crate) fn object(&self) -> &[u8] {
         self.object.bytes()
     }
     pub(super) fn expected(&self) -> &BTreeMap<String, Vec<String>> {
@@ -275,7 +275,7 @@ impl<'r, 'p, 'g> Candidate<'r, 'p, 'g> {
     /// A later actual resource candidate owns the caller and each direct
     /// pure-site binding; this only verifies original ordinary text/rel32.
     /// No linked machine image is constructed or executed here.
-    pub(super) fn bind_linked_image(
+    pub(crate) fn bind_linked_image(
         &self,
         proof: &VerifiedCanonicalResource<'_, '_>,
         image: &[u8],
