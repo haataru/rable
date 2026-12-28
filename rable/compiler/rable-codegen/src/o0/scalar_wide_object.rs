@@ -186,14 +186,18 @@ fn catalog(body: &Body) -> object::ClosedText<'_> {
     }
 }
 #[derive(Debug)]
-struct Candidate {
+pub(super) struct Candidate {
     original: Program,
     entry: String,
     body: Body,
     bytes: Vec<u8>,
 }
 impl Candidate {
-    fn build(proof: &VerifiedProgram, entry: &str) -> Result<Self, String> {
+    pub(super) fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    pub(super) fn build(proof: &VerifiedProgram, entry: &str) -> Result<Self, String> {
         let body = lower(proof, entry)?;
         let bytes = object::encode_scalar(catalog(&body))?;
         let c = Self {
@@ -205,7 +209,7 @@ impl Candidate {
         c.check_binding(proof, entry)?;
         Ok(c)
     }
-    fn check_binding(&self, proof: &VerifiedProgram, entry: &str) -> Result<(), String> {
+    pub(super) fn check_binding(&self, proof: &VerifiedProgram, entry: &str) -> Result<(), String> {
         if self.original != *proof.program() || self.entry != entry {
             return Err("checked full scalar wrong original proof".into());
         }
@@ -227,7 +231,7 @@ impl Candidate {
         }
         object::validate_scalar(&self.bytes, catalog(&self.body))
     }
-    fn observe(
+    pub(super) fn observe(
         &self,
         proof: &VerifiedProgram,
         entry: &str,

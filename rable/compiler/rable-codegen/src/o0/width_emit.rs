@@ -6,6 +6,9 @@ use super::asm::{
     Assembler, Condition, DivisionResult, FrameLayout, FunctionId, IntegerWidth, Label, Register,
     RelocatableFunction, ShiftDirection, Signedness as MachineSign, StackSlot,
 };
+use super::copy_abi::CopyFrame;
+use super::copy_lower::CopyPlan;
+use super::loop_flow::plan_loop_width;
 use super::width_lower::{
     Action, GuardSite, Step, Tail, WidthPlan, plan_selected_width, plan_width,
 };
@@ -41,6 +44,40 @@ pub(super) struct WidthEmission {
     pub(super) guards: Vec<GuardEmission>,
     pub(super) trap_offset: Option<usize>,
     pub(super) result: WordKind,
+}
+
+/// The exact source CFG edge emitted by the shared scalar lowering. A
+/// logical natural backedge need not have a negative machine displacement:
+/// source dominance, not layout order, determines its ranking cutpoint.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum LoopEdgeKind {
+    Jump,
+    BranchTrue,
+    BranchFalse,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct LoopEdge {
+    pub(super) from: usize,
+    pub(super) to: usize,
+    pub(super) offset: usize,
+    pub(super) kind: LoopEdgeKind,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub(super) struct LoopHeader {
+    pub(super) block: usize,
+    pub(super) dead: bool,
+    pub(super) backedges: Vec<usize>,
+}
+
+/// Private raw text, not an accepted image. Ranking/invariants remain in
+/// the original sealed proof, not a machine trip-count or executable guard.
+#[derive(Debug)]
+pub(super) struct LoopEmission {
+    pub(super) width: WidthEmission,
+    pub(super) edges: Vec<LoopEdge>,
+    pub(super) headers: Vec<LoopHeader>,
 }
 
 fn error(why: &str) -> String {
@@ -98,34 +135,187 @@ fn word_constant(kind: WordKind, n: i128) -> Result<u64, String> {
     })
 }
 
-struct Emitter<'a, 'p> {
-    a: Assembler,
-    frame: FrameLayout,
-    plan: &'a WidthPlan<'p>,
-    trap: Option<Label>,
-    check_sites: Vec<CheckSite>,
-    guards: Vec<GuardEmission>,
+// Two independently admitted source plans share exactly one scalar machine
+// implementation. A Copy local is mapped through its original nominal
+// frame (not treated as an original local index of a flattened word array).
+#[derive(Clone, Copy)]
+enum ScalarSlots<'a, 'p> {
+    Dense {
+        locals: &'a [WordKind],
+        scratch_words: usize,
+    },
+    Copy {
+        frame: &'a CopyFrame<'p>,
+        stage_words: usize,
+        scalar_words: usize,
+    },
 }
 
-impl Emitter<'_, '_> {
-    fn local(&self, i: usize, kind: WordKind) -> Result<StackSlot, String> {
-        if self.plan.locals.get(i) != Some(&kind) {
-            return Err(error("local slot identity/type differs"));
+pub(super) struct Emitter<'a, 'p> {
+    pub(super) a: Assembler,
+    frame: FrameLayout,
+    proof: &'p VerifiedProgram,
+    function: &'p str,
+    slots: ScalarSlots<'a, 'p>,
+    pub(super) trap: Option<Label>,
+    pub(super) check_sites: Vec<CheckSite>,
+    pub(super) guards: Vec<GuardEmission>,
+}
+
+impl<'a, 'p> Emitter<'a, 'p> {
+    pub(super) fn dense(
+        proof: &'p VerifiedProgram,
+        function: &str,
+        locals: &'a [WordKind],
+        scratch_words: usize,
+        frame: FrameLayout,
+    ) -> Result<Self, String> {
+        let mut names = proof
+            .program()
+            .functions
+            .iter()
+            .filter(|f| f.name == function);
+        let source = names
+            .next()
+            .ok_or_else(|| error("dense emitter source function absent"))?;
+        if names.next().is_some()
+            || !source.verified
+            || !source.total
+            || source.locals.len() != locals.len()
+            || source
+                .locals
+                .iter()
+                .zip(locals)
+                .any(|(local, kind)| WordKind::from_ty(&local.ty).ok() != Some(*kind))
+        {
+            return Err(error("dense scalar frame differs from original proof"));
         }
-        self.frame.slot(i).map_err(asm_error)
+        let needed = locals
+            .len()
+            .checked_add(scratch_words)
+            .ok_or_else(|| error("dense scalar frame extent overflow"))?;
+        if needed > frame.slot_count() || frame.slot_count() - needed > 6 {
+            return Err(error("dense scalar frame role extent differs"));
+        }
+        Ok(Self {
+            a: Assembler::new(),
+            frame,
+            proof,
+            function: &source.name,
+            slots: ScalarSlots::Dense {
+                locals,
+                scratch_words,
+            },
+            trap: None,
+            check_sites: Vec::new(),
+            guards: Vec::new(),
+        })
+    }
+
+    pub(super) fn for_copy(plan: &'a CopyPlan<'p>) -> Result<Self, String> {
+        Self::for_copy_frame(plan.proof, &plan.frame, plan.stage_words, plan.scalar_words)
+    }
+
+    pub(super) fn for_copy_frame(
+        proof: &'p VerifiedProgram,
+        frame: &'a CopyFrame<'p>,
+        stage_words: usize,
+        scalar_words: usize,
+    ) -> Result<Self, String> {
+        let [source] = proof.program().functions.as_slice() else {
+            return Err(error("Copy frame requires one source function"));
+        };
+        if !std::ptr::eq(frame.source(), source)
+            || stage_words.checked_add(scalar_words) != Some(frame.scratch_words())
+        {
+            return Err(error(
+                "Copy frame no longer matches exact scalar source plan",
+            ));
+        }
+        Ok(Self {
+            a: Assembler::new(),
+            frame: frame.layout(),
+            proof,
+            function: &source.name,
+            slots: ScalarSlots::Copy {
+                frame,
+                stage_words,
+                scalar_words,
+            },
+            trap: None,
+            check_sites: Vec::new(),
+            guards: Vec::new(),
+        })
+    }
+
+    pub(super) fn assembler(&mut self) -> &mut Assembler {
+        &mut self.a
+    }
+
+    pub(super) fn position(&self) -> usize {
+        self.a.position()
+    }
+
+    fn local(&self, i: usize, kind: WordKind) -> Result<StackSlot, String> {
+        match self.slots {
+            ScalarSlots::Dense { locals, .. } => {
+                if locals.get(i) != Some(&kind) {
+                    return Err(error("local slot identity/type differs"));
+                }
+                self.frame.slot(i).map_err(asm_error)
+            }
+            ScalarSlots::Copy { frame, .. } => {
+                let local = frame.local(i)?;
+                if local.shape().lanes() != [kind].as_slice()
+                    || WordKind::from_ty(local.shape().ty()).ok() != Some(kind)
+                {
+                    return Err(error("Copy scalar action not an exact scalar source local"));
+                }
+                local.word(0)
+            }
+        }
     }
 
     fn scratch(&self, i: usize) -> Result<StackSlot, String> {
-        if i >= self.plan.scratch_words {
-            return Err(error("scratch slot outside retained plan"));
+        match self.slots {
+            ScalarSlots::Dense {
+                locals,
+                scratch_words,
+            } => {
+                if i >= scratch_words {
+                    return Err(error("scratch slot outside retained plan"));
+                }
+                let offset = locals
+                    .len()
+                    .checked_add(i)
+                    .ok_or_else(|| error("scratch slot index overflow"))?;
+                self.frame.slot(offset).map_err(asm_error)
+            }
+            ScalarSlots::Copy {
+                frame,
+                stage_words,
+                scalar_words,
+            } => {
+                if i >= scalar_words {
+                    return Err(error("scalar scratch outside separate Copy bank"));
+                }
+                let offset = stage_words
+                    .checked_add(i)
+                    .ok_or_else(|| error("Copy scalar scratch index overflow"))?;
+                frame.scratch(offset)
+            }
         }
-        let offset = self
-            .plan
-            .locals
-            .len()
-            .checked_add(i)
-            .ok_or_else(|| error("scratch slot index overflow"))?;
-        self.frame.slot(offset).map_err(asm_error)
+    }
+
+    pub(super) fn check_site(&mut self, site: GuardSite) -> Result<(), String> {
+        if !self.proof.check_proved(self.function, site.id) {
+            return Err(error("source check is not proved in retained plan"));
+        }
+        self.check_sites.push(CheckSite {
+            site,
+            offset: self.position(),
+        });
+        Ok(())
     }
 
     fn prepare_pair(&mut self, lhs: usize) -> Result<(), String> {
@@ -134,18 +324,22 @@ impl Emitter<'_, '_> {
         self.a.load(Rax, slot).map_err(asm_error)
     }
 
-    fn trap_if(&mut self, cc: Condition) -> Result<(), String> {
-        let label = if let Some(label) = self.trap {
-            label
+    pub(super) fn guard_trap_label(&mut self) -> Result<Label, String> {
+        if let Some(label) = self.trap {
+            Ok(label)
         } else {
             let label = self.a.new_label().map_err(asm_error)?;
             self.trap = Some(label);
-            label
-        };
+            Ok(label)
+        }
+    }
+
+    fn trap_if(&mut self, cc: Condition) -> Result<(), String> {
+        let label = self.guard_trap_label()?;
         self.a.jcc(cc, label).map_err(asm_error)
     }
 
-    fn guard(
+    pub(super) fn guard(
         &self,
         site: GuardSite,
         expected: CheckKind,
@@ -153,17 +347,14 @@ impl Emitter<'_, '_> {
     ) -> Result<usize, String> {
         if adjacent.take() != Some(site)
             || site.kind != expected
-            || !self.plan.proof.check_proved(
-                &self.plan.proof.program().functions[self.plan.function].name,
-                site.id,
-            )
+            || !self.proof.check_proved(self.function, site.id)
         {
             return Err(error("guarded opcode lost original adjacent proof binding"));
         }
         Ok(self.a.position())
     }
 
-    fn record_guard(&mut self, site: GuardSite, start: usize, machine_guard: bool) {
+    pub(super) fn record_guard(&mut self, site: GuardSite, start: usize, machine_guard: bool) {
         self.guards.push(GuardEmission {
             site,
             start,
@@ -297,7 +488,11 @@ impl Emitter<'_, '_> {
         self.a.normalize_rax(width, sign).map_err(asm_error)
     }
 
-    fn actions(&mut self, ops: &[Action], mut adjacent: Option<GuardSite>) -> Result<(), String> {
+    pub(super) fn actions(
+        &mut self,
+        ops: &[Action],
+        mut adjacent: Option<GuardSite>,
+    ) -> Result<(), String> {
         for &op in ops {
             match op {
                 Action::Immediate { kind, bits } => {
@@ -395,33 +590,134 @@ impl Emitter<'_, '_> {
         }
         Ok(())
     }
+
+    pub(super) fn finish(
+        self,
+        block_offsets: Vec<usize>,
+        result: WordKind,
+    ) -> Result<WidthEmission, String> {
+        let (emission, body) = self.finish_mode(block_offsets, result, None)?;
+        if body.is_some() {
+            return Err(error("closed scalar unexpectedly relocatable"));
+        }
+        Ok(emission)
+    }
+
+    fn finish_mode(
+        mut self,
+        block_offsets: Vec<usize>,
+        result: WordKind,
+        selected: Option<FunctionId>,
+    ) -> Result<(WidthEmission, Option<RelocatableFunction>), String> {
+        let trap_offset = if let Some(trap) = self.trap {
+            let offset = self.a.position();
+            self.a.bind(trap).map_err(asm_error)?;
+            self.a.trap().map_err(asm_error)?;
+            Some(offset)
+        } else {
+            None
+        };
+        let (bytes, body) = if let Some(selected) = selected {
+            let body = self.a.finish_relocatable(selected).map_err(asm_error)?;
+            (body.raw_text().to_vec(), Some(body))
+        } else {
+            (self.a.finish().map_err(asm_error)?, None)
+        };
+        Ok((
+            WidthEmission {
+                bytes,
+                frame_bytes: self.frame.frame_bytes(),
+                block_offsets,
+                check_sites: self.check_sites,
+                guards: self.guards,
+                trap_offset,
+                result,
+            },
+            body,
+        ))
+    }
 }
 
 /// Obtain the exact plan for this proof, emit raw closed-function text and
 /// retain source/check offsets for an independent machine observer. No
 /// execution, ELF packaging, public admission or fallback is done here.
 pub(super) fn emit_width(proof: &VerifiedProgram) -> Result<WidthEmission, String> {
-    let (emission, body) = emit_planned(proof, plan_width(proof)?, false)?;
+    let plan = plan_width(proof)?;
+    // Existing route still obtains only the same acyclic WidthPlan.
+    let (width, _, body) = emit_plan(proof, &plan, false)?;
     if body.is_some() {
         return Err(error("ordinary width unexpectedly relocatable"));
     }
-    Ok(emission)
+    Ok(width)
 }
+
+/// Obtain the exact original ranked natural-loop and fixed-point plan.
+/// No caller can furnish a detached plan, altered actions or backedge list.
+/// This separate entry intentionally does not alter width/public admission.
+pub(super) fn emit_loop_width(proof: &VerifiedProgram) -> Result<LoopEmission, String> {
+    let loop_plan = plan_loop_width(proof)?;
+    let (width, edges, body) = emit_plan(proof, loop_plan.width(), false)?;
+    if body.is_some() {
+        return Err(error("loop width unexpectedly relocatable"));
+    }
+    if loop_plan.initialized_on_entry.len() != width.block_offsets.len() {
+        return Err(error(
+            "loop dataflow extent differs from emitted source labels",
+        ));
+    }
+    let mut headers = Vec::new();
+    for header in loop_plan.headers {
+        let source = &proof.program().functions[0].blocks[header.block];
+        if !std::ptr::eq(header.invariants, source.invariants.as_slice())
+            || !source
+                .decreases
+                .as_ref()
+                .is_some_and(|rank| std::ptr::eq(rank, header.measure))
+            || header.dead != proof.block_unreachable("main", header.block)
+            || header.dead != loop_plan.initialized_on_entry[header.block].is_none()
+            || header.backedges.iter().any(|from| {
+                !edges
+                    .iter()
+                    .any(|edge| edge.from == *from && edge.to == header.block)
+            })
+        {
+            return Err(error(
+                "emitted loop ranking identity differs from exact source",
+            ));
+        }
+        headers.push(LoopHeader {
+            block: header.block,
+            dead: header.dead,
+            backedges: header.backedges,
+        });
+    }
+    Ok(LoopEmission {
+        width,
+        edges,
+        headers,
+    })
+}
+
 pub(super) fn emit_selected_width(
     proof: &VerifiedProgram,
     entry: &str,
 ) -> Result<(WidthEmission, RelocatableFunction), String> {
-    let (emission, body) = emit_planned(proof, plan_selected_width(proof, entry)?, true)?;
+    let plan = plan_selected_width(proof, entry)?;
+    let (emission, _, body) = emit_plan(proof, &plan, true)?;
     Ok((
         emission,
         body.ok_or_else(|| error("selected width body absent"))?,
     ))
 }
-fn emit_planned(
+
+// Internal implementation only. The sealed-proof entry points above
+// obtain their own fully validated plans; no arbitrary action list can be
+// supplied by another module.
+fn emit_plan(
     proof: &VerifiedProgram,
-    plan: WidthPlan<'_>,
+    plan: &WidthPlan<'_>,
     selected: bool,
-) -> Result<(WidthEmission, Option<RelocatableFunction>), String> {
+) -> Result<(WidthEmission, Vec<LoopEdge>, Option<RelocatableFunction>), String> {
     if !std::ptr::eq(proof, plan.proof) {
         return Err(error("plan no longer retains exact verification token"));
     }
@@ -439,14 +735,7 @@ fn emit_planned(
         .checked_add(plan.scratch_words)
         .ok_or_else(|| error("frame slot count overflow"))?;
     let frame = FrameLayout::new(slots).map_err(asm_error)?;
-    let mut emitter = Emitter {
-        a: Assembler::new(),
-        frame,
-        plan: &plan,
-        trap: None,
-        check_sites: Vec::new(),
-        guards: Vec::new(),
-    };
+    let mut emitter = Emitter::dense(proof, &source.name, &plan.locals, plan.scratch_words, frame)?;
     let mut labels = Vec::new();
     for _ in &plan.blocks {
         labels.push(emitter.a.new_label().map_err(asm_error)?);
@@ -475,6 +764,7 @@ fn emit_planned(
     }
     emitter.a.jmp(label(plan.entry)?).map_err(asm_error)?;
     let mut block_offsets = Vec::new();
+    let mut edges = Vec::new();
     for (block_id, block) in plan.blocks.iter().enumerate() {
         emitter.a.bind(label(block_id)?).map_err(asm_error)?;
         block_offsets.push(emitter.a.position());
@@ -491,10 +781,7 @@ fn emit_planned(
                         ));
                     }
                     adjacent = Some(*site);
-                    emitter.check_sites.push(CheckSite {
-                        site: *site,
-                        offset: emitter.a.position(),
-                    });
+                    emitter.check_site(*site)?;
                 }
                 Step::Assign(ops) => emitter.actions(ops, adjacent.take())?,
             }
@@ -504,14 +791,34 @@ fn emit_planned(
                 emitter.actions(ops, adjacent.take())?;
                 emitter.a.epilogue().map_err(asm_error)?;
             }
-            Tail::Jump(to) => emitter.a.jmp(label(*to)?).map_err(asm_error)?,
+            Tail::Jump(to) => {
+                edges.push(LoopEdge {
+                    from: block_id,
+                    to: *to,
+                    offset: emitter.a.position(),
+                    kind: LoopEdgeKind::Jump,
+                });
+                emitter.a.jmp(label(*to)?).map_err(asm_error)?;
+            }
             Tail::Branch { condition, yes, no } => {
                 emitter.actions(condition, adjacent.take())?;
                 emitter.a.test(Rax, Rax).map_err(asm_error)?;
+                edges.push(LoopEdge {
+                    from: block_id,
+                    to: *yes,
+                    offset: emitter.a.position(),
+                    kind: LoopEdgeKind::BranchTrue,
+                });
                 emitter
                     .a
                     .jcc(Condition::Ne, label(*yes)?)
                     .map_err(asm_error)?;
+                edges.push(LoopEdge {
+                    from: block_id,
+                    to: *no,
+                    offset: emitter.a.position(),
+                    kind: LoopEdgeKind::BranchFalse,
+                });
                 emitter.a.jmp(label(*no)?).map_err(asm_error)?;
             }
             Tail::Trap => {
@@ -522,35 +829,12 @@ fn emit_planned(
             }
         }
     }
-    let trap_offset = if let Some(trap) = emitter.trap {
-        let offset = emitter.a.position();
-        emitter.a.bind(trap).map_err(asm_error)?;
-        emitter.a.trap().map_err(asm_error)?;
-        Some(offset)
-    } else {
-        None
-    };
-    let (bytes, body) = if selected {
-        let body = emitter
-            .a
-            .finish_relocatable(FunctionId::new(plan.function))
-            .map_err(asm_error)?;
-        (body.raw_text().to_vec(), Some(body))
-    } else {
-        (emitter.a.finish().map_err(asm_error)?, None)
-    };
-    Ok((
-        WidthEmission {
-            bytes,
-            frame_bytes: frame.frame_bytes(),
-            block_offsets,
-            check_sites: emitter.check_sites,
-            guards: emitter.guards,
-            trap_offset,
-            result: plan.result,
-        },
-        body,
-    ))
+    let (emission, body) = emitter.finish_mode(
+        block_offsets,
+        plan.result,
+        selected.then(|| FunctionId::new(plan.function)),
+    )?;
+    Ok((emission, edges, body))
 }
 
 #[cfg(test)]
@@ -825,6 +1109,108 @@ mod tests {
         if let Some(reverified) = rable_logic::verify(&mir).verified {
             assert!(emit_width(&reverified).is_err());
         }
+        assert!(emit_width(&proof).is_ok());
+    }
+
+    fn assert_loop_edges(proof: &VerifiedProgram, code: &LoopEmission) {
+        use rable_mir::Terminator;
+        let source = &proof.program().functions[0];
+        let mut expected = Vec::new();
+        for (from, block) in source.blocks.iter().enumerate() {
+            if proof.block_unreachable("main", from) {
+                let offset = code.width.block_offsets[from];
+                assert_eq!(&code.width.bytes[offset..offset + 2], &[0x0f, 0x0b]);
+                continue;
+            }
+            match &block.terminator {
+                Terminator::Goto(to) => expected.push((from, *to, LoopEdgeKind::Jump)),
+                Terminator::Branch {
+                    then_block,
+                    else_block,
+                    ..
+                } => {
+                    expected.push((from, *then_block, LoopEdgeKind::BranchTrue));
+                    expected.push((from, *else_block, LoopEdgeKind::BranchFalse));
+                }
+                Terminator::Return(_) => {}
+                other => panic!("unsupported live source terminator: {other:?}"),
+            }
+        }
+        assert_eq!(
+            code.edges
+                .iter()
+                .map(|edge| (edge.from, edge.to, edge.kind))
+                .collect::<Vec<_>>(),
+            expected
+        );
+        for edge in &code.edges {
+            let op = match edge.kind {
+                LoopEdgeKind::BranchTrue => &[0x0f, 0x85][..],
+                LoopEdgeKind::Jump | LoopEdgeKind::BranchFalse => &[0xe9][..],
+            };
+            let start = edge.offset;
+            let displacement = start + op.len();
+            let end = displacement + 4;
+            assert_eq!(&code.width.bytes[start..displacement], op);
+            let delta = i32::from_le_bytes(code.width.bytes[displacement..end].try_into().unwrap());
+            let target = end.checked_add_signed(delta as isize).unwrap();
+            assert_eq!(target, code.width.block_offsets[edge.to]);
+            assert!(start >= code.width.block_offsets[edge.from]);
+            if edge.from + 1 < source.blocks.len() {
+                assert!(end <= code.width.block_offsets[edge.from + 1]);
+            }
+        }
+        for header in &code.headers {
+            assert!(source.blocks[header.block].decreases.is_some());
+            assert_eq!(header.dead, proof.block_unreachable("main", header.block));
+            for from in &header.backedges {
+                assert!(!header.dead);
+                assert!(
+                    code.edges
+                        .iter()
+                        .any(|edge| { edge.from == *from && edge.to == header.block })
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ranked_loop_text_preserves_original_edges_and_closed_width_gate() {
+        let fixtures = [
+            "#[verified] #[total] fn main()->u64 ensures{result==3}{let mut x:u64=0;while x<3 invariant{x<=3} decreases{3-x}{x=x+1;}return x;}",
+            "#[verified] #[total] fn main()->i8 ensures{result==42}{for i:i8 in -2..2 {if i==0 {continue;} if i==1 {break;} let k:i8=i;}return 42;}",
+        ];
+        for source in fixtures {
+            let proof = verify(source).unwrap();
+            assert!(emit_width(&proof).is_err());
+            let code = emit_loop_width(&proof).unwrap();
+            assert_loop_edges(&proof, &code);
+            assert_eq!(code.headers.len(), 1);
+            assert!(!code.headers[0].backedges.is_empty());
+            assert!(!code.width.check_sites.is_empty());
+            let again = emit_loop_width(&proof).unwrap();
+            assert_eq!(code.width.bytes, again.width.bytes);
+            assert_eq!(code.edges, again.edges);
+            assert_eq!(code.headers, again.headers);
+        }
+    }
+
+    #[test]
+    fn zero_or_reversed_loop_does_not_invent_live_backedges() {
+        let fixtures = [
+            "#[verified] #[total] fn main()->u64 ensures{result==42}{for i:i8 in 2..-2 {let k:i8=i;}return 42;}",
+            "#[verified] #[total] fn main()->u64 ensures{result==42}{while false invariant{true} decreases{0} {let k:u64=1;}return 42;}",
+        ];
+        for source in fixtures {
+            let proof = verify(source).unwrap();
+            let code = emit_loop_width(&proof).unwrap();
+            assert_loop_edges(&proof, &code);
+            assert_eq!(code.headers.len(), 1);
+            assert!(code.headers[0].backedges.is_empty());
+        }
+        let proof =
+            verify("#[verified] #[total] fn main()->u64 ensures{result==42}{return 42;}").unwrap();
+        assert!(emit_loop_width(&proof).is_err());
         assert!(emit_width(&proof).is_ok());
     }
 }

@@ -1,0 +1,269 @@
+//! Source-bound wide scalar call catalog for the future multi-function O0
+//! route. Metadata only: no emitter, public admission, or executable token.
+//! Caller scratch sizes are shape inputs, not evidence that a body can be
+//! lowered. The later exact body planner must derive those sizes internally.
+use super::width_abi::{WideCall, WideFrame};
+use rable_logic::VerifiedProgram;
+use rable_mir::{Place, Statement, Terminator};
+use std::collections::{BTreeMap, BTreeSet};
+
+const MAX_FUNCTIONS: usize = 16;
+const MAX_CALL_SITES: usize = 4096;
+const MAX_DEPTH: usize = 8;
+const MAX_CHAIN_BYTES: usize = 32 * 1024;
+
+fn err(why: &str) -> String {
+    format!("private wide O0 call catalog: {why}")
+}
+
+#[derive(Debug)]
+pub(super) struct WideSite<'p> {
+    pub(super) caller: usize,
+    pub(super) callee: usize,
+    pub(super) call: WideCall<'p>,
+}
+
+#[derive(Debug)]
+pub(super) struct WideCallCatalog<'p> {
+    proof: &'p VerifiedProgram,
+    entry: usize,
+    frames: Vec<WideFrame<'p>>,
+    sites: Vec<WideSite<'p>>,
+    max_depth: usize,
+    max_chain_bytes: usize,
+}
+
+fn visit(
+    id: usize,
+    adjacency: &[BTreeSet<usize>],
+    frames: &[WideFrame<'_>],
+    active: &mut BTreeSet<usize>,
+    visited: &mut BTreeMap<usize, (usize, usize)>,
+) -> Result<(usize, usize), String> {
+    if let Some(&known) = visited.get(&id) {
+        return Ok(known);
+    }
+    if active.len() >= MAX_DEPTH || !active.insert(id) {
+        return Err(err("recursive or excessively deep stored call graph"));
+    }
+    let mut child_depth = 0;
+    let mut child_bytes = 0;
+    for &next in &adjacency[id] {
+        let (depth, bytes) = visit(next, adjacency, frames, active, visited)?;
+        child_depth = child_depth.max(depth);
+        child_bytes = child_bytes.max(bytes);
+    }
+    active.remove(&id);
+    let depth = child_depth + 1;
+    let bytes = frames[id]
+        .activation_bytes()
+        .checked_add(child_bytes)
+        .ok_or_else(|| err("activation chain extent overflow"))?;
+    if depth > MAX_DEPTH || bytes > MAX_CHAIN_BYTES {
+        return Err(err("stored call chain exceeds private budget"));
+    }
+    visited.insert(id, (depth, bytes));
+    Ok((depth, bytes))
+}
+
+impl<'p> WideCallCatalog<'p> {
+    pub(super) fn from_proof(
+        proof: &'p VerifiedProgram,
+        scratch_words: &[usize],
+    ) -> Result<Self, String> {
+        let program = proof.program();
+        let functions = &program.functions;
+        if !(2..=MAX_FUNCTIONS).contains(&functions.len()) || scratch_words.len() != functions.len()
+        {
+            return Err(err("expected exact bounded multi-function scratch table"));
+        }
+        let mut names = BTreeMap::new();
+        for (i, f) in functions.iter().enumerate() {
+            if names.insert(f.name.as_str(), i).is_some() {
+                return Err(err("duplicate original function identity"));
+            }
+        }
+        let entry = *names
+            .get("main")
+            .ok_or_else(|| err("original main absent"))?;
+        if !functions[entry].params.is_empty() {
+            return Err(err("original main must be parameterless"));
+        }
+        let mut adjacency = vec![BTreeSet::new(); functions.len()];
+        let mut staged = vec![0usize; functions.len()];
+        let mut stored = Vec::new();
+        for (caller, function) in functions.iter().enumerate() {
+            if function.blocks.len() > super::MAX_BLOCKS || function.entry >= function.blocks.len()
+            {
+                return Err(err("original function block extent"));
+            }
+            let mut statement_count = 0usize;
+            for (block, body) in function.blocks.iter().enumerate() {
+                statement_count = statement_count
+                    .checked_add(body.statements.len())
+                    .filter(|&n| n <= super::MAX_STATEMENTS)
+                    .ok_or_else(|| err("original function statement extent"))?;
+                for (statement, operation) in body.statements.iter().enumerate() {
+                    match operation {
+                        Statement::Call {
+                            function: name,
+                            args,
+                            ..
+                        } => {
+                            let callee = *names
+                                .get(name.as_str())
+                                .ok_or_else(|| err("stored call target absent"))?;
+                            if callee == entry || args.len() > 6 || stored.len() == MAX_CALL_SITES {
+                                return Err(err("stored call root, arity or site bound"));
+                            }
+                            // Include proof-dead calls, not just emitted ones.
+                            adjacency[caller].insert(callee);
+                            staged[caller] = staged[caller].max(args.len());
+                            stored.push((caller, block, statement, callee));
+                        }
+                        Statement::Assign {
+                            place: Place::Local(local),
+                            value,
+                        } if function
+                            .locals
+                            .get(*local)
+                            .is_some_and(|l| l.ty == value.ty) => {}
+                        Statement::Assign { .. } => return Err(err("unsupported stored place")),
+                        Statement::Check { id, .. }
+                            if proof.check_proved(&function.name, *id)
+                                || proof.block_unreachable(&function.name, block) => {}
+                        Statement::Check { .. } => return Err(err("live original check unproved")),
+                    }
+                }
+                match &body.terminator {
+                    Terminator::Goto(to) if *to < function.blocks.len() => {}
+                    Terminator::Branch {
+                        condition,
+                        then_block,
+                        else_block,
+                    } if condition.ty == rable_mir::Ty::Bool
+                        && *then_block < function.blocks.len()
+                        && *else_block < function.blocks.len() => {}
+                    Terminator::Return(value) if value.ty == function.ret => {}
+                    Terminator::Unreachable if proof.block_unreachable(&function.name, block) => {}
+                    _ => return Err(err("invalid stored source terminator")),
+                }
+            }
+        }
+        let frames = (0..functions.len())
+            .map(|i| WideFrame::from_proof(proof, i, scratch_words[i], staged[i]))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut visited = BTreeMap::new();
+        let (max_depth, max_chain_bytes) = visit(
+            entry,
+            &adjacency,
+            &frames,
+            &mut BTreeSet::new(),
+            &mut visited,
+        )?;
+        if visited.len() != functions.len() {
+            return Err(err(
+                "stored graph does not close over all original functions",
+            ));
+        }
+        let sites = stored
+            .into_iter()
+            .map(|(caller, block, statement, callee)| {
+                let call = WideCall::new(&frames[caller], &frames[callee], block, statement)?;
+                if !std::ptr::eq(call.caller, &functions[caller])
+                    || !std::ptr::eq(call.callee, &functions[callee])
+                {
+                    return Err(err("stored call identities differ from original proof"));
+                }
+                Ok(WideSite {
+                    caller,
+                    callee,
+                    call,
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        Ok(Self {
+            proof,
+            entry,
+            frames,
+            sites,
+            max_depth,
+            max_chain_bytes,
+        })
+    }
+
+    pub(super) fn proof(&self) -> &'p VerifiedProgram {
+        self.proof
+    }
+    pub(super) fn entry(&self) -> usize {
+        self.entry
+    }
+    pub(super) fn frame(&self, id: usize) -> Option<&WideFrame<'p>> {
+        self.frames.get(id)
+    }
+    pub(super) fn sites(&self) -> &[WideSite<'p>] {
+        &self.sites
+    }
+    pub(super) fn max_depth(&self) -> usize {
+        self.max_depth
+    }
+    pub(super) fn max_chain_bytes(&self) -> usize {
+        self.max_chain_bytes
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn proof(source: &str) -> VerifiedProgram {
+        let parsed = rable_syntax::parse(source).unwrap();
+        let mir = rable_mir::lower(&parsed).unwrap();
+        rable_logic::verify(&mir).verified.unwrap()
+    }
+
+    #[test]
+    fn original_wide_call_catalog_binds_typed_roles_without_emission() {
+        let p = proof(
+            "#[verified] #[total] fn identity(x:i8, yes:bool, other:u16)->i8 ensures{result==x}{return x;} #[verified] #[total] fn main()->i8 ensures{result==-1}{let x:i8=-1;let u:u16=65535;return identity(x,true,u);}",
+        );
+        let catalog = WideCallCatalog::from_proof(&p, &[2, 2]).unwrap();
+        assert!(std::ptr::eq(catalog.proof(), &p));
+        assert_eq!(catalog.max_depth(), 2);
+        let root = catalog.frame(catalog.entry()).unwrap();
+        assert_eq!(root.source().name, "main");
+        assert_eq!(root.staging_words(), 3);
+        assert_eq!(catalog.sites().len(), 1);
+        let site = &catalog.sites()[0];
+        assert_eq!(site.caller, catalog.entry());
+        let child = catalog.frame(site.callee).unwrap();
+        assert_eq!(child.source().name, "identity");
+        assert_eq!(
+            catalog.max_chain_bytes(),
+            root.activation_bytes() + child.activation_bytes()
+        );
+        for (i, arg) in site.call.arguments.iter().enumerate() {
+            assert_eq!(arg.staged_in, root.staging(i).unwrap());
+            assert_eq!(arg.received_in, child.parameters()[i].received_in);
+        }
+        let a = &site.call.arguments[0];
+        assert!(a.observe(u64::MAX, u64::MAX, u64::MAX).is_ok());
+        assert!(a.observe(u64::MAX, 255, u64::MAX).is_err());
+        assert!(
+            site.call
+                .observe_result(u64::MAX, u64::MAX, u64::MAX)
+                .is_ok()
+        );
+        assert!(site.call.observe_result(u64::MAX, 255, 255).is_err());
+        assert!(WideCallCatalog::from_proof(&p, &[256, 256]).is_err());
+        assert!(WideCallCatalog::from_proof(&p, &[2]).is_err());
+    }
+
+    #[test]
+    fn missing_closed_original_graph_rejects_even_if_all_functions_verified() {
+        let p = proof(
+            "#[verified] #[total] fn unused()->u8 ensures{result==7}{return 7;} #[verified] #[total] fn main()->u8 ensures{result==42}{return 42;}",
+        );
+        assert!(WideCallCatalog::from_proof(&p, &[0, 0]).is_err());
+    }
+}

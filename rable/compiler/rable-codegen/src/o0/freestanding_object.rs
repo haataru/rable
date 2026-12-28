@@ -25,7 +25,7 @@ fn selected_id(proof: &VerifiedProgram, entry: &str) -> Result<usize, String> {
 /// exact, including the unselected original declarations. Only the selected
 /// noncalling body participates in this first closed object's text extent.
 #[derive(Debug)]
-struct Candidate {
+pub(super) struct Candidate {
     original: Program,
     entry: String,
     selected: usize,
@@ -33,7 +33,11 @@ struct Candidate {
     bytes: Vec<u8>,
 }
 impl Candidate {
-    fn build(proof: &VerifiedProgram, entry: &str) -> Result<Self, String> {
+    pub(super) fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    pub(super) fn build(proof: &VerifiedProgram, entry: &str) -> Result<Self, String> {
         let selected = selected_id(proof, entry)?;
         let (actual, text) = lower::lower_selected(proof, entry)?;
         if actual != selected || text.entry_offset != 0 {
@@ -60,7 +64,7 @@ impl Candidate {
         Ok(result)
     }
 
-    fn check_binding(&self, proof: &VerifiedProgram, entry: &str) -> Result<(), String> {
+    pub(super) fn check_binding(&self, proof: &VerifiedProgram, entry: &str) -> Result<(), String> {
         if self.original != *proof.program()
             || self.entry != entry
             || self.selected != selected_id(proof, entry)?
@@ -89,7 +93,11 @@ impl Candidate {
         )
     }
 
-    fn observe(&self, proof: &VerifiedProgram, entry: &str) -> Result<ElfObservation, String> {
+    pub(super) fn observe(
+        &self,
+        proof: &VerifiedProgram,
+        entry: &str,
+    ) -> Result<ElfObservation, String> {
         self.check_binding(proof, entry)?;
         observe_object(proof, entry, &self.bytes)
     }
@@ -238,7 +246,7 @@ fn observe_object(
 /// call graph, with one selected zero-argument entry and no unrelated
 /// functions, imports, unresolved relocation or external link stage.
 #[derive(Debug)]
-struct DirectCandidate {
+pub(super) struct DirectCandidate {
     original: Program,
     entry: String,
     selected: usize,
@@ -259,7 +267,11 @@ fn direct_ranges(direct: &super::direct::DirectArtifact) -> Vec<object::Function
 }
 
 impl DirectCandidate {
-    fn build(proof: &VerifiedProgram, entry: &str) -> Result<Self, String> {
+    pub(super) fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    pub(super) fn build(proof: &VerifiedProgram, entry: &str) -> Result<Self, String> {
         let selected = selected_id(proof, entry)?;
         let direct = super::direct::build_direct_selected(proof, entry)?;
         let ranges = direct_ranges(&direct);
@@ -285,7 +297,7 @@ impl DirectCandidate {
         Ok(candidate)
     }
 
-    fn check_binding(&self, proof: &VerifiedProgram, entry: &str) -> Result<(), String> {
+    pub(super) fn check_binding(&self, proof: &VerifiedProgram, entry: &str) -> Result<(), String> {
         if self.original != *proof.program()
             || self.entry != entry
             || self.selected != selected_id(proof, entry)?
@@ -311,7 +323,7 @@ impl DirectCandidate {
         )
     }
 
-    fn observe(
+    pub(super) fn observe(
         &self,
         proof: &VerifiedProgram,
         entry: &str,

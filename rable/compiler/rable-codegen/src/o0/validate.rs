@@ -100,12 +100,17 @@ fn compare_image(
 /// parsed again from an external path or expected status supplied by the
 /// candidate emitter. Validation is not a public admission token.
 pub(super) fn validate(p: &VerifiedProgram, candidate: &Artifact) -> Result<(), String> {
+    observe(p, candidate).map(|_| ())
+}
+
+/// The private shared backend interface can retain the complete observation
+/// without re-decoding or weakening the existing exact scalar validation.
+pub(super) fn observe(p: &VerifiedProgram, candidate: &Artifact) -> Result<ElfObservation, String> {
     candidate.check_binding(p)?;
     if candidate.program() != p.program() {
         return Err(fail("O0 artifact carries different original verified MIR"));
     }
-    compare_image(p, candidate.bytes(), candidate.text_entry_offset())?;
-    Ok(())
+    compare_image(p, candidate.bytes(), candidate.text_entry_offset())
 }
 
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]

@@ -17,7 +17,7 @@ const MAX_ACTIONS: usize = 16_384;
 fn error(why: &str) -> String {
     format!("private scalar width plan: {why}")
 }
-fn word(ty: &Ty) -> Result<WordKind, String> {
+pub(super) fn word(ty: &Ty) -> Result<WordKind, String> {
     WordKind::from_ty(ty).map_err(|why| format!("private scalar width type: {why:?}"))
 }
 fn int(kind: WordKind) -> bool {
@@ -51,9 +51,9 @@ pub(super) struct GuardSite {
     pub(super) kind: CheckKind,
 }
 #[derive(Clone, Copy)]
-struct Adjacent<'s> {
-    site: GuardSite,
-    predicate: &'s Expr,
+pub(super) struct Adjacent<'s> {
+    pub(super) site: GuardSite,
+    pub(super) predicate: &'s Expr,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -203,13 +203,13 @@ fn bind(
     Ok(guard.site)
 }
 
-struct Planner<'p> {
-    locals: &'p [WordKind],
-    scratch: usize,
-    actions: usize,
+pub(super) struct Planner<'p> {
+    pub(super) locals: &'p [WordKind],
+    pub(super) scratch: usize,
+    pub(super) actions: usize,
 }
 impl Planner<'_> {
-    fn push(&mut self, out: &mut Vec<Action>, action: Action) -> Result<(), String> {
+    pub(super) fn push(&mut self, out: &mut Vec<Action>, action: Action) -> Result<(), String> {
         self.actions = self
             .actions
             .checked_add(1)
@@ -372,14 +372,66 @@ impl Planner<'_> {
         }
     }
 
-    fn value(&mut self, e: &Expr, guard: Option<Adjacent<'_>>) -> Result<Vec<Action>, String> {
+    pub(super) fn value(
+        &mut self,
+        e: &Expr,
+        guard: Option<Adjacent<'_>>,
+    ) -> Result<Vec<Action>, String> {
         let mut actions = vec![];
         self.expr(e, 0, 0, guard, &mut actions)?;
         Ok(actions)
     }
 }
 
-fn edges(tail: &Tail) -> Vec<BlockId> {
+/// Reuse exactly the scalar expression planner in a separate aggregate
+/// frame. Scalar local IDs are still original MIR IDs, not flattened stack
+/// offsets; prevalidate every expression local against its actual type so
+/// a non-scalar local can never be mistaken for a scalar placeholder.
+/// Scratch indices remain relative to one evaluational expression bank.
+pub(super) fn plan_projection_free_scalar(
+    source: &Function,
+    expr: &Expr,
+    adjacent: Option<(GuardSite, &Expr)>,
+) -> Result<(Vec<Action>, usize), String> {
+    fn original_locals(source: &Function, e: &Expr, depth: usize) -> Result<(), String> {
+        if depth > MAX_DEPTH {
+            return Err(error("expression depth budget"));
+        }
+        word(&e.ty)?;
+        match &e.kind {
+            ExprKind::Int(_) | ExprKind::Bool(_) => Ok(()),
+            ExprKind::Local(id) => {
+                if source.locals.get(*id).map(|local| &local.ty) != Some(&e.ty) {
+                    return Err(error("original scalar local identity differs"));
+                }
+                Ok(())
+            }
+            ExprKind::Unary(_, x) | ExprKind::Cast(x) => original_locals(source, x, depth + 1),
+            ExprKind::Binary(_, a, b) => {
+                original_locals(source, a, depth + 1)?;
+                original_locals(source, b, depth + 1)
+            }
+            _ => Err(error("scalar expression requires materialized projections")),
+        }
+    }
+    original_locals(source, expr, 0)?;
+    let locals = source
+        .locals
+        .iter()
+        .map(|local| word(&local.ty).unwrap_or(WordKind::Bool))
+        .collect::<Vec<_>>();
+    let mut planner = Planner {
+        locals: &locals,
+        scratch: 0,
+        actions: 0,
+    };
+    let ops = planner.value(
+        expr,
+        adjacent.map(|(site, predicate)| Adjacent { site, predicate }),
+    )?;
+    Ok((ops, planner.scratch))
+}
+pub(super) fn edges(tail: &Tail) -> Vec<BlockId> {
     match tail {
         Tail::Jump(to) => vec![*to],
         Tail::Branch { yes, no, .. } if yes == no => vec![*yes],
@@ -391,8 +443,17 @@ fn edges(tail: &Tail) -> Vec<BlockId> {
 // Independently check planned local/scratch reads and typed accumulator
 // flow. Scratch is scoped to one expression, not available across MIR
 // statements. The checks do not execute arithmetic; they validate roles.
-fn actions(
+pub(super) fn actions(
     plan: &WidthPlan<'_>,
+    ops: &[Action],
+    initialized: &mut BTreeSet<usize>,
+) -> Result<WordKind, String> {
+    validate_actions(&plan.locals, plan.scratch_words, ops, initialized)
+}
+
+pub(super) fn validate_actions(
+    locals: &[WordKind],
+    scratch_words: usize,
     ops: &[Action],
     initialized: &mut BTreeSet<usize>,
 ) -> Result<WordKind, String> {
@@ -421,21 +482,21 @@ fn actions(
                 register = Some(kind);
             }
             Action::Local { local, kind } => {
-                if plan.locals.get(local) != Some(&kind) || !initialized.contains(&local) {
+                if locals.get(local) != Some(&kind) || !initialized.contains(&local) {
                     return Err(error("uninitialized or differently typed source local"));
                 }
                 register = Some(kind);
             }
             Action::Spill { scratch: i, kind } => {
                 expect(register, kind)?;
-                if i >= plan.scratch_words {
+                if i >= scratch_words {
                     return Err(error("scratch outside frame"));
                 }
                 slot.insert(i, kind);
             }
             Action::Store { local, kind } => {
                 expect(register, kind)?;
-                if plan.locals.get(local) != Some(&kind) {
+                if locals.get(local) != Some(&kind) {
                     return Err(error("source destination type differs"));
                 }
                 initialized.insert(local);
@@ -472,6 +533,53 @@ fn actions(
     register.ok_or_else(|| error("empty expression plan"))
 }
 
+pub(super) fn validate_action_guards(
+    ops: &[Action],
+    adjacent: Option<GuardSite>,
+) -> Result<(), String> {
+    let mut guarded = 0;
+    for op in ops {
+        let guard = match op {
+            Action::Arithmetic { op, guard, .. } => {
+                let expected = match op {
+                    BinOp::Add | BinOp::Sub | BinOp::Mul => CheckKind::Overflow,
+                    BinOp::Div | BinOp::Rem => CheckKind::Division,
+                    _ => return Err(error("invalid checked arithmetic opcode")),
+                };
+                if guard.kind != expected {
+                    return Err(error("arithmetic guard kind differs"));
+                }
+                Some(*guard)
+            }
+            Action::CheckedNeg { guard, .. } | Action::CheckedCast { guard, .. } => {
+                if guard.kind != CheckKind::Overflow {
+                    return Err(error("negation or cast guard kind differs"));
+                }
+                Some(*guard)
+            }
+            Action::Finite {
+                op, shift_guard, ..
+            } => match (op, shift_guard) {
+                (BinOp::Shl | BinOp::Shr, Some(guard)) if guard.kind == CheckKind::Shift => {
+                    Some(*guard)
+                }
+                (BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor, None) => None,
+                _ => return Err(error("finite operation lost exact guard classification")),
+            },
+            _ => None,
+        };
+        if let Some(guard) = guard {
+            guarded += 1;
+            if Some(guard) != adjacent || guarded > 1 {
+                return Err(error(
+                    "planned checked action lost exact adjacent source site",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 // Rebind every admitted checked action to its retained source check again
 // at the plan boundary. This does not turn a proof-dead check into proof
 // evidence, and a checked action cannot borrow an earlier unrelated check
@@ -497,49 +605,6 @@ fn validate_guard_bindings(plan: &WidthPlan<'_>) -> Result<(), String> {
     {
         return Err(error("retained width source shape differs"));
     }
-    let check_actions = |ops: &[Action], adjacent: Option<GuardSite>| -> Result<(), String> {
-        let mut guarded = 0;
-        for op in ops {
-            let guard = match op {
-                Action::Arithmetic { op, guard, .. } => {
-                    let expected = match op {
-                        BinOp::Add | BinOp::Sub | BinOp::Mul => CheckKind::Overflow,
-                        BinOp::Div | BinOp::Rem => CheckKind::Division,
-                        _ => return Err(error("invalid checked arithmetic opcode")),
-                    };
-                    if guard.kind != expected {
-                        return Err(error("arithmetic guard kind differs"));
-                    }
-                    Some(*guard)
-                }
-                Action::CheckedNeg { guard, .. } | Action::CheckedCast { guard, .. } => {
-                    if guard.kind != CheckKind::Overflow {
-                        return Err(error("negation or cast guard kind differs"));
-                    }
-                    Some(*guard)
-                }
-                Action::Finite {
-                    op, shift_guard, ..
-                } => match (op, shift_guard) {
-                    (BinOp::Shl | BinOp::Shr, Some(guard)) if guard.kind == CheckKind::Shift => {
-                        Some(*guard)
-                    }
-                    (BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor, None) => None,
-                    _ => return Err(error("finite operation lost exact guard classification")),
-                },
-                _ => None,
-            };
-            if let Some(guard) = guard {
-                guarded += 1;
-                if Some(guard) != adjacent || guarded > 1 {
-                    return Err(error(
-                        "planned checked action lost exact adjacent source site",
-                    ));
-                }
-            }
-        }
-        Ok(())
-    };
     for (id, block) in plan.blocks.iter().enumerate() {
         let source = &f.blocks[id];
         if matches!(block.tail, Tail::Trap) {
@@ -576,14 +641,14 @@ fn validate_guard_bindings(plan: &WidthPlan<'_>) -> Result<(), String> {
                     adjacent = Some(*site);
                 }
                 (Step::Assign(ops), Statement::Assign { .. }) => {
-                    check_actions(ops, adjacent.take())?
+                    validate_action_guards(ops, adjacent.take())?
                 }
                 _ => return Err(error("planned source statement kind differs")),
             }
         }
         match &block.tail {
             Tail::Return(ops) | Tail::Branch { condition: ops, .. } => {
-                check_actions(ops, adjacent.take())?
+                validate_action_guards(ops, adjacent.take())?
             }
             _ => {}
         }
@@ -810,7 +875,6 @@ fn source_body<'p>(proof: &'p VerifiedProgram, f: &Function) -> Result<WidthPlan
         blocks,
     };
     validate_guard_bindings(&plan)?;
-    validate_flow(&plan)?;
     Ok(plan)
 }
 
@@ -818,6 +882,17 @@ fn source_body<'p>(proof: &'p VerifiedProgram, f: &Function) -> Result<WidthPlan
 /// call gate remains separate until the width ABI and assembler have their
 /// own independent acceptance. No public/wider code path is created.
 pub(super) fn plan_width(proof: &VerifiedProgram) -> Result<WidthPlan<'_>, String> {
+    let draft = draft_width_plan(proof)?;
+    validate_flow(&draft)?;
+    Ok(draft)
+}
+
+/// Internal typed body draft for the separate loop CFG planner only.
+/// The exact source/check bindings are checked, but CFG definite-init and
+/// termination-shape policy have NOT been checked here. A consumer must
+/// use the appropriate full plan (scalar acyclic or ranked loop), never
+/// emit bytes directly from this draft.
+pub(super) fn draft_width_plan(proof: &VerifiedProgram) -> Result<WidthPlan<'_>, String> {
     let [f] = proof.program().functions.as_slice() else {
         return Err(error("exact one function width pilot"));
     };
@@ -832,7 +907,9 @@ pub(super) fn plan_selected_width<'p>(
     entry: &str,
 ) -> Result<WidthPlan<'p>, String> {
     let f = rable_mir::freestanding_scalar_entry(proof.program(), entry)?;
-    source_body(proof, f)
+    let draft = source_body(proof, f)?;
+    validate_flow(&draft)?;
+    Ok(draft)
 }
 
 #[cfg(test)]
@@ -1091,5 +1168,11 @@ mod tests {
             .unwrap();
         guard.statement += 1;
         assert!(validate_guard_bindings(&p).is_err());
+    }
+
+    #[test]
+    fn selected_width_still_requires_acyclic_plan_after_loop_integration() {
+        let selected = verify("#[verified] #[total] fn selected()->u64 ensures{result==3}{let mut x:u64=0;while x<3 invariant{x<=3} decreases{3-x}{x=x+1;}return x;}").unwrap();
+        assert!(plan_selected_width(&selected, "selected").is_err());
     }
 }

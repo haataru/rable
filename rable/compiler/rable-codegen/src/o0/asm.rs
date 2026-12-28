@@ -6,8 +6,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+#[path = "asm/copy_stack.rs"]
+mod copy_stack;
 #[path = "asm/resource.rs"]
 pub(super) mod resource;
+pub(super) use copy_stack::{
+    CellWidth, DispatchArm, DispatchSite, FrameRegion, IndexSign, IndexedProjection, RawCell,
+};
+
 #[path = "asm/widths.rs"]
 mod widths;
 pub(super) use widths::{DivisionResult, IntegerWidth, ShiftDirection, Signedness};
@@ -241,10 +247,33 @@ impl FrameLayout {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum AsmError {
     FrameTooLarge(usize),
-    InvalidSlot { index: usize, slots: usize },
+    InvalidSlot {
+        index: usize,
+        slots: usize,
+    },
     MissingFrame,
     FrameNotAtStart,
     SlotFrameMismatch,
+    InvalidRegion {
+        first: usize,
+        words: usize,
+        slots: usize,
+    },
+    InvalidProjection {
+        offset: usize,
+        words: usize,
+        extent: usize,
+    },
+    InvalidRawCell {
+        offset: usize,
+        bytes: usize,
+    },
+    RegionFrameMismatch,
+    RegionLengthMismatch,
+    OverlappingRegions,
+    InvalidIndexedProjection,
+    InvalidIndexSlot,
+    IndexAliasesRegion,
     UnsupportedScratchRegister(Register),
     InvalidArgumentRegister(usize),
     TextTooLarge,
@@ -253,7 +282,10 @@ pub(super) enum AsmError {
     DuplicateLabel(usize),
     UnboundLabel(usize),
     InvalidBranchTarget(usize),
-    RelativeOutOfRange { target: usize, next: usize },
+    RelativeOutOfRange {
+        target: usize,
+        next: usize,
+    },
     InvalidFixup,
     UnlinkedCalls,
     TooManyFunctions,
@@ -279,6 +311,46 @@ impl fmt::Display for AsmError {
             Self::FrameNotAtStart => f.write_str("O0 frame prologue must be emitted once at start"),
             Self::SlotFrameMismatch => {
                 f.write_str("O0 stack slot belongs to a different frame layout")
+            }
+            Self::InvalidRegion {
+                first,
+                words,
+                slots,
+            } => {
+                write!(
+                    f,
+                    "O0 region at word {first} of length {words} is outside frame of {slots}"
+                )
+            }
+            Self::InvalidProjection {
+                offset,
+                words,
+                extent,
+            } => {
+                write!(
+                    f,
+                    "O0 region projection at {offset} of length {words} is outside {extent} words"
+                )
+            }
+            Self::InvalidRawCell { offset, bytes } => {
+                write!(
+                    f,
+                    "O0 raw cell of {bytes} bytes at lane offset {offset} is unaligned or crosses its lane"
+                )
+            }
+            Self::RegionFrameMismatch => f.write_str("O0 region belongs to another frame layout"),
+            Self::RegionLengthMismatch => {
+                f.write_str("O0 fixed copy regions have different word lengths")
+            }
+            Self::OverlappingRegions => f.write_str("O0 fixed copy regions overlap"),
+            Self::InvalidIndexedProjection => {
+                f.write_str("O0 dynamic fixed-array projection geometry differs")
+            }
+            Self::InvalidIndexSlot => {
+                f.write_str("O0 dynamic index is not an exact scalar frame slot")
+            }
+            Self::IndexAliasesRegion => {
+                f.write_str("O0 dynamic index aliases an array or staging region")
             }
             Self::UnsupportedScratchRegister(register) => {
                 write!(f, "O0 scratch instruction cannot use {register:?}")

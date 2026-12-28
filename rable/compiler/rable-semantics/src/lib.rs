@@ -236,6 +236,27 @@ pub fn execute_closed_o0_calls(
         .map_err(|e| format!("O0 source trace incomplete: {e:?}"))
 }
 
+#[doc(hidden)]
+pub use rable_x86_model::{
+    WidthCompare, WidthGuardKind, WidthGuardPlan, WidthGuardRegion, check_closed_o0_width_guards,
+    check_selected_o0_width_guards,
+};
+
+#[doc(hidden)]
+pub use rable_x86_model::{
+    O0LoopEdge, O0LoopEdgeKind, O0LoopEvent, O0LoopMachinePlan, O0LoopObservation,
+    model_closed_o0_loop_elf,
+};
+/// Private successful root source CFG trace, on the ordinary interpreter.
+#[doc(hidden)]
+pub fn execute_closed_o0_loop(
+    program: &Program,
+    fuel: u64,
+) -> Result<(Value, Vec<O0LoopEvent>), String> {
+    machine::execute_closed_o0_loop(program, fuel)
+        .map_err(|why| format!("O0 source loop trace incomplete: {why:?}"))
+}
+
 /// Concrete trace of the original selected freestanding entry, preserving
 /// original function/site identities. Model-only, no execution of an ELF.
 #[doc(hidden)]
@@ -248,8 +269,55 @@ pub fn execute_selected_o0_calls(
     machine::execute_selected_o0_calls(program, entry, fuel)
         .map_err(|e| format!("O0 source trace incomplete: {e:?}"))
 }
+
+/// Opt-in ordinary source trace for closed private Copy staging. Nominal
+/// values and uninitialized roots are retained, never flattened by emitter.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CopySourceSite {
+    Assign { block: usize, statement: usize },
+    Branch { block: usize },
+    Return { block: usize },
+}
+#[doc(hidden)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CopySourceEvent {
+    Enter(usize),
+    Stage {
+        site: CopySourceSite,
+        before: Vec<Option<Value>>,
+        rhs: Value,
+        after: Vec<Option<Value>>,
+    },
+}
+#[doc(hidden)]
+pub fn execute_closed_o0_copy(
+    program: &Program,
+    fuel: u64,
+) -> Result<(Value, Vec<CopySourceEvent>), String> {
+    machine::execute_closed_o0_copy(program, fuel)
+        .map_err(|why| format!("Copy source trace incomplete: {why:?}"))
+}
+
 #[doc(hidden)]
 pub use rable_x86_model::{
-    WidthCompare, WidthGuardKind, WidthGuardPlan, WidthGuardRegion, check_closed_o0_width_guards,
-    check_selected_o0_width_guards,
+    CopyMachineBlock, CopyMachineEvent, CopyMachineFill, CopyMachineFillKind,
+    CopyMachineObservation, CopyMachinePlan, CopyMachineStage, CopyMachineTail,
+    model_closed_o0_copy_elf,
 };
+
+#[doc(hidden)]
+pub use rable_x86_model::{CopyDynamicArm, CopyDynamicStage, model_closed_o0_dynamic_copy_elf};
+
+/// Opt-in finite-width direct source trace; old scalar route stays narrow.
+#[doc(hidden)]
+pub fn execute_closed_o0_wide_calls(
+    program: &Program,
+    fuel: u64,
+) -> Result<(Value, Vec<O0CallEvent>), String> {
+    machine::execute_closed_o0_wide_calls(program, fuel)
+        .map_err(|why| format!("O0 wide source trace incomplete: {why:?}"))
+}
+
+#[doc(hidden)]
+pub use rable_x86_model::{WideCallFunction, WideCallTail, model_closed_o0_wide_calls_elf};
