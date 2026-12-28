@@ -30,6 +30,9 @@ use rable_semantics::{
 mod cases;
 #[path = "closed_resource_graph_fixture.rs"]
 mod graph;
+#[cfg(test)]
+#[path = "closed_resource_mixed_fixture.rs"]
+mod mixed;
 pub use graph::{ClosedResourceArtifactReport, build_closed_resource_elf};
 
 const TRAP: TrapCode = TrapCode::unwrap_user(1);
@@ -196,6 +199,11 @@ fn slot_offset(index: usize) -> Result<i32, String> {
 enum SiteTarget<F> {
     Function(F),
     Primitive(ResourceFixturePrimitive),
+    #[cfg(test)]
+    Ordinary {
+        callee: u16,
+        destination: u16,
+    },
 }
 
 #[derive(Clone)]
@@ -208,9 +216,27 @@ struct SiteTag<F> {
     arguments: Vec<ResourceFixtureArgument>,
     owner_result: Option<u16>,
 }
+// Borrow the role header only. The canonical plan has its own block and
+// instruction types, so it must not fabricate a legacy FramePlan (even a
+// temporary one) to reuse the existing resource lowering.
+#[derive(Clone, Copy)]
+struct RoleFrame<'a> {
+    slots: &'a [ex::FrameSlot],
+    params: &'a [ex::Parameter],
+    return_identity: Option<ex::ReturnIdentity>,
+}
+impl<'a> From<&'a ex::FramePlan> for RoleFrame<'a> {
+    fn from(frame: &'a ex::FramePlan) -> Self {
+        Self {
+            slots: &frame.slots,
+            params: &frame.params,
+            return_identity: frame.return_identity,
+        }
+    }
+}
 struct Lower<'a, F> {
     b: FunctionBuilder<'a>,
-    frame: &'a ex::FramePlan,
+    frame: RoleFrame<'a>,
     frames: &'a [ex::FramePlan],
     functions: &'a [Option<(F, FuncId)>],
     locals: &'a [Option<ir::FuncRef>],
@@ -224,6 +250,56 @@ struct Lower<'a, F> {
     instruction: u16,
 }
 impl<F: Copy> Lower<'_, F> {
+    fn initialize(&mut self, entry: usize, args: Vec<Value>) -> Result<(), String> {
+        // Scalar cells are initialized to a canonical physical zero as well;
+        // definite source initialization is still established by the sealed
+        // role plan, not by treating this backing storage as a source value.
+        for i in 0..self.frame.slots.len() {
+            self.clear(i)?;
+        }
+        if args.len() != self.frame.params.len() {
+            return Err("resource frame parameter arity mismatch".into());
+        }
+        for (param, value) in self.frame.params.iter().copied().zip(args) {
+            let index = param_index(param);
+            match param {
+                ex::Parameter::Scalar { ty, .. } => self.canonical(value, ty),
+                ex::Parameter::Take(_) | ex::Parameter::Share(_) | ex::Parameter::Mut(_) => {
+                    let positive = self.b.ins().icmp_imm(IntCC::SignedGreaterThan, value, 0);
+                    self.require(positive);
+                }
+            }
+            self.store(index, value)?;
+            self.incoming.insert(index, value);
+        }
+        self.b.ins().jump(self.blocks[&entry], &[]);
+        Ok(())
+    }
+
+    fn exit(&mut self, exit: &ex::Exit) -> Result<(), String> {
+        match exit {
+            ex::Exit::Goto(next) => {
+                self.b.ins().jump(self.blocks[next], &[]);
+            }
+            ex::Exit::Branch {
+                condition,
+                then_block,
+                else_block,
+            } => {
+                let v = self.scalar_value(*condition)?;
+                self.upper(v, 1);
+                self.b.ins().brif(
+                    v,
+                    self.blocks[then_block],
+                    &[],
+                    self.blocks[else_block],
+                    &[],
+                );
+            }
+            ex::Exit::Close(close) => self.close(close)?,
+        }
+        Ok(())
+    }
     fn zero(&mut self) -> Value {
         self.b.ins().iconst(I64, 0)
     }
@@ -787,7 +863,7 @@ fn lower_frame<F: Copy>(
     let args = b.block_params(entry).to_vec();
     let mut lower = Lower {
         b,
-        frame,
+        frame: frame.into(),
         frames,
         functions,
         locals: &locals,
@@ -800,28 +876,7 @@ fn lower_frame<F: Copy>(
         block: 0,
         instruction: 0,
     };
-    // Scalar cells are initialized to a canonical physical zero as well;
-    // definite source initialization is still established by the sealed
-    // role plan, not by treating this backing storage as a source value.
-    for i in 0..frame.slots.len() {
-        lower.clear(i)?;
-    }
-    if args.len() != frame.params.len() {
-        return Err("resource frame parameter arity mismatch".into());
-    }
-    for (param, value) in frame.params.iter().copied().zip(args) {
-        let index = param_index(param);
-        match param {
-            ex::Parameter::Scalar { ty, .. } => lower.canonical(value, ty),
-            ex::Parameter::Take(_) | ex::Parameter::Share(_) | ex::Parameter::Mut(_) => {
-                let positive = lower.b.ins().icmp_imm(IntCC::SignedGreaterThan, value, 0);
-                lower.require(positive);
-            }
-        }
-        lower.store(index, value)?;
-        lower.incoming.insert(index, value);
-    }
-    lower.b.ins().jump(lower.blocks[&frame.entry], &[]);
+    lower.initialize(frame.entry, args)?;
     for &id in order {
         lower.block = u16::try_from(id).map_err(|_| "resource CFG block index overflow")?;
         lower.b.switch_to_block(lower.blocks[&id]);
@@ -831,27 +886,7 @@ fn lower_frame<F: Copy>(
                 u16::try_from(i).map_err(|_| "resource operation index overflow")?;
             lower.op(op)?;
         }
-        match &block.exit {
-            ex::Exit::Goto(next) => {
-                lower.b.ins().jump(lower.blocks[next], &[]);
-            }
-            ex::Exit::Branch {
-                condition,
-                then_block,
-                else_block,
-            } => {
-                let v = lower.scalar_value(*condition)?;
-                lower.upper(v, 1);
-                lower.b.ins().brif(
-                    v,
-                    lower.blocks[then_block],
-                    &[],
-                    lower.blocks[else_block],
-                    &[],
-                );
-            }
-            ex::Exit::Close(close) => lower.close(close)?,
-        }
+        lower.exit(&block.exit)?;
     }
     lower.b.seal_all_blocks();
     lower.b.finalize();
@@ -904,6 +939,46 @@ fn capture<F: Copy>(
     code: &CompiledCode,
     tags: &[SiteTag<F>],
 ) -> Result<Captured<F>, String> {
+    let narrow = |index: usize| u16::try_from(index).map_err(|_| "resource role index overflow");
+    let mut returned = BTreeSet::new();
+    for &id in order {
+        if let ex::Exit::Close(close) = &frame.blocks[id].exit
+            && let ex::ReturnValue::Owner { owner, .. } = close.result
+        {
+            returned.insert(narrow(owner.index())?);
+        }
+    }
+    let return_owner = if frame.result == rp::ResultMode::Owner {
+        if returned.len() != 1 {
+            return Err("fixed resource fixture requires one returned owner role".into());
+        }
+        returned.first().copied()
+    } else {
+        if !returned.is_empty() {
+            return Err("unexpected resource owner return role".into());
+        }
+        None
+    };
+    capture_roles(
+        function,
+        symbol,
+        frame.into(),
+        return_owner,
+        before,
+        code,
+        tags,
+    )
+}
+
+fn capture_roles<F: Copy>(
+    function: F,
+    symbol: &str,
+    frame: RoleFrame<'_>,
+    return_owner: Option<u16>,
+    before: &ir::Function,
+    code: &CompiledCode,
+    tags: &[SiteTag<F>],
+) -> Result<Captured<F>, String> {
     let mut slots = before.sized_stack_slots.iter();
     let (slot, data) = slots
         .next()
@@ -937,26 +1012,6 @@ fn capture<F: Copy>(
         .iter()
         .map(|p| narrow(param_index(*p)))
         .collect::<Result<Vec<_>, _>>()?;
-    let mut returned = BTreeSet::new();
-    for &id in order {
-        if let ex::Exit::Close(close) = &frame.blocks[id].exit
-            && let ex::ReturnValue::Owner { owner, .. } = close.result
-        {
-            returned.insert(narrow(owner.index())?);
-        }
-    }
-    let return_owner = if frame.result == rp::ResultMode::Owner {
-        if returned.len() != 1 {
-            return Err("fixed resource fixture requires one returned owner role".into());
-        }
-        returned.first().copied()
-    } else {
-        if !returned.is_empty() {
-            return Err("unexpected resource owner return role".into());
-        }
-        None
-    };
-
     // Every actual call has a compiler-owned unique CLIF source location
     // inserted at the exact scheduled plan operation. Do not recover site
     // associations by assuming relocation or source block ordering.
@@ -1137,8 +1192,8 @@ impl<F> Captured<F> {
 
 #[cfg(test)]
 impl Captured<ResourceFixtureFunction> {
-    fn into_fixed(self) -> ResourceFixtureFrame {
-        ResourceFixtureFrame {
+    fn into_fixed(self) -> Result<ResourceFixtureFrame, String> {
+        Ok(ResourceFixtureFrame {
             function: self.function,
             frame_size: self.frame_size,
             slot_offset: self.slot_offset,
@@ -1149,22 +1204,31 @@ impl Captured<ResourceFixtureFunction> {
             calls: self
                 .calls
                 .into_iter()
-                .map(|site| ResourceFixtureSite {
-                    offset: site.offset,
-                    target: match site.target {
-                        SiteTarget::Function(function) => ResourceFixtureTarget::Function(function),
-                        SiteTarget::Primitive(primitive) => {
-                            ResourceFixtureTarget::Primitive(primitive)
-                        }
-                    },
-                    owner: site.owner,
-                    block: site.block,
-                    instruction: site.instruction,
-                    arguments: site.arguments,
-                    owner_result: site.owner_result,
+                .map(|site| {
+                    Ok(ResourceFixtureSite {
+                        offset: site.offset,
+                        target: match site.target {
+                            SiteTarget::Function(function) => {
+                                ResourceFixtureTarget::Function(function)
+                            }
+                            SiteTarget::Primitive(primitive) => {
+                                ResourceFixtureTarget::Primitive(primitive)
+                            }
+                            SiteTarget::Ordinary { .. } => {
+                                return Err(
+                                    "ordinary companion is outside legacy resource fixture".into(),
+                                );
+                            }
+                        },
+                        owner: site.owner,
+                        block: site.block,
+                        instruction: site.instruction,
+                        arguments: site.arguments,
+                        owner_result: site.owner_result,
+                    })
                 })
-                .collect(),
-        }
+                .collect::<Result<Vec<_>, String>>()?,
+        })
     }
 }
 
@@ -1348,7 +1412,10 @@ fn prepare_fixture<'p, 'proof>(
     let fixture = PreparedFixture {
         proof,
         bytes,
-        frames: captured.into_iter().map(Captured::into_fixed).collect(),
+        frames: captured
+            .into_iter()
+            .map(Captured::into_fixed)
+            .collect::<Result<Vec<_>, _>>()?,
         directory,
         path,
     };

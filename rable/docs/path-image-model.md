@@ -35,3 +35,16 @@ Neither the actual mini-compiler nor actual ELF emitter is bound here;
 the model is not a proof of ELF validity or execution, native translation,
 filesystem semantics, path confinement, arbitrary system effects or a
 public build route. No actual file access or generated execution.
+
+
+## Actual compiler project checkpoint
+
+The conservative generic adapter above remains independently tested with
+non-executable word patterns. The later exact project tests
+(`mini_compiler_path_image.rs`, checkpoint `c1af72fd`) bind the actual Rable
+mini lexer, AST, compiler, packer and ELF emitter from one verified ordinary
+MIR project to this scheduled transport. Distinct runtime source inputs
+produce the exact independently decoded image bytes or typed errors,
+without rebuilding the source project. This is a modeled filesystem
+transaction and target-code observation, not an actual native compiler
+process, real file creation, or a public build route.

@@ -5,6 +5,12 @@
 use crate::resource_program as rp;
 use crate::{BinOp, BlockId, LocalId};
 
+mod canonical;
+pub use canonical::{
+    CanonicalExecutionPlan, CanonicalFramePlan, CanonicalInstruction, CanonicalLowerError,
+    CanonicalPlanBlock, PureCallPlan, lower_canonical,
+};
+
 macro_rules! slot {
     ($name:ident) => {
         #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -236,6 +242,33 @@ type R<T> = Result<T, rp::Issue>;
 
 struct Roles<'a>(&'a rp::ResourceFunction);
 impl Roles<'_> {
+    fn slots(&self) -> Vec<FrameSlot> {
+        self.0
+            .locals
+            .iter()
+            .enumerate()
+            .map(|(id, l)| match l.kind {
+                rp::LocalKind::Scalar(ty) => FrameSlot::Scalar {
+                    slot: ScalarSlot(id),
+                    ty,
+                    mutable: l.mutable,
+                },
+                rp::LocalKind::Owner => FrameSlot::Owner {
+                    slot: OwnerSlot(id),
+                    mutable: l.mutable,
+                },
+                rp::LocalKind::Shared => FrameSlot::Shared(SharedSlot(id)),
+                rp::LocalKind::Exclusive => FrameSlot::Exclusive(ExclusiveSlot(id)),
+            })
+            .collect()
+    }
+    fn params(&self) -> R<Vec<Parameter>> {
+        self.0
+            .params
+            .iter()
+            .map(|&param| self.parameter(param))
+            .collect()
+    }
     fn slot(&self, id: LocalId) -> R<rp::ResourceLocal> {
         self.0
             .locals
@@ -321,12 +354,11 @@ impl Roles<'_> {
     }
     fn call(
         &self,
-        p: &rp::ResourceProgram,
+        f: &rp::ResourceFunction,
         callee: usize,
         args: &[rp::CallArg],
         dest: rp::CallDest,
     ) -> R<Call> {
-        let f = p.functions.get(callee).ok_or(rp::Issue::InvalidFunction)?;
         let callee_roles = Roles(f);
         if args.len() != f.params.len() {
             return Err(rp::Issue::InvalidParameter);
@@ -391,7 +423,11 @@ impl Roles<'_> {
             result,
         })
     }
-    fn instruction(&self, p: &rp::ResourceProgram, op: &rp::ResourceOp) -> R<Instruction> {
+    fn instruction<'p>(
+        &self,
+        op: &rp::ResourceOp,
+        resolve_resource: impl FnOnce(usize) -> Option<&'p rp::ResourceFunction>,
+    ) -> R<Instruction> {
         use rp::ResourceOp as O;
         Ok(match *op {
             O::Assign { dest, value } => Instruction::Copy {
@@ -454,7 +490,12 @@ impl Roles<'_> {
                 callee,
                 ref args,
                 dest,
-            } => Instruction::Call(self.call(p, callee, args, dest)?),
+            } => Instruction::Call(self.call(
+                resolve_resource(callee).ok_or(rp::Issue::InvalidFunction)?,
+                callee,
+                args,
+                dest,
+            )?),
         })
     }
     fn exit(&self, exit: rp::ResourceExit, loans: &[LoanSlot]) -> R<Exit> {
@@ -485,6 +526,17 @@ impl Roles<'_> {
         }))
     }
 }
+
+fn loans(params: &[Parameter]) -> Vec<LoanSlot> {
+    params
+        .iter()
+        .filter_map(|&p| match p {
+            Parameter::Share(slot) => Some(LoanSlot::Shared(slot)),
+            Parameter::Mut(slot) => Some(LoanSlot::Exclusive(slot)),
+            _ => None,
+        })
+        .collect()
+}
 /// Translate every operation and edge in stored order, including dead
 /// blocks and unused functions. No graph identity, operation, cleanup
 /// event or source contract is inferred from a fixture or discarded.
@@ -499,38 +551,9 @@ pub fn lower(program: &rp::ResourceProgram) -> Result<ExecutionPlan, rp::Diagnos
             issue,
         };
         let roles = Roles(f);
-        let slots = f
-            .locals
-            .iter()
-            .enumerate()
-            .map(|(id, l)| match l.kind {
-                rp::LocalKind::Scalar(ty) => FrameSlot::Scalar {
-                    slot: ScalarSlot(id),
-                    ty,
-                    mutable: l.mutable,
-                },
-                rp::LocalKind::Owner => FrameSlot::Owner {
-                    slot: OwnerSlot(id),
-                    mutable: l.mutable,
-                },
-                rp::LocalKind::Shared => FrameSlot::Shared(SharedSlot(id)),
-                rp::LocalKind::Exclusive => FrameSlot::Exclusive(ExclusiveSlot(id)),
-            })
-            .collect();
-        let params = f
-            .params
-            .iter()
-            .map(|&p| roles.parameter(p))
-            .collect::<R<Vec<_>>>()
-            .map_err(at)?;
-        let loans = params
-            .iter()
-            .filter_map(|&p| match p {
-                Parameter::Share(slot) => Some(LoanSlot::Shared(slot)),
-                Parameter::Mut(slot) => Some(LoanSlot::Exclusive(slot)),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
+        let slots = roles.slots();
+        let params = roles.params().map_err(at)?;
+        let loans = loans(&params);
         let mut blocks = Vec::with_capacity(f.blocks.len());
         for (block, b) in f.blocks.iter().enumerate() {
             let at = |op, issue| rp::Diagnostic {
@@ -545,7 +568,7 @@ pub fn lower(program: &rp::ResourceProgram) -> Result<ExecutionPlan, rp::Diagnos
                 .enumerate()
                 .map(|(i, op)| {
                     roles
-                        .instruction(program, op)
+                        .instruction(op, |callee| program.functions.get(callee))
                         .map_err(|issue| at(Some(i), issue))
                 })
                 .collect::<Result<Vec<_>, _>>()?;

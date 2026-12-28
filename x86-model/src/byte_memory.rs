@@ -69,6 +69,8 @@ pub(super) struct Memory {
     resource: Option<ResourceSchedule>,
     heap_map: Option<HeapMapSchedule>,
     append_access: RefCell<Option<Vec<AppendHeapAccess>>>,
+    mixed_stack: Cell<Option<(u64, u64, bool)>>,
+    mixed_static_writes: Option<u64>,
 }
 
 fn zeros(len: usize) -> Result<Vec<u8>, String> {
@@ -95,6 +97,8 @@ impl Memory {
             resource: None,
             heap_map: None,
             append_access: RefCell::new(None),
+            mixed_stack: Cell::new(None),
+            mixed_static_writes: None,
         })
     }
 
@@ -367,6 +371,54 @@ impl Memory {
         events.push(event);
         Ok(())
     }
+    // Exact private ordinary-companion stack authority. Old profiles never
+    // arm this guard. Observation snapshots do not go through CPU accesses.
+    pub(super) fn mixed_stack(&self, bounds: Option<(u64, u64, bool)>) -> Result<(), String> {
+        if bounds.is_some() && self.resource.is_none() {
+            return Err("mixed guard requires resource schedule".into());
+        }
+        if bounds.is_some_and(|(lo, top, _)| {
+            lo >= top || lo < super::STACK_LOW || top >= super::STACK_TOP
+        }) {
+            return Err("mixed private stack bounds differ".into());
+        }
+        self.mixed_stack.set(bounds);
+        Ok(())
+    }
+    pub(super) fn check_mixed_access(
+        &self,
+        addr: u64,
+        len: usize,
+        write: bool,
+    ) -> Result<(), String> {
+        let Some((lo, entry, ret)) = self.mixed_stack.get() else {
+            return Ok(());
+        };
+        if addr >= lo && addr.checked_add(len as u64).is_some_and(|end| end <= entry) {
+            return Ok(());
+        }
+        if !write && ret && addr == entry && len == 8 {
+            return Ok(());
+        }
+        Err("ordinary companion memory outside exact current private frame".into())
+    }
+    pub(super) fn begin_mixed_static_audit(&mut self) -> Result<(), String> {
+        if self.resource.is_none() || self.mixed_static_writes.is_some() {
+            return Err("mixed static audit scope differs".into());
+        }
+        self.mixed_static_writes = Some(0);
+        Ok(())
+    }
+    pub(super) fn mixed_static_writes(&self) -> Result<u64, String> {
+        self.mixed_static_writes
+            .ok_or("mixed static audit absent".into())
+    }
+    pub(super) fn finish_mixed_static_audit(&mut self) -> Result<(), String> {
+        self.mixed_static_writes
+            .take()
+            .ok_or("mixed static audit absent")?;
+        Ok(())
+    }
     pub(super) fn resource_consumed(&self) -> Result<usize, String> {
         self.resource
             .as_ref()
@@ -429,6 +481,9 @@ impl Memory {
     }
 
     pub(super) fn read(&self, addr: u64, out: &mut [u8]) -> bool {
+        if self.mixed_stack.get().is_some() {
+            return false;
+        }
         for region in &self.static_regions {
             if let Some(off) = region.offset(addr, out.len()) {
                 if !Self::heap_map_control_access(&self.heap_map, addr, out.len(), false) {
@@ -454,10 +509,16 @@ impl Memory {
     }
 
     pub(super) fn write(&mut self, addr: u64, src: &[u8]) -> bool {
+        if self.mixed_stack.get().is_some() {
+            return false;
+        }
         for region in &mut self.static_regions {
             if let Some(off) = region.offset(addr, src.len()) {
                 if !Self::heap_map_control_access(&self.heap_map, addr, src.len(), true) {
                     return false;
+                }
+                if let Some(n) = &mut self.mixed_static_writes {
+                    *n = n.saturating_add(src.len() as u64);
                 }
                 region.bytes[off..off + src.len()].copy_from_slice(src);
                 return true;
@@ -589,6 +650,9 @@ impl Memory {
     /// MAP_PRIVATE|MAP_ANONYMOUS,-1,0). Linux rounds up to pages; this stricter
     /// model permits access only to requested bytes (the runtime's extent).
     pub(super) fn map(&mut self, args: [u64; 6]) -> Result<u64, String> {
+        if self.mixed_stack.get().is_some() {
+            return Err("ordinary companion allocation denied".into());
+        }
         let [address, len, prot, flags, fd, offset] = args;
         if address != 0
             || len == 0
@@ -662,6 +726,9 @@ impl Memory {
     /// Only release of a complete live mapping with its original requested
     /// length is modeled. No partial unmaps, alias reuse, or generic VM APIs.
     pub(super) fn unmap(&mut self, addr: u64, len: u64) -> Result<u64, String> {
+        if self.mixed_stack.get().is_some() {
+            return Err("ordinary companion release denied".into());
+        }
         let index = self
             .maps
             .iter()
