@@ -2,12 +2,12 @@
 //! Logical identities, bytes and permission scopes only. No native effects.
 use crate::byte_vec::Value;
 use rable_mir::byte_buffer::Operand;
+use rable_mir::canonical_program::{CallKind, CallSite, CanonicalProgram};
 use rable_mir::resource_program::{
     self as ir, CallArg, CallDest, LocalKind, ParamMode, ResourceExit, ResourceFunction,
     ResourceOp, ResourceProgram, ResultMode, ReturnOrigin, ScalarType,
 };
 use rable_mir::{BinOp, LocalId, Ty};
-use rable_mir::canonical_program::{CallKind, CallSite, CanonicalProgram};
 use std::collections::BTreeMap;
 mod contract;
 
@@ -224,7 +224,8 @@ pub enum PureCallFailure {
     Fuel,
     Rejected,
 }
-type PureEvaluator<'a> = dyn FnMut(CallSite, &[Value], u64) -> Result<(Value, u64), PureCallFailure> + 'a;
+type PureEvaluator<'a> =
+    dyn FnMut(CallSite, &[Value], u64) -> Result<(Value, u64), PureCallFailure> + 'a;
 
 type Progress<T> = Result<T, Completion>;
 
@@ -913,8 +914,14 @@ impl Machine<'_> {
         if !graph.calls().contains(&site) || self.ordinary_calls.len() >= ir::MAX_OPS {
             return incomplete(Incomplete::OutsideProfile);
         }
-        let index = graph.pure_function_index(callee).ok_or(Completion::Fault(Fault::Type))?;
-        let ordinary = graph.pure_program().functions.get(index).ok_or(Completion::Fault(Fault::Type))?;
+        let index = graph
+            .pure_function_index(callee)
+            .ok_or(Completion::Fault(Fault::Type))?;
+        let ordinary = graph
+            .pure_program()
+            .functions
+            .get(index)
+            .ok_or(Completion::Fault(Fault::Type))?;
         let CallDest::Scalar(dest) = dest else {
             return fault(Fault::Type);
         };
@@ -933,7 +940,11 @@ impl Machine<'_> {
                 return fault(Fault::Permission);
             };
             let value = frame.operand(operand)?;
-            if ordinary.locals.get(formal).is_none_or(|l| scalar_ty(value).as_ref() != Some(&l.ty)) {
+            if ordinary
+                .locals
+                .get(formal)
+                .is_none_or(|l| scalar_ty(value).as_ref() != Some(&l.ty))
+            {
                 return fault(Fault::Type);
             }
             arguments.push(value);
@@ -947,7 +958,10 @@ impl Machine<'_> {
         }
         self.charge(1)?;
         let fuel = self.fuel;
-        let evaluator = self.pure_evaluator.as_mut().ok_or(Completion::Fault(Fault::Type))?;
+        let evaluator = self
+            .pure_evaluator
+            .as_mut()
+            .ok_or(Completion::Fault(Fault::Type))?;
         let (result, used) = match evaluator(site, &arguments, fuel) {
             Ok(outcome) => outcome,
             Err(PureCallFailure::Fuel) => return incomplete(Incomplete::Fuel),
@@ -1168,7 +1182,13 @@ pub fn run_canonical_detailed(
     fuel: u64,
     mut evaluate: impl FnMut(CallSite, &[Value], u64) -> Result<(Value, u64), PureCallFailure>,
 ) -> Result<CanonicalDetailedReport, Rejected> {
-    run_internal(ProgramView::Canonical(program), responses, fuel, true, Some(&mut evaluate))
+    run_internal(
+        ProgramView::Canonical(program),
+        responses,
+        fuel,
+        true,
+        Some(&mut evaluate),
+    )
 }
 
 fn run_internal<'a>(
@@ -1225,16 +1245,16 @@ fn run_internal<'a>(
         .collect();
     Ok(CanonicalDetailedReport {
         resource: DetailedReport {
-        report: Report {
-            completion,
-            events: machine.events,
-            live,
-            peak_owners: machine.peak_owners,
-            peak_capacity: machine.peak_capacity,
-            reserves_consumed: machine.cursor,
-            fuel_used: machine.initial_fuel - machine.fuel,
-        },
-        reads: machine.read_trace.unwrap_or_default(),
+            report: Report {
+                completion,
+                events: machine.events,
+                live,
+                peak_owners: machine.peak_owners,
+                peak_capacity: machine.peak_capacity,
+                reserves_consumed: machine.cursor,
+                fuel_used: machine.initial_fuel - machine.fuel,
+            },
+            reads: machine.read_trace.unwrap_or_default(),
         },
         ordinary_calls: machine.ordinary_calls,
         missing_reserve: machine.missing_reserve,

@@ -7,8 +7,8 @@ use crate::canonical_pure::{CanonicalPureError, VerifiedCanonicalPure};
 use rable_mir::canonical_program::CanonicalProgram;
 use rable_mir::resource_program::MAX_WORK;
 use rable_semantics::resource_reference::{
-    CanonicalDetailedReport, Completion, Incomplete, PureCallFailure, Rejected,
-    ReserveResponse, run_canonical_detailed,
+    CanonicalDetailedReport, Completion, Incomplete, PureCallFailure, Rejected, ReserveResponse,
+    run_canonical_detailed,
 };
 
 /// Bound the exact response tree, not the number of syntactic reserve sites.
@@ -119,7 +119,8 @@ pub fn verify_canonical_resource<'proof, 'graph>(
                     Err(PureCallFailure::Rejected)
                 }
             }
-        }).map_err(CanonicalResourceError::Structural)?;
+        })
+        .map_err(CanonicalResourceError::Structural)?;
         if let Some(error) = pure_error {
             return Err(CanonicalResourceError::Pure(error));
         }
@@ -128,19 +129,26 @@ pub fn verify_canonical_resource<'proof, 'graph>(
             return Err(CanonicalResourceError::Boundary);
         }
         fuel_used += report.fuel_used;
-        if matches!(report.completion, Completion::Incomplete(Incomplete::Fuel | Incomplete::OutsideProfile)) {
+        if matches!(
+            report.completion,
+            Completion::Incomplete(Incomplete::Fuel | Incomplete::OutsideProfile)
+        ) {
             return Err(CanonicalResourceError::ResourceLimit);
         }
         // The resource interpreter's independently observed source operands
         // and scalar destination must agree with the exact ordinary replay.
         // Neither the callback API nor these observations alone are proof.
         if observation.ordinary_calls.len() != actual_calls.len()
-            || observation.ordinary_calls.iter().zip(&actual_calls).any(|(event, actual)| {
-                event.site != actual.site
-                    || event.arguments != actual.arguments
-                    || event.result != actual.result
-                    || event.ordinary_fuel_used != actual.used_fuel
-            })
+            || observation
+                .ordinary_calls
+                .iter()
+                .zip(&actual_calls)
+                .any(|(event, actual)| {
+                    event.site != actual.site
+                        || event.arguments != actual.arguments
+                        || event.result != actual.result
+                        || event.ordinary_fuel_used != actual.used_fuel
+                })
             || report.reserves_consumed != responses.len()
         {
             return Err(CanonicalResourceError::Boundary);
@@ -154,7 +162,10 @@ pub fn verify_canonical_resource<'proof, 'graph>(
                 ordinary_complete |= !observation.ordinary_calls.is_empty();
             }
             Completion::Incomplete(Incomplete::MissingReserveResponse) => {
-                let boundary = observation.missing_reserve.as_ref().ok_or(CanonicalResourceError::Boundary)?;
+                let boundary = observation
+                    .missing_reserve
+                    .as_ref()
+                    .ok_or(CanonicalResourceError::Boundary)?;
                 if boundary.target <= boundary.before.capacity
                     || !report.live.contains(&boundary.before)
                     || responses.len() == MAX_CANONICAL_RESERVE_CHOICES
@@ -176,10 +187,16 @@ pub fn verify_canonical_resource<'proof, 'graph>(
                 return Err(CanonicalResourceError::ResourceLimit);
             }
             completion => {
-                return Err(CanonicalResourceError::Fault { responses, completion });
+                return Err(CanonicalResourceError::Fault {
+                    responses,
+                    completion,
+                });
             }
         }
-        histories.push(CanonicalAllocationHistory { responses, observation });
+        histories.push(CanonicalAllocationHistory {
+            responses,
+            observation,
+        });
     }
     if complete == 0 || !ordinary_complete || complete != incomplete + 1 {
         return Err(CanonicalResourceError::NoCompleteOrdinaryCall);

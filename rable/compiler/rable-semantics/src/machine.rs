@@ -2771,17 +2771,25 @@ fn call_graph(program: &Program) -> Result<Functions<'_>> {
     }
     Ok(names)
 }
-pub(crate) fn execute(
+pub(crate) fn execute(program: &Program, entry: &str, args: &[Value], fuel: u64) -> Result<Value> {
+    execute_metered(program, entry, args, fuel).map(|(value, _)| value)
+}
+
+/// The exact same interpreter and fuel counter; metering grants no new
+/// execution or proof authority and reports consumption only on success.
+pub(crate) fn execute_metered(
     program: &Program,
     entry: &str,
     args: &[Value],
     mut fuel: u64,
-) -> Result<Value> {
+) -> Result<(Value, u64)> {
+    let initial = fuel;
     let names = call_graph(program)?;
     let f = names
         .get(entry)
         .ok_or_else(|| Stop::Trap(format!("no function named {entry}")))?;
-    Ok(invoke(&names, f, args, &mut fuel, 1)?.value)
+    let value = invoke(&names, f, args, &mut fuel, 1)?.value;
+    Ok((value, initial.checked_sub(fuel).ok_or(Stop::Limit)?))
 }
 /// Successful return and exclusive parameter post-state, in declaration order.
 /// On trap/limit no return is observed; this is not a rollback guarantee.

@@ -1,6 +1,7 @@
 //! Conservative proof admission for typed Rable MIR. See `PROOFS.md`.
 pub mod bulk_prefix_rule;
 mod bulk_stream_loop;
+pub mod canonical_pure;
 pub mod declared_read_paths;
 mod file_validator;
 pub mod heap_map_proof;
