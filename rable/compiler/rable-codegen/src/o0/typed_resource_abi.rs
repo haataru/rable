@@ -1252,3 +1252,483 @@ impl<'a> TypedResourceAbi<'a> {
         Ok(Some(packet))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rable_logic::{
+        prepare_composed_byte_graph, prepare_composed_mutation_graph,
+        prepare_composed_mutation_machine_layout, prepare_composed_text_append_layout,
+        prepare_composed_text_graph, prepare_composed_text_machine_layout,
+        prepare_composed_typed_machine_layout, prepare_scoped_loan_byte_graph,
+        prepare_scoped_loan_machine_layout, prepare_scoped_pair_machine_layout,
+        verify_sequence_module,
+    };
+    fn proof(source: &str) -> VerifiedSequenceModule {
+        let parsed = rable_syntax::parse(source).unwrap();
+        let module = ir::lower_module(&parsed).unwrap();
+        verify_sequence_module(&module).unwrap()
+    }
+    fn common(abi: &TypedResourceAbi<'_>, proof: &VerifiedSequenceModule) {
+        assert!(std::ptr::eq(abi.verified_module(), proof));
+        assert_eq!(abi.entry(), proof.module().entry);
+        assert!(matches!(
+            abi.frame(abi.entry()).unwrap().abi(),
+            TypedAbi::EntryU8
+        ));
+        assert_eq!(abi.frames().len(), abi.byte_frames().len());
+        for (i, f) in abi.frames().iter().enumerate() {
+            assert_eq!(f.id(), i);
+            assert_eq!(f.evidence().id(), i);
+            assert!(std::ptr::eq(f.source(), &proof.module().functions[i]));
+            assert!(std::ptr::eq(f.body(), &abi.byte_frames()[i]));
+            assert_eq!(f.emission_order().first(), Some(&f.source().entry));
+            assert!(f.layout().frame_bytes().is_multiple_of(16));
+            let base = -(f.layout().frame_bytes() as i32) + f.slot_offset() as i32;
+            assert_eq!(
+                f.marker_slot().displacement(),
+                base + 8 * i32::from(f.marker_observer_word())
+            );
+            assert_eq!(f.marker_observer_word() + 1, f.slot_words());
+            assert!(!f.markers().is_empty());
+            for role in f.roles() {
+                assert_eq!(role.source, f.source().locals[role.local]);
+                assert_eq!(f.role(role.local).unwrap().local, role.local);
+                assert_eq!(role.observer_word() as u32 * 8, role.offset);
+                for n in 0..role.reserved as usize / 8 {
+                    let slot = role.word(n).unwrap();
+                    assert_eq!(
+                        slot.displacement(),
+                        base + role.offset as i32 + (n * 8) as i32
+                    );
+                    for i in 0..4 {
+                        assert_ne!(slot, f.stage(i).unwrap());
+                    }
+                    for i in 0..2 {
+                        assert_ne!(slot, f.scratch(i).unwrap());
+                    }
+                    for i in 0..f.source().params.len() {
+                        assert_ne!(slot, f.incoming_snapshot(i).unwrap());
+                    }
+                }
+                assert!(role.word(role.reserved as usize / 8).is_err());
+                if matches!(role.source.kind, ir::LocalKind::Value(_)) {
+                    for index in 0..role.width as usize {
+                        let byte = role.byte(index).unwrap();
+                        assert_eq!(
+                            byte.slot.displacement() + i32::from(byte.within_word),
+                            base + role.offset as i32 + index as i32
+                        );
+                    }
+                } else {
+                    assert!(role.byte(0).is_err());
+                }
+                assert!(role.byte(role.width as usize).is_err());
+                let shape = abi.shape(role.source.kind.shape()).unwrap();
+                assert_eq!(shape.id, role.source.kind.shape());
+                assert!(std::ptr::eq(shape.layout(), abi.layout(shape.id).unwrap()));
+                assert_eq!(shape.observer().shape as usize, shape.id);
+            }
+            assert!(f.stage(4).is_err());
+            assert!(f.scratch(2).is_err());
+        }
+    }
+
+    #[test]
+    fn exact_dense_vector_nominal_geometry_and_whole_element_extent() {
+        let verified = proof(include_str!(
+            "../../../../examples/closed-typed-sequence/fresh-owner.rb"
+        ));
+        let graph = prepare_composed_byte_graph(&verified).unwrap();
+        let machine = prepare_composed_typed_machine_layout(&graph).unwrap();
+        let abi = TypedResourceAbi::new(TypedProfile::Vector(&machine)).unwrap();
+        common(&abi, &verified);
+        let sample = verified
+            .module()
+            .shapes
+            .iter()
+            .position(|t| matches!(t,Ty::Record{name,..} if name=="Sample"))
+            .unwrap();
+        let shape = abi.shape(sample).unwrap();
+        assert_eq!(shape.layout().stride(), 4);
+        assert_eq!(shape.observer().bool_lanes, vec![0]);
+        let value = ir::Value::Record {
+            name: "Sample".into(),
+            fields: vec![
+                ir::Value::Bool(true),
+                ir::Value::I16(-32768),
+                ir::Value::U8(181),
+            ],
+        };
+        assert_eq!(shape.encode(&value).unwrap(), [1, 0, 128, 181]);
+        assert_eq!(shape.decode(&[1, 0, 128, 181]).unwrap(), value);
+        assert!(shape.decode(&[2, 0, 128, 181]).is_err());
+        assert_eq!(shape.reserve_bytes(16).unwrap(), 64);
+        assert!(shape.reserve_bytes(17).is_err());
+        assert_eq!(shape.storage_counts(4, 8).unwrap(), (1, 2));
+        assert!(shape.storage_counts(3, 8).is_err());
+        assert!(shape.push_fits(4, 8).unwrap());
+        assert!(!shape.push_fits(8, 8).unwrap());
+        assert_eq!(shape.read_range(0, 4, 8).unwrap(), 0..4);
+        assert!(shape.read_range(1, 4, 8).is_err());
+        let root = abi.frame(abi.entry()).unwrap();
+        let owners: Vec<_> = root
+            .roles()
+            .iter()
+            .copied()
+            .filter(|r| r.owner_type() == Ok(ir::OwnerType::vector(sample)))
+            .collect();
+        assert!(owners.len() >= 2);
+        assert!(owners[0].observe_move(owners[1], 7, 0, 0, 7).is_ok());
+        assert!(owners[0].observe_move(owners[1], 7, 0, 0, 8).is_err());
+        assert!(abi.profile().primitive(TypedPrimitive::Utf8Valid).is_err());
+        assert!(abi.profile().primitive(TypedPrimitive::Write).is_err());
+        assert!(
+            abi.frames()
+                .iter()
+                .any(|f| matches!(f.abi(), TypedAbi::Owner { take: Some(_), .. }))
+        );
+
+        let verified = proof(include_str!(
+            "../../../../examples/closed-typed-sequence/distinct-records.rb"
+        ));
+        let graph = prepare_composed_byte_graph(&verified).unwrap();
+        let machine = prepare_composed_typed_machine_layout(&graph).unwrap();
+        let abi = TypedResourceAbi::new(TypedProfile::Vector(&machine)).unwrap();
+        common(&abi, &verified);
+        let owners: Vec<_> = abi
+            .frame(abi.entry())
+            .unwrap()
+            .roles()
+            .iter()
+            .copied()
+            .filter(|r| r.owner_type().is_ok())
+            .collect();
+        let a = owners[0];
+        let b = owners
+            .iter()
+            .copied()
+            .find(|r| r.owner_type() != a.owner_type())
+            .unwrap();
+        assert_eq!(
+            abi.shape(a.source.kind.shape()).unwrap().observer().width,
+            abi.shape(b.source.kind.shape()).unwrap().observer().width
+        );
+        assert!(a.observe_move(b, 7, 0, 0, 7).is_err());
+    }
+
+    #[test]
+    fn typed_mutation_selected_runtime_and_markers() {
+        let verified = proof(include_str!(
+            "../../../../examples/closed-typed-sequence/composed-mixed.rb"
+        ));
+        let graph = prepare_composed_mutation_graph(&verified).unwrap();
+        let machine = prepare_composed_mutation_machine_layout(&graph).unwrap();
+        let abi = TypedResourceAbi::new(TypedProfile::Mutation(&machine)).unwrap();
+        common(&abi, &verified);
+        assert!(
+            abi.frames()
+                .iter()
+                .flat_map(|f| f.markers())
+                .any(|m| m.phase == Phase::MutationSome)
+        );
+        assert!(
+            abi.frames()
+                .iter()
+                .flat_map(|f| f.markers())
+                .any(|m| m.phase == Phase::MutationNone)
+        );
+        let p = abi.profile();
+        let write = p.primitive(TypedPrimitive::Write).unwrap();
+        let truncate = p.primitive(TypedPrimitive::TruncateTail).unwrap();
+        assert_eq!(write.signature(), ("rable_buffer_write", 3));
+        assert_eq!(truncate.signature(), ("rable_buffer_truncate_tail", 3));
+        assert!(write.args(&[7, 63, 255]).is_ok());
+        assert!(write.args(&[7, 64, 255]).is_err());
+        assert!(truncate.args(&[7, 8, 4]).is_ok());
+        assert!(truncate.args(&[7, 8, 0]).is_err());
+        assert!(truncate.args(&[7, 8, 9]).is_err());
+        assert_eq!(truncate.result(0).unwrap(), PrimitiveResult::Unit);
+        assert!(truncate.result(u64::MAX).is_err());
+        assert!(p.primitive(TypedPrimitive::Append).is_err());
+        for (operation, name, arity, args, raw, outcome) in [
+            (
+                TypedPrimitive::New,
+                "rable_buffer_new",
+                1,
+                vec![0],
+                7,
+                PrimitiveResult::Token(7),
+            ),
+            (
+                TypedPrimitive::Cap,
+                "rable_buffer_cap",
+                1,
+                vec![7],
+                64,
+                PrimitiveResult::Extent(64),
+            ),
+            (
+                TypedPrimitive::Grow,
+                "rable_buffer_grow",
+                2,
+                vec![7, 64],
+                (-7i64) as u64,
+                PrimitiveResult::Success(false),
+            ),
+            (
+                TypedPrimitive::Push,
+                "rable_buffer_push",
+                2,
+                vec![7, 255],
+                0,
+                PrimitiveResult::Unit,
+            ),
+            (
+                TypedPrimitive::Read,
+                "rable_buffer_read",
+                2,
+                vec![7, 63],
+                255,
+                PrimitiveResult::Byte(255),
+            ),
+            (
+                TypedPrimitive::Len,
+                "rable_buffer_len",
+                1,
+                vec![7],
+                0,
+                PrimitiveResult::Extent(0),
+            ),
+            (
+                TypedPrimitive::Release,
+                "rable_buffer_release",
+                1,
+                vec![7],
+                0,
+                PrimitiveResult::Unit,
+            ),
+        ] {
+            let spec = p.primitive(operation).unwrap();
+            assert_eq!(spec.signature(), (name, arity));
+            assert!(spec.args(&args).is_ok());
+            assert_eq!(spec.result(raw).unwrap(), outcome);
+        }
+        assert!(
+            p.primitive(TypedPrimitive::Push)
+                .unwrap()
+                .result((-4i64) as u64)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn exact_utf8_conversion_roles_and_runtime_status() {
+        let verified = proof(include_str!(
+            "../../../../examples/closed-typed-sequence/text-status.rb"
+        ));
+        let graph = prepare_composed_text_graph(&verified).unwrap();
+        let machine = prepare_composed_text_machine_layout(&graph).unwrap();
+        let abi = TypedResourceAbi::new(TypedProfile::Text(&machine)).unwrap();
+        common(&abi, &verified);
+        let f = abi.frame(abi.entry()).unwrap();
+        let FrameEvidence::Text(m) = f.evidence() else {
+            panic!("exact text evidence")
+        };
+        let (site, conversion) = m
+            .conversions()
+            .find(|(_, c)| matches!(c, rable_logic::TextMachineConversion::TryFromUtf8 { .. }))
+            .unwrap();
+        let rable_logic::TextMachineConversion::TryFromUtf8 {
+            source,
+            ok_dest,
+            err_dest,
+            ..
+        } = *conversion
+        else {
+            unreachable!()
+        };
+        let value = ObservedRetag {
+            bytes: &[194, 128],
+            validation: Some(1),
+            dest: ok_dest as usize,
+            before: 7,
+            source_after: 0,
+            dest_before: 0,
+            dest_after: 7,
+        };
+        assert!(f.observe_text_conversion(*site, value).is_ok());
+        assert!(
+            f.observe_text_conversion(
+                *site,
+                ObservedRetag {
+                    validation: Some(0),
+                    ..value
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            f.observe_text_conversion(
+                *site,
+                ObservedRetag {
+                    bytes: &[255],
+                    validation: Some(0),
+                    dest: err_dest as usize,
+                    ..value
+                }
+            )
+            .is_ok()
+        );
+        assert!(
+            f.role(source as usize)
+                .unwrap()
+                .observe_move(f.role(ok_dest as usize).unwrap(), 7, 0, 0, 7)
+                .is_err()
+        );
+        let utf8 = abi.profile().primitive(TypedPrimitive::Utf8Valid).unwrap();
+        assert_eq!(utf8.signature(), ("rable_buffer_utf8_valid", 1));
+        assert_eq!(utf8.result(1).unwrap(), PrimitiveResult::Bool(true));
+        assert_eq!(utf8.result(0).unwrap(), PrimitiveResult::Bool(false));
+        assert!(utf8.result(2).is_err());
+        assert!(abi.profile().primitive(TypedPrimitive::Append).is_err());
+    }
+
+    const APPEND: &str = r#"
+#[verified] fn main()->u8 effects [Alloc] ensures{result==20 || result==21 || result==22 || result==42} {
+ let mut a:Vec<u8>=vec_empty::<u8>();
+ let mut b:Vec<u8>=vec_empty::<u8>();
+ let peer:Vec<u16>=vec_empty::<u16>();
+ let first:bool=vec_try_reserve(&mut a,2);
+ if first{}else{vec_drop(a);vec_drop(b);vec_drop(peer);return 20;}
+ let second:bool=vec_try_reserve(&mut b,3);
+ if second{}else{vec_drop(a);vec_drop(b);vec_drop(peer);return 21;}
+ let a0:bool=vec_try_push(&mut a,194);let a1:bool=vec_try_push(&mut a,128);
+ let b0:bool=vec_try_push(&mut b,226);let b1:bool=vec_try_push(&mut b,130);let b2:bool=vec_try_push(&mut b,172);
+ match string_try_from_utf8(a) {
+ Result::<String,Vec<u8>>::Ok(t)=>{
+   let mut dst:String=t;
+   match string_try_from_utf8(b) {
+   Result::<String,Vec<u8>>::Ok(src)=>{
+     let appended:bool=string_try_append(&mut dst,&src);
+     if appended {let n:u64=string_byte_len(&dst);let last:u8=string_byte_at(&dst,4);let source_last:u8=string_byte_at(&src,2);string_drop(dst);string_drop(src);vec_drop(peer);return 42;}
+     else {let n:u64=string_byte_len(&dst);let last:u8=string_byte_at(&dst,1);let source_last:u8=string_byte_at(&src,2);string_drop(dst);string_drop(src);vec_drop(peer);return 22;}
+   },
+   Result::<String,Vec<u8>>::Err(raw)=>{vec_drop(raw);string_drop(dst);vec_drop(peer);return 99;},
+   }
+ },
+ Result::<String,Vec<u8>>::Err(raw)=>{vec_drop(raw);vec_drop(b);vec_drop(peer);return 99;},
+ }
+}
+"#;
+    #[test]
+    fn append_uses_exact_existing_sealed_packet_and_no_alias() {
+        let verified = proof(APPEND);
+        let graph = prepare_composed_text_graph(&verified).unwrap();
+        assert!(prepare_composed_text_machine_layout(&graph).is_err());
+        let machine = prepare_composed_text_append_layout(&graph).unwrap();
+        let abi = TypedResourceAbi::new(TypedProfile::TextAppend(&machine)).unwrap();
+        common(&abi, &verified);
+        let site = machine.append().sites().next().unwrap().site;
+        let dst = [194, 128];
+        let src = [226, 130, 172];
+        assert_eq!(
+            abi.append_packet(site, 7, 9, &dst, &src).unwrap(),
+            Some([7, 9, 0, 3])
+        );
+        assert_eq!(
+            abi.append_packet(site, 7, 9, &[b'x'; 64], &src).unwrap(),
+            None
+        );
+        assert!(abi.append_packet(site, 7, 7, &dst, &src).is_err());
+        assert!(abi.append_packet(site, 7, 9, &[255], &src).is_err());
+        let spec = abi.profile().primitive(TypedPrimitive::Append).unwrap();
+        assert_eq!(spec.signature(), ("rable_buffer_append_from", 4));
+        assert!(spec.args(&[7, 9, 1, 3]).is_err());
+        assert_eq!(
+            spec.result((-7i64) as u64).unwrap(),
+            PrimitiveResult::Success(false)
+        );
+    }
+
+    const PAIR: &str = r#"
+#[verified] fn inspect(first:&Vec<i16>,second:&mut Vec<i16>) effects [Alloc] ensures{true}
+{
+ let value:i16=vec_at(first,0);
+ let room:bool=vec_try_reserve(second,1);
+ if room {let added:bool=vec_try_push(second,-123);} else {}
+ return;
+}
+#[verified] fn main()->u8 effects [Alloc] ensures{result==17 || result==42}
+{
+ let mut first:Vec<i16>=vec_empty::<i16>();
+ let mut second:Vec<i16>=vec_empty::<i16>();
+ let peer:Vec<u8>=vec_empty::<u8>();
+ let enough:bool=vec_try_reserve(&mut first,1);
+ if enough {} else {vec_drop(first);vec_drop(second);vec_drop(peer);return 17;}
+ let added:bool=vec_try_push(&mut first,321);
+ if added {} else {vec_drop(first);vec_drop(second);vec_drop(peer);return 99;}
+ inspect(&first,&mut second);
+ let count:u64=vec_len(&second);
+ vec_drop(first);vec_drop(second);vec_drop(peer);return 42;
+}
+"#;
+    #[test]
+    fn single_and_pair_loan_return_tokens_in_original_formal_order() {
+        let verified = proof(include_str!(
+            "../../../../examples/closed-typed-sequence/scoped-loan-status.rb"
+        ));
+        let graph = prepare_scoped_loan_byte_graph(&verified).unwrap();
+        let machine = prepare_scoped_loan_machine_layout(&graph).unwrap();
+        let abi = TypedResourceAbi::new(TypedProfile::Loan(&machine)).unwrap();
+        common(&abi, &verified);
+        let helper = abi
+            .frames()
+            .iter()
+            .find(|f| matches!(f.abi(), TypedAbi::LoanTokens(_)))
+            .unwrap();
+        assert!(
+            helper
+                .observe_loan_return(&[7], &[7], &[0], &[0], &[7])
+                .is_ok()
+        );
+        assert!(
+            helper
+                .observe_loan_return(&[7], &[0], &[0], &[0], &[7])
+                .is_err()
+        );
+        let verified = proof(PAIR);
+        let graph = prepare_scoped_loan_byte_graph(&verified).unwrap();
+        let machine = prepare_scoped_pair_machine_layout(&graph).unwrap();
+        let abi = TypedResourceAbi::new(TypedProfile::Pair(&machine)).unwrap();
+        common(&abi, &verified);
+        let helper = abi
+            .frames()
+            .iter()
+            .find(|f| matches!(f.abi(), TypedAbi::LoanTokens(_)))
+            .unwrap();
+        assert!(
+            matches!(helper.abi(),TypedAbi::LoanTokens(f) if f.len()==2&&f[0].mode==ir::LoanMode::Shared&&f[1].mode==ir::LoanMode::Exclusive)
+        );
+        assert!(
+            helper
+                .observe_loan_return(&[7, 9], &[7, 9], &[0, 0], &[0, 0], &[7, 9])
+                .is_ok()
+        );
+        assert!(
+            helper
+                .observe_loan_return(&[7, 9], &[9, 7], &[0, 0], &[0, 0], &[7, 9])
+                .is_err()
+        );
+        assert!(
+            helper
+                .observe_loan_return(&[7, 7], &[7, 7], &[0, 0], &[0, 0], &[7, 7])
+                .is_err()
+        );
+        assert!(
+            helper
+                .observe_loan_return(&[7, 9], &[7, 9], &[0, 0], &[7, 0], &[7, 9])
+                .is_err()
+        );
+    }
+}
