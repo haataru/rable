@@ -255,3 +255,32 @@ pub fn execute_closed_o0_loop(
     machine::execute_closed_o0_loop(program, fuel)
         .map_err(|why| format!("O0 source loop trace incomplete: {why:?}"))
 }
+
+/// Opt-in ordinary source trace for closed private Copy staging. Nominal
+/// values and uninitialized roots are retained, never flattened by emitter.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CopySourceSite {
+    Assign { block: usize, statement: usize },
+    Branch { block: usize },
+    Return { block: usize },
+}
+#[doc(hidden)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CopySourceEvent {
+    Enter(usize),
+    Stage {
+        site: CopySourceSite,
+        before: Vec<Option<Value>>,
+        rhs: Value,
+        after: Vec<Option<Value>>,
+    },
+}
+#[doc(hidden)]
+pub fn execute_closed_o0_copy(
+    program: &Program,
+    fuel: u64,
+) -> Result<(Value, Vec<CopySourceEvent>), String> {
+    machine::execute_closed_o0_copy(program, fuel)
+        .map_err(|why| format!("Copy source trace incomplete: {why:?}"))
+}
