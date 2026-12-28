@@ -16,6 +16,7 @@ pub use o0_copy::{
 };
 mod o0_calls;
 mod o0_selected_companion;
+mod o0_selected_copy;
 #[doc(hidden)]
 pub use o0_calls::{
     O0CallEvent, O0CallSiteId, O0MachineCall, O0MachineFunction, O0MachineObservation,
@@ -24,7 +25,12 @@ pub use o0_calls::{
 #[doc(hidden)]
 pub use o0_selected_companion::{
     SelectedCompanionBody, SelectedCompanionCall, SelectedCompanionWrapper,
-    check_selected_companion_body, check_selected_companion_wrapper,
+    check_selected_companion_body, check_selected_companion_wrapper, check_selected_copy_wrapper,
+};
+#[doc(hidden)]
+pub use o0_selected_copy::{
+    CopyCallModelFrame, CopyCallModelObservation, CopyCallModelPlan, CopyCallModelSite,
+    CopyCheckpoint, model_selected_copy_calls_elf,
 };
 mod o0_loop;
 
