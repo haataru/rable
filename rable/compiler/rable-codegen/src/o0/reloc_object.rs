@@ -1286,3 +1286,125 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod retained_flavor_tests {
+    use super::*;
+    #[test]
+    fn retained_scalar_and_resource_wire_flavors_are_not_reclassified_as_typed_vector() {
+        let scalar = Signature {
+            params: vec![
+                Word::U8,
+                Word::U16,
+                Word::U32,
+                Word::U64,
+                Word::I8,
+                Word::I16,
+                Word::I32,
+                Word::I64,
+            ],
+            result: Word::U64,
+        };
+        assert!(scalar.scalar());
+        assert!(!scalar.legacy());
+        let roles = Signature {
+            params: vec![Word::ExclusiveLoan],
+            result: Word::UnitResult,
+        };
+        assert!(!roles.scalar());
+        assert!(!roles.legacy());
+        let text = [0xe8, 0, 0, 0, 0, 0xc3, 0xc3];
+        let definitions = [
+            Definition {
+                id: 63,
+                start: 0,
+                end: 6,
+                signature: scalar.clone(),
+                export: true,
+            },
+            Definition {
+                id: 1,
+                start: 6,
+                end: 7,
+                signature: scalar.clone(),
+                export: false,
+            },
+        ];
+        let calls = [CallSite {
+            caller: 63,
+            block: 0,
+            statement: 0,
+            callee: 1,
+            opcode_offset: 0,
+            next_offset: 5,
+            signature: scalar,
+        }];
+        let closed = RelocText {
+            text: &text,
+            definitions: &definitions,
+            imports: &[],
+            calls: &calls,
+            flavor: Flavor::CheckedScalar {
+                wrapper_id: 63,
+                source_id: 1,
+                global_id: None,
+            },
+        };
+        let object = RelocObject::new(closed).unwrap();
+        assert!(object.check_binding(closed).is_ok());
+        let closure = RelocText {
+            flavor: Flavor::CheckedScalarClosure {
+                wrapper_id: 63,
+                source_id: 1,
+            },
+            ..closed
+        };
+        assert!(RelocObject::new(closure).is_ok());
+        assert!(
+            RelocObject::new(RelocText {
+                flavor: Flavor::TypedVectorGraph { entry_id: 63 },
+                ..closure
+            })
+            .is_err()
+        );
+        let runtime = RuntimeImport::New;
+        let definitions = [Definition {
+            id: 1,
+            start: 0,
+            end: 6,
+            signature: Signature {
+                params: vec![],
+                result: Word::U64,
+            },
+            export: true,
+        }];
+        let imports = [Import {
+            id: runtime.id(),
+            signature: runtime.signature(),
+        }];
+        let calls = [CallSite {
+            caller: 1,
+            block: 0,
+            statement: 0,
+            callee: runtime.id(),
+            opcode_offset: 0,
+            next_offset: 5,
+            signature: runtime.signature(),
+        }];
+        let old = RelocText {
+            text: &text[..6],
+            definitions: &definitions,
+            imports: &imports,
+            calls: &calls,
+            flavor: Flavor::RuntimeMain { entry_id: 1 },
+        };
+        assert!(RelocObject::new(old).is_ok());
+        assert!(
+            RelocObject::new(RelocText {
+                flavor: Flavor::TypedVectorGraph { entry_id: 1 },
+                ..old
+            })
+            .is_err()
+        );
+    }
+}
