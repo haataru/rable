@@ -2788,7 +2788,7 @@ pub(crate) fn execute_metered(
     let f = names
         .get(entry)
         .ok_or_else(|| Stop::Trap(format!("no function named {entry}")))?;
-    let value = invoke(&names, f, args, &mut fuel, 1, &mut None, None)?.value;
+    let value = invoke(&names, f, args, &mut fuel, 1)?.value;
     Ok((value, initial.checked_sub(fuel).ok_or(Stop::Limit)?))
 }
 /// Successful return and exclusive parameter post-state, in declaration order.
@@ -2857,10 +2857,19 @@ pub(crate) fn execute_closed_o0_calls(
         next: 0,
         events: vec![],
     });
-    let value = invoke(&names, f, &[], &mut fuel, 1, &mut trace, None)?.value;
+    let value = invoke_traced(&names, f, &[], &mut fuel, 1, &mut trace, None)?.value;
     Ok((value, trace.unwrap().events))
 }
 fn invoke(
+    names: &Functions<'_>,
+    f: &Function,
+    args: &[Value],
+    fuel: &mut u64,
+    depth: usize,
+) -> Result<Invocation> {
+    invoke_traced(names, f, args, fuel, depth, &mut None, None)
+}
+fn invoke_traced(
     names: &Functions<'_>,
     f: &Function,
     args: &[Value],
@@ -2953,7 +2962,7 @@ fn invoke(
                         None
                     };
                     let call_origin = activation.zip(site);
-                    let value = invoke(
+                    let value = invoke_traced(
                         names,
                         callee,
                         &values,
@@ -2986,7 +2995,14 @@ fn invoke(
                         trace.emit(O0CallEvent::Destination {
                             activation: value.activation.ok_or(Stop::Limit)?,
                             site: site.ok_or(Stop::Limit)?,
-                            value: scalar_word(&value.value)?,
+                            value: scalar_word(
+                                &frame.slots[*dest]
+                                    .as_ref()
+                                    .ok_or_else(|| {
+                                        Stop::Trap("O0 source destination absent".into())
+                                    })?
+                                    .export(&callee.ret)?,
+                            )?,
                         })?;
                     }
                 }
