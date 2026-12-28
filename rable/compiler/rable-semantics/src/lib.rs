@@ -240,3 +240,13 @@ pub fn execute_closed_o0_calls(
 pub use rable_x86_model::{
     WidthCompare, WidthGuardKind, WidthGuardPlan, WidthGuardRegion, check_closed_o0_width_guards,
 };
+
+/// Opt-in finite-width direct source trace; old scalar route stays narrow.
+#[doc(hidden)]
+pub fn execute_closed_o0_wide_calls(
+    program: &Program,
+    fuel: u64,
+) -> Result<(Value, Vec<O0CallEvent>), String> {
+    machine::execute_closed_o0_wide_calls(program, fuel)
+        .map_err(|why| format!("O0 wide source trace incomplete: {why:?}"))
+}

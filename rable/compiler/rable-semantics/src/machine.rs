@@ -2809,6 +2809,13 @@ struct ScalarTrace<'p> {
 fn scalar_word(v: &Value) -> Result<u64> {
     match v {
         Value::U64(v) => Ok(*v),
+        Value::U8(v) => Ok(u64::from(*v)),
+        Value::U16(v) => Ok(u64::from(*v)),
+        Value::U32(v) => Ok(u64::from(*v)),
+        Value::I8(v) => Ok(*v as u64),
+        Value::I16(v) => Ok(*v as u64),
+        Value::I32(v) => Ok(*v as u64),
+        Value::I64(v) => Ok(*v as u64),
         Value::Bool(v) => Ok(u64::from(*v)),
         _ => trap("O0 trace noncanonical scalar value"),
     }
@@ -2830,7 +2837,20 @@ impl ScalarTrace<'_> {
 }
 pub(crate) fn execute_closed_o0_calls(
     program: &Program,
+    fuel: u64,
+) -> Result<(Value, Vec<O0CallEvent>)> {
+    execute_o0_call_trace(program, fuel, false)
+}
+pub(crate) fn execute_closed_o0_wide_calls(
+    program: &Program,
+    fuel: u64,
+) -> Result<(Value, Vec<O0CallEvent>)> {
+    execute_o0_call_trace(program, fuel, true)
+}
+fn execute_o0_call_trace(
+    program: &Program,
     mut fuel: u64,
+    wide: bool,
 ) -> Result<(Value, Vec<O0CallEvent>)> {
     if !(2..=16).contains(&program.functions.len()) || fuel > 1_000_000 {
         return Err(Stop::Limit);
@@ -2839,11 +2859,9 @@ pub(crate) fn execute_closed_o0_calls(
     let f = names
         .get("main")
         .ok_or_else(|| Stop::Trap("O0 trace root absent".into()))?;
+    let scalar = |t: &Ty| matches!(t, Ty::U64 | Ty::Bool) || wide && t.is_integer();
     for g in &program.functions {
-        if g.params.len() > 6
-            || !matches!(g.ret, Ty::U64 | Ty::Bool)
-            || g.locals.iter().any(|l| !matches!(l.ty, Ty::U64 | Ty::Bool))
-        {
+        if g.params.len() > 6 || !scalar(&g.ret) || g.locals.iter().any(|l| !scalar(&l.ty)) {
             return trap("O0 trace source scalar subset differs");
         }
     }
