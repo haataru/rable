@@ -720,8 +720,9 @@ pub(crate) fn link_private_path_image() -> Result<PrivatePathLink, String> {
     let runtime = fixed::compile_path_pair_runtime()?;
     let ordinary = helpers.checked_object();
     let objects = [&start[..], &driver[..], &runtime[..], ordinary];
-    let directory = tempfile::tempdir().map_err(|e| e.to_string())?;
-    fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700))
+    let directory = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir()
         .map_err(|e| e.to_string())?;
     let names = ["start.o", "driver.o", "runtime.o", "ordinary.o"];
     for (name, bytes) in names.into_iter().zip(objects) {

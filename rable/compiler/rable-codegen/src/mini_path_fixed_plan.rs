@@ -294,6 +294,7 @@ impl FixedBatch {
     pub(super) fn stage() -> Result<Self, String> {
         let dir = tempfile::Builder::new()
             .prefix("rable-fixed-mini-")
+            .permissions(fs::Permissions::from_mode(0o700))
             .tempdir()
             .map_err(|why| why.to_string())?;
         let meta = fs::symlink_metadata(dir.path()).map_err(|why| why.to_string())?;
