@@ -4,9 +4,8 @@
 //! committed before any destination appears changed.
 
 use super::asm::{AsmError, Condition, FrameRegion, Register};
-use super::copy_lower::{
-    CopyPlan, CopyStep, CopyTail, Fill, ProjectionStep, Region, Stage, plan_copy,
-};
+use super::copy_abi::CopyFrame;
+use super::copy_lower::{CopyStep, CopyTail, Fill, ProjectionStep, Region, Stage, plan_copy};
 use super::width_emit::{Emitter, WidthEmission};
 use super::width_lower::{Action, GuardSite};
 use super::word_width::WordKind;
@@ -14,6 +13,9 @@ use rable_logic::VerifiedProgram;
 use rable_mir::{CheckKind, Ty};
 
 use Register::Rax;
+
+#[path = "copy_emit/dynamic.rs"]
+pub(super) mod dynamic;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct RegionWitness {
@@ -84,10 +86,10 @@ fn asm(why: AsmError) -> String {
 }
 
 fn source_region(
-    plan: &CopyPlan<'_>,
+    frame: &CopyFrame<'_>,
     region: &Region<'_>,
 ) -> Result<(FrameRegion, RegionWitness), String> {
-    let mut actual = plan.frame.local(region.local)?.clone();
+    let mut actual = frame.local(region.local)?.clone();
     for &step in &region.path {
         actual = match step {
             ProjectionStep::Field(index) => actual.field(index)?,
@@ -101,14 +103,13 @@ fn source_region(
         || region
             .first_word
             .checked_add(region.shape.word_count())
-            .is_none_or(|end| end > plan.frame.local_words())
+            .is_none_or(|end| end > frame.local_words())
     {
         return Err(error(
             "source region differs from original nominal projection",
         ));
     }
-    let raw = plan
-        .frame
+    let raw = frame
         .layout()
         .region(actual.first_word(), actual.word_count())
         .map_err(asm)?;
@@ -176,41 +177,39 @@ fn scalar_guard(ops: &[Action]) -> Result<Option<GuardSite>, String> {
 
 struct CopyEmitter<'a, 'p> {
     scalar: Emitter<'a, 'p>,
-    plan: &'a CopyPlan<'p>,
+    frame: &'a CopyFrame<'p>,
     staging: FrameRegion,
     stages: Vec<StageEmission>,
 }
 
+struct PreparedStage {
+    region: FrameRegion,
+    start: usize,
+    end: usize,
+    fills: Vec<FillEmission>,
+}
+
 impl CopyEmitter<'_, '_> {
-    fn stage(
+    fn fill_stage(
         &mut self,
-        site: StageSite,
         value: &Stage<'_>,
-        destination: Option<&Region<'_>>,
-        destination_bound: Option<GuardSite>,
-        mut adjacent: Option<GuardSite>,
-    ) -> Result<(), String> {
+        adjacent: &mut Option<GuardSite>,
+    ) -> Result<PreparedStage, String> {
         let stage = self
             .staging
             .subregion(0, value.shape.word_count())
             .map_err(asm)?;
         let mut filled = vec![false; stage.word_count()];
         let start = self.scalar.position();
-
-        // A constant projected destination has an exact original Bounds
-        // witness. It introduces no runtime indexing or raw address.
-        if let Some(bound) = destination_bound {
-            self.scalar.guard(bound, CheckKind::Bounds, &mut adjacent)?;
-        }
         for &bound in &value.bounds {
-            self.scalar.guard(bound, CheckKind::Bounds, &mut adjacent)?;
+            self.scalar.guard(bound, CheckKind::Bounds, adjacent)?;
         }
         let mut fills = Vec::new();
         for fill in &value.fills {
             let fill_start = self.scalar.position();
             let (to, words, kind) = match fill {
                 Fill::Copy { to, from } => {
-                    let (source, witness) = source_region(self.plan, from)?;
+                    let (source, witness) = source_region(self.frame, from)?;
                     mark_lanes(value, &mut filled, *to, from.shape.lanes())?;
                     let target = stage.subregion(*to, witness.word_count).map_err(asm)?;
                     self.scalar
@@ -274,9 +273,35 @@ impl CopyEmitter<'_, '_> {
             self.scalar.record_guard(bound, start, false);
         }
 
+        Ok(PreparedStage {
+            region: stage,
+            start,
+            end,
+            fills,
+        })
+    }
+
+    fn stage(
+        &mut self,
+        site: StageSite,
+        value: &Stage<'_>,
+        destination: Option<&Region<'_>>,
+        destination_bound: Option<GuardSite>,
+        mut adjacent: Option<GuardSite>,
+    ) -> Result<(), String> {
+        // A static destination check introduces no runtime address.
+        if let Some(bound) = destination_bound {
+            self.scalar.guard(bound, CheckKind::Bounds, &mut adjacent)?;
+        }
+        let PreparedStage {
+            region: stage,
+            start,
+            end,
+            fills,
+        } = self.fill_stage(value, &mut adjacent)?;
         let commit_start = self.scalar.position();
         let destination = if let Some(destination) = destination {
-            let (target, witness) = source_region(self.plan, destination)?;
+            let (target, witness) = source_region(self.frame, destination)?;
             if destination.shape.ty() != value.shape.ty()
                 || destination.shape.lanes() != value.shape.lanes()
             {
@@ -344,7 +369,7 @@ pub(super) fn emit_copy(proof: &VerifiedProgram) -> Result<CopyEmission, String>
     let staging = frame.region(local_words, plan.stage_words).map_err(asm)?;
     let mut emitter = CopyEmitter {
         scalar: Emitter::for_copy(&plan)?,
-        plan: &plan,
+        frame: &plan.frame,
         staging,
         stages: Vec::new(),
     };

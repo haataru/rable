@@ -6,6 +6,10 @@
 
 use super::{AsmError, Assembler, FrameLayout, Register, StackSlot};
 
+#[path = "copy_stack/dynamic.rs"]
+mod dynamic;
+pub(in super::super) use dynamic::{DispatchArm, DispatchSite, IndexSign, IndexedProjection};
+
 /// A checked interval of whole logical frame slots. Empty regions are
 /// allowed at a boundary and never authorize a word or byte access.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
