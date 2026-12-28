@@ -12,6 +12,8 @@ mod byte_stdio_lower;
 #[cfg(test)]
 mod byte_stdio_model;
 mod call_lower;
+#[cfg(test)]
+mod checked_copy_companion;
 #[cfg(any(test, feature = "own-o0-experimental"))]
 mod copy_abi;
 #[cfg(any(test, feature = "own-o0-experimental"))]
@@ -79,6 +81,8 @@ mod line_callback_scalar;
 mod line_contract_emit;
 #[cfg(test)]
 mod line_exit_linked;
+#[cfg(test)]
+mod line_report_linked;
 mod loop_artifact;
 #[cfg(test)]
 mod loop_fixed_smoke;

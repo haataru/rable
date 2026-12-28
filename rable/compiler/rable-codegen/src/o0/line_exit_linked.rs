@@ -65,6 +65,78 @@ fn call(
     });
     Ok(())
 }
+/// Shared original bounded framing; same fixed scalar read import for both line modes.
+pub(super) fn framed_line(
+    a: &mut Assembler,
+    abi: &LineAbi<'_>,
+    calls: &mut Vec<CallSite>,
+    trap: Label,
+    join: Label,
+) -> R<()> {
+    let stages = (0..17).map(|_| asm(a.new_label())).collect::<R<Vec<_>>>()?;
+    // Zero exact physical prefix words; no read after any terminal reply.
+    asm(a.mov_imm(G::Rax, 0))?;
+    for i in 0..4 {
+        asm(a.store(asm(abi.layout.slot(i))?, G::Rax))?;
+    }
+    asm(a.jmp(stages[0]))?;
+    for (i, &stage) in stages.iter().enumerate() {
+        let used = u8::try_from(i).map_err(|_| err("line stage width"))?;
+        asm(a.bind(stage))?;
+        call(a, calls, STDIO_READ_IMPORT, i, 0)?;
+        maximum(a, 257, trap)?;
+        let data = asm(a.new_label())?;
+        let eof = asm(a.new_label())?;
+        let lf = asm(a.new_label())?;
+        asm(a.mov_imm(G::Rcx, 255))?;
+        asm(a.cmp(G::Rax, G::Rcx))?;
+        asm(a.jcc(C::BelowEq, data))?;
+        asm(a.mov_imm(G::Rcx, 256))?;
+        asm(a.cmp(G::Rax, G::Rcx))?;
+        asm(a.jcc(C::Eq, eof))?;
+        terminal(a, abi, used, line::READ_ERROR, join)?;
+        asm(a.bind(eof))?;
+        terminal(
+            a,
+            abi,
+            used,
+            if i == 0 {
+                line::EMPTY_EOF
+            } else {
+                line::PARTIAL_EOF
+            },
+            join,
+        )?;
+        asm(a.bind(data))?;
+        asm(a.mov_imm(G::Rcx, 10))?;
+        asm(a.cmp(G::Rax, G::Rcx))?;
+        asm(a.jcc(C::Eq, lf))?;
+        if i == 16 {
+            terminal(a, abi, used, line::OVERLONG, join)?;
+        } else {
+            // Fixed vacant octet in exact disjoint zero-initialized low/high
+            // word. No dynamic index/address, no implicit hardware masking.
+            let shift = ((i % 8) * 8) as u64;
+            if shift != 0 {
+                asm(a.mov_imm(G::Rcx, shift))?;
+                asm(a.shift_rax(
+                    IntegerWidth::W64,
+                    Signedness::Unsigned,
+                    ShiftDirection::Left,
+                ))?;
+            }
+            let lane = asm(abi.layout.slot(i / 8))?;
+            asm(a.load(G::Rcx, lane))?;
+            asm(a.or(G::Rax, G::Rcx))?;
+            asm(a.store(lane, G::Rax))?;
+            asm(a.jmp(stages[i + 1]))?;
+        }
+        asm(a.bind(lf))?;
+        terminal(a, abi, used, line::LF, join)?;
+    }
+    asm(a.bind(join))?;
+    Ok(())
+}
 #[derive(Debug, Eq, PartialEq)]
 struct Projection {
     text: Vec<u8>,
@@ -102,69 +174,8 @@ fn project(proof: &LineExitProof, companion: &Companion<'_>) -> R<Projection> {
     let trap = asm(a.new_label())?;
     let join = asm(a.new_label())?;
     let mut calls = vec![];
-    let stages = (0..17).map(|_| asm(a.new_label())).collect::<R<Vec<_>>>()?;
     asm(a.prologue(abi.layout))?;
-    // Zero exact physical prefix words; no read after any terminal reply.
-    asm(a.mov_imm(G::Rax, 0))?;
-    for i in 0..4 {
-        asm(a.store(asm(abi.layout.slot(i))?, G::Rax))?;
-    }
-    asm(a.jmp(stages[0]))?;
-    for (i, &stage) in stages.iter().enumerate() {
-        let used = u8::try_from(i).map_err(|_| err("line stage width"))?;
-        asm(a.bind(stage))?;
-        call(&mut a, &mut calls, STDIO_READ_IMPORT, i, 0)?;
-        maximum(&mut a, 257, trap)?;
-        let data = asm(a.new_label())?;
-        let eof = asm(a.new_label())?;
-        let lf = asm(a.new_label())?;
-        asm(a.mov_imm(G::Rcx, 255))?;
-        asm(a.cmp(G::Rax, G::Rcx))?;
-        asm(a.jcc(C::BelowEq, data))?;
-        asm(a.mov_imm(G::Rcx, 256))?;
-        asm(a.cmp(G::Rax, G::Rcx))?;
-        asm(a.jcc(C::Eq, eof))?;
-        terminal(&mut a, &abi, used, line::READ_ERROR, join)?;
-        asm(a.bind(eof))?;
-        terminal(
-            &mut a,
-            &abi,
-            used,
-            if i == 0 {
-                line::EMPTY_EOF
-            } else {
-                line::PARTIAL_EOF
-            },
-            join,
-        )?;
-        asm(a.bind(data))?;
-        asm(a.mov_imm(G::Rcx, 10))?;
-        asm(a.cmp(G::Rax, G::Rcx))?;
-        asm(a.jcc(C::Eq, lf))?;
-        if i == 16 {
-            terminal(&mut a, &abi, used, line::OVERLONG, join)?;
-        } else {
-            // Fixed vacant octet in exact disjoint zero-initialized low/high
-            // word. No dynamic index/address, no implicit hardware masking.
-            let shift = ((i % 8) * 8) as u64;
-            if shift != 0 {
-                asm(a.mov_imm(G::Rcx, shift))?;
-                asm(a.shift_rax(
-                    IntegerWidth::W64,
-                    Signedness::Unsigned,
-                    ShiftDirection::Left,
-                ))?;
-            }
-            let lane = asm(abi.layout.slot(i / 8))?;
-            asm(a.load(G::Rcx, lane))?;
-            asm(a.or(G::Rax, G::Rcx))?;
-            asm(a.store(lane, G::Rax))?;
-            asm(a.jmp(stages[i + 1]))?;
-        }
-        asm(a.bind(lf))?;
-        terminal(&mut a, &abi, used, line::LF, join)?;
-    }
-    asm(a.bind(join))?;
+    framed_line(&mut a, &abi, &mut calls, trap, join)?;
     for (i, callback) in abi.calls.iter().enumerate() {
         for (position, arg) in callback.args.iter().enumerate() {
             if arg.position != position
@@ -337,7 +348,7 @@ impl<'p> Caller<'p> {
         Ok(())
     }
 }
-fn schedule(line: &str) -> R<Vec<ReadOutcome>> {
+pub(super) fn schedule(line: &str) -> R<Vec<ReadOutcome>> {
     let (hex, end) = line
         .split_once('\t')
         .ok_or_else(|| err("original schedule row malformed"))?;

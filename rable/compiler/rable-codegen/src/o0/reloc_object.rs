@@ -176,6 +176,10 @@ pub(super) enum Word {
     ImplicitStdinResponse,
     #[cfg(test)]
     ImplicitWriteResponse,
+    // Private caller-owned aggregate result pointer and zero sentinel.
+    // These are not source integer lanes and cannot enter scalar envelopes.
+    HiddenResultSlot,
+    HiddenResultSentinel,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct Signature {
@@ -196,6 +200,19 @@ impl Signature {
                 .iter()
                 .chain([&self.result])
                 .all(|w| matches!(w, Word::U64 | Word::Bool))
+    }
+    fn checked_copy(&self) -> bool {
+        if self.result == Word::HiddenResultSentinel
+            && self.params.first() == Some(&Word::HiddenResultSlot)
+        {
+            let scalar = Self {
+                params: self.params[1..].to_vec(),
+                result: Word::U64,
+            };
+            scalar.scalar()
+        } else {
+            self.scalar()
+        }
     }
     fn scalar(&self) -> bool {
         self.params.iter().chain([&self.result]).all(|w| {
@@ -482,6 +499,28 @@ pub(super) fn nested_companion_import(global: usize) -> Result<usize, String> {
 pub(super) const STDIO_READ_IMPORT: usize = 57;
 pub(super) const STDIO_WRITE_IMPORT: usize = 58;
 
+pub(super) fn line_report_import(id: usize) -> Option<(&'static str, Signature)> {
+    if id == CHECKED_COMPANION_IMPORT {
+        return Some((
+            "rable_entry_scalar",
+            Signature {
+                params: vec![
+                    Word::U64,
+                    Word::U64,
+                    Word::U64,
+                    Word::U8,
+                    Word::U8,
+                    Word::Bool,
+                ],
+                result: Word::U64,
+            },
+        ));
+    }
+    if matches!(id, STDIO_READ_IMPORT | STDIO_WRITE_IMPORT) {
+        return byte_stdio_import(id);
+    }
+    None
+}
 pub(super) fn line_exit_import(id: usize) -> Option<(&'static str, Signature)> {
     if id == CHECKED_COMPANION_IMPORT {
         return Some((
@@ -593,6 +632,27 @@ pub(super) enum Flavor {
         )
     )]
     LineExitMain { entry_id: usize },
+    /// Selected original report Copy closure. Only the private hidden result
+    /// transport differs from the checked scalar export; source nominal
+    /// shapes remain owned by the retained verified closure.
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "shared exact relocation validator retains test-only flavor constructors"
+        )
+    )]
+    CheckedCopyClosure { wrapper_id: usize, source_id: usize },
+    /// Original bounded line report: same fixed read framing, four ordered
+    /// inspected fields, and at most sixteen single-byte writes.
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "shared exact relocation validator retains test-only flavor constructors"
+        )
+    )]
+    LineReportMain { entry_id: usize },
     /// Original byte-stdio entry, exactly one Read, checked Callback and Write.
     /// Checked callback also returns full status in RAX, independently bound by caller.
     #[cfg_attr(
@@ -855,6 +915,21 @@ fn bounds(input: RelocText<'_>) -> Result<(), String> {
         if i.id >= catalog_limit || defs.contains_key(&i.id) || imports.insert(i.id, i).is_some() {
             return Err("O0 reloc object duplicate or ambiguous import identity".into());
         }
+    }
+    if !matches!(input.flavor, Flavor::CheckedCopyClosure { .. })
+        && input
+            .definitions
+            .iter()
+            .map(|d| &d.signature)
+            .chain(input.imports.iter().map(|i| &i.signature))
+            .any(|s| {
+                s.params
+                    .iter()
+                    .chain([&s.result])
+                    .any(|w| matches!(w, Word::HiddenResultSlot | Word::HiddenResultSentinel))
+            })
+    {
+        return Err("O0 hidden result wire outside exact checked Copy closure".into());
     }
     let exports = input
         .definitions
@@ -1217,7 +1292,12 @@ fn bounds(input: RelocText<'_>) -> Result<(), String> {
         Flavor::CheckedScalarClosure {
             wrapper_id,
             source_id,
+        }
+        | Flavor::CheckedCopyClosure {
+            wrapper_id,
+            source_id,
         } => {
+            let copy = matches!(input.flavor, Flavor::CheckedCopyClosure { .. });
             let root = defs
                 .get(&source_id)
                 .ok_or("O0 checked closure original selected source absent")?;
@@ -1230,7 +1310,23 @@ fn bounds(input: RelocText<'_>) -> Result<(), String> {
                 || input.definitions[0].id != wrapper_id
                 || input.definitions[1].id != source_id
                 || root.signature != exports[0].signature
-                || input.definitions.iter().any(|d| !d.signature.scalar())
+                || !root.signature.scalar()
+                || input.definitions.iter().any(|d| {
+                    if copy {
+                        d.signature.params.len() > 6 || !d.signature.checked_copy()
+                    } else {
+                        !d.signature.scalar()
+                    }
+                })
+                || copy
+                    && (root.signature
+                        != line_report_import(CHECKED_COMPANION_IMPORT)
+                            .expect("fixed report ABI")
+                            .1
+                        || !input
+                            .definitions
+                            .iter()
+                            .any(|d| d.signature.result == Word::HiddenResultSentinel))
                 || input.calls.iter().any(|c| c.callee == wrapper_id)
             {
                 return Err("O0 checked closure wrapper/source catalog differs".into());
@@ -1271,6 +1367,33 @@ fn bounds(input: RelocText<'_>) -> Result<(), String> {
                 || input.calls[0].statement != 0
             {
                 return Err("O0 checked scalar wrapper/source relocation shape differs".into());
+            }
+        }
+        Flavor::LineReportMain { entry_id } => {
+            if entry_id != 0
+                || input.definitions.len() != 1
+                || exports.len() != 1
+                || exports[0].id != entry_id
+                || !exports[0].signature.params.is_empty()
+                || exports[0].signature.result != Word::U64
+                || imports.len() != 3
+                || input.calls.len() != 41
+            {
+                return Err("O0 fixed line report shape differs".into());
+            }
+            for i in input.imports {
+                if line_report_import(i.id).is_none_or(|(_, s)| s != i.signature) {
+                    return Err("O0 exact line report import ABI differs".into());
+                }
+            }
+            for (id, count) in [
+                (STDIO_READ_IMPORT, 17),
+                (CHECKED_COMPANION_IMPORT, 8),
+                (STDIO_WRITE_IMPORT, 16),
+            ] {
+                if input.calls.iter().filter(|c| c.callee == id).count() != count {
+                    return Err("O0 exact line report read/query/write catalog differs".into());
+                }
             }
         }
         Flavor::LineExitMain { entry_id } => {
@@ -1493,7 +1616,8 @@ fn name(id: usize, global: bool, flavor: Flavor) -> String {
             return "rable_entry_scalar_2".into();
         }
     }
-    if let Flavor::CheckedScalarClosure { wrapper_id, .. } = flavor
+    if let Flavor::CheckedScalarClosure { wrapper_id, .. }
+    | Flavor::CheckedCopyClosure { wrapper_id, .. } = flavor
         && id == wrapper_id
     {
         return "rable_entry_scalar".into();
@@ -1534,6 +1658,14 @@ fn name(id: usize, global: bool, flavor: Flavor) -> String {
             || "rable_entry_scalar".into(),
             |n| format!("rable_entry_scalar_{n}"),
         );
+    }
+    if let Flavor::LineReportMain { entry_id } = flavor {
+        if id == entry_id {
+            return "rable_main".into();
+        }
+        if let Some((name, _)) = line_report_import(id) {
+            return name.into();
+        }
     }
     if let Flavor::LineExitMain { entry_id } = flavor {
         if id == entry_id {
