@@ -593,7 +593,7 @@ fn audit_object(image: &[u8], m: &Manifest<'_>) -> R<()> {
         let info = u64_at(row, 8)?;
         if usize_at(row, 0)? != r.displacement
             || info & 0xffff_ffff != PC32
-            || by_index.get(&(info >> 32) as usize) != Some(&r.target)
+            || by_index.get(&((info >> 32) as usize)) != Some(&r.target)
             || i64::from_le_bytes(get(row, 16)?) != CALL_ADDEND
         {
             return Err(err("actual ordered PC32/-4 relocation bytes differ"));
