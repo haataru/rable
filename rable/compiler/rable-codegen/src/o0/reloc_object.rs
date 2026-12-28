@@ -99,6 +99,13 @@ pub(super) enum Word {
     )]
     ExclusiveLoan,
     OwnedResult,
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "shared exact relocation signature catalog for test-only producers"
+        )
+    )]
     UnitResult,
     // Closed collection runtime wires, not source scalar kinds.
     HeapHandle,
