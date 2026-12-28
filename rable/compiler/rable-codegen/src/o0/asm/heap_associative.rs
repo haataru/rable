@@ -696,7 +696,7 @@ mod tests {
         assert!(observer(&out.source, &out.bytes, &out.captures).is_err());
         let proof = heap_map_proof::verify_with_tier(COLLISION, HeapMapTier::Slots16).unwrap();
         assert!(emit_heap_associative(SourceProof::Map(&proof)).is_err());
-        let proof=heap_map_proof::verify_set("#[verified] fn main()->i16 effects [Alloc] ensures {result==cast::<i16>(-1)} {let mut s:HashSet<u8> = set_empty(); set_drop(s); return cast::<i16>(-1);}").unwrap();
+        let proof=heap_map_proof::verify_set("#[verified] fn main()->u64 effects [Alloc] ensures {result==cast::<u64>(256)} {let mut s:HashSet<u8> = set_empty(); set_drop(s); return cast::<u64>(256);}").unwrap();
         assert!(emit_heap_associative(SourceProof::Set(&proof)).is_err());
     }
 }
