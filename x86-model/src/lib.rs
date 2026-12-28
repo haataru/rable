@@ -19,7 +19,9 @@ pub use closed_heap_map::{
 };
 mod closed_text_append_observation;
 mod path_pair_start;
-pub use path_pair_start::{model_closed_path_pair_start,PathPairClassification,PathPairStartObservation};
+pub use path_pair_start::{
+    PathPairClassification, PathPairStartObservation, model_closed_path_pair_start,
+};
 mod file_fold;
 mod file_fold_report_ledger;
 mod file_fold_scratch;
