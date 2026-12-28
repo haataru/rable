@@ -290,7 +290,8 @@ impl Emitter<'_, '_, '_, '_> {
             ex::Instruction::Create { dest } => {
                 let id = dest.index();
                 self.vacant(id)?;
-                asm(self.body.mov_imm(FIRST, 0))?;
+                asm(self.body.mov_imm(A, 0))?;
+                asm(self.body.mov_reg(FIRST, A))?;
                 self.runtime(block, operation, P::NewEmpty, id)?;
                 self.positive()?;
                 asm(self.body.store(self.owner_slot(id, false)?, A))
