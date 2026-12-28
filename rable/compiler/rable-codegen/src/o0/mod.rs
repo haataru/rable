@@ -26,6 +26,7 @@ mod line_callback_plan;
 mod line_callback_scalar;
 mod line_contract_emit;
 mod line_exit_linked;
+mod line_report_linked;
 mod loop_artifact;
 mod loop_fixed_smoke;
 mod loop_flow;

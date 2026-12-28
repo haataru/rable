@@ -143,6 +143,28 @@ pub(super) const CHECKED_COMPANION_IMPORT: usize = 56;
 pub(super) const STDIO_READ_IMPORT: usize = 57;
 pub(super) const STDIO_WRITE_IMPORT: usize = 58;
 
+pub(super) fn line_report_import(id: usize) -> Option<(&'static str, Signature)> {
+    if id == CHECKED_COMPANION_IMPORT {
+        return Some((
+            "rable_entry_scalar",
+            Signature {
+                params: vec![
+                    Word::U64,
+                    Word::U64,
+                    Word::U64,
+                    Word::U8,
+                    Word::U8,
+                    Word::Bool,
+                ],
+                result: Word::U64,
+            },
+        ));
+    }
+    if matches!(id, STDIO_READ_IMPORT | STDIO_WRITE_IMPORT) {
+        return byte_stdio_import(id);
+    }
+    None
+}
 pub(super) fn line_exit_import(id: usize) -> Option<(&'static str, Signature)> {
     if id == CHECKED_COMPANION_IMPORT {
         return Some((
@@ -221,6 +243,11 @@ pub(super) enum Flavor {
     CheckedScalarClosure {
         wrapper_id: usize,
         source_id: usize,
+    },
+    /// Original bounded line report: same fixed read framing, four ordered
+    /// inspected fields, and at most sixteen single-byte writes.
+    LineReportMain {
+        entry_id: usize,
     },
     /// Original bounded line-exit caller: seventeen fixed reads and two
     /// checked scalar calls to the original normalized five-word entry.
@@ -451,6 +478,33 @@ fn bounds(input: RelocText<'_>) -> Result<(), String> {
                 return Err("O0 checked scalar wrapper/source relocation shape differs".into());
             }
         }
+        Flavor::LineReportMain { entry_id } => {
+            if entry_id != 0
+                || input.definitions.len() != 1
+                || exports.len() != 1
+                || exports[0].id != entry_id
+                || !exports[0].signature.params.is_empty()
+                || exports[0].signature.result != Word::U64
+                || imports.len() != 3
+                || input.calls.len() != 41
+            {
+                return Err("O0 fixed line report shape differs".into());
+            }
+            for i in input.imports {
+                if line_report_import(i.id).is_none_or(|(_, s)| s != i.signature) {
+                    return Err("O0 exact line report import ABI differs".into());
+                }
+            }
+            for (id, count) in [
+                (STDIO_READ_IMPORT, 17),
+                (CHECKED_COMPANION_IMPORT, 8),
+                (STDIO_WRITE_IMPORT, 16),
+            ] {
+                if input.calls.iter().filter(|c| c.callee == id).count() != count {
+                    return Err("O0 exact line report read/query/write catalog differs".into());
+                }
+            }
+        }
         Flavor::LineExitMain { entry_id } => {
             if entry_id != 0
                 || input.definitions.len() != 1
@@ -629,6 +683,14 @@ fn name(id: usize, global: bool, flavor: Flavor) -> String {
             || "rable_entry_scalar".into(),
             |n| format!("rable_entry_scalar_{n}"),
         );
+    }
+    if let Flavor::LineReportMain { entry_id } = flavor {
+        if id == entry_id {
+            return "rable_main".into();
+        }
+        if let Some((name, _)) = line_report_import(id) {
+            return name.into();
+        }
     }
     if let Flavor::LineExitMain { entry_id } = flavor {
         if id == entry_id {
