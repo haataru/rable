@@ -21,6 +21,7 @@ mod elf;
 mod file_prefix_lower;
 mod fixed_smoke;
 mod freestanding_object;
+mod line_callback_plan;
 mod loop_artifact;
 mod loop_fixed_smoke;
 mod loop_flow;
