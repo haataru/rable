@@ -218,12 +218,19 @@ mod tests {
             .unwrap_or_else(|| panic!("{src}: {:?}", r.findings))
     }
     const SAME: &str = "#[verified] #[total] fn a(x:u64)->u64 ensures{result==42}{return 42;} #[verified] #[total] fn b(x:u64)->u64 ensures{result==42}{return 42;} #[verified] #[total] fn main()->u64 ensures{result==42}{let x:u64=a(298);let y:u64=b(7);return y;}";
-    const SIX: &str = "#[verified] #[total] fn choose(a:u64,b:bool,c:u64,d:bool,e:u64,f:u64)->u64 {if b && !d {return f;} return a;} #[verified] #[total] fn main()->u64 ensures{result==42}{return choose(298,true,17,false,99,42);}";
+    const SIX: &str = "#[verified] #[total] fn choose(a:u64,b:bool,c:u64,d:bool,e:u64,f:u64)->u64 ensures{!(b && !d) || result==f} {if b && !d {return f;} return a;} #[verified] #[total] fn main()->u64 ensures{result==42}{return choose(298,true,17,false,99,42);}";
+    const DEAD: &str = "#[verified] #[total] fn main()->u64 ensures{result==42}{if true{return 42;}else{return helper();}} #[verified] #[total] fn helper()->u64 ensures{result==5}{return 5;}";
     const ID: &str = "#[verified] #[total] fn identity(x:u64)->u64 ensures{result==x}{return x;} #[verified] #[total] fn main()->u64 ensures{result==298}{return identity(298);}";
     const NESTED: &str = "#[verified] #[total] fn ident(x:u64)->u64 ensures{result==x}{return x;} #[verified] #[total] fn middle(x:u64)->u64 ensures{result==x}{let saved:u64=x;let y:u64=ident(x);if y==saved{return y;}return saved;} #[verified] #[total] fn main()->u64 ensures{result==298}{let a:u64=middle(298);let b:u64=middle(a);return b;}";
     #[test]
     fn private_direct_calls_exact_source_machine_baseline_without_launch() {
-        for (src, want, depth) in [(ID, 298, 2), (SIX, 42, 2), (NESTED, 298, 3), (SAME, 42, 2)] {
+        for (src, want, depth) in [
+            (ID, 298, 2),
+            (SIX, 42, 2),
+            (NESTED, 298, 3),
+            (SAME, 42, 2),
+            (DEAD, 42, 1),
+        ] {
             let proof = proof(src);
             let candidate = build_direct_candidate(&proof).unwrap();
             let before = candidate.bytes().to_vec();
