@@ -1104,4 +1104,10 @@ mod tests {
         guard.statement += 1;
         assert!(validate_guard_bindings(&p).is_err());
     }
+
+    #[test]
+    fn selected_width_still_requires_acyclic_plan_after_loop_integration() {
+        let selected = verify("#[verified] #[total] fn selected()->u64 ensures{result==3}{let mut x:u64=0;while x<3 invariant{x<=3} decreases{3-x}{x=x+1;}return x;}").unwrap();
+        assert!(plan_selected_width(&selected, "selected").is_err());
+    }
 }

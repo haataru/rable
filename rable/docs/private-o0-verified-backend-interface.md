@@ -29,13 +29,14 @@ run. Physical fixed tests remain distinct and explicitly controlled.
   Copy aggregates, aggregate ABI, dynamic projections, effects/ownership and
   runtime/link companions retain distinct pending gates. A preliminary
   assembler or source plan cannot issue a modelled executable.
-- Introduce a separate typed object request rather than confusing an ET_REL
-  file and a Linux process image. Retain the selected original source root,
+- The private separate typed object request now covers selected noncalling,
+  selected closed direct-call, and checked all-width scalar ET_REL scopes.
+  It retains the selected original source root,
   exact signature, object export/section/reloc identities and appropriate
-  model observations. Checked scalar entry witnesses include the exact
-  argument transport and full status/value; one finite observation does not
-  certify the general external ABI. No synthetic source `main` or unresolved
-  external callable identity is admitted by the shared interface.
+  model observations. Checked scalar entry witnesses retain the exact raw
+  modeled input and full status/value, distinct from an ELF process status.
+  One finite observation does not certify the general external ABI. No
+  synthetic source `main` or unresolved callable identity is admitted.
 - Map every existing public command/API and explicit/implicit native profile
   onto a proof-owned producer once independently parity-tested. The final
   dispatcher must choose a single producer from the existing admission
