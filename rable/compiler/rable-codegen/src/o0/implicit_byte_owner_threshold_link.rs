@@ -206,3 +206,5 @@ fn actual_own_o0_implicit_fixed_threshold_rows_no_launch() {
 
 #[path = "implicit_byte_owner_fixed_smoke.rs"]
 mod fixed_smoke;
+#[path = "implicit_byte_owner_full_effects.rs"]
+mod full_effects;

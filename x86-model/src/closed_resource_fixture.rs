@@ -1788,7 +1788,7 @@ fn fixed_resource_symbols<const N: usize>(
         .map_err(|_| "resource fixture symbol count differs".into())
 }
 
-fn bounded_resource_symbols(
+pub(super) fn bounded_resource_symbols(
     bytes: &[u8],
     names: &[&[u8]],
     private_count: usize,

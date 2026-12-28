@@ -64,6 +64,8 @@ mod implicit_byte_owner;
 #[cfg(test)]
 mod implicit_byte_owner_reloc;
 #[cfg(test)]
+mod implicit_byte_owner_source_effects;
+#[cfg(test)]
 mod implicit_byte_owner_threshold;
 #[cfg(test)]
 mod implicit_byte_owner_threshold_link;
