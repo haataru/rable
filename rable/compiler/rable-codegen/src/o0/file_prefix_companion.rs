@@ -258,11 +258,11 @@ fn validate_flow(p: &HelperPlan<'_>) -> R<()> {
                     return Err(err("conditional helper return kind"));
                 }
             }
-            Tail::Branch { condition, .. } => {
-                if validate_actions(&p.locals, p.scratch, condition, &mut state)? != WordKind::Bool
-                {
-                    return Err(err("conditional helper branch kind"));
-                }
+            Tail::Branch { condition, .. }
+                if validate_actions(&p.locals, p.scratch, condition, &mut state)?
+                    != WordKind::Bool =>
+            {
+                return Err(err("conditional helper branch kind"));
             }
             _ => {}
         }
@@ -739,7 +739,7 @@ mod tests {
                                 p.continuation()
                                     .interpret_words(lo, hi, used)
                                     .unwrap()
-                                    .get(),
+                                    .value(),
                             ),
                         )
                     } else {
