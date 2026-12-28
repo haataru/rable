@@ -968,6 +968,49 @@ mod tests {
     }
 
     #[test]
+    fn detached_bound_site_and_duplicate_stage_lane_do_not_validate() {
+        let proof = verify(ARRAY).unwrap();
+        let mut plan = plan_copy(&proof).unwrap();
+        let guard = plan
+            .blocks
+            .iter_mut()
+            .flat_map(|b| &mut b.steps)
+            .find_map(|step| match step {
+                CopyStep::Assign {
+                    destination_bound: Some(site),
+                    ..
+                } => Some(site),
+                _ => None,
+            })
+            .unwrap();
+        guard.statement += 1;
+        assert!(rebind_sites(&plan).is_err());
+        let mut plan = plan_copy(&proof).unwrap();
+        let value = plan
+            .blocks
+            .iter_mut()
+            .flat_map(|b| &mut b.steps)
+            .find_map(|s| match s {
+                CopyStep::Assign { value, .. } if value.shape.word_count() == 3 => Some(value),
+                _ => None,
+            })
+            .unwrap();
+        value.fills.push(Fill::Immediate {
+            to: 0,
+            kind: WordKind::from_ty(&Ty::U64).unwrap(),
+            bits: 1,
+        });
+        assert!(validate_flow(&plan).is_err());
+    }
+
+    #[test]
+    fn nested_record_array_path_retains_field_element_and_complete_record() {
+        let proof = verify("struct Cell{x:u16,valid:bool} struct State{cells:[Cell;2],tag:u8} #[verified] #[total] fn main()->u16 ensures{result==42}{let mut s:State=new State{cells:[new Cell{x:7,valid:false},new Cell{x:42,valid:true}],tag:1};s.cells[0]=s.cells[1];return s.cells[0].x;}").unwrap();
+        let plan = plan_copy(&proof).unwrap();
+        assert_eq!(plan.stage_words, 5);
+        assert!(plan.blocks.iter().flat_map(|b| &b.steps).any(|s| matches!(s, CopyStep::Assign { destination, destination_bound: Some(_), .. } if destination.path == [ProjectionStep::Field(0),ProjectionStep::Element(0)] && destination.shape.word_count()==2)));
+    }
+    #[test]
     fn no_dynamic_indices_even_when_proved_and_no_plain_scalar_fallback() {
         let p = verify("#[verified] #[total] fn main()->u8 ensures{result==42}{let a:[u8;2]=[7,42];let i:u64=1;return a[i];}").unwrap();
         assert!(plan_copy(&p).is_err());
