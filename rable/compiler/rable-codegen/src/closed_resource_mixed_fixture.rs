@@ -839,9 +839,15 @@ fn mixed_object(
     if store.start >= store.end || store.end as usize > code.code_buffer().len() {
         return Err("fixed canonical mixed result store extent differs".into());
     }
-    let result_store = store.start;
-    // The independent decoder must subsequently validate that the exact
-    // finalized offset is the full-width destination store, not a spill.
+    // The marked CLIF store can include one machine address-generation
+    // instruction before the write. Decode this exact finalized range to
+    // select the actual full-width store, never guess from its start. The
+    // observer also checks the actual destination address and full value.
+    let result_store = rable_semantics::capture_canonical_mixed_result_store(
+        code.code_buffer(),
+        store.start,
+        store.end,
+    )?;
     let planned = fixed_pure_site(frame)?;
     let (entry_mir, helpers) = compiled_catalog(proof, planned)?;
     let mut primitives = Vec::new();
