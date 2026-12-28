@@ -1422,7 +1422,7 @@ mod retained_flavor_tests {
         assert!(scalar.scalar());
         assert!(!scalar.legacy());
         let roles = Signature {
-            params: vec![Word::ExclusiveLoan],
+            params: vec![Word::TakeOwner, Word::SharedLoan, Word::ExclusiveLoan],
             result: Word::UnitResult,
         };
         assert!(!roles.scalar());
@@ -1517,6 +1517,53 @@ mod retained_flavor_tests {
             RelocObject::new(RelocText {
                 flavor: Flavor::TypedVectorGraph { entry_id: 1 },
                 ..old
+            })
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn original_resource_graph_still_has_its_own_export_and_import_namespace() {
+        let runtime = RuntimeImport::New;
+        let text = [0xe8, 0, 0, 0, 0, 0xc3];
+        let definitions = [Definition {
+            id: 0,
+            start: 0,
+            end: text.len(),
+            signature: Signature {
+                params: vec![],
+                result: Word::U8,
+            },
+            export: true,
+        }];
+        let imports = [Import {
+            id: runtime.graph_id(),
+            signature: runtime.signature(),
+        }];
+        let calls = [CallSite {
+            caller: 0,
+            block: 0,
+            statement: 0,
+            callee: runtime.graph_id(),
+            opcode_offset: 0,
+            next_offset: 5,
+            signature: runtime.signature(),
+        }];
+        let graph = RelocText {
+            text: &text,
+            definitions: &definitions,
+            imports: &imports,
+            calls: &calls,
+            flavor: Flavor::ResourceGraph { entry_id: 0 },
+        };
+        assert!(RelocObject::new(graph).is_ok());
+        assert!(
+            RelocObject::new(RelocText {
+                flavor: Flavor::HeapAssociative {
+                    entry_id: 0,
+                    set: false
+                },
+                ..graph
             })
             .is_err()
         );
