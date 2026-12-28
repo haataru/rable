@@ -57,9 +57,13 @@ The complete binary choice tree is bounded to eight replies and 511
 histories, with the original typed proof work budget and a separate aggregate
 reference fuel cap. Missing/excess replies, failed ordinary verification,
 contract violations, unsupported operations, and disagreement produce no
-sealed mixed token. Text append growth is specifically excluded until its
-missing-boundary relation is modeled; immediate UTF-8 conversion and String
-owner transfer remain in the candidate scope.
+sealed mixed token. Text append is admitted only through the existing typed replay and exact
+source-bound independent reference. The missing boundary distinguishes both
+text operands and records the full live frame at the checked sum of their
+initialized lengths. Completed appends (including denial, no-growth, and
+capacity-limit refusal) compare exact pre/post frames and operation success,
+retaining source and peer identities, active loans and initialized bytes.
+Immediate UTF-8 conversion and String owner transfer remain in scope.
 
 This checkpoint is private logical/model source; it supplies no generated
 machine-code admission, generic arbitrary resource theorem, CLI route, or

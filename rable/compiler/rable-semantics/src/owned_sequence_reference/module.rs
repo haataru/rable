@@ -173,7 +173,10 @@ pub struct CanonicalSequenceMissing {
     pub site: ModuleSite,
     pub owner: LocalId,
     pub success: LocalId,
+    /// Append source at a text growth boundary; None for explicit reserve.
+    pub append_source: Option<LocalId>,
     pub target: u64,
+    pub completed_appends: usize,
     pub resource_events: usize,
     pub live: Vec<CanonicalSequenceOwner>,
 }
@@ -297,6 +300,7 @@ struct ModuleModel<'a> {
     depth_bound: usize,
     ordinary_calls: Vec<CanonicalSequenceCall>,
     missing_reserve: Option<CanonicalSequenceMissing>,
+    completed_appends: usize,
     resource_events: usize,
 }
 
@@ -1222,20 +1226,42 @@ impl ModuleModel<'_> {
                             if self.module.canonical().is_some()
                                 && stop
                                     == Completion::Incomplete(Incomplete::MissingReserveResponse)
-                                && let ir::Op::ReserveTo {
-                                    owner,
-                                    target,
-                                    success,
-                                } = instruction
                             {
-                                let target = scalar_u64(&self.inner.operand(target)?)?;
+                                let (owner, success, append_source, target) = match instruction {
+                                    ir::Op::ReserveTo {
+                                        owner,
+                                        target,
+                                        success,
+                                    } => (
+                                        *owner,
+                                        *success,
+                                        None,
+                                        scalar_u64(&self.inner.operand(target)?)?,
+                                    ),
+                                    ir::Op::TextAppend { dst, src, success } => (
+                                        *dst,
+                                        *success,
+                                        Some(*src),
+                                        (self.inner.text_owner(*dst)?.initialized.len() as u64)
+                                            .checked_add(
+                                                self.inner.text_owner(*src)?.initialized.len()
+                                                    as u64,
+                                            )
+                                            .ok_or(ModuleCompletion::Incomplete(
+                                                Incomplete::Fuel,
+                                            ))?,
+                                    ),
+                                    _ => return Err(ModuleCompletion::Fault(Fault::Invariant)),
+                                };
                                 let cost = self.observation_cost()?;
                                 self.inner.charge(cost)?;
                                 self.missing_reserve = Some(CanonicalSequenceMissing {
                                     site,
-                                    owner: *owner,
-                                    success: *success,
+                                    owner,
+                                    success,
+                                    append_source,
                                     target,
+                                    completed_appends: self.completed_appends,
                                     resource_events: self.resource_events,
                                     live: self.canonical_live(),
                                 });
@@ -1243,6 +1269,14 @@ impl ModuleModel<'_> {
                             return Err(stop.into());
                         }
                     };
+                    if self.module.canonical().is_some()
+                        && matches!(event, Event::TextAppend { .. })
+                    {
+                        self.completed_appends = self
+                            .completed_appends
+                            .checked_add(1)
+                            .ok_or(ModuleCompletion::Incomplete(Incomplete::Fuel))?;
+                    }
                     self.observe(site, ModuleEvent::Operation(event))?;
                     op += 1;
                 }
@@ -1380,6 +1414,7 @@ fn run_view(
         depth_bound: depth,
         ordinary_calls: vec![],
         missing_reserve: None,
+        completed_appends: 0,
         resource_events: 0,
     };
     let completion = match m.execute() {
