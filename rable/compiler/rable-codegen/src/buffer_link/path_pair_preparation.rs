@@ -87,3 +87,15 @@ fn private_path_image_driver_has_only_exact_fixed_imports() {
     validate_object(&object,&imports,&["rable_path_pair_handoff"].into()).unwrap();
     assert!(validate_object(&object,&BTreeSet::new(),&["rable_path_pair_handoff"].into()).is_err());
 }
+
+/// Only the exact compiler-owned startup object, no linked or executed ELF.
+/// Its sole external target is the separately admitted path driver handoff.
+#[test]
+fn private_path_image_start_has_only_exact_handoff_import() {
+    let source=include_str!("../../../rable-runtime/native/linux-path-image-start.S");
+    let work=tempfile::tempdir().unwrap();
+    fs::write(work.path().join("start.s"),source).unwrap();
+    run(Command::new("as").current_dir(work.path()).args(["--64","-o","start.o","start.s"])).unwrap();
+    let object=fs::read(work.path().join("start.o")).unwrap();
+    validate_object(&object,&["rable_path_pair_handoff"].into(),&["_start"].into()).unwrap();
+}

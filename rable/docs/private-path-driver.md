@@ -52,8 +52,13 @@ unmodeled failures. No claim is made that every environment's
 filesystem operations are safe or total. Output is initially
 non-executable; publication mode/durability are separate future gates.
 
-The startup fixture still ends at its inert handoff. This source is
-not linked, executed or exposed by the compiler. Next integration
+The old decoded startup fixture still ends at its inert handoff.
+The separate proposed start object retains its exact capture prefix
+and scan function, replaces the inert stub with a single imported
+handoff, and returns via one fixed exit syscall using the handoff's
+u64 status. It is compile-only: exact sole import/export tests and
+source-prefix equality bind it to the old capture fixture. These
+objects are not linked, executed or exposed by the compiler. Next integration
 must construct exact private aggregate entry trampolines on the
 verified resolved ordinary graph, capture actual object/relocation
 identities, link only those fixed objects plus the startup, and
@@ -61,3 +66,11 @@ compare decoded startup/allocator/file/call/slot/word/write histories
 to independent reference for every retained controlled case before
 any physical acceptance. The old production start/runtime/model
 routes are unchanged.
+
+Actual argv cannot contain an embedded NUL within an argument, unlike
+the abstract path-byte model; its NUL-refusal cases stay mathematical
+tests, not physical argv scenarios. The ordinary prepare implementation
+itself calls the frontend, pack and initial emit index zero. On success
+the outer driver then calls word_at at all 39 indices, including index
+zero again. Thus 39 outer calls is not a claim about the total internal
+emitter call count.

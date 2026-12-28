@@ -148,3 +148,13 @@ fn private_path_pair_start_rejects_bad_pointer_and_skipped_snapshot() {
         assert!(model_closed_path_pair_start(&object, 4096, 3, b"src", b"output").is_err());
     }
 }
+
+#[test]
+fn private_path_image_start_preserves_tested_capture_prefix_and_scan() {
+    let start=include_str!("../../rable-runtime/native/linux-path-image-start.S");
+    let expected=CAPTURE
+        .replace("    call rable_path_pair_handoff\n    ud2",
+                 "    call rable_path_pair_handoff\n    mov %rax,%rdi\n    mov $60,%eax\n    syscall\n    ud2")
+        .replace(".globl rable_path_pair_handoff\n.type rable_path_pair_handoff,@function\nrable_path_pair_handoff:\n    ud2\n.size rable_path_pair_handoff,.-rable_path_pair_handoff\n","");
+    assert_eq!(start,expected);
+}

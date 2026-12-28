@@ -21,8 +21,8 @@ unchanged outside this explicit mode.
 - `rable_file_create_new(path)`: separate singleton writer owner and
   62-bit nonreused token sequence with binary tag 11, never a raw fd.
   Validates path again. Fixed Linux openat flags O_WRONLY, O_CREAT,
-  O_EXCL, O_NOFOLLOW, O_CLOEXEC, O_NOCTTY, exact mode 0600
-  (not executable; separate future executable publication policy).
+  O_EXCL, O_NOFOLLOW, O_CLOEXEC, O_NOCTTY, exact requested mode 0600
+  (actual permissions are also subject to the process umask; not executable; separate future executable publication policy).
   No truncation, caller flags, deletion, rename or retry.
   After create, require regular type and the existing filesystem
   allowlist, else consume the unpublished descriptor. This refusal
