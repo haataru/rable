@@ -2,7 +2,7 @@ use rable_mir::{
     BasicBlock, BinOp, CheckKind, Expr, ExprKind as E, Function, Local, Place, Program, Span,
     Statement, Terminator, Ty,
 };
-use rable_semantics::{Outcome, Value, execute};
+use rable_semantics::{MeteredOutcome, Outcome, Value, execute, execute_metered};
 fn e(ty: Ty, kind: E) -> Expr {
     Expr { ty, kind }
 }
@@ -467,6 +467,24 @@ fn deeply_acyclic_graph_has_an_explicit_resource_limit() {
     assert_eq!(
         execute(&p, "f2", &[], 10000),
         Outcome::Returned(Value::I64(0))
+    );
+    // Exactly 128 block entries/returns and 127 call statements.
+    // Debug trace temporaries must not turn either explicit limit into a
+    // host stack abort or alter how much original MIR fuel is consumed.
+    assert_eq!(
+        execute_metered(&p, "f1", &[], 10_000),
+        MeteredOutcome::StepLimit
+    );
+    assert_eq!(
+        execute_metered(&p, "f2", &[], 383),
+        MeteredOutcome::Returned {
+            value: Value::I64(0),
+            used_fuel: 383
+        }
+    );
+    assert_eq!(
+        execute_metered(&p, "f2", &[], 382),
+        MeteredOutcome::StepLimit
     );
 }
 
