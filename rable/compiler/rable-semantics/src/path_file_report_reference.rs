@@ -18,7 +18,10 @@ pub enum OutputCapacity {
 }
 impl OutputCapacity {
     pub const fn bytes(self) -> usize {
-        match self { Self::Report16 => MAX_OUTPUT, Self::Buffer32 => 32 }
+        match self {
+            Self::Report16 => MAX_OUTPUT,
+            Self::Buffer32 => 32,
+        }
     }
 }
 

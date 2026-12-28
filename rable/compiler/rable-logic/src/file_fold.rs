@@ -22,7 +22,10 @@ mod path_buffer;
 mod path_report;
 mod private_abi;
 mod report;
-pub use path_buffer::{VerifiedPathBuffer, PathBufferObservation, PathBufferComputation, PathBufferEvaluationError, verify_path_buffer};
+pub use path_buffer::{
+    PathBufferComputation, PathBufferEvaluationError, PathBufferObservation, VerifiedPathBuffer,
+    verify_path_buffer,
+};
 pub use path_report::{
     PathReportComputation, PathReportError, PathReportEvaluationError, PathReportObservation,
     PathReportProofError, PathReportTransition, VerifiedPathFileReport, verify_path_file_report,
