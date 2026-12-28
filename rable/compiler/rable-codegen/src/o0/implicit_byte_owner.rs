@@ -573,7 +573,7 @@ fn payload(proof: &VerifiedByteBuffer) -> R<Payload<'_>> {
             let steps = op_steps(source)?;
             scan(&steps, &mut imports)?;
             packets.push(Packet {
-                pub(super) origin: Origin::Op {
+                origin: Origin::Op {
                     block,
                     index,
                     source,
@@ -585,7 +585,7 @@ fn payload(proof: &VerifiedByteBuffer) -> R<Payload<'_>> {
         let steps = exit_steps(source)?;
         scan(&steps, &mut imports)?;
         packets.push(Packet {
-            pub(super) origin: Origin::Exit { block, source },
+            origin: Origin::Exit { block, source },
             steps,
         });
     }
@@ -611,7 +611,9 @@ pub(super) struct Plan<'p> {
     payload: Payload<'p>,
 }
 impl<'p> Plan<'p> {
-    pub(super) fn payload(&self) -> &Payload<'p> { &self.payload }
+    pub(super) fn payload(&self) -> &Payload<'p> {
+        &self.payload
+    }
     pub(super) fn prepare(proof: &'p VerifiedByteBuffer) -> R<Self> {
         let payload = payload(proof)?;
         let reference =
@@ -782,21 +784,35 @@ mod tests {
             })
             .is_err()
         );
-    }    #[test]
-    fn original_stdio_and_empty_owner_composition_preserves_correlated_observations(){
-        let source=include_str!("../../../rable-mir/tests/fixtures/stdio/echo-byte.rb");
-        let combined=source.replace("effects [Io]","effects [Io, Alloc]").replace("let mut byte:","let mut v: Vec<u8> = vec_empty::<u8>(); vec_drop(v); let mut byte:");
-        let pure=proof(source);let owner=proof(&combined);
-        let a=Plan::prepare(&pure).unwrap();let b=Plan::prepare(&owner).unwrap();
-        assert_eq!(a.proof.observed_normal_observations(),b.proof.observed_normal_observations());
-        assert_eq!(a.reference.normal_paths(),b.reference.normal_paths());
-        assert!(a.payload().needs.io&&!a.payload().needs.buffer);
-        assert!(b.payload().needs.io&&b.payload().needs.buffer);
-        assert_eq!(a.payload().imports,[Runtime::ReadStdin,Runtime::WriteStdout].into());
+    }
+    #[test]
+    fn original_stdio_and_empty_owner_composition_preserves_correlated_observations() {
+        let source = include_str!("../../../rable-mir/tests/fixtures/stdio/echo-byte.rb");
+        let combined = source
+            .replace("effects [Io]", "effects [Io, Alloc]")
+            .replace(
+                "let mut byte:",
+                "let mut v: Vec<u8> = vec_empty::<u8>(); vec_drop(v); let mut byte:",
+            );
+        let pure = proof(source);
+        let owner = proof(&combined);
+        let a = Plan::prepare(&pure).unwrap();
+        let b = Plan::prepare(&owner).unwrap();
+        assert_eq!(
+            a.proof.observed_normal_observations(),
+            b.proof.observed_normal_observations()
+        );
+        assert_eq!(a.reference.normal_paths(), b.reference.normal_paths());
+        assert!(a.payload().needs.io && !a.payload().needs.buffer);
+        assert!(b.payload().needs.io && b.payload().needs.buffer);
+        assert_eq!(
+            a.payload().imports,
+            [Runtime::ReadStdin, Runtime::WriteStdout].into()
+        );
         assert!(b.payload().imports.contains(&Runtime::Release));
-        assert_eq!(a.payload().order.first(),Some(&pure.function().entry));
-        let steps=op_steps(&Op::ReadStdinByte{byte:0,status:1}).unwrap();
-        assert_eq!(steps[1],Step::Guard(upper(temp(Scratch::Reply),257)));
-        assert!(matches!(steps[2],Step::Choose{..}));
+        assert_eq!(a.payload().order.first(), Some(&pure.function().entry));
+        let steps = op_steps(&Op::ReadStdinByte { byte: 0, status: 1 }).unwrap();
+        assert_eq!(steps[1], Step::Guard(upper(temp(Scratch::Reply), 257)));
+        assert!(matches!(steps[2], Step::Choose { .. }));
     }
 }
