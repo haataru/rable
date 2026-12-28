@@ -1,9 +1,9 @@
 //! One source-bound Rable compiler MIR is reused for every runtime input.
 //! Independent Rust grammar/evaluation and bytecode VM are oracles, not
 //! the implementation of the compiler. No generated process execution.
-use rable_mir::{ModuleUnit, resolve_modules};
+use rable_mir::{RawModuleUnit, resolve_project_modules};
 use rable_semantics::{Outcome, Value, execute};
-use rable_syntax::parse_module;
+use rable_syntax::parse_project_module;
 
 const ROOT: &str = r#"
 mod outcome;
@@ -29,17 +29,18 @@ fn compiler() -> rable_mir::Program {
     ];
     let units = files
         .into_iter()
-        .map(|(name, source)| ModuleUnit {
+        .enumerate()
+        .map(|(i, (name, source))| RawModuleUnit {
             path: if name.is_empty() {
                 vec![]
             } else {
                 vec![name.into()]
             },
-            file: parse_module(source).unwrap_or_else(|e| panic!("{name} syntax: {e:?}")),
-            offset: 0,
+            file: parse_project_module(source).unwrap_or_else(|e| panic!("{name} syntax: {e:?}")),
+            offset: i * 100_000,
         })
         .collect();
-    rable_mir::lower(&resolve_modules(units).expect("compiler module resolution"))
+    rable_mir::lower(&resolve_project_modules(units).expect("compiler module resolution"))
         .expect("compiler MIR")
 }
 
