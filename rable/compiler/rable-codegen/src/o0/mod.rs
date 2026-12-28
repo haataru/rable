@@ -52,6 +52,7 @@ mod selected_copy_emit;
 mod stream_callback_plan;
 mod stream_report_abi;
 mod stream_source_trace;
+mod stream_stack_watch_plan;
 mod validate;
 mod verified_link;
 mod wide_call_catalog;
