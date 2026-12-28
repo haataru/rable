@@ -159,17 +159,34 @@ fn bind_companion(object: &[u8], image: &[u8], mixed: &MixedCapture) -> Result<(
         {
             let at = usize::try_from(offset - start)
                 .map_err(|_| "ordinary call relocation offset overflow")?;
+            // The existing ordinary emitter's wrapper may serialize a
+            // PLT32 relocation to its own local body. Accept that exact
+            // object representation only for a defined local text entry
+            // with addend -4; below the actual static E8 target must be
+            // that function itself, not a PLT stub or external address.
+            let reloc_ok = match relocation.kind() {
+                RelocationKind::Relative => true,
+                RelocationKind::PltRelative => {
+                    relocation.addend() == -4
+                        && matches!(relocation.target(), RelocationTarget::Symbol(id)
+                        if original.symbol_by_index(id).is_ok_and(|s|
+                            s.is_definition() && s.kind() == SymbolKind::Text && !s.is_global()))
+                }
+                _ => false,
+            };
             if at == 0
-                || prior.is_some_and(|p| at < p + 4)
-                || relocation.kind() != RelocationKind::Relative
+                || prior.is_some_and(|p| at < p + 5)
+                || !reloc_ok
                 || relocation.size() != 32
                 || relocation.has_implicit_addend()
                 || bytes.get(at - 1..at + 4) != Some(&[0xe8, 0, 0, 0, 0])
                 || actual_bytes.get(at - 1) != Some(&0xe8)
             {
-                return Err(
-                    "ordinary companion relocation is not one direct call displacement".into(),
-                );
+                return Err(format!(
+                    "ordinary companion relocation is not one direct call displacement: {name} +{at}: {relocation:?}, object={:?}, linked opcode={:?}",
+                    bytes.get(at.saturating_sub(1)..at + 4),
+                    actual_bytes.get(at.saturating_sub(1))
+                ));
             }
             // ELF may encode a local target as its text section plus an
             // addend. Resolve that exact section/address to one admitted

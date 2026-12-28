@@ -234,33 +234,32 @@ fn graph_frame(
         result,
         return_owner: captured.return_owner,
         return_origin,
-        calls:
-            captured
-                .calls
-                .into_iter()
-                .map(|site| {
-                    Ok(ResourceGraphSite {
-                        offset: site.offset,
-                        target: match site.target {
-                            SiteTarget::Function(id) => ResourceGraphTarget::Function(id),
-                            SiteTarget::Primitive(primitive) => {
-                                ResourceGraphTarget::Primitive(primitive)
-                            }
-                            #[cfg(test)]
-                            SiteTarget::Ordinary { .. } => {
-                                return Err(
-                                    "ordinary companion is outside legacy resource graph".into()
-                                );
-                            }
-                        },
-                        owner: site.owner,
-                        block: site.block,
-                        instruction: site.instruction,
-                        arguments: site.arguments,
-                        owner_result: site.owner_result,
-                    })
+        calls: captured
+            .calls
+            .into_iter()
+            .map(|site| {
+                Ok(ResourceGraphSite {
+                    offset: site.offset,
+                    target: match site.target {
+                        SiteTarget::Function(id) => ResourceGraphTarget::Function(id),
+                        SiteTarget::Primitive(primitive) => {
+                            ResourceGraphTarget::Primitive(primitive)
+                        }
+                        #[cfg(test)]
+                        SiteTarget::Ordinary { .. } => {
+                            return Err(
+                                "ordinary companion is outside legacy resource graph".into()
+                            );
+                        }
+                    },
+                    owner: site.owner,
+                    block: site.block,
+                    instruction: site.instruction,
+                    arguments: site.arguments,
+                    owner_result: site.owner_result,
                 })
-                .collect::<Result<Vec<_>, String>>()?,
+            })
+            .collect::<Result<Vec<_>, String>>()?,
     })
 }
 

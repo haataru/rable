@@ -1216,7 +1216,7 @@ impl Captured<ResourceFixtureFunction> {
                             }
                             SiteTarget::Ordinary { .. } => {
                                 return Err(
-                                    "ordinary companion is outside legacy resource fixture".into()
+                                    "ordinary companion is outside legacy resource fixture".into(),
                                 );
                             }
                         },
