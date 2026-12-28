@@ -39,7 +39,13 @@ pub(super) mod experimental_effect;
 #[cfg(feature = "own-o0-experimental")]
 pub(super) mod experimental_object;
 #[cfg(test)]
+pub(crate) mod file_prefix_companion;
+#[cfg(test)]
+mod file_prefix_emit;
+#[cfg(test)]
 mod file_prefix_lower;
+#[cfg(test)]
+pub(crate) mod file_prefix_reloc;
 #[cfg(test)]
 mod fixed_smoke;
 mod freestanding_object;
@@ -51,6 +57,8 @@ mod heap_associative_lower;
 mod heap_associative_reloc;
 #[cfg(test)]
 mod heap_associative_validate;
+#[cfg(test)]
+mod io_abi;
 mod loop_artifact;
 #[cfg(test)]
 mod loop_fixed_smoke;

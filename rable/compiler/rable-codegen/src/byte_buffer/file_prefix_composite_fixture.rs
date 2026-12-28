@@ -734,6 +734,10 @@ impl PreparedFixture<'_> {
     }
 }
 
+#[cfg(test)]
+#[path = "file_prefix_own_model.rs"]
+mod own_model;
+
 #[path = "file_prefix_composite_compare.rs"]
 mod compare;
 
