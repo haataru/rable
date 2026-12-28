@@ -2,7 +2,7 @@
 //! route. Metadata only: no emitter, public admission, or executable token.
 //! Caller scratch sizes are shape inputs, not evidence that a body can be
 //! lowered. The later exact body planner must derive those sizes internally.
-use super::width_abi::{WideCall, WideFrame};
+use super::width_abi::{ScalarTransport, WideCall, WideFrame};
 use rable_logic::VerifiedProgram;
 use rable_mir::{Place, Statement, Terminator};
 use std::collections::{BTreeMap, BTreeSet};
@@ -71,7 +71,7 @@ fn visit(
 /// Exact original IDs from stored calls, including proof-dead sites.
 /// This only selects the closure; build still independently validates
 /// frame shape, source calls, guards, acyclicity and chain limits.
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-experimental"))]
 pub(super) fn selected_ids(
     proof: &VerifiedProgram,
     entry: usize,
@@ -141,10 +141,10 @@ impl<'p> WideCallCatalog<'p> {
             return Err(err("original main must be parameterless"));
         }
         let scratch = scratch_words.iter().copied().enumerate().collect();
-        Self::build(proof, entry, &scratch, None)
+        Self::build(proof, entry, &scratch, ScalarTransport::Register6, None)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-experimental"))]
     pub(super) fn from_selected_proof(
         proof: &'p VerifiedProgram,
         entry: usize,
@@ -153,9 +153,31 @@ impl<'p> WideCallCatalog<'p> {
         if !scratch.keys().copied().eq(selected_ids(proof, entry)?) {
             return Err(err("selected scratch table does not match stored closure"));
         }
-        Self::build(proof, entry, scratch, None)
+        Self::build(proof, entry, scratch, ScalarTransport::Register6, None)
     }
 
+    #[cfg(any(test, feature = "own-o0-experimental"))]
+    pub(super) fn from_selected_stack8_proof(
+        proof: &'p VerifiedProgram,
+        entry: usize,
+        scratch: &BTreeMap<usize, usize>,
+    ) -> Result<Self, String> {
+        if !scratch.keys().copied().eq(selected_ids(proof, entry)?) {
+            return Err(err("selected stack8 scratch table differs"));
+        }
+        Self::build(proof, entry, scratch, ScalarTransport::Stack8, None)
+    }
+    #[cfg(any(test, feature = "own-o0-experimental"))]
+    pub(super) fn from_selected_stack32_proof(
+        proof: &'p VerifiedProgram,
+        entry: usize,
+        scratch: &BTreeMap<usize, usize>,
+    ) -> Result<Self, String> {
+        if !scratch.keys().copied().eq(selected_ids(proof, entry)?) {
+            return Err(err("selected stack32 scratch table differs"));
+        }
+        Self::build(proof, entry, scratch, ScalarTransport::Stack32, None)
+    }
     #[cfg(test)]
     pub(super) fn from_line(
         line: &super::line_callback_plan::ScalarLine<'p>,
@@ -165,12 +187,19 @@ impl<'p> WideCallCatalog<'p> {
         if !scratch.keys().eq(plan.frames.keys()) {
             return Err(err("line source closure scratch differs"));
         }
-        Self::build(plan.ordinary, plan.selected, scratch, Some(line))
+        Self::build(
+            plan.ordinary,
+            plan.selected,
+            scratch,
+            ScalarTransport::Register6,
+            Some(line),
+        )
     }
     fn build(
         proof: &'p VerifiedProgram,
         entry: usize,
         scratch: &BTreeMap<usize, usize>,
+        transport: ScalarTransport,
         #[cfg(test)] line: Option<&super::line_callback_plan::ScalarLine<'p>>,
         #[cfg(not(test))] line: Option<&()>,
     ) -> Result<Self, String> {
@@ -178,6 +207,10 @@ impl<'p> WideCallCatalog<'p> {
         if line.is_some() {
             return Err(err("line mode is test-only"));
         }
+        if line.is_some() && transport != ScalarTransport::Register6 {
+            return Err(err("line source retains original six-word transport"));
+        }
+        let limit = transport.limit();
         let functions = &proof.program().functions;
         let mut names = BTreeMap::new();
         for (i, f) in functions.iter().enumerate() {
@@ -214,7 +247,7 @@ impl<'p> WideCallCatalog<'p> {
                                 .ok_or_else(|| err("stored call target absent"))?;
                             if callee == entry
                                 || !scratch.contains_key(&callee)
-                                || args.len() > 6
+                                || args.len() > limit
                                 || stored.len() == MAX_CALL_SITES
                             {
                                 return Err(err("stored call root, arity or site bound"));
@@ -256,15 +289,23 @@ impl<'p> WideCallCatalog<'p> {
         let frames = scratch
             .iter()
             .map(|(&id, &words)| {
-                #[cfg(not(test))]
-                let f = WideFrame::from_proof(proof, id, words, staged[id])?;
-                #[cfg(test)]
-                let f = if let Some(line) = line {
-                    WideFrame::from_line(line, id, words, staged[id])?
+                let frame = if limit > 6 {
+                    WideFrame::new_for_transport(&functions[id], words, staged[id], transport)?
                 } else {
-                    WideFrame::from_proof(proof, id, words, staged[id])?
+                    #[cfg(test)]
+                    {
+                        if let Some(line) = line {
+                            WideFrame::from_line(line, id, words, staged[id])?
+                        } else {
+                            WideFrame::from_proof(proof, id, words, staged[id])?
+                        }
+                    }
+                    #[cfg(not(test))]
+                    {
+                        WideFrame::from_proof(proof, id, words, staged[id])?
+                    }
                 };
-                Ok((id, f))
+                Ok((id, frame))
             })
             .collect::<Result<BTreeMap<_, _>, String>>()?;
         let mut visited = BTreeMap::new();

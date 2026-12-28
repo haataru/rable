@@ -53,6 +53,8 @@ pub(crate) mod file_prefix_reloc;
 #[cfg(test)]
 mod fixed_smoke;
 mod freestanding_object;
+#[cfg(any(test, feature = "own-o0-experimental"))]
+mod freestanding_wide_direct_object;
 #[cfg(test)]
 mod heap_associative_emit;
 #[cfg(test)]
