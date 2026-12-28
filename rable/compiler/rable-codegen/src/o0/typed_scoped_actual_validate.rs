@@ -10,7 +10,7 @@ use super::{
     typed_vector_reloc::{offset, phase, runtime, small},
     typed_vector_validate::Retained,
 };
-use crate::composed_typed_fixture::{
+use crate::typed_sequence_kernel::{
     SCOPED_MODEL_SOURCE, compare_scoped_complete, compare_scoped_pair, compare_scoped_pair_prefix,
     compare_scoped_reference,
 };
