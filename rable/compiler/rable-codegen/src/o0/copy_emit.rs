@@ -126,7 +126,7 @@ fn source_region(
     ))
 }
 
-fn mark_lanes(
+pub(super) fn mark_lanes(
     stage: &Stage<'_>,
     filled: &mut [bool],
     to: usize,
@@ -150,7 +150,7 @@ fn mark_lanes(
     Ok(())
 }
 
-fn scalar_guard(ops: &[Action]) -> Result<Option<GuardSite>, String> {
+pub(super) fn scalar_guard(ops: &[Action]) -> Result<Option<GuardSite>, String> {
     let mut guard = None;
     for op in ops {
         let site = match op {
