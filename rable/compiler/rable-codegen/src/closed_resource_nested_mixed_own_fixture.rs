@@ -8,7 +8,16 @@ use crate::o0::{
     nested_companion_union as companion, nested_own_validate::audit_nested_companions,
     nested_resource_actual as caller,
 };
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::{
+    ffi::OsStr,
+    os::unix::fs::{MetadataExt, PermissionsExt},
+};
+
+const FIXED_OPT_IN_KEY: &str = "RABLE_OWN_O0_FIXED_NESTED_PHYSICAL";
+const FIXED_OPT_IN_VALUE: &str = "normal-73-exact-original-seven-histories-once";
+fn explicit_opt_in(value: Option<&OsStr>) -> bool {
+    value == Some(OsStr::new(FIXED_OPT_IN_VALUE))
+}
 
 // A one-use marker, constructed only after full same-original model and
 // independent companion guard audit. The existing bounded child runner
@@ -37,7 +46,25 @@ fn actual_own_o0_nested_resource_two_roots_all_seven_original_histories_no_launc
 #[test]
 #[ignore = "requires separate explicit approval for one fixed original nested own O0 normal Linux process"]
 fn own_o0_fixed_nested_mixed_original_linux_once() {
+    assert!(
+        explicit_opt_in(std::env::var_os(FIXED_OPT_IN_KEY).as_deref()),
+        "fixed nested physical test requires its exact explicit opt-in"
+    );
     fixed_acceptance(true);
+}
+
+#[test]
+fn fixed_nested_physical_opt_in_rejects_missing_or_generic_values_without_launch() {
+    for value in [
+        None,
+        Some(OsStr::new("")),
+        Some(OsStr::new("1")),
+        Some(OsStr::new("yes")),
+        Some(OsStr::new("normal-73")),
+    ] {
+        assert!(!explicit_opt_in(value));
+    }
+    assert!(explicit_opt_in(Some(OsStr::new(FIXED_OPT_IN_VALUE))));
 }
 
 fn fixed_acceptance(physical: bool) {
