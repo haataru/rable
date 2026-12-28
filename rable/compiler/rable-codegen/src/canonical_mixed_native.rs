@@ -97,8 +97,12 @@ struct ScalarCompanion<'a> {
     object: Vec<u8>,
 }
 
+use rable_logic::canonical_pure::VerifiedCanonicalPure;
 use rable_mir::{
     canonical_program::{BodyKind, CallKind, CallSite, CanonicalProgram},
+    resource_execution::{
+        CanonicalExecutionPlan, CanonicalInstruction, PureCallPlan, ScalarOperand,
+    },
     resource_program as rp,
 };
 
@@ -118,16 +122,25 @@ impl Word {
 // proof of the resource histories or permission to link a mixed executable.
 struct BoundCanonicalCompanion<'source, 'proof> {
     source: &'source CanonicalProgram,
+    verified: &'proof VerifiedCanonicalPure<'source>,
     site: CallSite,
     arguments: Vec<rp::Operand>,
     destination: usize,
+    planned: PureCallPlan,
     ordinary: ScalarCompanion<'proof>,
 }
 impl<'source, 'proof> BoundCanonicalCompanion<'source, 'proof> {
     fn prepare(
-        source: &'source CanonicalProgram,
-        proof: &'proof VerifiedProgram,
+        verified: &'proof VerifiedCanonicalPure<'source>,
+        plan: &CanonicalExecutionPlan<'source>,
     ) -> Result<Self, String> {
+        let source = verified.graph();
+        if !std::ptr::eq(plan.source(), source) {
+            return Err(
+                "mixed companion role plan is not bound to the exact verified canonical source"
+                    .into(),
+            );
+        }
         source
             .check_reconstruction()
             .map_err(|why| format!("exact mixed source reconstruction: {why:?}"))?;
@@ -177,13 +190,26 @@ impl<'source, 'proof> BoundCanonicalCompanion<'source, 'proof> {
         if *callee != site.callee {
             return Err("mixed scalar site resolved call identity differs".into());
         }
+        let Some(CanonicalInstruction::PureCall(planned)) = plan
+            .frame(site.caller)
+            .and_then(|frame| frame.blocks.get(site.block))
+            .and_then(|block| block.instructions.get(site.operation))
+        else {
+            return Err("mixed scalar call missing exact planned role boundary".into());
+        };
+        if planned.site != site
+            || planned.dest.index() != *destination
+            || planned.args.len() != args.len()
+        {
+            return Err("mixed scalar call and planned boundary identity differ".into());
+        }
         let word_of_local = |id: usize| match caller.locals.get(id).map(|local| local.kind) {
             Some(rp::LocalKind::Scalar(ty)) => Ok(Word::from_resource(ty)),
             _ => Err("mixed scalar boundary cannot carry owner or borrow"),
         };
         let mut arguments = Vec::new();
         let mut words = Vec::new();
-        for arg in args {
+        for (arg, planned_operand) in args.iter().zip(&planned.args) {
             let rp::CallArg::Scalar(value) = *arg else {
                 return Err("mixed scalar call cannot carry an ownership binding".into());
             };
@@ -193,22 +219,85 @@ impl<'source, 'proof> BoundCanonicalCompanion<'source, 'proof> {
                 rp::Operand::U64(_) => Word::U64,
                 rp::Operand::Bool(_) => Word::Bool,
             });
+            if !match (value, planned_operand) {
+                (rp::Operand::Local(a), ScalarOperand::Slot(b)) => a == b.index(),
+                (rp::Operand::U8(a), ScalarOperand::U8(b)) => a == *b,
+                (rp::Operand::U64(a), ScalarOperand::U64(b)) => a == *b,
+                (rp::Operand::Bool(a), ScalarOperand::Bool(b)) => a == *b,
+                _ => false,
+            } {
+                return Err(
+                    "mixed scalar planned operand differs from exact source operand".into(),
+                );
+            }
             arguments.push(value);
         }
-        let ordinary = ScalarCompanion::prepare(source.pure_program(), proof, index)?;
+        let ordinary =
+            ScalarCompanion::prepare(source.pure_program(), verified.ordinary_proof(), index)?;
         if ordinary.function().name != function.name()
             || ordinary.abi.params != words
             || ordinary.abi.result != word_of_local(*destination)?
+            || planned
+                .params
+                .iter()
+                .copied()
+                .map(Word::from_resource)
+                .collect::<Vec<_>>()
+                != words
+            || Word::from_resource(planned.result) != ordinary.abi.result
         {
             return Err("mixed companion call operand/result ABI differs".into());
         }
         Ok(Self {
             source,
+            verified,
             site,
             arguments,
             destination: *destination,
+            planned: planned.clone(),
             ordinary,
         })
+    }
+
+    fn reference(&self, args: &[u64]) -> Result<u64, String> {
+        use rable_semantics::byte_vec::Value;
+        if args.len() != self.ordinary.abi.params.len() {
+            return Err("mixed canonical reference arity differs".into());
+        }
+        let typed = self
+            .ordinary
+            .abi
+            .params
+            .iter()
+            .zip(args)
+            .map(|(&ty, &word)| {
+                if !ty.canonical(word) {
+                    return Err("noncanonical mixed reference word");
+                }
+                Ok(match ty {
+                    Word::U8 => Value::U8(word as u8),
+                    Word::U64 => Value::U64(word),
+                    Word::Bool => Value::Bool(word == 1),
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let evaluated = self
+            .verified
+            .evaluate_call(self.site, &typed, 100_000)
+            .map_err(|why| format!("mixed canonical reference: {why:?}"))?;
+        if evaluated.site != self.site || evaluated.arguments != typed || evaluated.used_fuel == 0 {
+            return Err("mixed canonical reference site or metering differs".into());
+        }
+        let word = match (self.ordinary.abi.result, evaluated.result) {
+            (Word::U8, Value::U8(n)) => u64::from(n),
+            (Word::U64, Value::U64(n)) => n,
+            (Word::Bool, Value::Bool(b)) => u64::from(b),
+            _ => return Err("mixed canonical reference result type differs".into()),
+        };
+        if self.ordinary.reference(args)? != word {
+            return Err("mixed ordinary transport reference disagreement".into());
+        }
+        Ok(word)
     }
 }
 impl<'a> ScalarCompanion<'a> {
@@ -497,14 +586,18 @@ mod tests {
 
     #[test]
     fn canonical_companion_binds_exact_global_source_site_and_scalar_operands() {
+        use rable_logic::canonical_pure::verify_canonical_pure;
         use rable_mir::canonical_program::lower_source;
+        use rable_mir::resource_execution::lower_canonical;
         let graph = lower_source(MIXED_SOURCE).unwrap();
-        let proof = rable_logic::verify(graph.pure_program()).verified.unwrap();
-        let bound = BoundCanonicalCompanion::prepare(&graph, &proof).unwrap();
+        let proof = verify_canonical_pure(&graph).unwrap();
+        let plan = lower_canonical(&graph).unwrap();
+        let bound = BoundCanonicalCompanion::prepare(&proof, &plan).unwrap();
         assert!(std::ptr::eq(bound.source, &graph));
         assert_eq!(bound.source.source(), MIXED_SOURCE);
         assert_eq!(bound.site.caller, 1);
         assert_eq!(bound.site.callee, 2);
+        assert_eq!(bound.planned.site, bound.site);
         assert_eq!(bound.ordinary.index, 1);
         assert_eq!(bound.ordinary.function().name, "score");
         assert_eq!(bound.ordinary.abi.params, [Word::U64]);
@@ -525,7 +618,7 @@ mod tests {
             [rp::Operand::Local(_)]
         ));
         for (n, expected) in [(0, 0), (1, 73), (2, 0), (u64::MAX, 0)] {
-            assert_eq!(bound.ordinary.reference(&[n]).unwrap(), expected);
+            assert_eq!(bound.reference(&[n]).unwrap(), expected);
             // This exercises only the actual canonical ordinary closure and
             // the transport, with supplied test words; it is not an owner
             // history or proof of the resource entry that yields count.
@@ -534,7 +627,11 @@ mod tests {
         // A modified pure body requires a new ordinary proof even though the
         // global call identity and scalar ABI still agree.
         let changed = lower_source(&MIXED_SOURCE.replace("73", "74")).unwrap();
-        assert!(BoundCanonicalCompanion::prepare(&changed, &proof).is_err());
+        let changed_plan = lower_canonical(&changed).unwrap();
+        assert!(BoundCanonicalCompanion::prepare(&proof, &changed_plan).is_err());
+        let duplicate_source = lower_source(MIXED_SOURCE).unwrap();
+        let duplicate_plan = lower_canonical(&duplicate_source).unwrap();
+        assert!(BoundCanonicalCompanion::prepare(&proof, &duplicate_plan).is_err());
         // Multiple stored cross-domain sites are outside this first bridge;
         // no guessing a preferred call and no fallback to another route.
         let duplicated = MIXED_SOURCE.replace(
@@ -542,7 +639,8 @@ mod tests {
             "let unused:u64=score(count); let code:u64=score(count);",
         );
         let graph = lower_source(&duplicated).unwrap();
-        let proof = rable_logic::verify(graph.pure_program()).verified.unwrap();
-        assert!(BoundCanonicalCompanion::prepare(&graph, &proof).is_err());
+        let proof = verify_canonical_pure(&graph).unwrap();
+        let plan = lower_canonical(&graph).unwrap();
+        assert!(BoundCanonicalCompanion::prepare(&proof, &plan).is_err());
     }
 }
