@@ -227,7 +227,7 @@ impl<'p> Catalog<'p> {
         if !std::ptr::eq(self.proof, proof) {
             return Err(err("detached original proof"));
         }
-        if Self::prepare(self.case, proof)?.rows != self.rows {
+        if Self::prepare(self.case, self.proof)?.rows != self.rows {
             return Err(err("threshold catalog changed"));
         }
         Ok(&self.rows)
