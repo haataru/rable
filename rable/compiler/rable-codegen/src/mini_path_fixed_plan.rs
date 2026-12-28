@@ -1,7 +1,7 @@
-//! Fixed private file-compiler acceptance catalog. No compiler or target child
-//! is launched here. Test-only independent expectation and file identity
-//! checks will be consumed by the sealed physical gate after actual model
-//! acceptance. A caller cannot supply a source string or a path.
+//! Fixed private file-compiler acceptance catalog. Normal tests launch no
+//! generated process. Independently checked retained data is required before
+//! either ignored, explicitly opted-in physical gate; a caller cannot supply
+//! a source string or an executable path.
 use rable_semantics::{ElfObservation, model_closed_mini_target_elf};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;

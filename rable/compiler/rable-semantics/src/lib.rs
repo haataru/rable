@@ -35,6 +35,7 @@ pub mod typed_heap_map_bridge;
 pub mod typed_heap_map_observation;
 pub mod typed_map_reference;
 pub use observation::{compare_linux_exit, compare_model_return, expected_linux_exit};
+pub use rable_x86_model::model_closed_mini_target_elf;
 #[doc(hidden)]
 pub use rable_x86_model::path_image_transport;
 pub use rable_x86_model::{
@@ -137,7 +138,6 @@ pub use rable_x86_model::{
     TextTypedPrimitiveObservation, TextTypedUtf8CallSite, TextTypedUtf8Observation,
     model_closed_text_append_elf, model_closed_text_typed_elf,
 };
-pub use rable_x86_model::model_closed_mini_target_elf;
 pub use transport::{ScalarObservation, execute_scalar_entry};
 
 use rable_mir::Program;
