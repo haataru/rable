@@ -346,6 +346,9 @@ impl<'p> Candidate<'p> {
         Ok(result)
     }
     fn check(&self) -> R<()> {
+        self.check_mode(0o400)
+    }
+    fn check_mode(&self, mode: u32) -> R<()> {
         let h = self.held.metadata().map_err(|why| why.to_string())?;
         let p = fs::symlink_metadata(&self.path).map_err(|why| why.to_string())?;
         let d = fs::symlink_metadata(self.dir.path()).map_err(|why| why.to_string())?;
@@ -364,7 +367,7 @@ impl<'p> Candidate<'p> {
             if !m.is_file()
                 || m.nlink() != 1
                 || (m.dev(), m.ino()) != self.identity
-                || m.permissions().mode() & 0o7777 != 0o400
+                || m.permissions().mode() & 0o7777 != mode
                 || m.len() != self.bytes.len() as u64
             {
                 return Err(err("retained candidate inode/mode/extent differs"));
@@ -456,6 +459,7 @@ impl<'p> Candidate<'p> {
                     closure: a.closure,
                     exit,
                     output: None,
+                    stdout: vec![],
                     instructions: a.fold.file.elf.instructions,
                 }
             }
@@ -467,6 +471,13 @@ impl<'p> Candidate<'p> {
                     closure: a.closure,
                     exit: a.report.fold.file.elf.exit,
                     output: a.report.words.map(|w| w[2] as usize),
+                    stdout: a
+                        .report
+                        .writes
+                        .iter()
+                        .filter(|w| w.reply == ReportWriteReply::Success)
+                        .map(|w| w.byte)
+                        .collect(),
                     instructions: a.report.fold.file.elf.instructions,
                 }
             }
@@ -487,8 +498,12 @@ struct Observed {
     closure: FoldCopyStats,
     exit: u8,
     output: Option<usize>,
+    stdout: Vec<u8>,
     instructions: u64,
 }
+
+#[path = "file_fold_smoke.rs"]
+mod smoke;
 
 #[cfg(test)]
 mod tests {
@@ -496,11 +511,14 @@ mod tests {
     use rable_logic::file_fold::{verify_fixed_file_fold, verify_fixed_file_fold_report};
     use rable_mir::pure_file_fold::{lower_report_standalone, lower_standalone};
     use rable_semantics::OpenFailure;
-    const FOLD: &str = include_str!("../../../../examples/bounded-file-fold/main.rb");
-    const FORMATTER: &str = r#"struct Report{lo:u64,hi:u64,used:u64}
+    pub(super) const FOLD: &str = include_str!("../../../../examples/bounded-file-fold/main.rb");
+    pub(super) const FORMATTER: &str = r#"struct Report{lo:u64,hi:u64,used:u64}
 #[verified] #[total] fn report_digit(check:u64)->u64 ensures{result<=9}{return check%10;}
 #[verified] #[total] fn fold_report(s:State)->Report {let lo:u64=2322221545502373235;let hi:u64=729628681037160496+report_digit(s.check);if s.count==0{return new Report{lo:lo,hi:hi,used:0};}if s.count>256{return new Report{lo:lo,hi:hi,used:9};}return new Report{lo:lo,hi:hi,used:16};}"#;
-    fn policy<'a>(n: u64, reads: &'a [FileValidatorRead<'a>]) -> FileValidatorPolicy<'a> {
+    pub(super) fn policy<'a>(
+        n: u64,
+        reads: &'a [FileValidatorRead<'a>],
+    ) -> FileValidatorPolicy<'a> {
         FileValidatorPolicy {
             max_bytes: n,
             open: FileOpenPolicy::Opened,
@@ -509,7 +527,7 @@ mod tests {
             allow_mmap_at_most: 4096,
         }
     }
-    fn corpus(c: &Candidate<'_>, n: u64, report: bool) -> R<(usize, usize, usize)> {
+    pub(super) fn corpus(c: &Candidate<'_>, n: u64, report: bool) -> R<(usize, usize, usize)> {
         // Same finite content/partition/error corpus as the original public model
         // admission; output failure positions on the largest sampled report.
         let data = (0..n)
