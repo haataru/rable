@@ -60,6 +60,14 @@ mod heap_associative_reloc;
 #[cfg(test)]
 mod heap_associative_validate;
 #[cfg(test)]
+mod implicit_byte_owner;
+#[cfg(test)]
+mod implicit_byte_owner_reloc;
+#[cfg(test)]
+mod implicit_byte_owner_threshold;
+#[cfg(test)]
+mod implicit_byte_owner_threshold_link;
+#[cfg(test)]
 mod io_abi;
 #[cfg(test)]
 mod line_callback_plan;

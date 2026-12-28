@@ -9,6 +9,8 @@ pub(super) mod heap_associative;
 #[path = "heap_iterator.rs"]
 pub(super) mod heap_iterator;
 #[cfg(test)]
+pub(super) mod implicit_byte_owner;
+#[cfg(test)]
 pub(super) mod wide_map;
 
 use std::collections::{BTreeMap, BTreeSet};
