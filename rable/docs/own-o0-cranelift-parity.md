@@ -312,3 +312,14 @@ total). In each fixed run, expected status and exact consumed input
 offset agreed and stdout/stderr were empty; the retained image remained
 unchanged. This is bounded input evidence, not a general line-driver
 claim.
+
+The raw selected aggregate observer at 04901987 binds original source
+call chronology, concrete hidden result pointer homes and actual retained
+raw machine observations; this is not yet a Report ET_REL or linked
+runtime admission. The implicit byte-owner threshold fixed candidate
+(a6e609f3, original model b03e5fcb) matched 546 independent model rows,
+then seven normal fixed Linux cases [42, 11, 66, 65, 1, 1, 0]. The last
+verified stdin byte 42 appeared as stdout byte 42. The normal native
+test remains ignored and this integration has not repeated it. Its
+distinct implicit relocation wire IDs and source site budget are not
+extended to the typed Vector, heap-map, cursor, or mixed profiles.
