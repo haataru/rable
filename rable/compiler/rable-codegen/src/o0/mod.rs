@@ -11,6 +11,9 @@ mod elf;
 mod fixed_smoke;
 mod lower;
 mod validate;
+mod width_emit;
+mod width_lower;
+mod word_width;
 
 use rable_logic::VerifiedProgram;
 use rable_mir::{Place, Program, Statement, Terminator, Ty};
