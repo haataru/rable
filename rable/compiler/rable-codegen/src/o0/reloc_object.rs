@@ -176,6 +176,23 @@ pub(super) enum Word {
     ImplicitStdinResponse,
     #[cfg(test)]
     ImplicitWriteResponse,
+    // Distinct hosted File capability wires; not raw pointers or byte owners.
+    #[cfg(test)]
+    FilePathOwner,
+    #[cfg(test)]
+    FileToken,
+    #[cfg(test)]
+    FileByteOwner,
+    #[cfg(test)]
+    FileOneByteRequest,
+    #[cfg(test)]
+    FileValidity,
+    #[cfg(test)]
+    FileTaggedTokenOrOpenError,
+    #[cfg(test)]
+    FileCountOrHostError,
+    #[cfg(test)]
+    FileCloseStatus,
     // Private caller-owned aggregate result pointer and zero sentinel.
     // These are not source integer lanes and cannot enter scalar envelopes.
     HiddenResultSlot,
@@ -420,6 +437,53 @@ pub(super) const IMPLICIT_RUNTIMES: [super::implicit_byte_owner::Runtime; 11] = 
 #[cfg(test)]
 pub(super) fn implicit_id(r: super::implicit_byte_owner::Runtime) -> usize {
     90 + r as usize
+}
+#[cfg(test)]
+pub(super) const IMPLICIT_FILE_RUNTIMES: [super::implicit_file_owner::FileRuntime; 4] = {
+    use super::implicit_file_owner::FileRuntime::*;
+    [PathValid, OpenReadonly, ReadInto, Close]
+};
+#[cfg(test)]
+pub(super) fn implicit_file_id(r: super::implicit_file_owner::FileRuntime) -> usize {
+    110 + r as usize
+}
+#[cfg(test)]
+fn implicit_file_runtime(id: usize) -> Option<super::implicit_file_owner::FileRuntime> {
+    IMPLICIT_FILE_RUNTIMES
+        .into_iter()
+        .find(|r| implicit_file_id(*r) == id)
+}
+#[cfg(test)]
+pub(super) fn implicit_file_signature(r: super::implicit_file_owner::FileRuntime) -> Signature {
+    use super::implicit_file_owner::Wire;
+    fn word(w: Wire) -> Word {
+        match w {
+            Wire::PathOwner => Word::FilePathOwner,
+            Wire::FileToken => Word::FileToken,
+            Wire::ByteOwner => Word::FileByteOwner,
+            Wire::OneByteRequest => Word::FileOneByteRequest,
+            Wire::Validity => Word::FileValidity,
+            Wire::TaggedTokenOrOpenError => Word::FileTaggedTokenOrOpenError,
+            Wire::CountOrHostError => Word::FileCountOrHostError,
+            Wire::CloseStatus => Word::FileCloseStatus,
+        }
+    }
+    let (_, args, ret) = r.signature();
+    Signature {
+        params: args.iter().copied().map(word).collect(),
+        result: word(ret),
+    }
+}
+#[cfg(test)]
+fn implicit_file_import(i: &Import) -> bool {
+    if let Some(r) = implicit_file_runtime(i.id) {
+        return implicit_file_signature(r) == i.signature;
+    }
+    implicit_runtime(i.id).is_some_and(|r| {
+        use super::implicit_byte_owner::Runtime;
+        !matches!(r, Runtime::ReadStdin | Runtime::WriteStdout)
+            && implicit_signature(r) == i.signature
+    })
 }
 #[cfg(test)]
 fn implicit_runtime(id: usize) -> Option<super::implicit_byte_owner::Runtime> {
@@ -735,6 +799,10 @@ pub(super) enum Flavor {
     ImplicitByteOwner {
         entry_id: usize,
     },
+    #[cfg(test)]
+    ImplicitFileOwner {
+        entry_id: usize,
+    },
     #[cfg_attr(
         not(test),
         allow(
@@ -775,6 +843,16 @@ impl Flavor {
         #[cfg(test)]
         {
             matches!(self, Self::ImplicitByteOwner { .. })
+        }
+        #[cfg(not(test))]
+        {
+            false
+        }
+    }
+    fn implicit_file_owner(self) -> bool {
+        #[cfg(test)]
+        {
+            matches!(self, Self::ImplicitFileOwner { .. })
         }
         #[cfg(not(test))]
         {
@@ -855,6 +933,7 @@ impl RelocObject {
 
 fn bounds(input: RelocText<'_>) -> Result<(), String> {
     let catalog_limit = match input.flavor {
+        flavor if flavor.implicit_file_owner() => 114,
         flavor if flavor.implicit_byte_owner() => 101,
         flavor if flavor.text_loan() => 76,
         Flavor::HeapIterator { .. } => 90,
@@ -872,7 +951,7 @@ fn bounds(input: RelocText<'_>) -> Result<(), String> {
             .checked_add(input.imports.len())
             .is_none_or(|n| n > catalog_limit)
         || input.calls.len()
-            > if input.flavor.implicit_byte_owner() {
+            > if input.flavor.implicit_byte_owner() || input.flavor.implicit_file_owner() {
                 4 * 4096 + 256
             } else {
                 CALL_LIMIT
@@ -1227,6 +1306,29 @@ fn bounds(input: RelocText<'_>) -> Result<(), String> {
             }
         }
         #[cfg(test)]
+        Flavor::ImplicitFileOwner { entry_id } => {
+            if entry_id != 0
+                || input.definitions.len() != 1
+                || exports.len() != 1
+                || exports[0].id != entry_id
+                || !exports[0].signature.params.is_empty()
+                || !matches!(
+                    exports[0].signature.result,
+                    Word::UnitResult | Word::U8 | Word::U64 | Word::Bool
+                )
+                || !imports.contains_key(&implicit_file_id(
+                    super::implicit_file_owner::FileRuntime::OpenReadonly,
+                ))
+                || input.imports.iter().any(|i| !implicit_file_import(i))
+                || input
+                    .calls
+                    .iter()
+                    .any(|c| c.caller != entry_id || !imports.contains_key(&c.callee))
+            {
+                return Err("O0 fixed implicit File source/runtime ABI differs".into());
+            }
+        }
+        #[cfg(test)]
         Flavor::ImplicitByteOwner { entry_id } => {
             if entry_id != 0
                 || input.definitions.len() != 1
@@ -1499,7 +1601,8 @@ fn bounds(input: RelocText<'_>) -> Result<(), String> {
         if target != &c.signature
             || c.block >= 256
             || (c.statement >= 4096
-                && !(input.flavor.implicit_byte_owner() && c.statement == 4096
+                && !((input.flavor.implicit_byte_owner() || input.flavor.implicit_file_owner())
+                    && c.statement == 4096
                     || input.flavor.text_loan()
                         && c.statement == TYPED_TERMINATOR_SITE
                         && c.callee == TYPED_UTF8_IMPORT))
@@ -1516,13 +1619,17 @@ fn bounds(input: RelocText<'_>) -> Result<(), String> {
                         | Flavor::ResourceGraph { .. }
                         | Flavor::NestedMixedGraph
                 ) || input.flavor.implicit_byte_owner()
-                    || (input.flavor.repeated_typed_runtime() && imports.contains_key(&c.callee))
+                    || ((input.flavor.repeated_typed_runtime()
+                        || input.flavor.implicit_file_owner())
+                        && imports.contains_key(&c.callee))
                 {
                     c.callee
                 } else {
                     usize::MAX
                 },
-                if (input.flavor.repeated_typed_runtime() || input.flavor.implicit_byte_owner())
+                if (input.flavor.repeated_typed_runtime()
+                    || input.flavor.implicit_byte_owner()
+                    || input.flavor.implicit_file_owner())
                     && imports.contains_key(&c.callee)
                 {
                     c.opcode_offset
@@ -1555,6 +1662,18 @@ fn bounds(input: RelocText<'_>) -> Result<(), String> {
 }
 
 fn name(id: usize, global: bool, flavor: Flavor) -> String {
+    #[cfg(test)]
+    if let Flavor::ImplicitFileOwner { entry_id } = flavor {
+        if id == entry_id {
+            return "rable_main".into();
+        }
+        if let Some(r) = implicit_file_runtime(id) {
+            return r.signature().0.into();
+        }
+        if let Some(r) = implicit_runtime(id) {
+            return r.signature().0.into();
+        }
+    }
     #[cfg(test)]
     if let Flavor::ImplicitByteOwner { entry_id } = flavor {
         if id == entry_id {

@@ -78,6 +78,14 @@ mod implicit_byte_owner_threshold;
 #[cfg(test)]
 mod implicit_byte_owner_threshold_link;
 #[cfg(test)]
+mod implicit_file_owner;
+#[cfg(test)]
+mod implicit_file_owner_reloc;
+#[cfg(test)]
+mod implicit_file_owner_threshold;
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+mod implicit_file_owner_threshold_link;
+#[cfg(test)]
 mod io_abi;
 #[cfg(test)]
 mod line_callback_plan;
