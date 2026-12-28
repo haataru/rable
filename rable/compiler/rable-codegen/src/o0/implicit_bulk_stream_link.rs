@@ -361,3 +361,6 @@ fn actual_own_o0_original_bulk_stream_fixed_rows_no_launch() {
     }
     assert_eq!(total, (28, 9, 6));
 }
+
+#[path = "implicit_bulk_stream_fixed_smoke.rs"]
+mod fixed_smoke;
