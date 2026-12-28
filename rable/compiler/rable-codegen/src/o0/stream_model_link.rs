@@ -22,6 +22,9 @@ type R<T> = Result<T, String>;
 fn err(reason: &str) -> String {
     format!("private Stream13 retained model link: {reason}")
 }
+#[path = "../private_stream_model_compare.rs"]
+mod compare;
+
 const MAX_IMAGE: u64 = 16 * 1024 * 1024;
 const STARTUP: &[u8] = &[
     0xe8, 0, 0, 0, 0, 0x48, 0x89, 0xc7, 0xb8, 0x3c, 0, 0, 0, 0x0f, 0x05, 0x0f, 0x0b,
@@ -379,13 +382,7 @@ pub(super) struct Candidate<'p> {
     binding: BindingPlan,
 }
 impl<'p> Candidate<'p> {
-    fn link_model_only(
-        proof: &'p VerifiedStreamTransition,
-        authority: WatchAuthority<'p>,
-    ) -> R<Self> {
-        if !std::ptr::eq(authority.proof, proof) {
-            return Err(err("detached original watch authority"));
-        }
+    fn link_model_only(proof: &'p VerifiedStreamTransition) -> R<Self> {
         let object = ObjectCandidate::build(proof)?;
         object.recheck()?;
         let recipe = object.recipe();
@@ -422,6 +419,10 @@ impl<'p> Candidate<'p> {
         }
         Ok(())
     }
+    pub(super) fn model_view(&self) -> R<ModelView<'_, 'p>> {
+        self.check_bytes()?;
+        Ok(ModelView { candidate: self })
+    }
     pub(super) fn require_independent_watch(&self) -> R<()> {
         self.check_bytes()?;
         Err(err(
@@ -429,22 +430,302 @@ impl<'p> Candidate<'p> {
         ))
     }
 }
-/// No constructor can currently supply this exact proof-bound watch authority.
-/// The independent source/CPU adapter must be complete before this gate is
-/// changed; until then no model-only linker invocation is reachable here.
-struct WatchAuthority<'p> {
-    proof: &'p VerifiedStreamTransition,
-}
-fn require_watch_authority(_proof: &VerifiedStreamTransition) -> R<WatchAuthority<'_>> {
+/// Until the independent original repeated+nested watcher adapter is wired,
+/// refuse before linking. No synthetic watch proof/token is manufactured.
+fn ensure_watch_available() -> R<()> {
     Err(err(
         "independent Stream13 repeated+nested same-CPU watch unavailable",
     ))
 }
 pub(super) fn prepare(proof: &VerifiedStreamTransition) -> R<Candidate<'_>> {
-    let authority = require_watch_authority(proof)?;
-    let candidate = Candidate::link_model_only(proof, authority)?;
+    ensure_watch_available()?;
+    let candidate = Candidate::link_model_only(proof)?;
     candidate.require_independent_watch()?;
     Ok(candidate)
+}
+
+/// Read-only same-retained-image projection. Its constructor is private to
+/// the held candidate, so the future source-to-PC adapter cannot accept an
+/// arbitrary ELF, proof or substitute range. No path or execution handle.
+pub(super) struct ModelView<'a, 'p> {
+    candidate: &'a Candidate<'p>,
+}
+impl<'a, 'p> ModelView<'a, 'p> {
+    pub(super) fn proof(&self) -> &'p VerifiedStreamTransition {
+        self.candidate.object.proof()
+    }
+    pub(super) fn manifest(&self) -> &'a Manifest<'p> {
+        self.candidate.object.manifest()
+    }
+    pub(super) fn binding(&self) -> &'a BindingPlan {
+        &self.candidate.binding
+    }
+    pub(super) fn bytes(&self) -> &'a [u8] {
+        &self.candidate.held.bytes
+    }
+    pub(super) fn check(&self) -> R<()> {
+        self.candidate.check_bytes()?;
+        super::stream_model_corpus::deadline(self.manifest().original.corpus.started)
+    }
+    pub(super) fn cases(&self) -> &'a [super::stream_model_corpus::Case] {
+        &self.manifest().original.corpus.cases
+    }
+    pub(super) fn case(&self, index: usize) -> R<CaseView<'a, 'p>> {
+        self.check()?;
+        let source = self
+            .cases()
+            .get(index)
+            .ok_or_else(|| err("original corpus row absent"))?;
+        let reference = self
+            .proof()
+            .interpret(&source.schedule.reads, &source.schedule.writes)
+            .map_err(|why| format!("original repeated source row: {why:?}"))?;
+        if reference.stop != source.stop
+            || reference.read_attempts != source.reads
+            || reference.write_attempts != source.writes
+        {
+            return Err(err("retained source corpus reference differs"));
+        }
+        let reads = source
+            .schedule
+            .reads
+            .iter()
+            .copied()
+            .map(compare::model_read)
+            .collect();
+        let writes = source
+            .schedule
+            .writes
+            .iter()
+            .copied()
+            .map(compare::model_write)
+            .collect::<R<Vec<_>>>()?;
+        Ok(CaseView {
+            view: ModelView {
+                candidate: self.candidate,
+            },
+            index,
+            source,
+            reads,
+            writes,
+        })
+    }
+}
+/// An exact original source row and machine schedules, not an expected
+/// decoded result. Mini's source/rank adapter receives only this proof and
+/// original row, preserving exact source/PC identity from the same image.
+pub(super) struct CaseView<'a, 'p> {
+    view: ModelView<'a, 'p>,
+    index: usize,
+    source: &'a super::stream_model_corpus::Case,
+    reads: Vec<rable_semantics::Stdin>,
+    writes: Vec<rable_semantics::ReportWriteReply>,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum CaseKind {
+    Complete,
+    WriteFailure,
+    Incomplete,
+}
+pub(super) struct CaseAccounting<'a, 'p> {
+    candidate: &'a Candidate<'p>,
+    index: usize,
+    kind: CaseKind,
+    work: u64,
+}
+impl<'a, 'p> CaseView<'a, 'p> {
+    pub(super) fn view(&self) -> &ModelView<'a, 'p> {
+        &self.view
+    }
+    pub(super) fn index(&self) -> usize {
+        self.index
+    }
+    pub(super) fn source(&self) -> &'a super::stream_model_corpus::Case {
+        self.source
+    }
+    pub(super) fn reads(&self) -> &[rable_semantics::Stdin] {
+        &self.reads
+    }
+    pub(super) fn writes(&self) -> &[rable_semantics::ReportWriteReply] {
+        &self.writes
+    }
+
+    /// Compare only the outer observation, not an executable admission or
+    /// proof of nested source execution. The caller must ALSO complete the
+    /// independent same-CPU watcher; no old outer-only model success can
+    /// satisfy that conjunct. The original comparator is reused unchanged.
+    pub(super) fn compare_outer(
+        &self,
+        actual: Result<
+            &rable_semantics::RepeatedStreamFixtureObservation,
+            &rable_semantics::RepeatedStreamModelError,
+        >,
+    ) -> R<CaseAccounting<'a, 'p>> {
+        use rable_semantics::{RepeatedStreamModelError as M, bounded_multi_line_reference::Stop};
+        self.view.check()?;
+        if self
+            .view
+            .cases()
+            .get(self.index)
+            .is_none_or(|c| !std::ptr::eq(c, self.source))
+        {
+            return Err(err(
+                "outer comparison row detached from retained original corpus",
+            ));
+        }
+        let bounds = self.view.manifest().original.bounds;
+        let result = match (self.source.stop, actual) {
+            (
+                Stop::IncompleteRead,
+                Err(M::ReadScheduleExhausted {
+                    completed_reads,
+                    completed_writes,
+                    ..
+                }),
+            )
+            | (
+                Stop::IncompleteWrite,
+                Err(M::WriteScheduleExhausted {
+                    completed_reads,
+                    completed_writes,
+                    ..
+                }),
+            ) => {
+                if *completed_reads != self.source.reads || *completed_writes != self.source.writes
+                {
+                    return Err(err(
+                        "actual typed exhaustion prefix differs from original source",
+                    ));
+                }
+                CaseAccounting {
+                    candidate: self.view.candidate,
+                    index: self.index,
+                    kind: CaseKind::Incomplete,
+                    work: bounds.per_case_fuel,
+                }
+            }
+            (Stop::IncompleteRead | Stop::IncompleteWrite, _) => {
+                return Err(err(
+                    "expected actual typed exhaustion, not decoded success/other failure",
+                ));
+            }
+            (Stop::MalformedWrite { .. } | Stop::InvalidExtent { .. }, _) => {
+                return Err(err("invalid original internal source schedule"));
+            }
+            (stop, Ok(actual)) => {
+                if actual.elf.instructions > bounds.per_case_fuel {
+                    return Err(err("actual decoded work exceeds original per-case budget"));
+                }
+                compare::compare_stream_model(
+                    self.view.proof(),
+                    &self.source.schedule.reads,
+                    &self.source.schedule.writes,
+                    actual,
+                )?;
+                CaseAccounting {
+                    candidate: self.view.candidate,
+                    index: self.index,
+                    kind: if matches!(stop, Stop::ZeroProgress | Stop::WriteError) {
+                        CaseKind::WriteFailure
+                    } else {
+                        CaseKind::Complete
+                    },
+                    work: actual.elf.instructions,
+                }
+            }
+            (_, Err(why)) => {
+                return Err(format!("original completed repeated row rejected: {why:?}"));
+            }
+        };
+        self.view.check()?;
+        Ok(result)
+    }
+}
+/// Accounting only; cannot grant linked/native success. Retain the original
+/// per-case, total-work and deadline budgets and exact corpus order.
+pub(super) struct ModelBudget<'a, 'p> {
+    candidate: &'a Candidate<'p>,
+    tested: usize,
+    work: u64,
+    complete: usize,
+    failures: usize,
+    incomplete: usize,
+}
+impl<'a, 'p> ModelBudget<'a, 'p> {
+    pub(super) fn new(view: &ModelView<'a, 'p>) -> R<Self> {
+        view.check()?;
+        Ok(Self {
+            candidate: view.candidate,
+            tested: 0,
+            work: 0,
+            complete: 0,
+            failures: 0,
+            incomplete: 0,
+        })
+    }
+    pub(super) fn totals(&self) -> (usize, u64, usize, usize, usize) {
+        (
+            self.tested,
+            self.work,
+            self.complete,
+            self.failures,
+            self.incomplete,
+        )
+    }
+    pub(super) fn before(&self, case: &CaseView<'_, '_>) -> R<u64> {
+        case.view.check()?;
+        let bounds = case.view.manifest().original.bounds;
+        if !std::ptr::eq(case.view.candidate, self.candidate)
+            || case.index != self.tested
+            || self.tested >= bounds.max_cases
+            || self
+                .work
+                .checked_add(bounds.per_case_fuel)
+                .is_none_or(|n| n > bounds.total_work)
+        {
+            return Err(err(
+                "original repeated model work/order budget exhausted (inconclusive)",
+            ));
+        }
+        Ok(bounds.per_case_fuel)
+    }
+    pub(super) fn account(
+        &mut self,
+        case: &CaseView<'_, '_>,
+        accounting: CaseAccounting<'a, 'p>,
+    ) -> R<()> {
+        let per_case = self.before(case)?;
+        if !std::ptr::eq(accounting.candidate, self.candidate)
+            || accounting.index != case.index
+            || accounting.work > per_case
+            || accounting.kind == CaseKind::Incomplete && accounting.work != per_case
+        {
+            return Err(err("original repeated actual model work charge differs"));
+        }
+        self.work += accounting.work;
+        self.tested += 1;
+        match accounting.kind {
+            CaseKind::Complete => self.complete += 1,
+            CaseKind::WriteFailure => self.failures += 1,
+            CaseKind::Incomplete => self.incomplete += 1,
+        }
+        Ok(())
+    }
+    pub(super) fn finish(&self, view: &ModelView<'_, '_>) -> R<()> {
+        view.check()?;
+        let bounds = view.manifest().original.bounds;
+        if !std::ptr::eq(view.candidate, self.candidate)
+            || self.tested != view.cases().len()
+            || self.tested != self.complete + self.failures + self.incomplete
+            || self.tested < bounds.original_base
+            || self.work > bounds.total_work
+        {
+            return Err(err(
+                "original repeated full corpus coverage/accounting differs",
+            ));
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
