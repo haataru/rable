@@ -29,6 +29,11 @@ pub(in super::super::super) struct Scalar<'p> {
 #[derive(Debug)]
 pub(in super::super::super) enum FoldValue<'p> {
     Ordinary(Value<'p>),
+    Construct {
+        original: &'p Expr,
+        shape: CopyShape<'p>,
+        parts: Vec<(usize, FoldValue<'p>)>,
+    },
     Projected {
         scalar: Scalar<'p>,
         shape: CopyShape<'p>,
@@ -38,18 +43,21 @@ impl<'p> FoldValue<'p> {
     pub(in super::super::super) fn original(&self) -> &'p Expr {
         match self {
             Self::Ordinary(v) => v.original(),
+            Self::Construct { original, .. } => original,
             Self::Projected { scalar, .. } => scalar.original,
         }
     }
     pub(in super::super::super) fn shape(&self) -> &CopyShape<'p> {
         match self {
             Self::Ordinary(v) => v.shape(),
+            Self::Construct { shape, .. } => shape,
             Self::Projected { shape, .. } => shape,
         }
     }
     fn guards(&self) -> Vec<GuardSite> {
         match self {
             Self::Ordinary(v) => v.guards(),
+            Self::Construct { parts, .. } => parts.iter().flat_map(|(_, v)| v.guards()).collect(),
             Self::Projected { scalar, .. } => scalar.guard.into_iter().collect(),
         }
     }
@@ -228,11 +236,73 @@ fn has_projection(e: &Expr) -> bool {
         _ => false,
     }
 }
+fn nested_projected(e: &Expr, depth: usize) -> R<bool> {
+    if depth > MAX_DEPTH {
+        return Err(error("scoped constructor projection depth"));
+    }
+    Ok(match &e.kind {
+        ExprKind::Record(v) | ExprKind::Array(v) => {
+            let mut found = false;
+            for x in v {
+                found |= nested_projected(x, depth + 1)?;
+            }
+            found
+        }
+        ExprKind::Binary(..) | ExprKind::Unary(..) | ExprKind::Cast(..) => has_projection(e),
+        _ => false,
+    })
+}
 fn fold_value<'p>(
     p: &mut Planner<'p, SelectedLocals<'p>>,
     e: &'p Expr,
     adjacent: Option<Adjacent<'p>>,
 ) -> R<FoldValue<'p>> {
+    fold_value_at(p, e, adjacent, 0)
+}
+fn fold_value_at<'p>(
+    p: &mut Planner<'p, SelectedLocals<'p>>,
+    e: &'p Expr,
+    adjacent: Option<Adjacent<'p>>,
+    depth: usize,
+) -> R<FoldValue<'p>> {
+    p.budget(depth)?;
+    // Only constructor containing actual field-scalar operation needs this
+    // extra staged shape. Keep ordinary constructor path identical.
+    if let ExprKind::Record(values) | ExprKind::Array(values) = &e.kind
+        && nested_projected(e, depth)?
+    {
+        let shape = CopyShape::new(&e.ty)?;
+        let count = match &e.ty {
+            Ty::Record { fields, .. } => fields.len(),
+            Ty::Array(_, n) => *n,
+            _ => return Err(error("scoped constructor nominal shape")),
+        };
+        if count != values.len() {
+            return Err(error("scoped constructor field count"));
+        }
+        p.stage_words = p.stage_words.max(shape.word_count());
+        let mut parts = vec![];
+        for (i, v) in values.iter().enumerate() {
+            let q = if matches!(e.kind, ExprKind::Record(..)) {
+                shape.field(i)?
+            } else {
+                shape.element(i)?
+            };
+            let part = fold_value_at(p, v, None, depth + 1)?;
+            if part.shape().ty() != q.shape.ty()
+                || part.shape().lanes() != q.shape.lanes()
+                || !part.guards().is_empty()
+            {
+                return Err(error("scoped constructor exact field/guard differs"));
+            }
+            parts.push((q.offset, part));
+        }
+        return Ok(FoldValue::Construct {
+            original: e,
+            shape,
+            parts,
+        });
+    }
     // Do not turn arbitrary failed planning into an alternate authority.
     // The only additional expression family is scalar arithmetic over
     // original field projections, with exact original Check metadata.
@@ -635,6 +705,43 @@ fn read(b: &FoldBody<'_>, v: &FoldValue<'_>, init: &Set) -> R<()> {
                 return Err(error("scoped widening exact original lane"));
             }
             rebind_region(&b.locals, from)
+        }
+        FoldValue::Construct {
+            original,
+            shape,
+            parts,
+        } => {
+            let (values, record) = match &original.kind {
+                ExprKind::Record(v) => (v, true),
+                ExprKind::Array(v) => (v, false),
+                _ => return Err(error("scoped constructor source differs")),
+            };
+            if values.len() != parts.len() {
+                return Err(error("scoped constructor parts extent"));
+            }
+            let mut cursor = 0;
+            for (i, ((to, part), source)) in parts.iter().zip(values).enumerate() {
+                let p = if record {
+                    shape.field(i)?
+                } else {
+                    shape.element(i)?
+                };
+                if *to != cursor
+                    || *to != p.offset
+                    || !std::ptr::eq(part.original(), source)
+                    || part.shape().ty() != p.shape.ty()
+                    || part.shape().lanes() != p.shape.lanes()
+                    || !part.guards().is_empty()
+                {
+                    return Err(error("scoped constructor exact projected part geometry"));
+                }
+                read(b, part, init)?;
+                cursor += part.shape().word_count();
+            }
+            if cursor != shape.word_count() {
+                return Err(error("scoped constructor not fully staged"));
+            }
+            Ok(())
         }
         FoldValue::Projected { scalar, shape } => {
             if shape.lanes() != [scalar.kind] {
