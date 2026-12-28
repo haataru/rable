@@ -129,7 +129,7 @@ fn project(proof: &VerifiedPureByteIo, companion: &Companion<'_>) -> R<Projectio
                     signature: sig,
                 });
                 effects.push(effect);
-                match (effect, *op) {
+                match (effect, op.clone()) {
                     (EffectSite::Read { byte, status, .. }, Op::Read { byte: b, status: s })
                         if (byte, status) == (b, s) =>
                     {
