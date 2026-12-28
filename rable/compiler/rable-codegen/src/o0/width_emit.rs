@@ -151,10 +151,31 @@ enum ScalarSlots<'a, 'p> {
     },
 }
 
+/// Proof view used only inside the scalar opcode emitter. Prefix conditional
+/// evidence never manufactures or exports an ordinary VerifiedProgram.
+#[derive(Clone, Copy)]
+enum ScalarProof<'p> {
+    Ordinary(&'p VerifiedProgram),
+    Prefix(&'p rable_logic::file_prefix_composite::PrivatePrefixAbi<'p>),
+}
+impl<'p> ScalarProof<'p> {
+    fn program(self) -> &'p rable_mir::Program {
+        match self {
+            Self::Ordinary(p) => p.program(),
+            Self::Prefix(p) => p.program(),
+        }
+    }
+    fn check_proved(self, function: &str, id: u32) -> bool {
+        match self {
+            Self::Ordinary(p) => p.check_proved(function, id),
+            Self::Prefix(p) => p.check_proved(function, id),
+        }
+    }
+}
 pub(super) struct Emitter<'a, 'p> {
     pub(super) a: Assembler,
     frame: FrameLayout,
-    proof: &'p VerifiedProgram,
+    proof: ScalarProof<'p>,
     function: &'p str,
     slots: ScalarSlots<'a, 'p>,
     pub(super) trap: Option<Label>,
@@ -165,6 +186,41 @@ pub(super) struct Emitter<'a, 'p> {
 impl<'a, 'p> Emitter<'a, 'p> {
     pub(super) fn dense(
         proof: &'p VerifiedProgram,
+        function: &str,
+        locals: &'a [WordKind],
+        scratch_words: usize,
+        frame: FrameLayout,
+    ) -> Result<Self, String> {
+        Self::dense_scoped(
+            ScalarProof::Ordinary(proof),
+            function,
+            locals,
+            scratch_words,
+            frame,
+        )
+    }
+    pub(super) fn dense_prefix(
+        abi: &'p rable_logic::file_prefix_composite::PrivatePrefixAbi<'p>,
+        function: &str,
+        locals: &'a [WordKind],
+        scratch_words: usize,
+        frame: FrameLayout,
+    ) -> Result<Self, String> {
+        if abi.entries().helper.name != function {
+            return Err(error(
+                "conditional prefix emitter is only the exact original helper",
+            ));
+        }
+        Self::dense_scoped(
+            ScalarProof::Prefix(abi),
+            function,
+            locals,
+            scratch_words,
+            frame,
+        )
+    }
+    fn dense_scoped(
+        proof: ScalarProof<'p>,
         function: &str,
         locals: &'a [WordKind],
         scratch_words: usize,
@@ -235,7 +291,7 @@ impl<'a, 'p> Emitter<'a, 'p> {
         Ok(Self {
             a: Assembler::new(),
             frame: frame.layout(),
-            proof,
+            proof: ScalarProof::Ordinary(proof),
             function: &source.name,
             slots: ScalarSlots::Copy {
                 frame,
