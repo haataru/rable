@@ -11,6 +11,7 @@ mod direct;
 mod direct_abi;
 mod direct_smoke;
 mod direct_validate;
+mod dynamic_copy_fixed_smoke;
 mod elf;
 mod fixed_smoke;
 mod freestanding_object;
