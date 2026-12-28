@@ -23,6 +23,7 @@ mod loop_flow;
 mod loop_validate;
 mod lower;
 pub(crate) mod mixed_companion_reloc;
+mod mixed_lower;
 mod object;
 mod reloc_object;
 mod resource_abi;
