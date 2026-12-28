@@ -166,6 +166,26 @@ pub(in super::super) struct SelectedBodyPlan<'p> {
     pub(in super::super) bodies: BTreeMap<usize, Body<'p>>,
     pub(in super::super) abi: SelectedCallAbi<'p>,
 }
+fn contract_scratch(frame: &line::Frame<'_>) -> R<usize> {
+    fn need(p: &line::Predicate) -> usize {
+        match p {
+            line::Predicate::Compare { lhs, rhs, .. } => 1.max(need(lhs)).max(1 + need(rhs)),
+            line::Predicate::And(a, b) | line::Predicate::Or(a, b) => need(a).max(need(b)),
+            line::Predicate::Not(a) => need(a),
+            _ => 0,
+        }
+    }
+    frame
+        .contracts
+        .iter()
+        .map(|c| {
+            c.predicate
+                .as_ref()
+                .map(need)
+                .ok_or_else(|| error("selected missing original contract predicate"))
+        })
+        .try_fold(0, |n, v| v.map(|v| n.max(v)))
+}
 fn plan_body<'p>(original: &line::Plan<'p>, id: usize) -> R<Body<'p>> {
     let frame = original
         .frames
@@ -341,7 +361,7 @@ fn plan_body<'p>(original: &line::Plan<'p>, id: usize) -> R<Body<'p>> {
         source,
         locals: p.locals,
         stage_words: p.stage_words,
-        scalar_words: p.scalar_words,
+        scalar_words: p.scalar_words.max(contract_scratch(frame)?),
         blocks,
     })
 }
