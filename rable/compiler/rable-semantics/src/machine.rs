@@ -2796,6 +2796,69 @@ pub(crate) fn execute_metered(
 struct Invocation {
     value: Value,
     exclusive: Vec<(usize, Value)>,
+    activation: Option<usize>,
+}
+// Opt-in independent scalar trace. The normal interpreter passes None and
+// keeps its original semantics and fuel count. No machine metadata enters.
+use rable_x86_model::{O0CallEvent, O0CallSiteId};
+struct ScalarTrace<'p> {
+    ids: BTreeMap<&'p str, usize>,
+    next: usize,
+    events: Vec<O0CallEvent>,
+}
+fn scalar_word(v: &Value) -> Result<u64> {
+    match v {
+        Value::U64(v) => Ok(*v),
+        Value::Bool(v) => Ok(u64::from(*v)),
+        _ => trap("O0 trace noncanonical scalar value"),
+    }
+}
+impl ScalarTrace<'_> {
+    fn emit(&mut self, event: O0CallEvent) -> Result<()> {
+        if self.events.len() >= 12_288 {
+            return Err(Stop::Limit);
+        }
+        self.events.push(event);
+        Ok(())
+    }
+    fn id(&self, f: &Function) -> Result<usize> {
+        self.ids
+            .get(f.name.as_str())
+            .copied()
+            .ok_or_else(|| Stop::Trap("O0 trace function not in original MIR".into()))
+    }
+}
+pub(crate) fn execute_closed_o0_calls(
+    program: &Program,
+    mut fuel: u64,
+) -> Result<(Value, Vec<O0CallEvent>)> {
+    if !(2..=16).contains(&program.functions.len()) || fuel > 1_000_000 {
+        return Err(Stop::Limit);
+    }
+    let names = call_graph(program)?;
+    let f = names
+        .get("main")
+        .ok_or_else(|| Stop::Trap("O0 trace root absent".into()))?;
+    for g in &program.functions {
+        if g.params.len() > 6
+            || !matches!(g.ret, Ty::U64 | Ty::Bool)
+            || g.locals.iter().any(|l| !matches!(l.ty, Ty::U64 | Ty::Bool))
+        {
+            return trap("O0 trace source scalar subset differs");
+        }
+    }
+    let mut trace = Some(ScalarTrace {
+        ids: program
+            .functions
+            .iter()
+            .enumerate()
+            .map(|(i, f)| (f.name.as_str(), i))
+            .collect(),
+        next: 0,
+        events: vec![],
+    });
+    let value = invoke_traced(&names, f, &[], &mut fuel, 1, &mut trace, None)?.value;
+    Ok((value, trace.unwrap().events))
 }
 fn invoke(
     names: &Functions<'_>,
@@ -2803,6 +2866,17 @@ fn invoke(
     args: &[Value],
     fuel: &mut u64,
     depth: usize,
+) -> Result<Invocation> {
+    invoke_traced(names, f, args, fuel, depth, &mut None, None)
+}
+fn invoke_traced(
+    names: &Functions<'_>,
+    f: &Function,
+    args: &[Value],
+    fuel: &mut u64,
+    depth: usize,
+    trace: &mut Option<ScalarTrace<'_>>,
+    origin: Option<(usize, O0CallSiteId)>,
 ) -> Result<Invocation> {
     if depth > MAX_CALL_DEPTH {
         return Err(Stop::Limit);
@@ -2830,6 +2904,24 @@ fn invoke(
     for e in &f.requires {
         frame.check(e, "precondition false")?;
     }
+    let activation = if let Some(trace) = trace.as_mut() {
+        if depth > 8 {
+            return Err(Stop::Limit);
+        }
+        let activation = trace.next;
+        trace.next += 1;
+        let function = trace.id(f)?;
+        trace.emit(O0CallEvent::Enter {
+            activation,
+            parent: origin.map(|o| o.0),
+            function,
+            site: origin.map(|o| o.1),
+            args: args.iter().map(scalar_word).collect::<Result<Vec<_>>>()?,
+        })?;
+        Some(activation)
+    } else {
+        None
+    };
     let mut pc = f.entry;
     loop {
         frame.tick()?;
@@ -2858,15 +2950,33 @@ fn invoke(
                         values.push(value);
                         plans.push(plan);
                     }
-                    let value =
-                        invoke(names, callee, &values, frame.fuel, depth + 1).map_err(|error| {
-                            match error {
-                                Stop::Limit => Stop::Limit,
-                                Stop::Trap(inner) => Stop::Trap(format!(
-                                    "call {function} at block {pc} statement {stmt_index}: {inner}"
-                                )),
-                            }
-                        })?;
+                    let site = if let Some(trace) = trace.as_ref() {
+                        Some(O0CallSiteId {
+                            caller: trace.id(f)?,
+                            block: pc,
+                            statement: stmt_index,
+                            callee: trace.id(callee)?,
+                            destination: *dest,
+                        })
+                    } else {
+                        None
+                    };
+                    let call_origin = activation.zip(site);
+                    let value = invoke_traced(
+                        names,
+                        callee,
+                        &values,
+                        frame.fuel,
+                        depth + 1,
+                        trace,
+                        call_origin,
+                    )
+                    .map_err(|error| match error {
+                        Stop::Limit => Stop::Limit,
+                        Stop::Trap(inner) => Stop::Trap(format!(
+                            "call {function} at block {pc} statement {stmt_index}: {inner}"
+                        )),
+                    })?;
                     // Unique call loans guarantee independent frame snapshots.
                     // Install exactly the successful exclusive post-state back
                     // into the original owners or forwarded parameter slots.
@@ -2881,6 +2991,21 @@ fn invoke(
                         return trap("missing exclusive call effect");
                     }
                     frame.slots[*dest] = Some(Data::import(&value.value, &callee.ret)?);
+                    if let Some(trace) = trace.as_mut() {
+                        trace.emit(O0CallEvent::Destination {
+                            activation: value.activation.ok_or(Stop::Limit)?,
+                            site: site.ok_or(Stop::Limit)?,
+                            value: scalar_word(
+                                &frame.slots[*dest]
+                                    .as_ref()
+                                    .ok_or_else(|| {
+                                        Stop::Trap("O0 source destination absent".into())
+                                    })?
+                                    .clone()
+                                    .export(&callee.ret)?,
+                            )?,
+                        })?;
+                    }
                 }
                 Statement::Assign { place, value } => frame.set(place, value)?,
                 Statement::Check {
@@ -2952,9 +3077,17 @@ fn invoke(
                         exclusive.push((arg_index, post.export(ty)?));
                     }
                 }
+                let value = value.export(&f.ret)?;
+                if let Some(trace) = trace.as_mut() {
+                    trace.emit(O0CallEvent::Return {
+                        activation: activation.ok_or(Stop::Limit)?,
+                        value: scalar_word(&value)?,
+                    })?;
+                }
                 return Ok(Invocation {
-                    value: value.export(&f.ret)?,
+                    value,
                     exclusive,
+                    activation,
                 });
             }
             Terminator::Unreachable => return trap("unreachable executed"),
