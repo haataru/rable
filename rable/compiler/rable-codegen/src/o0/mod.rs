@@ -17,6 +17,7 @@ mod wide_call_catalog;
 mod width;
 mod width_abi;
 mod width_emit;
+mod width_fixed_smoke;
 mod width_lower;
 mod width_validate;
 mod word_width;
