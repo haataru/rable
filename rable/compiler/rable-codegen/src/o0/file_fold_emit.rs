@@ -729,12 +729,23 @@ impl Emit<'_, '_> {
             self.pack_chunk()?;
             self.helper(Role::Step)?;
             self.guard(Condition::Eq, 0)?;
-            // Validate every proposed canonical lane before committing any.
-            self.canonical_state(self.abi.frame.proposal)?;
-            for lane in 0..self.abi.state.len() {
+            // Fetch each proposal lane exactly once (the original observer
+            // rejects duplicate reads). Validate into private outside-slot
+            // stage words before writing any committed state byte.
+            for (lane, &kind) in self.abi.state.iter().enumerate() {
                 self.load(
                     A,
                     Word::Slot(self.slots.slot(self.abi.frame.proposal.word(lane)?)?),
+                )?;
+                self.canonical(kind)?;
+                asm(self
+                    .a
+                    .store(self.slots.slot(self.abi.frame.stages.word(lane)?)?, A))?;
+            }
+            for lane in 0..self.abi.state.len() {
+                self.load(
+                    A,
+                    Word::Slot(self.slots.slot(self.abi.frame.stages.word(lane)?)?),
                 )?;
                 asm(self
                     .a
