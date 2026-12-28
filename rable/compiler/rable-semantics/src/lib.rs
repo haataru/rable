@@ -128,9 +128,6 @@ pub use rable_x86_model::{
 pub use rable_x86_model::{
     MiniCompilerObservation, MiniCompilerPlan, model_closed_mini_compiler_elf,
 };
-pub use rable_x86_model::{
-    PathPairClassification, PathPairStartObservation, model_closed_path_pair_start,
-};
 #[doc(hidden)]
 pub use rable_x86_model::{
     PathImageAllocationObservation, PathImageBufferRole, PathImageMachineObservation,
@@ -140,6 +137,9 @@ pub use rable_x86_model::{
     PathImageBufferStateRange, PathImageMachineCall, PathImageMachineCatalog,
     PathImageMachineOrigin, PathImageMachinePlan, PathImageMachineRange, PathImageSyscallSite,
     PathImageTailTransfer, PathRuntimeEffectRole, authenticate_path_image_machine_catalog,
+};
+pub use rable_x86_model::{
+    PathPairClassification, PathPairStartObservation, model_closed_path_pair_start,
 };
 pub use rable_x86_model::{
     TextAppendAllocation, TextAppendCallSite, TextAppendLinkedSite, TextAppendObservation,
