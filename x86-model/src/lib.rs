@@ -19,6 +19,8 @@ pub use closed_heap_map::{
 };
 mod closed_text_append_observation;
 mod path_pair_start;
+#[doc(hidden)]
+pub mod path_image_transport;
 pub use path_pair_start::{
     PathPairClassification, PathPairStartObservation, model_closed_path_pair_start,
 };

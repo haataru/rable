@@ -504,6 +504,18 @@ impl<'a> Environment<'a> {
         }
     }
 
+    // New private transport observer only: assert the raw readable
+    // descriptor is the sole live reader role, without adding any syscall.
+    pub(super) fn path_pair_reader_ready(&self, fd: u64) -> Result<(), String> {
+        self.require(fd, DescriptorRole::Readable)?;
+        if self.phase != Phase::Ready
+            || self.live[DescriptorRole::Probe.index()]
+            || self.live[DescriptorRole::Directory.index()]
+        {
+            return Err("path pair reader not exclusively ready".into());
+        }
+        Ok(())
+    }
     pub(super) fn close(&mut self, fd: u64) -> Result<u64, String> {
         let role = DescriptorRole::from_fd(fd)?;
         self.require(fd, role)?;
