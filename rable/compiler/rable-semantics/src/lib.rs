@@ -39,7 +39,6 @@ pub use observation::{compare_linux_exit, compare_model_return, expected_linux_e
 pub use rable_x86_model::path_image_transport;
 #[doc(hidden)]
 pub use rable_x86_model::{PathImageMachineObservation, model_closed_path_image_elf};
-pub use rable_x86_model::{PathImageBufferStateRange,PathImageMachineOrigin,PathImageMachineRange,PathImageMachineCall,PathImageMachinePlan,PathImageMachineCatalog,PathImageSyscallSite,PathImageTailTransfer,PathRuntimeEffectRole,authenticate_path_image_machine_catalog};
 pub use rable_x86_model::{
     BulkResponseKind, BulkStdin, BulkStreamPolicy, ClosedStreamFixtureFrame,
     ClosedStreamFixtureObservation, ElfBulkStreamObservation, RepeatedStreamFixtureFrame,
@@ -118,8 +117,13 @@ pub use rable_x86_model::{
     model_closed_heap_set_elf_checked,
 };
 pub use rable_x86_model::{
-    MiniCompilerObservation, MiniCompilerPlan, model_closed_mini_compiler_elf,
-    PathPairClassification, PathPairStartObservation, model_closed_path_pair_start,
+    MiniCompilerObservation, MiniCompilerPlan, PathPairClassification, PathPairStartObservation,
+    model_closed_mini_compiler_elf, model_closed_path_pair_start,
+};
+pub use rable_x86_model::{
+    PathImageBufferStateRange, PathImageMachineCall, PathImageMachineCatalog,
+    PathImageMachineOrigin, PathImageMachinePlan, PathImageMachineRange, PathImageSyscallSite,
+    PathImageTailTransfer, PathRuntimeEffectRole, authenticate_path_image_machine_catalog,
 };
 pub use rable_x86_model::{
     TextAppendAllocation, TextAppendCallSite, TextAppendLinkedSite, TextAppendObservation,

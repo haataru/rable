@@ -28,7 +28,11 @@ pub use path_image_cpu::{PathImageMachineObservation, model_closed_path_image_el
 #[doc(hidden)]
 pub use path_image_cpu_driver::{PathImageAllocationObservation, PathImageBufferRole};
 mod path_image_catalog;
-pub use path_image_catalog::{PathImageBufferStateRange,PathImageMachineOrigin,PathImageMachineRange,PathImageMachineCall,PathImageMachinePlan,PathImageMachineCatalog,PathImageSyscallSite,PathImageTailTransfer,PathRuntimeEffectRole,authenticate_path_image_machine_catalog};
+pub use path_image_catalog::{
+    PathImageBufferStateRange, PathImageMachineCall, PathImageMachineCatalog,
+    PathImageMachineOrigin, PathImageMachinePlan, PathImageMachineRange, PathImageSyscallSite,
+    PathImageTailTransfer, PathRuntimeEffectRole, authenticate_path_image_machine_catalog,
+};
 mod path_pair_start;
 pub use path_pair_start::{
     PathPairClassification, PathPairStartObservation, model_closed_path_pair_start,

@@ -41,7 +41,7 @@ compiled/linked yet.
 The held image also supplies a separate x86-model static authenticator
 with exact object-origin-tagged functions, cross-object call sites and
 sole exit PC. It independently resolves every symbol and decodes each
-bounded function through its actual byte extent. Every direct call
+bounded function's complete statically reachable direct-control-flow graph within its actual byte extent. Inline constant-pool/padding bytes outside that graph are excluded and counted; future dispatch must only enter authenticated instruction starts. Every direct call
 must target a known exact symbol start, and the cross-object subset
 must equal the linked relocation inventory. Indirect control flow and
 cross-origin tail transfers are refused. Same-origin tail transfers
