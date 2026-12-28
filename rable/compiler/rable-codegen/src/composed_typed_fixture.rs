@@ -20,6 +20,15 @@ mod scoped_loan_fixture;
 pub use scoped_loan_fixture::{ScopedLoanArtifactReport, build_scoped_loan_elf};
 #[path = "scoped_pair_fixture.rs"]
 mod scoped_pair_fixture;
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+pub(crate) use scoped_loan_fixture::{
+    SOURCE as SCOPED_MODEL_SOURCE, compare_complete as compare_scoped_complete,
+    compare_reference_graph as compare_scoped_reference,
+};
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+pub(crate) use scoped_pair_fixture::{
+    compare_pair as compare_scoped_pair, exact_shorter as compare_scoped_pair_prefix,
+};
 
 #[path = "composed_typed_build.rs"]
 mod build;

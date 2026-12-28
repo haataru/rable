@@ -647,7 +647,7 @@ pub(super) fn descriptor(
         max_activations: plan.max_activations(),
     })
 }
-pub(super) fn compare_pair(
+pub(crate) fn compare_pair(
     plan: &PreparedScopedPairMachineLayout<'_>,
     descriptor: &PairMachinePlan,
     report: &rable_logic::ComposedByteReport,
@@ -893,7 +893,7 @@ pub(super) fn compare_pair(
 }
 
 #[cfg(test)]
-fn exact_shorter(
+pub(crate) fn exact_shorter(
     plan: &PreparedScopedPairMachineLayout<'_>,
     choices: &[rable_semantics::resource_reference::ReserveResponse],
     short: &rable_logic::ComposedByteReport,
