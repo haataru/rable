@@ -19,10 +19,10 @@ use std::fmt;
 #[cfg(any(test, feature = "own-o0-experimental"))]
 #[path = "asm/copy_stack.rs"]
 mod copy_stack;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-experimental"))]
 #[path = "asm/shared_array.rs"]
 mod shared_array;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-experimental"))]
 pub(super) use shared_array::{AscendingArray, SharedArrayCell};
 #[cfg(test)]
 #[path = "asm/mixed.rs"]

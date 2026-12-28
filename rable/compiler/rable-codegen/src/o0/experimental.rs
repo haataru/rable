@@ -1,5 +1,5 @@
-//! Non-default ordinary library entry for explicitly admitted closed scalar
-//! graphs. Uses the original shared proof-bound own producers and independent
+//! Non-default ordinary library entry for explicitly admitted closed graphs.
+//! Uses the original shared proof-bound own producers and independent
 //! source/actual x86 validators. No legacy producer or fallback.
 use super::{
     Artifact,
@@ -8,15 +8,16 @@ use super::{
     copy_artifact::CopyCandidate,
     copy_validate,
     direct::{DirectArtifact, build_direct_candidate},
-    direct_validate,
+    direct_validate, fixed_shared_array,
     loop_artifact::{LoopArtifact, build_loop_candidate},
-    loop_validate, validate, wide_validate,
+    loop_validate, sum_copy, validate, wide_validate,
     width::{WidthArtifact, build_width_candidate},
     width_validate,
 };
 use rable_logic::VerifiedProgram;
 use rable_semantics::{
-    CopyMachineObservation, ElfObservation, O0LoopObservation, O0MachineObservation,
+    CopyMachineObservation, ElfObservation, FixedSharedArrayObservation, O0LoopObservation,
+    O0MachineObservation,
 };
 
 /// Explicit already-model-checked ordinary producer. The caller must
@@ -37,6 +38,12 @@ pub enum OwnO0Route {
     FixedCopy,
     /// Closed acyclic Copy with finite checked i64/u64 index selection.
     DynamicCopy,
+    /// Original closed acyclic nominal sum Copy with scalar payloads, exact
+    /// disjoint inactive-zero lanes and guarded active payload access.
+    NominalSumCopy,
+    /// Original closed straight-line caller of one total read-only fixed
+    /// shared-array formal with constant index and exact ascending owner.
+    FixedSharedArray,
 }
 
 /// Experimental error stages. A rejected route, unknown model result,
@@ -67,6 +74,11 @@ enum Candidate {
     Loop(LoopArtifact, O0LoopObservation),
     Copy(CopyCandidate, CopyMachineObservation),
     Dynamic(DynamicCandidate, CopyMachineObservation),
+    Sum(Box<sum_copy::Candidate>, CopyMachineObservation),
+    SharedArray(
+        Box<fixed_shared_array::Candidate>,
+        FixedSharedArrayObservation,
+    ),
 }
 
 /// Immutable experimental result. It retains the original sealed
@@ -88,6 +100,8 @@ impl OwnO0Artifact<'_> {
             Candidate::Loop(..) => OwnO0Route::RankedScalarLoop,
             Candidate::Copy(..) => OwnO0Route::FixedCopy,
             Candidate::Dynamic(..) => OwnO0Route::DynamicCopy,
+            Candidate::Sum(..) => OwnO0Route::NominalSumCopy,
+            Candidate::SharedArray(..) => OwnO0Route::FixedSharedArray,
         }
     }
 
@@ -100,6 +114,8 @@ impl OwnO0Artifact<'_> {
             Candidate::Loop(artifact, _) => artifact.bytes(),
             Candidate::Copy(artifact, _) => artifact.bytes(),
             Candidate::Dynamic(artifact, _) => artifact.bytes(),
+            Candidate::Sum(artifact, _) => artifact.bytes(),
+            Candidate::SharedArray(artifact, _) => artifact.bytes(),
         }
     }
 
@@ -108,7 +124,10 @@ impl OwnO0Artifact<'_> {
             Candidate::Scalar(_, observed) | Candidate::Width(_, observed) => observed,
             Candidate::Direct(_, observed) | Candidate::Wide(_, observed) => &observed.elf,
             Candidate::Loop(_, observed) => &observed.elf,
-            Candidate::Copy(_, observed) | Candidate::Dynamic(_, observed) => &observed.elf,
+            Candidate::Copy(_, observed)
+            | Candidate::Dynamic(_, observed)
+            | Candidate::Sum(_, observed) => &observed.elf,
+            Candidate::SharedArray(_, observed) => &observed.elf,
         }
     }
 
@@ -139,11 +158,22 @@ impl OwnO0Artifact<'_> {
         }
     }
 
-    /// Actual matched chronological Copy stages (full before/RHS/after lanes)
-    /// and dynamic index selection, only in the two explicit Copy routes.
+    /// Actual matched chronological Copy and nominal sum stages (full
+    /// before/RHS/after lanes). Exact dynamic index selection is retained
+    /// only for DynamicCopy.
     pub fn copy_observation(&self) -> Option<&CopyMachineObservation> {
         match &self.candidate {
-            Candidate::Copy(_, observed) | Candidate::Dynamic(_, observed) => Some(observed),
+            Candidate::Copy(_, observed)
+            | Candidate::Dynamic(_, observed)
+            | Candidate::Sum(_, observed) => Some(observed),
+            _ => None,
+        }
+    }
+
+    /// Actual independent fixed shared-array owner/call/relative read chronology.
+    pub fn shared_array_observation(&self) -> Option<&FixedSharedArrayObservation> {
+        match &self.candidate {
+            Candidate::SharedArray(_, observed) => Some(observed),
             _ => None,
         }
     }
@@ -169,6 +199,8 @@ impl OwnO0Artifact<'_> {
             Candidate::Loop(artifact, _) => artifact.check_binding(proof),
             Candidate::Copy(artifact, _) => artifact.check_binding(proof),
             Candidate::Dynamic(artifact, _) => artifact.check_binding(proof),
+            Candidate::Sum(artifact, _) => artifact.check_binding(proof),
+            Candidate::SharedArray(artifact, _) => artifact.check_binding(proof),
         };
         checked.map_err(OwnO0Error::BindingRejected)
     }
@@ -232,6 +264,17 @@ pub fn compile_experimental_own_o0(
             )
             .map_err(OwnO0Error::ModelRejected)?;
             Candidate::Dynamic(artifact, observed)
+        }
+        OwnO0Route::NominalSumCopy => {
+            let artifact = sum_copy::Candidate::build(proof).map_err(OwnO0Error::RouteRejected)?;
+            let observed = artifact.observe(proof).map_err(OwnO0Error::ModelRejected)?;
+            Candidate::Sum(Box::new(artifact), observed)
+        }
+        OwnO0Route::FixedSharedArray => {
+            let artifact =
+                fixed_shared_array::Candidate::build(proof).map_err(OwnO0Error::RouteRejected)?;
+            let observed = artifact.observe(proof).map_err(OwnO0Error::ModelRejected)?;
+            Candidate::SharedArray(Box::new(artifact), observed)
         }
     };
     let result = OwnO0Artifact { proof, candidate };

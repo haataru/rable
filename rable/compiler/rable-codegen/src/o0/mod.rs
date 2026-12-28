@@ -54,7 +54,7 @@ mod file_prefix_emit;
 mod file_prefix_lower;
 #[cfg(test)]
 pub(crate) mod file_prefix_reloc;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-experimental"))]
 mod fixed_shared_array;
 #[cfg(test)]
 mod fixed_smoke;
@@ -136,7 +136,7 @@ mod selected_companion;
 mod selected_copy_callback;
 #[cfg(test)]
 mod selected_copy_emit;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-experimental"))]
 mod sum_copy;
 #[cfg(any(test, feature = "own-o0-effects-experimental"))]
 mod typed_mutation_emit;

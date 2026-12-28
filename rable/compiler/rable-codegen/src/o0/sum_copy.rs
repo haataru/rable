@@ -889,6 +889,39 @@ fn candidate(proof: &VerifiedProgram) -> Result<(Emission, Vec<u8>), String> {
     Ok((e, image))
 }
 
+/// The normal experimental feature retains the same immutable own emission
+/// and independently observed original proof shape as the private gate.
+/// No caller-provided metadata or artifact bytes can select this route.
+#[cfg(feature = "own-o0-experimental")]
+#[derive(Debug)]
+pub(super) struct Candidate {
+    emission: Emission,
+    bytes: Vec<u8>,
+}
+#[cfg(feature = "own-o0-experimental")]
+impl Candidate {
+    pub(super) fn build(proof: &VerifiedProgram) -> Result<Self, String> {
+        let (emission, bytes) = candidate(proof)?;
+        Ok(Self { emission, bytes })
+    }
+    pub(super) fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+    pub(super) fn check_binding(&self, proof: &VerifiedProgram) -> Result<(), String> {
+        let (emission, bytes) = candidate(proof)?;
+        if emission != self.emission || bytes != self.bytes {
+            return Err(err("exact original proof and retained whole image differ"));
+        }
+        Ok(())
+    }
+    pub(super) fn observe(
+        &self,
+        proof: &VerifiedProgram,
+    ) -> Result<CopyMachineObservation, String> {
+        observe(proof, &self.emission, &self.bytes)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
