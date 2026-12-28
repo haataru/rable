@@ -14,6 +14,7 @@ mod lower;
 mod object;
 mod validate;
 mod wide_call_catalog;
+mod wide_direct;
 mod width;
 mod width_abi;
 mod width_emit;

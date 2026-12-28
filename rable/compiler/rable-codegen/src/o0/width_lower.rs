@@ -17,7 +17,7 @@ const MAX_ACTIONS: usize = 16_384;
 fn error(why: &str) -> String {
     format!("private scalar width plan: {why}")
 }
-fn word(ty: &Ty) -> Result<WordKind, String> {
+pub(super) fn word(ty: &Ty) -> Result<WordKind, String> {
     WordKind::from_ty(ty).map_err(|why| format!("private scalar width type: {why:?}"))
 }
 fn int(kind: WordKind) -> bool {
@@ -51,9 +51,9 @@ pub(super) struct GuardSite {
     pub(super) kind: CheckKind,
 }
 #[derive(Clone, Copy)]
-struct Adjacent<'s> {
-    site: GuardSite,
-    predicate: &'s Expr,
+pub(super) struct Adjacent<'s> {
+    pub(super) site: GuardSite,
+    pub(super) predicate: &'s Expr,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -201,13 +201,13 @@ fn bind(
     Ok(guard.site)
 }
 
-struct Planner<'p> {
-    locals: &'p [WordKind],
-    scratch: usize,
-    actions: usize,
+pub(super) struct Planner<'p> {
+    pub(super) locals: &'p [WordKind],
+    pub(super) scratch: usize,
+    pub(super) actions: usize,
 }
 impl Planner<'_> {
-    fn push(&mut self, out: &mut Vec<Action>, action: Action) -> Result<(), String> {
+    pub(super) fn push(&mut self, out: &mut Vec<Action>, action: Action) -> Result<(), String> {
         self.actions = self
             .actions
             .checked_add(1)
@@ -370,14 +370,18 @@ impl Planner<'_> {
         }
     }
 
-    fn value(&mut self, e: &Expr, guard: Option<Adjacent<'_>>) -> Result<Vec<Action>, String> {
+    pub(super) fn value(
+        &mut self,
+        e: &Expr,
+        guard: Option<Adjacent<'_>>,
+    ) -> Result<Vec<Action>, String> {
         let mut actions = vec![];
         self.expr(e, 0, 0, guard, &mut actions)?;
         Ok(actions)
     }
 }
 
-fn edges(tail: &Tail) -> Vec<BlockId> {
+pub(super) fn edges(tail: &Tail) -> Vec<BlockId> {
     match tail {
         Tail::Jump(to) => vec![*to],
         Tail::Branch { yes, no, .. } if yes == no => vec![*yes],
@@ -391,6 +395,15 @@ fn edges(tail: &Tail) -> Vec<BlockId> {
 // statements. The checks do not execute arithmetic; they validate roles.
 fn actions(
     plan: &WidthPlan<'_>,
+    ops: &[Action],
+    initialized: &mut BTreeSet<usize>,
+) -> Result<WordKind, String> {
+    validate_actions(&plan.locals, plan.scratch_words, ops, initialized)
+}
+
+pub(super) fn validate_actions(
+    locals: &[WordKind],
+    scratch_words: usize,
     ops: &[Action],
     initialized: &mut BTreeSet<usize>,
 ) -> Result<WordKind, String> {
@@ -419,21 +432,21 @@ fn actions(
                 register = Some(kind);
             }
             Action::Local { local, kind } => {
-                if plan.locals.get(local) != Some(&kind) || !initialized.contains(&local) {
+                if locals.get(local) != Some(&kind) || !initialized.contains(&local) {
                     return Err(error("uninitialized or differently typed source local"));
                 }
                 register = Some(kind);
             }
             Action::Spill { scratch: i, kind } => {
                 expect(register, kind)?;
-                if i >= plan.scratch_words {
+                if i >= scratch_words {
                     return Err(error("scratch outside frame"));
                 }
                 slot.insert(i, kind);
             }
             Action::Store { local, kind } => {
                 expect(register, kind)?;
-                if plan.locals.get(local) != Some(&kind) {
+                if locals.get(local) != Some(&kind) {
                     return Err(error("source destination type differs"));
                 }
                 initialized.insert(local);
@@ -470,6 +483,53 @@ fn actions(
     register.ok_or_else(|| error("empty expression plan"))
 }
 
+pub(super) fn validate_action_guards(
+    ops: &[Action],
+    adjacent: Option<GuardSite>,
+) -> Result<(), String> {
+    let mut guarded = 0;
+    for op in ops {
+        let guard = match op {
+            Action::Arithmetic { op, guard, .. } => {
+                let expected = match op {
+                    BinOp::Add | BinOp::Sub | BinOp::Mul => CheckKind::Overflow,
+                    BinOp::Div | BinOp::Rem => CheckKind::Division,
+                    _ => return Err(error("invalid checked arithmetic opcode")),
+                };
+                if guard.kind != expected {
+                    return Err(error("arithmetic guard kind differs"));
+                }
+                Some(*guard)
+            }
+            Action::CheckedNeg { guard, .. } | Action::CheckedCast { guard, .. } => {
+                if guard.kind != CheckKind::Overflow {
+                    return Err(error("negation or cast guard kind differs"));
+                }
+                Some(*guard)
+            }
+            Action::Finite {
+                op, shift_guard, ..
+            } => match (op, shift_guard) {
+                (BinOp::Shl | BinOp::Shr, Some(guard)) if guard.kind == CheckKind::Shift => {
+                    Some(*guard)
+                }
+                (BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor, None) => None,
+                _ => return Err(error("finite operation lost exact guard classification")),
+            },
+            _ => None,
+        };
+        if let Some(guard) = guard {
+            guarded += 1;
+            if Some(guard) != adjacent || guarded > 1 {
+                return Err(error(
+                    "planned checked action lost exact adjacent source site",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 // Rebind every admitted checked action to its retained source check again
 // at the plan boundary. This does not turn a proof-dead check into proof
 // evidence, and a checked action cannot borrow an earlier unrelated check
@@ -489,49 +549,6 @@ fn validate_guard_bindings(plan: &WidthPlan<'_>) -> Result<(), String> {
     {
         return Err(error("retained width source shape differs"));
     }
-    let check_actions = |ops: &[Action], adjacent: Option<GuardSite>| -> Result<(), String> {
-        let mut guarded = 0;
-        for op in ops {
-            let guard = match op {
-                Action::Arithmetic { op, guard, .. } => {
-                    let expected = match op {
-                        BinOp::Add | BinOp::Sub | BinOp::Mul => CheckKind::Overflow,
-                        BinOp::Div | BinOp::Rem => CheckKind::Division,
-                        _ => return Err(error("invalid checked arithmetic opcode")),
-                    };
-                    if guard.kind != expected {
-                        return Err(error("arithmetic guard kind differs"));
-                    }
-                    Some(*guard)
-                }
-                Action::CheckedNeg { guard, .. } | Action::CheckedCast { guard, .. } => {
-                    if guard.kind != CheckKind::Overflow {
-                        return Err(error("negation or cast guard kind differs"));
-                    }
-                    Some(*guard)
-                }
-                Action::Finite {
-                    op, shift_guard, ..
-                } => match (op, shift_guard) {
-                    (BinOp::Shl | BinOp::Shr, Some(guard)) if guard.kind == CheckKind::Shift => {
-                        Some(*guard)
-                    }
-                    (BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor, None) => None,
-                    _ => return Err(error("finite operation lost exact guard classification")),
-                },
-                _ => None,
-            };
-            if let Some(guard) = guard {
-                guarded += 1;
-                if Some(guard) != adjacent || guarded > 1 {
-                    return Err(error(
-                        "planned checked action lost exact adjacent source site",
-                    ));
-                }
-            }
-        }
-        Ok(())
-    };
     for (id, block) in plan.blocks.iter().enumerate() {
         let source = &f.blocks[id];
         if matches!(block.tail, Tail::Trap) {
@@ -568,14 +585,14 @@ fn validate_guard_bindings(plan: &WidthPlan<'_>) -> Result<(), String> {
                     adjacent = Some(*site);
                 }
                 (Step::Assign(ops), Statement::Assign { .. }) => {
-                    check_actions(ops, adjacent.take())?
+                    validate_action_guards(ops, adjacent.take())?
                 }
                 _ => return Err(error("planned source statement kind differs")),
             }
         }
         match &block.tail {
             Tail::Return(ops) | Tail::Branch { condition: ops, .. } => {
-                check_actions(ops, adjacent.take())?
+                validate_action_guards(ops, adjacent.take())?
             }
             _ => {}
         }

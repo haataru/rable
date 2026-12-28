@@ -6,7 +6,7 @@ use super::asm::{
     Assembler, Condition, DivisionResult, FrameLayout, IntegerWidth, Label, Register,
     ShiftDirection, Signedness as MachineSign, StackSlot,
 };
-use super::width_lower::{Action, GuardSite, Step, Tail, WidthPlan, plan_width};
+use super::width_lower::{Action, GuardSite, Step, Tail, plan_width};
 use super::word_width::{MathValue, Signedness, Width, WordKind};
 use rable_logic::VerifiedProgram;
 use rable_mir::{BinOp, CheckKind};
@@ -96,29 +96,70 @@ fn word_constant(kind: WordKind, n: i128) -> Result<u64, String> {
     })
 }
 
-struct Emitter<'a, 'p> {
-    a: Assembler,
+pub(super) struct Emitter<'a, 'p> {
+    pub(super) a: Assembler,
     frame: FrameLayout,
-    plan: &'a WidthPlan<'p>,
-    trap: Option<Label>,
-    check_sites: Vec<CheckSite>,
-    guards: Vec<GuardEmission>,
+    proof: &'p VerifiedProgram,
+    function: &'p str,
+    locals: &'a [WordKind],
+    scratch_words: usize,
+    pub(super) trap: Option<Label>,
+    pub(super) check_sites: Vec<CheckSite>,
+    pub(super) guards: Vec<GuardEmission>,
 }
 
-impl Emitter<'_, '_> {
+impl<'a, 'p> Emitter<'a, 'p> {
+    pub(super) fn dense(
+        proof: &'p VerifiedProgram,
+        function: &'p str,
+        locals: &'a [WordKind],
+        scratch_words: usize,
+        frame: FrameLayout,
+    ) -> Result<Self, String> {
+        let source = proof
+            .program()
+            .functions
+            .iter()
+            .find(|f| f.name == function)
+            .ok_or_else(|| error("original scalar frame function absent"))?;
+        let source_kinds = source
+            .locals
+            .iter()
+            .map(|local| WordKind::from_ty(&local.ty))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|why| format!("scalar slot kind: {why:?}"))?;
+        let base = locals
+            .len()
+            .checked_add(scratch_words)
+            .ok_or_else(|| error("scalar frame role overflow"))?;
+        if source_kinds != locals || frame.slot_count() < base || frame.slot_count() - base > 6 {
+            return Err(error("scalar frame role shape differs from original"));
+        }
+        Ok(Self {
+            a: Assembler::new(),
+            frame,
+            proof,
+            function,
+            locals,
+            scratch_words,
+            trap: None,
+            check_sites: Vec::new(),
+            guards: Vec::new(),
+        })
+    }
+
     fn local(&self, i: usize, kind: WordKind) -> Result<StackSlot, String> {
-        if self.plan.locals.get(i) != Some(&kind) {
+        if self.locals.get(i) != Some(&kind) {
             return Err(error("local slot identity/type differs"));
         }
         self.frame.slot(i).map_err(asm_error)
     }
 
     fn scratch(&self, i: usize) -> Result<StackSlot, String> {
-        if i >= self.plan.scratch_words {
+        if i >= self.scratch_words {
             return Err(error("scratch slot outside retained plan"));
         }
         let offset = self
-            .plan
             .locals
             .len()
             .checked_add(i)
@@ -151,7 +192,7 @@ impl Emitter<'_, '_> {
     ) -> Result<usize, String> {
         if adjacent.take() != Some(site)
             || site.kind != expected
-            || !self.plan.proof.check_proved("main", site.id)
+            || !self.proof.check_proved(self.function, site.id)
         {
             return Err(error("guarded opcode lost original adjacent proof binding"));
         }
@@ -292,7 +333,11 @@ impl Emitter<'_, '_> {
         self.a.normalize_rax(width, sign).map_err(asm_error)
     }
 
-    fn actions(&mut self, ops: &[Action], mut adjacent: Option<GuardSite>) -> Result<(), String> {
+    pub(super) fn actions(
+        &mut self,
+        ops: &[Action],
+        mut adjacent: Option<GuardSite>,
+    ) -> Result<(), String> {
         for &op in ops {
             match op {
                 Action::Immediate { kind, bits } => {
@@ -406,14 +451,7 @@ pub(super) fn emit_width(proof: &VerifiedProgram) -> Result<WidthEmission, Strin
         .checked_add(plan.scratch_words)
         .ok_or_else(|| error("frame slot count overflow"))?;
     let frame = FrameLayout::new(slots).map_err(asm_error)?;
-    let mut emitter = Emitter {
-        a: Assembler::new(),
-        frame,
-        plan: &plan,
-        trap: None,
-        check_sites: Vec::new(),
-        guards: Vec::new(),
-    };
+    let mut emitter = Emitter::dense(proof, "main", &plan.locals, plan.scratch_words, frame)?;
     let mut labels = Vec::new();
     for _ in &plan.blocks {
         labels.push(emitter.a.new_label().map_err(asm_error)?);
