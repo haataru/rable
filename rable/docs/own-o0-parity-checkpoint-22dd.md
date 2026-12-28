@@ -212,7 +212,7 @@ coverage and separates rable-logic proofs into its own mandatory CI
 shard with the original exact four associative exclusions. Its code
 parent c19b3ae5 passed the complete local no-launch gate (317 O0 tests,
 17 physical tests still ignored, normal library feature 4 + object 2
-+ typed ownership ET_REL 1, all original reference/model/strict checks).
++ typed ownership ET_REL 1, old reference73/x86109/semantics19, fixed file-prefix/mixed/nested no-launch, and strict checks).
 The direct pinned object-reader edge at f82a8c56 and exact reader
 namespace migration are integrated; remaining metadata/runtime and
 legacy producer dependencies are still open.
