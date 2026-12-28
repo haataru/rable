@@ -19,6 +19,7 @@ use rable_semantics::{
     model_linux_elf,
 };
 use std::collections::BTreeMap;
+pub(super) mod dynamic;
 const FUEL: u64 = 100_000;
 fn words(t: &Ty) -> Result<usize, String> {
     let n = match t {
