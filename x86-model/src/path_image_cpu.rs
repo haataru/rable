@@ -44,6 +44,18 @@ struct Frame {
     entry_sp: u64,
     return_to: Option<u64>,
     boundary: Boundary,
+    saved: [(u64, u64); 6],
+}
+fn callee_saved(cpu: &Cpu<'_>) -> Result<[(u64, u64); 6], String> {
+    let mut snapshot = [(0, 0); 6];
+    for (dst, r) in snapshot
+        .iter_mut()
+        .zip([R::RBX, R::RBP, R::R12, R::R13, R::R14, R::R15])
+    {
+        let reg = cpu.r[super::gpr(r)?.0];
+        *dst = (reg.known, reg.value & reg.known);
+    }
+    Ok(snapshot)
 }
 fn range_contains(range: (u64, u64), lo: u64, hi: u64) -> bool {
     range.0 <= lo && hi <= range.1
@@ -236,6 +248,7 @@ pub fn model_closed_path_image_elf(
             entry_sp: handoff_sp + 8,
             return_to: None,
             boundary: Boundary::Startup,
+            saved: callee_saved(&cpu)?,
         },
         Frame {
             name: entry.name.clone(),
@@ -243,6 +256,7 @@ pub fn model_closed_path_image_elf(
             entry_sp: handoff_sp,
             return_to: Some(return_to),
             boundary: Boundary::Driver,
+            saved: callee_saved(&cpu)?,
         },
     ];
     let mut runtime: Option<(String, ActiveRuntime)> = None;
@@ -394,6 +408,7 @@ pub fn model_closed_path_image_elf(
                 entry_sp,
                 return_to: Some(call.return_to),
                 boundary,
+                saved: callee_saved(&cpu)?,
             });
         } else if i.mnemonic() == M::Ret {
             let ret = frame
@@ -401,6 +416,12 @@ pub fn model_closed_path_image_elf(
                 .ok_or("unexpected startup return instruction")?;
             if cpu.reg(R::RSP)? != frame.entry_sp || stack_word(&cpu, frame.entry_sp)? != ret {
                 return err("decoded path return word/stack differs");
+            }
+            if callee_saved(&cpu)? != frame.saved {
+                return Err(format!(
+                    "{} did not preserve callee-saved register bits",
+                    frame.name
+                ));
             }
             let boundary = frame.boundary;
             let sp = frame.entry_sp;

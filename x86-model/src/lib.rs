@@ -1149,7 +1149,11 @@ impl Cpu<'_> {
                     // The fixed compiler zeroes its output staging area with
                     // unaligned 128-bit stores. Check the entire stack window
                     // before making the two observable little-endian writes.
-                    Self::stack_range(addr, 16)?;
+                    Self::stack_range(addr, 8)?;
+                    Self::stack_range(
+                        addr.checked_add(8).ok_or("vector stack extent overflow")?,
+                        8,
+                    )?;
                     for (n, lane) in val.chunks_exact(8).enumerate() {
                         self.setmem(
                             addr + n as u64 * 8,

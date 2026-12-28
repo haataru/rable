@@ -169,6 +169,14 @@ pub(super) enum RawResult {
 fn window(cpu: &Cpu<'_>, active: &ActiveRuntime, addr: u64, len: usize) -> Result<(), String> {
     cpu.file_stack_range(addr, len)?;
     if addr
+        < cpu
+            .reg(R::RSP)?
+            .checked_sub(128)
+            .ok_or("runtime stack red zone underflow")?
+    {
+        return err("runtime scratch below live stack red zone");
+    }
+    if addr
         .checked_add(len as u64)
         .is_none_or(|end| end > active.entry_sp)
     {
