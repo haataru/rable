@@ -905,7 +905,6 @@ pub(super) fn draft_width_plan(proof: &VerifiedProgram) -> Result<WidthPlan<'_>,
     source_body(proof, f)
 }
 /// Separate original selected checked scalar body (not the ordinary main gate).
-#[cfg(test)]
 pub(super) fn plan_selected_width<'p>(
     proof: &'p VerifiedProgram,
     entry: &str,

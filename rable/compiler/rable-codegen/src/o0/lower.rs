@@ -483,7 +483,6 @@ pub(super) fn lower(proof: &VerifiedProgram) -> Result<Text, String> {
 /// proof regeneration. Restrict to a closed function with no calls in this
 /// first object subset. All unreachable/unselected source still belongs to
 /// the same original proof-bearing program.
-#[cfg(test)]
 pub(super) fn lower_selected(proof: &VerifiedProgram, name: &str) -> Result<(usize, Text), String> {
     let program = proof.program();
     let selected = rable_mir::freestanding_entry(program, name)?;

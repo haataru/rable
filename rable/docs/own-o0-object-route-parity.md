@@ -121,3 +121,28 @@ examples and a coverage ledger, not proof of arbitrary external input behavior
 or a public API switch. No files/linking/host process. The known-gap tests must
 be replaced by positive actual model/ABI checks when the respective gap is
 closed (not loosened or hidden to make CI green).
+
+## Non-default selected-object library slice (candidate)
+
+The `own-o0-experimental` feature now has a separate explicit
+`compile_experimental_own_o0_object(proof, route, entry, modeled_words)`
+source candidate. Only already accepted ClosedScalar, ClosedScalarDirect,
+and CheckedScalar selected-body subsets are exposed. The artifact owns
+immutable ET_REL bytes, borrows the exact original verification instance,
+retains the selected source ID/name, route and exact modeled words and full
+observation. It does not expose the data-only model caller ELF, publish,
+link externally or execute a process. For checked raw words, a modeled
+invalid encoding returns a status1/value0 observation; it cannot rebind the
+same artifact to different sample words even when object bytes are identical.
+This is a finite model observation, not universal external ABI proof or
+permission to publish. The old public object emission functions and default
+Cranelift producer are unchanged. Only the exact existing object emission,
+reader/validator and selected direct/width body dependencies move into the
+normal feature; typed/effect relocation adapters and fixed physical fixtures
+remain test-only. Normal-library feature integration targets exercise original
+proof identity, selected name, full 298 return, direct source calls, checked
+mixed eight-word transport including stack invalid rejection, negative signed
+full word and unsupported route. Both normal feature and default strict
+checks must pass before any integration; this source candidate has not yet
+been built. Cross-host output scope, Unit/internal calls and other parity gaps
+above remain open.

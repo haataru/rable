@@ -269,7 +269,6 @@ impl DirectArtifact {
     pub(super) fn entries(&self) -> &[FunctionEntry] {
         &self.text.entries
     }
-    #[cfg(test)]
     pub(super) fn raw_text(&self) -> &[u8] {
         &self.text.text.bytes
     }
@@ -298,7 +297,6 @@ impl DirectArtifact {
 pub(super) fn build_direct_candidate(proof: &VerifiedProgram) -> Result<DirectArtifact, String> {
     build_candidate_for(proof, None)
 }
-#[cfg(test)]
 pub(super) fn build_direct_selected(
     proof: &VerifiedProgram,
     entry: &str,

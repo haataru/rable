@@ -2,19 +2,25 @@
 //! (acyclic and noncalling), at most six SysV register arguments. The sole
 //! export returns status in RAX, value in RDX. No runtime, imports, unresolved
 //! relocations, external linker, object publication or generated child.
+#[cfg(test)]
 use super::abi::{ScalarWord, SignatureMetadata};
-use super::asm::{
-    Assembler, Condition, FrameLayout, FunctionId, LinkedCallSite, Register, link_functions,
-};
-use super::{
-    call_lower, elf, freestanding_object::extract_checked_scalar, lower::asm_error, object,
-};
+use super::asm::LinkedCallSite;
+#[cfg(test)]
+use super::asm::{Assembler, Condition, FrameLayout, FunctionId, Register, link_functions};
+#[cfg(test)]
+use super::{call_lower, freestanding_object::extract_checked_scalar, lower::asm_error};
+use super::{elf, object};
+#[cfg(test)]
 use rable_logic::VerifiedProgram;
+#[cfg(test)]
 use rable_mir::Program;
+#[cfg(test)]
 use rable_semantics::{ScalarObservation, execute_scalar_entry, model_linux_elf};
 
+#[cfg(test)]
 const FUEL: u64 = 100_000;
 
+#[cfg(test)]
 #[derive(Debug)]
 struct Body {
     selected: usize,
@@ -24,6 +30,7 @@ struct Body {
     call: LinkedCallSite,
 }
 
+#[cfg(test)]
 fn lower(proof: &VerifiedProgram, entry: &str) -> Result<Body, String> {
     let source = rable_mir::freestanding_scalar_entry(proof.program(), entry)?;
     let signature = SignatureMetadata::from_function(source)?;
@@ -146,6 +153,7 @@ pub(super) fn check_call(
     }
     Ok(())
 }
+#[cfg(test)]
 fn catalog(body: &Body) -> object::ClosedText<'_> {
     object::ClosedText {
         text: &body.text,
@@ -153,6 +161,7 @@ fn catalog(body: &Body) -> object::ClosedText<'_> {
         entry_id: object::SCALAR_WRAPPER_ID,
     }
 }
+#[cfg(test)]
 #[derive(Debug)]
 struct Candidate {
     original: Program,
@@ -160,6 +169,7 @@ struct Candidate {
     body: Body,
     bytes: Vec<u8>,
 }
+#[cfg(test)]
 impl Candidate {
     fn build(proof: &VerifiedProgram, entry: &str) -> Result<Self, String> {
         let body = lower(proof, entry)?;
@@ -260,6 +270,7 @@ pub(super) fn model_image(text: &[u8], words: &[u64], status: u64) -> Result<Vec
     caller.extend_from_slice(text);
     elf::encode(&caller, 0)
 }
+#[cfg(test)]
 fn observe_object(
     proof: &VerifiedProgram,
     entry: &str,
