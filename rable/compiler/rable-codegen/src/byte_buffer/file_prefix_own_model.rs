@@ -92,11 +92,14 @@ impl<'p> Candidate<'p> {
         Ok(result)
     }
     fn check_bytes(&self) -> R<()> {
+        self.check_mode(0o400)
+    }
+    fn check_mode(&self, mode: u32) -> R<()> {
         let meta = fs::symlink_metadata(&self.path).map_err(|why| why.to_string())?;
         if !meta.is_file()
             || meta.dev() != self.device
             || meta.ino() != self.inode
-            || meta.permissions().mode() & 0o7777 != 0o400
+            || meta.permissions().mode() & 0o7777 != mode
             || fs::canonicalize(&self.path).map_err(|why| why.to_string())? != self.path
             || self.path.parent()
                 != Some(
@@ -332,24 +335,37 @@ fn negative(candidate: &Candidate<'_>, kind: corpus::Negative, case: &corpus::Ca
 /// All original complete/negative and literal scratch-partition model
 /// rows against one retained linked image. No runtime source file is
 /// created, no process execution, no application publication.
-fn verify(proof: &VerifiedFilePrefixComposite) -> R<Accounting> {
-    let candidate = Candidate::new(proof)?;
+struct Scratch {
+    content: Option<Vec<u8>>,
+    expected: u8,
+}
+struct Preflight {
+    accounting: Accounting,
+    cases: Vec<Scratch>,
+}
+fn preflight(candidate: &Candidate<'_>) -> R<Preflight> {
+    candidate.check_bytes()?;
+    let proof = candidate.proof;
     let n = proof.acquisition().plan().limit;
     let mut accounting = Accounting::default();
     for case in corpus::complete(n)? {
-        accounting.complete(&candidate, &case)?;
+        accounting.complete(candidate, &case)?;
     }
     for (kind, case) in corpus::negatives(n)? {
         if accounting.negative >= corpus::MAX_NEGATIVE {
             return Err(err("negative corpus budget exceeded"));
         }
-        negative(&candidate, kind, &case)?;
+        negative(candidate, kind, &case)?;
         accounting.negative += 1;
     }
+    let mut cases = Vec::new();
     for content in corpus::physical(n)? {
+        if cases.len() >= 6 {
+            return Err(err("fixed scratch case count exceeded"));
+        }
         let mut expected = None;
         for case in corpus::for_scratch(n, content.as_deref())? {
-            let matched = accounting.complete(&candidate, &case)?;
+            let matched = accounting.complete(candidate, &case)?;
             if expected.is_some_and(|previous| previous != matched.exit) {
                 return Err(err("scratch partition returned different status"));
             }
@@ -363,14 +379,26 @@ fn verify(proof: &VerifiedFilePrefixComposite) -> R<Accounting> {
             }
             expected = Some(matched.exit);
         }
-        if expected.is_none() {
-            return Err(err("original scratch row absent"));
-        }
+        cases.push(Scratch {
+            content,
+            expected: expected.ok_or_else(|| err("original scratch row absent"))?,
+        });
     }
     accounting.finish(proof)?;
     candidate.check_bytes()?;
-    Ok(accounting)
+    if cases.is_empty() {
+        return Err(err("fixed scratch corpus absent"));
+    }
+    Ok(Preflight { accounting, cases })
 }
+fn verify(proof: &VerifiedFilePrefixComposite) -> R<Accounting> {
+    let candidate = Candidate::new(proof)?;
+    let report = preflight(&candidate)?;
+    Ok(report.accounting)
+}
+
+#[path = "file_prefix_own_smoke.rs"]
+mod smoke;
 #[cfg(test)]
 mod tests {
     use super::*;
