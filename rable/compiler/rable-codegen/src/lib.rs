@@ -1231,6 +1231,9 @@ pub use pure_line_exit::{
 mod tests;
 
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+mod canonical_mixed_native;
+
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod private_stream_fixture;
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]

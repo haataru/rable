@@ -1,0 +1,318 @@
+//! Test-only ordinary scalar companion for a future common resource graph.
+//! The companion is an object, not an executable or publication token. Its
+//! exact ordinary MIR must be covered by an actual VerifiedProgram.
+use super::*;
+use cranelift_codegen::ir::{
+    AbiParam, FuncRef, Inst, InstBuilder, TrapCode, Value, condcodes::IntCC, types::I64,
+};
+use cranelift_module::FuncId;
+
+const SYMBOL: &str = "rable_entry_scalar";
+const TRAP: TrapCode = TrapCode::unwrap_user(1);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Word {
+    U8,
+    U64,
+    Bool,
+}
+impl Word {
+    fn from_ty(ty: &Ty) -> Result<Self, String> {
+        match ty {
+            Ty::U8 => Ok(Self::U8),
+            Ty::U64 => Ok(Self::U64),
+            Ty::Bool => Ok(Self::Bool),
+            _ => Err("unsupported mixed scalar word type".into()),
+        }
+    }
+
+    fn require(self, b: &mut FunctionBuilder<'_>, value: Value) {
+        let upper = match self {
+            Self::U8 => 255,
+            Self::Bool => 1,
+            Self::U64 => return,
+        };
+        let ok = b
+            .ins()
+            .icmp_imm(IntCC::UnsignedLessThanOrEqual, value, upper);
+        b.ins().trapz(ok, TRAP);
+    }
+
+    fn canonical(self, value: u64) -> bool {
+        match self {
+            Self::U8 => value <= u64::from(u8::MAX),
+            Self::U64 => true,
+            Self::Bool => value <= 1,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct ScalarAbi {
+    params: Vec<Word>,
+    result: Word,
+}
+impl ScalarAbi {
+    fn exact(function: &Function) -> Result<Self, String> {
+        if function.params.len() > 2 || function.name == "main" {
+            return Err("unsupported mixed scalar register ABI or entry target".into());
+        }
+        let params = function
+            .params
+            .iter()
+            .map(|&id| {
+                let local = function
+                    .locals
+                    .get(id)
+                    .ok_or("missing mixed scalar parameter")?;
+                if local.mutable {
+                    return Err("mutable mixed scalar parameter".into());
+                }
+                Word::from_ty(&local.ty)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Self {
+            params,
+            result: Word::from_ty(&function.ret)?,
+        })
+    }
+
+    fn signature(&self) -> ir::Signature {
+        let mut signature = ir::Signature::new(isa::CallConv::SystemV);
+        signature.params = vec![AbiParam::new(I64); self.params.len()];
+        // Normal SystemV returns: status in RAX, value in RDX. No address,
+        // implicit sret, owner token or pointer crosses this boundary.
+        signature.returns = vec![AbiParam::new(I64); 2];
+        signature
+    }
+}
+
+// This private component alone has no authority over a resource graph. The
+// common source selector must supply the exact pure MIR projection and
+// resolved pure index; no call-site authority follows from emission alone.
+struct ScalarCompanion<'a> {
+    proof: &'a VerifiedProgram,
+    index: usize,
+    abi: ScalarAbi,
+    object: Vec<u8>,
+}
+impl<'a> ScalarCompanion<'a> {
+    fn prepare(
+        ordinary: &Program,
+        proof: &'a VerifiedProgram,
+        index: usize,
+    ) -> Result<Self, String> {
+        if ordinary != proof.program() {
+            return Err("mixed companion proof differs from exact ordinary projection".into());
+        }
+        let function = ordinary
+            .functions
+            .get(index)
+            .ok_or("unknown mixed scalar target")?;
+        let selected = rable_mir::freestanding_scalar_entry(ordinary, &function.name)?;
+        if !std::ptr::eq(function, selected) {
+            return Err("mixed scalar target identity differs".into());
+        }
+        let abi = ScalarAbi::exact(function)?;
+        let object = object_for_graph(
+            ordinary,
+            graph_for_entry(ordinary, selected, true)?,
+            NativeTarget::ScalarFreestanding,
+            |name, id| proof.check_proved(name, id),
+            |name, block| proof.block_unreachable(name, block),
+        )?;
+        freestanding::validate_scalar(&object)?;
+        Ok(Self {
+            proof,
+            index,
+            abi,
+            object,
+        })
+    }
+
+    fn function(&self) -> &Function {
+        &self.proof.program().functions[self.index]
+    }
+
+    fn declaration(&self, module: &mut ObjectModule) -> Result<FuncId, String> {
+        module
+            .declare_function(SYMBOL, Linkage::Import, &self.abi.signature())
+            .map_err(|why| why.to_string())
+    }
+
+    fn reference(&self, args: &[u64]) -> Result<u64, String> {
+        if args.len() != self.abi.params.len()
+            || self
+                .abi
+                .params
+                .iter()
+                .zip(args)
+                .any(|(ty, &word)| !ty.canonical(word))
+        {
+            return Err("mixed scalar call arguments differ from canonical ABI".into());
+        }
+        let actual = rable_semantics::execute_scalar_entry(
+            self.proof.program(),
+            &self.function().name,
+            args,
+            100_000,
+        )?;
+        if actual.status != 0 || !self.abi.result.canonical(actual.value) {
+            return Err("mixed scalar reference returned invalid status or value".into());
+        }
+        Ok(actual.value)
+    }
+
+    /// The caller must pass the exact resolved scalar operands only. Return
+    /// the actual CLIF call instruction as well as result so relocation/sidecar
+    /// capture can bind the precise call site, not just an import name.
+    fn call(
+        &self,
+        b: &mut FunctionBuilder<'_>,
+        callee: FuncRef,
+        args: &[Value],
+    ) -> Result<(Inst, Value), String> {
+        let signature = &b.func.dfg.signatures[b.func.dfg.ext_funcs[callee].signature];
+        if args.len() != self.abi.params.len() || *signature != self.abi.signature() {
+            return Err("mixed scalar call signature mismatch".into());
+        }
+        for (&ty, &value) in self.abi.params.iter().zip(args) {
+            if b.func.dfg.value_type(value) != I64 {
+                return Err("mixed scalar call requires one full word per argument".into());
+            }
+            ty.require(b, value);
+        }
+        let call = b.ins().call(callee, args);
+        let [status, value] = b.inst_results(call) else {
+            return Err("mixed scalar call returned wrong word count".into());
+        };
+        let (status, value) = (*status, *value);
+        let ok = b.ins().icmp_imm(IntCC::Equal, status, 0);
+        b.ins().trapz(ok, TRAP);
+        self.abi.result.require(b, value);
+        Ok((call, value))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cranelift_object::object::{
+        Object, ObjectSection, ObjectSymbol, RelocationTarget, read::elf::ElfFile64,
+    };
+
+    const SOURCE: &str = r#"
+        #[total] fn nested(x:u8)->u8 ensures{result==x} { return x; }
+        #[total] #[verified] fn selected(x:u8, gate:bool)->u8
+        ensures{(gate && result==x) || (!gate && result==42)}
+        { if gate { return nested(x); } else { return 42; } }
+    "#;
+
+    fn parsed(source: &str) -> Program {
+        rable_mir::lower(&rable_syntax::parse(source).unwrap()).unwrap()
+    }
+
+    // Only the ordinary bridge is exercised here. This model-only ELF
+    // demonstrates real two-register call transport, not mixed graph proof,
+    // ownership or syscall support. No process is launched.
+    fn caller(companion: &ScalarCompanion<'_>, args: &[u64]) -> Result<Vec<u8>, String> {
+        let isa = isa::lookup_by_name("x86_64-unknown-linux-gnu")
+            .map_err(|why| why.to_string())?
+            .finish(settings::Flags::new(settings::builder()))
+            .map_err(|why| why.to_string())?;
+        let mut module = ObjectModule::new(
+            ObjectBuilder::new(isa, "rable-private-scalar-bridge", default_libcall_names())
+                .map_err(|why| why.to_string())?,
+        );
+        let mut sig = ir::Signature::new(isa::CallConv::SystemV);
+        sig.returns.push(AbiParam::new(I64));
+        let entry = module
+            .declare_function("rable_main", Linkage::Export, &sig)
+            .map_err(|why| why.to_string())?;
+        let helper = companion.declaration(&mut module)?;
+        let mut context = module.make_context();
+        context.func =
+            ir::Function::with_name_signature(ir::UserFuncName::user(0, entry.as_u32()), sig);
+        let helper = module.declare_func_in_func(helper, &mut context.func);
+        let mut fctx = FunctionBuilderContext::new();
+        let mut b = FunctionBuilder::new(&mut context.func, &mut fctx);
+        let start = b.create_block();
+        b.switch_to_block(start);
+        let args = args
+            .iter()
+            .map(|&v| b.ins().iconst(I64, v as i64))
+            .collect::<Vec<_>>();
+        let (_, value) = companion.call(&mut b, helper, &args)?;
+        b.ins().return_(&[value]);
+        b.seal_all_blocks();
+        b.finalize();
+        context
+            .verify(module.isa())
+            .map_err(|why| why.to_string())?;
+        module
+            .define_function(entry, &mut context)
+            .map_err(|why| why.to_string())?;
+        let bytes = module.finish().emit().map_err(|why| why.to_string())?;
+        buffer_link::validate_object(&bytes, &[SYMBOL].into(), &["rable_main"].into())?;
+        let file = ElfFile64::<cranelift_object::object::Endianness>::parse(&*bytes)
+            .map_err(|why| why.to_string())?;
+        let sites = file
+            .sections()
+            .flat_map(|section| section.relocations())
+            .filter(|(_, relocation)| {
+                matches!(relocation.target(), RelocationTarget::Symbol(id)
+                    if file.symbol_by_index(id).is_ok_and(|s| s.name() == Ok(SYMBOL)))
+            })
+            .count();
+        if sites != 1 {
+            return Err("ordinary bridge must contain exactly one scalar call relocation".into());
+        }
+        Ok(bytes)
+    }
+
+    #[test]
+    fn exact_verified_ordinary_companion_and_model_only_two_register_call() {
+        let ordinary = parsed(SOURCE);
+        let proof = rable_logic::verify(&ordinary).verified.unwrap();
+        let companion = ScalarCompanion::prepare(&ordinary, &proof, 1).unwrap();
+        assert_eq!(companion.function().name, "selected");
+        assert_eq!(companion.abi.params, [Word::U8, Word::Bool]);
+        assert_eq!(companion.abi.result, Word::U8);
+        for (args, expected) in [([0, 0], 42), ([199, 1], 199), ([255, 1], 255)] {
+            assert_eq!(companion.reference(&args).unwrap(), expected);
+            let caller = caller(&companion, &args).unwrap();
+            let temp = tempfile::tempdir().unwrap();
+            let path = temp.path().join("model-only-ordinary-bridge");
+            // Compiler-generated objects only, private temporary directory,
+            // no publication or launch. Pure wrapper test has no runtime.
+            link_parts_inner(&caller, None, None, Some(&companion.object), &path).unwrap();
+            let bytes = fs::read(&path).unwrap();
+            let model = rable_semantics::model_linux_elf(&bytes, 100_000).unwrap();
+            assert_eq!(model.exit_arg, expected);
+        }
+        assert!(companion.reference(&[256, 1]).is_err());
+        assert!(companion.reference(&[1, 2]).is_err());
+        assert!(companion.reference(&[1]).is_err());
+        assert!(caller(&companion, &[1]).is_err());
+    }
+
+    #[test]
+    fn ordinary_companion_rejects_mismatched_mir_and_nonadmitted_targets() {
+        let ordinary = parsed(SOURCE);
+        let proof = rable_logic::verify(&ordinary).verified.unwrap();
+        assert!(ScalarCompanion::prepare(&ordinary, &proof, 0).is_err());
+        assert!(ScalarCompanion::prepare(&ordinary, &proof, 2).is_err());
+        let changed = parsed(&SOURCE.replace("42", "43"));
+        assert!(ScalarCompanion::prepare(&changed, &proof, 1).is_err());
+        for source in [
+            "#[total] #[verified] fn selected(x:i16)->i16 ensures{result==x} { return x; }",
+            "#[total] #[verified] fn selected(x:u8)->u8 requires{x<3} ensures{result==x} {return x;}",
+            "#[total] #[verified] fn selected(a:u8,b:u64,c:bool)->u8 ensures{result==a} {return a;}",
+            "#[total] #[verified] fn main()->u8 ensures{result==1} {return 1;}",
+        ] {
+            let p = parsed(source);
+            let proof = rable_logic::verify(&p).verified.unwrap();
+            assert!(ScalarCompanion::prepare(&p, &proof, 0).is_err(), "{source}");
+        }
+    }
+}
