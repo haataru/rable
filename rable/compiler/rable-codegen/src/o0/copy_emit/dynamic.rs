@@ -649,11 +649,30 @@ mod tests {
                     && stage.access.length == 2
                     && stage.access.array.path == [ProjectionStep::Field(0)])
         );
+        // Ordinary MIR materializes the complete selected Cell before its
+        // subsequent fixed .x projection; do not pretend a direct suffix
+        // instruction exists when the retained source uses that snapshot.
+        let last_read = output
+            .dynamic_stages
+            .iter()
+            .rev()
+            .find(|stage| stage.direction == DynamicDirection::Read)
+            .unwrap();
+        assert!(last_read.access.suffix.is_empty());
+        assert_eq!(last_read.stage_words, 2);
+        let materialized = last_read.static_destination.as_ref().unwrap();
         assert!(
             output
-                .dynamic_stages
+                .static_stages
                 .iter()
-                .any(|stage| stage.access.suffix == [0])
+                .flat_map(|stage| &stage.fills)
+                .any(|fill| {
+                    matches!(&fill.kind, FillKind::Copy(source)
+                if source.local == materialized.local
+                    && source.path == [ProjectionStep::Field(0)]
+                    && source.first_word == materialized.first_word
+                    && source.word_count == 1)
+                })
         );
     }
 
