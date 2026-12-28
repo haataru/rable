@@ -15,6 +15,7 @@ mod heap_associative_lower;
 mod heap_associative_reloc;
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod heap_associative_validate;
+mod implicit_bulk_stream_loop;
 mod implicit_byte_owner;
 mod implicit_byte_owner_reloc;
 mod implicit_byte_owner_source_effects;
