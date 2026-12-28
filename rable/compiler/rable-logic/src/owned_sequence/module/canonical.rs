@@ -7,7 +7,7 @@ use rable_semantics::{
     MeteredOutcome, Value as OrdinaryValue, execute_metered,
     owned_sequence_reference::{
         CanonicalSequenceReport, Event, Incomplete, ModuleArgument, ModuleCompletion, ModuleEvent,
-        ModuleLoanBinding, ModuleLoanPlace, ModuleReport, ModuleResult, Snapshot,
+        ModuleLoanBinding, ModuleLoanPlace, ModuleReport, ModuleResult, ModuleSnapshot, Snapshot,
         TextConversionKind as ReferenceConversion, run_canonical_module,
     },
     resource_reference::ReserveResponse as R,
@@ -31,6 +31,16 @@ pub(super) struct ProofRow {
     pub(super) observation: SequenceModuleObservation,
     pub(super) ordinary: Vec<CanonicalSequenceCall>,
     pub(super) boundaries: Vec<CanonicalSequenceMissing>,
+    pub(super) appends: Vec<AppendObservation>,
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct AppendObservation {
+    pub(super) site: SequenceModuleSite,
+    pub(super) dst: LocalId,
+    pub(super) src: LocalId,
+    pub(super) accepted: bool,
+    pub(super) before: Vec<CanonicalSequenceOwner>,
+    pub(super) after: Vec<CanonicalSequenceOwner>,
 }
 #[derive(Debug)]
 pub struct CanonicalSequenceHistory {
@@ -292,10 +302,84 @@ fn projection(report: &ModuleReport) -> Option<Vec<SequenceModuleEvent>> {
     }
     Some(events)
 }
+fn canonical_owner(row: &ModuleSnapshot) -> CanonicalSequenceOwner {
+    CanonicalSequenceOwner {
+        function: row.function,
+        activation: row.activation,
+        local: row.owner.local,
+        identity: row.owner.id.generation(),
+        shape: row.owner.shape,
+        flavor: row.owner.flavor,
+        capacity: row.owner.capacity,
+        initialized: row.owner.initialized.clone(),
+    }
+}
+
+fn match_appends(reference: &ModuleReport, expected: &[AppendObservation]) -> bool {
+    let mut matched = 0;
+    for (index, step) in reference.steps.iter().enumerate() {
+        let ModuleEvent::Operation(Event::TextAppend {
+            dst,
+            src,
+            before,
+            source,
+            after,
+            success,
+            ..
+        }) = &step.event
+        else {
+            continue;
+        };
+        let Some(row) = expected.get(matched) else {
+            return false;
+        };
+        // The preceding operation, call entry or resume is observable. Pure
+        // scalar calls do not mutate any descriptor. Check both complete
+        // live frames as well as the reference operation's own descriptors.
+        let Some(previous) = index.checked_sub(1).and_then(|i| reference.steps.get(i)) else {
+            return false;
+        };
+        let same_snapshot = |owners: &[ModuleSnapshot], snapshot: &Snapshot| {
+            owners.iter().any(|o| {
+                o.function == step.site.function
+                    && o.activation == step.site.activation
+                    && &o.owner == snapshot
+            })
+        };
+        if row.site != site(step.site)
+            || row.dst != *dst
+            || row.src != *src
+            || row.accepted != *success
+            || !previous
+                .live
+                .iter()
+                .map(canonical_owner)
+                .eq(row.before.iter().cloned())
+            || !step
+                .live
+                .iter()
+                .map(canonical_owner)
+                .eq(row.after.iter().cloned())
+            || before.local != *dst
+            || source.local != *src
+            || after.local != *dst
+            || !same_snapshot(&previous.live, before)
+            || !same_snapshot(&previous.live, source)
+            || !same_snapshot(&step.live, after)
+            || !same_snapshot(&step.live, source)
+        {
+            return false;
+        }
+        matched += 1;
+    }
+    matched == expected.len()
+}
+
 fn match_reference(
     reference: &CanonicalSequenceReport,
     events: &[SequenceModuleEvent],
     ordinary: &[CanonicalSequenceCall],
+    appends: &[AppendObservation],
     missing: Option<&CanonicalSequenceMissing>,
     result: Option<&Option<Value>>,
     responses: &[R],
@@ -303,6 +387,7 @@ fn match_reference(
     if reference.resource.reserves_consumed != responses.len()
         || projection(&reference.resource).as_deref() != Some(events)
         || reference.ordinary_calls.as_slice() != ordinary
+        || !match_appends(&reference.resource, appends)
         || reference.missing_reserve.as_ref() != missing
     {
         return false;
@@ -319,16 +404,7 @@ fn match_reference(
             .resource
             .live
             .iter()
-            .map(|row| CanonicalSequenceOwner {
-                function: row.function,
-                activation: row.activation,
-                local: row.owner.local,
-                identity: row.owner.id.generation(),
-                shape: row.owner.shape,
-                flavor: row.owner.flavor,
-                capacity: row.owner.capacity,
-                initialized: row.owner.initialized.clone(),
-            })
+            .map(canonical_owner)
             .eq(boundary.live.iter().cloned()),
         _ => false,
     }
@@ -344,6 +420,7 @@ impl Witnesses<'_> {
         responses: &[R],
         events: &[SequenceModuleEvent],
         ordinary: &[CanonicalSequenceCall],
+        appends: &[AppendObservation],
         missing: Option<&CanonicalSequenceMissing>,
         result: Option<&Option<Value>>,
     ) -> std::result::Result<(), CanonicalTypedSequenceError> {
@@ -355,7 +432,15 @@ impl Witnesses<'_> {
             // Every descendant's proof prefix must agree on one same missing
             // history. A duplicate complete history is not a new witness.
             if missing.is_none()
-                || !match_reference(&old.reference, events, ordinary, missing, result, responses)
+                || !match_reference(
+                    &old.reference,
+                    events,
+                    ordinary,
+                    appends,
+                    missing,
+                    result,
+                    responses,
+                )
             {
                 return Err(CanonicalTypedSequenceError::Mismatch);
             }
@@ -374,7 +459,9 @@ impl Witnesses<'_> {
             .remaining
             .checked_sub(reference.resource.fuel_used)
             .ok_or(CanonicalTypedSequenceError::Limit)?;
-        if !match_reference(&reference, events, ordinary, missing, result, responses) {
+        if !match_reference(
+            &reference, events, ordinary, appends, missing, result, responses,
+        ) {
             return Err(CanonicalTypedSequenceError::Mismatch);
         }
         self.rows.push(CanonicalSequenceHistory {
@@ -388,24 +475,14 @@ impl Witnesses<'_> {
 
 /// Independently replay the finite resource rules, then compare every complete
 /// and strict-prefix allocation history to the source reference interpreter.
-/// Only explicit reserve growth has an exact missing boundary today. Text
-/// ownership/conversion is supported; text append growth is fail-closed.
+/// Explicit reserve and text append growth retain exact missing boundaries.
+/// Canonical-only append comparisons include both complete owner snapshots.
 pub fn verify_canonical_typed_sequence(
     graph: &CanonicalSequenceProgram,
 ) -> std::result::Result<VerifiedCanonicalTypedSequence<'_>, CanonicalTypedSequenceError> {
     graph
         .check_reconstruction()
         .map_err(CanonicalTypedSequenceError::Reconstruction)?;
-    if graph
-        .functions()
-        .iter()
-        .filter_map(|f| graph.sequence_function(f.id()))
-        .flat_map(|f| &f.blocks)
-        .flat_map(|b| &b.ops)
-        .any(|op| matches!(op, Op::TextAppend { .. }))
-    {
-        return Err(CanonicalTypedSequenceError::Unsupported);
-    }
     let ordinary = crate::verify(graph.pure_program());
     let pure = ordinary
         .verified
@@ -460,6 +537,9 @@ pub fn verify_canonical_typed_sequence(
                 &responses[..i],
                 &events[..*index],
                 &calls,
+                row.appends
+                    .get(..boundary.completed_appends)
+                    .ok_or(CanonicalTypedSequenceError::Mismatch)?,
                 Some(boundary),
                 None,
             )?;
@@ -468,6 +548,7 @@ pub fn verify_canonical_typed_sequence(
             &responses,
             events,
             &row.ordinary,
+            &row.appends,
             None,
             Some(&row.observation.return_value),
         )?;
@@ -532,9 +613,84 @@ mod tests {
                 &forged,
                 row.proof_events(),
                 &reference.ordinary_calls,
+                &[],
                 expected,
                 None,
                 &[]
+            ));
+        }
+    }
+    #[test]
+    fn exact_append_comparison_rejects_tampered_result_source_peer_and_short_boundary() {
+        let graph = lower_typed_source(include_str!(
+            "../../../../rable-semantics/tests/fixtures/canonical_typed_append.rb"
+        ))
+        .unwrap();
+        let pure = crate::verify(graph.pure_program()).verified.unwrap();
+        let replay = replay_module(ReplayInput::Canonical {
+            graph: &graph,
+            pure: &pure,
+        })
+        .unwrap();
+        let row = replay
+            .histories
+            .iter()
+            .find(|r| r.observation.return_value == Some(Value::U8(42)))
+            .unwrap();
+        let full =
+            run_canonical_module(&graph, &[R::Available, R::Available, R::Available], 65_536)
+                .unwrap();
+        assert!(match_appends(&full.resource, &row.appends));
+        for change in 0..5 {
+            let mut forged = full.resource.clone();
+            let step = forged
+                .steps
+                .iter_mut()
+                .find(|s| matches!(s.event, ModuleEvent::Operation(Event::TextAppend { .. })))
+                .unwrap();
+            let ModuleEvent::Operation(Event::TextAppend {
+                dst,
+                src,
+                success,
+                source,
+                after,
+                ..
+            }) = &mut step.event
+            else {
+                unreachable!()
+            };
+            match change {
+                0 => *src = *dst,
+                1 => *success = false,
+                2 => source.initialized[0] = Value::U8(0),
+                3 => after.initialized[0] = Value::U8(0),
+                _ => step.live[0].owner.capacity += 1,
+            }
+            assert!(!match_appends(&forged, &row.appends));
+        }
+        let proof = verify_canonical_typed_sequence(&graph).unwrap();
+        let prefix = proof
+            .histories()
+            .iter()
+            .find(|h| h.responses() == [R::Available, R::Available])
+            .unwrap();
+        let expected = prefix.reference().missing_reserve.as_ref();
+        for change in 0..3 {
+            let mut forged = prefix.reference().clone();
+            let boundary = forged.missing_reserve.as_mut().unwrap();
+            match change {
+                0 => boundary.append_source = Some(boundary.owner),
+                1 => boundary.completed_appends += 1,
+                _ => boundary.live[0].identity += 1,
+            }
+            assert!(!match_reference(
+                &forged,
+                prefix.proof_events(),
+                &prefix.reference().ordinary_calls,
+                &[],
+                expected,
+                None,
+                &[R::Available, R::Available]
             ));
         }
     }
