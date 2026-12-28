@@ -235,8 +235,22 @@ impl Projection {
             if name.is_empty() && s.kind() == SymbolKind::Section && s.is_local() {
                 continue;
             }
-            if !seen.insert(name) || s.kind() != SymbolKind::Text || s.is_weak() {
-                return Err(err("actual symbol inventory differs"));
+            if !seen.insert(name)
+                || s.kind()
+                    != if s.is_undefined() {
+                        SymbolKind::Unknown
+                    } else {
+                        SymbolKind::Text
+                    }
+                || s.is_weak()
+            {
+                return Err(err(&format!(
+                    "actual symbol inventory differs: {name:?} kind={:?} index={:?} global={} weak={}",
+                    s.kind(),
+                    s.index(),
+                    s.is_global(),
+                    s.is_weak()
+                )));
             }
             if let Some(b) = self.bodies.iter().find(|b| b.name == name) {
                 if !s.is_definition()
