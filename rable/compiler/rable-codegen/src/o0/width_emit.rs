@@ -1,0 +1,770 @@
+//! Private exact-source width emission. This consumes a sealed proof and
+//! obtains its plan internally; no other caller may supply actions or guard
+//! evidence. Returned text is not an admitted executable or public route.
+
+use super::asm::{
+    Assembler, Condition, DivisionResult, FrameLayout, IntegerWidth, Label, Register,
+    ShiftDirection, Signedness as MachineSign, StackSlot,
+};
+use super::width_lower::{Action, GuardSite, Step, Tail, WidthPlan, plan_width};
+use super::word_width::{MathValue, Signedness, Width, WordKind};
+use rable_logic::VerifiedProgram;
+use rable_mir::{BinOp, CheckKind};
+
+use Register::{Rax, Rcx};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct CheckSite {
+    pub(super) site: GuardSite,
+    pub(super) offset: usize,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct GuardEmission {
+    pub(super) site: GuardSite,
+    pub(super) start: usize,
+    pub(super) end: usize,
+    /// Proof-only checked arithmetic retains the exact original guard but
+    /// does not manufacture a runtime-width truncation. Some checked casts
+    /// require no machine bounds check when the source range is contained.
+    pub(super) machine_guard: bool,
+}
+
+#[derive(Debug)]
+pub(super) struct WidthEmission {
+    pub(super) bytes: Vec<u8>,
+    pub(super) frame_bytes: u32,
+    pub(super) block_offsets: Vec<usize>,
+    pub(super) check_sites: Vec<CheckSite>,
+    pub(super) guards: Vec<GuardEmission>,
+    pub(super) trap_offset: Option<usize>,
+    pub(super) result: WordKind,
+}
+
+fn error(why: &str) -> String {
+    format!("private scalar width emission: {why}")
+}
+
+fn asm_error(why: super::asm::AsmError) -> String {
+    error(&why.to_string())
+}
+
+fn machine_integer(kind: WordKind) -> Result<(IntegerWidth, MachineSign), String> {
+    let WordKind::Integer { width, sign } = kind else {
+        return Err(error("integer machine operation received bool"));
+    };
+    Ok((
+        match width {
+            Width::W8 => IntegerWidth::W8,
+            Width::W16 => IntegerWidth::W16,
+            Width::W32 => IntegerWidth::W32,
+            Width::W64 => IntegerWidth::W64,
+        },
+        match sign {
+            Signedness::Signed => MachineSign::Signed,
+            Signedness::Unsigned => MachineSign::Unsigned,
+        },
+    ))
+}
+
+fn comparison(op: BinOp, kind: WordKind) -> Result<Condition, String> {
+    if op == BinOp::Eq {
+        return Ok(Condition::Eq);
+    }
+    if op == BinOp::Ne {
+        return Ok(Condition::Ne);
+    }
+    let (_, signed) = machine_integer(kind)?;
+    Ok(match (op, signed) {
+        (BinOp::Lt, MachineSign::Signed) => Condition::Less,
+        (BinOp::Le, MachineSign::Signed) => Condition::LessEq,
+        (BinOp::Gt, MachineSign::Signed) => Condition::Greater,
+        (BinOp::Ge, MachineSign::Signed) => Condition::GreaterEq,
+        (BinOp::Lt, MachineSign::Unsigned) => Condition::Below,
+        (BinOp::Le, MachineSign::Unsigned) => Condition::BelowEq,
+        (BinOp::Gt, MachineSign::Unsigned) => Condition::Above,
+        (BinOp::Ge, MachineSign::Unsigned) => Condition::AboveEq,
+        _ => return Err(error("unsupported scalar comparison")),
+    })
+}
+
+fn word_constant(kind: WordKind, n: i128) -> Result<u64, String> {
+    kind.encode(MathValue::Integer(n)).map_err(|why| {
+        error(&format!(
+            "machine guard constant not representable: {why:?}"
+        ))
+    })
+}
+
+struct Emitter<'a, 'p> {
+    a: Assembler,
+    frame: FrameLayout,
+    plan: &'a WidthPlan<'p>,
+    trap: Option<Label>,
+    check_sites: Vec<CheckSite>,
+    guards: Vec<GuardEmission>,
+}
+
+impl Emitter<'_, '_> {
+    fn local(&self, i: usize, kind: WordKind) -> Result<StackSlot, String> {
+        if self.plan.locals.get(i) != Some(&kind) {
+            return Err(error("local slot identity/type differs"));
+        }
+        self.frame.slot(i).map_err(asm_error)
+    }
+
+    fn scratch(&self, i: usize) -> Result<StackSlot, String> {
+        if i >= self.plan.scratch_words {
+            return Err(error("scratch slot outside retained plan"));
+        }
+        let offset = self
+            .plan
+            .locals
+            .len()
+            .checked_add(i)
+            .ok_or_else(|| error("scratch slot index overflow"))?;
+        self.frame.slot(offset).map_err(asm_error)
+    }
+
+    fn prepare_pair(&mut self, lhs: usize) -> Result<(), String> {
+        let slot = self.scratch(lhs)?;
+        self.a.mov_reg(Rcx, Rax).map_err(asm_error)?;
+        self.a.load(Rax, slot).map_err(asm_error)
+    }
+
+    fn trap_if(&mut self, cc: Condition) -> Result<(), String> {
+        let label = if let Some(label) = self.trap {
+            label
+        } else {
+            let label = self.a.new_label().map_err(asm_error)?;
+            self.trap = Some(label);
+            label
+        };
+        self.a.jcc(cc, label).map_err(asm_error)
+    }
+
+    fn guard(
+        &self,
+        site: GuardSite,
+        expected: CheckKind,
+        adjacent: &mut Option<GuardSite>,
+    ) -> Result<usize, String> {
+        if adjacent.take() != Some(site)
+            || site.kind != expected
+            || !self.plan.proof.check_proved("main", site.id)
+        {
+            return Err(error("guarded opcode lost original adjacent proof binding"));
+        }
+        Ok(self.a.position())
+    }
+
+    fn record_guard(&mut self, site: GuardSite, start: usize, machine_guard: bool) {
+        self.guards.push(GuardEmission {
+            site,
+            start,
+            end: self.a.position(),
+            machine_guard,
+        });
+    }
+
+    fn divide(&mut self, op: BinOp, kind: WordKind, lhs: usize) -> Result<(), String> {
+        let (_, sign) = machine_integer(kind)?;
+        let slot = self.scratch(lhs)?;
+        let result = match op {
+            BinOp::Div => DivisionResult::Quotient,
+            BinOp::Rem => DivisionResult::Remainder,
+            _ => return Err(error("not division or remainder")),
+        };
+        // Full-word divisor check, before hardware DIV/IDIV.
+        self.a.mov_reg(Rcx, Rax).map_err(asm_error)?;
+        self.a.mov_imm(Rax, 0).map_err(asm_error)?;
+        self.a.cmp(Rcx, Rax).map_err(asm_error)?;
+        self.trap_if(Condition::Eq)?;
+        if sign == MachineSign::Signed {
+            // Reject declared-width MIN/-1, including narrow integer
+            // widths for which hardware IDIV r64 would otherwise succeed.
+            let minimum = kind
+                .bounds()
+                .map_err(|_| error("signed divisor bounds absent"))?
+                .0;
+            let safe = self.a.new_label().map_err(asm_error)?;
+            self.a.mov_imm(Rax, u64::MAX).map_err(asm_error)?;
+            self.a.cmp(Rcx, Rax).map_err(asm_error)?;
+            self.a.jcc(Condition::Ne, safe).map_err(asm_error)?;
+            self.a.load(Rax, slot).map_err(asm_error)?;
+            self.a
+                .mov_imm(Rcx, word_constant(kind, minimum)?)
+                .map_err(asm_error)?;
+            self.a.cmp(Rax, Rcx).map_err(asm_error)?;
+            self.trap_if(Condition::Eq)?;
+            // This branch established that the original divisor is -1.
+            self.a.mov_imm(Rcx, u64::MAX).map_err(asm_error)?;
+            self.a.bind(safe).map_err(asm_error)?;
+        }
+        self.a.load(Rax, slot).map_err(asm_error)?;
+        self.a.divide_rax(sign, result).map_err(asm_error)
+    }
+
+    fn checked_neg(&mut self, kind: WordKind) -> Result<(), String> {
+        let (_, sign) = machine_integer(kind)?;
+        if sign != MachineSign::Signed {
+            return Err(error("unsigned checked negation"));
+        }
+        let min = kind
+            .bounds()
+            .map_err(|_| error("negation bounds absent"))?
+            .0;
+        self.a
+            .mov_imm(Rcx, word_constant(kind, min)?)
+            .map_err(asm_error)?;
+        self.a.cmp(Rax, Rcx).map_err(asm_error)?;
+        self.trap_if(Condition::Eq)?;
+        self.a.mov_reg(Rcx, Rax).map_err(asm_error)?;
+        self.a.mov_imm(Rax, 0).map_err(asm_error)?;
+        self.a.sub(Rax, Rcx).map_err(asm_error)
+    }
+
+    /// The successful mathematical cast preserves the canonical transport
+    /// word. Check only tighter bounds in the *source* ordering, leaving
+    /// RAX unchanged. In particular no truncation repairs a failed cast.
+    fn checked_cast(&mut self, from: WordKind, to: WordKind) -> Result<bool, String> {
+        machine_integer(from)?;
+        machine_integer(to)?;
+        let (source_min, source_max) = from.bounds().map_err(|_| error("cast source bounds"))?;
+        let (target_min, target_max) = to.bounds().map_err(|_| error("cast target bounds"))?;
+        let mut guarded = false;
+        if target_min > source_min {
+            self.a
+                .mov_imm(Rcx, word_constant(from, target_min)?)
+                .map_err(asm_error)?;
+            self.a.cmp(Rax, Rcx).map_err(asm_error)?;
+            self.trap_if(comparison(BinOp::Lt, from)?)?;
+            guarded = true;
+        }
+        if target_max < source_max {
+            self.a
+                .mov_imm(Rcx, word_constant(from, target_max)?)
+                .map_err(asm_error)?;
+            self.a.cmp(Rax, Rcx).map_err(asm_error)?;
+            self.trap_if(comparison(BinOp::Gt, from)?)?;
+            guarded = true;
+        }
+        Ok(guarded)
+    }
+
+    fn shift(&mut self, op: BinOp, kind: WordKind, lhs: usize) -> Result<(), String> {
+        let (width, sign) = machine_integer(kind)?;
+        let WordKind::Integer {
+            width: source_width,
+            ..
+        } = kind
+        else {
+            return Err(error("missing original shift width"));
+        };
+        let direction = match op {
+            BinOp::Shl => ShiftDirection::Left,
+            BinOp::Shr => ShiftDirection::Right,
+            _ => return Err(error("not a shift")),
+        };
+        let slot = self.scratch(lhs)?;
+        // Compare the entire original u64 count, never just CL. The bound
+        // is the declared source integer width, not x86's count mask.
+        self.a.mov_reg(Rcx, Rax).map_err(asm_error)?;
+        self.a
+            .mov_imm(Rax, u64::from(source_width.bits()))
+            .map_err(asm_error)?;
+        self.a.cmp(Rcx, Rax).map_err(asm_error)?;
+        self.trap_if(Condition::AboveEq)?;
+        self.a.load(Rax, slot).map_err(asm_error)?;
+        self.a.shift_rax(width, sign, direction).map_err(asm_error)
+    }
+
+    fn finite(&mut self, op: BinOp, kind: WordKind, lhs: usize) -> Result<(), String> {
+        let (width, sign) = machine_integer(kind)?;
+        self.prepare_pair(lhs)?;
+        match op {
+            BinOp::BitAnd => self.a.and(Rax, Rcx),
+            BinOp::BitOr => self.a.or(Rax, Rcx),
+            BinOp::BitXor => self.a.xor(Rax, Rcx),
+            _ => return Err(error("unsupported finite bitwise opcode")),
+        }
+        .map_err(asm_error)?;
+        self.a.normalize_rax(width, sign).map_err(asm_error)
+    }
+
+    fn actions(&mut self, ops: &[Action], mut adjacent: Option<GuardSite>) -> Result<(), String> {
+        for &op in ops {
+            match op {
+                Action::Immediate { kind, bits } => {
+                    if !kind.canonical(bits) {
+                        return Err(error("noncanonical immediate word"));
+                    }
+                    self.a.mov_imm(Rax, bits).map_err(asm_error)?;
+                }
+                Action::Local { local, kind } => {
+                    let slot = self.local(local, kind)?;
+                    self.a.load(Rax, slot).map_err(asm_error)?;
+                }
+                Action::Spill { scratch, .. } => {
+                    let slot = self.scratch(scratch)?;
+                    self.a.store(slot, Rax).map_err(asm_error)?;
+                }
+                Action::Store { local, kind } => {
+                    let slot = self.local(local, kind)?;
+                    self.a.store(slot, Rax).map_err(asm_error)?;
+                }
+                Action::Arithmetic {
+                    op,
+                    kind,
+                    lhs,
+                    guard,
+                } => {
+                    machine_integer(kind)?;
+                    let (expected, machine) = match op {
+                        BinOp::Add | BinOp::Sub | BinOp::Mul => (CheckKind::Overflow, false),
+                        BinOp::Div | BinOp::Rem => (CheckKind::Division, true),
+                        _ => return Err(error("invalid checked arithmetic opcode")),
+                    };
+                    let start = self.guard(guard, expected, &mut adjacent)?;
+                    if machine {
+                        self.divide(op, kind, lhs)?;
+                    } else {
+                        // These arithmetic instructions operate on the full
+                        // canonical words. The exact proved original
+                        // representability check authorizes the operation.
+                        // There is deliberately no post-result truncation.
+                        self.prepare_pair(lhs)?;
+                        match op {
+                            BinOp::Add => self.a.add(Rax, Rcx),
+                            BinOp::Sub => self.a.sub(Rax, Rcx),
+                            BinOp::Mul => self.a.imul(Rax, Rcx),
+                            _ => return Err(error("invalid full-word arithmetic opcode")),
+                        }
+                        .map_err(asm_error)?;
+                    }
+                    self.record_guard(guard, start, machine);
+                }
+                Action::CheckedNeg { kind, guard } => {
+                    let start = self.guard(guard, CheckKind::Overflow, &mut adjacent)?;
+                    self.checked_neg(kind)?;
+                    self.record_guard(guard, start, true);
+                }
+                Action::CheckedCast { from, to, guard } => {
+                    let start = self.guard(guard, CheckKind::Overflow, &mut adjacent)?;
+                    let machine = self.checked_cast(from, to)?;
+                    self.record_guard(guard, start, machine);
+                }
+                Action::Finite {
+                    op,
+                    kind,
+                    lhs,
+                    shift_guard,
+                } => match (op, shift_guard) {
+                    (BinOp::Shl | BinOp::Shr, Some(guard)) => {
+                        let start = self.guard(guard, CheckKind::Shift, &mut adjacent)?;
+                        self.shift(op, kind, lhs)?;
+                        self.record_guard(guard, start, true);
+                    }
+                    (BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor, None) => {
+                        self.finite(op, kind, lhs)?;
+                    }
+                    _ => return Err(error("finite opcode lost exact guard classification")),
+                },
+                Action::FiniteNot { kind } => {
+                    let (width, sign) = machine_integer(kind)?;
+                    self.a.mov_imm(Rcx, u64::MAX).map_err(asm_error)?;
+                    self.a.xor(Rax, Rcx).map_err(asm_error)?;
+                    self.a.normalize_rax(width, sign).map_err(asm_error)?;
+                }
+                Action::Compare { op, kind, lhs } => {
+                    let cc = comparison(op, kind)?;
+                    self.prepare_pair(lhs)?;
+                    self.a.cmp(Rax, Rcx).map_err(asm_error)?;
+                    self.a.setcc(Rax, cc).map_err(asm_error)?;
+                }
+                Action::BoolNot => {
+                    self.a.mov_imm(Rcx, 1).map_err(asm_error)?;
+                    self.a.xor(Rax, Rcx).map_err(asm_error)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Obtain the exact plan for this proof, emit raw closed-function text and
+/// retain source/check offsets for an independent machine observer. No
+/// execution, ELF packaging, public admission or fallback is done here.
+pub(super) fn emit_width(proof: &VerifiedProgram) -> Result<WidthEmission, String> {
+    let plan = plan_width(proof)?;
+    if !std::ptr::eq(proof, plan.proof) {
+        return Err(error("plan no longer retains exact verification token"));
+    }
+    let slots = plan
+        .locals
+        .len()
+        .checked_add(plan.scratch_words)
+        .ok_or_else(|| error("frame slot count overflow"))?;
+    let frame = FrameLayout::new(slots).map_err(asm_error)?;
+    let mut emitter = Emitter {
+        a: Assembler::new(),
+        frame,
+        plan: &plan,
+        trap: None,
+        check_sites: Vec::new(),
+        guards: Vec::new(),
+    };
+    let mut labels = Vec::new();
+    for _ in &plan.blocks {
+        labels.push(emitter.a.new_label().map_err(asm_error)?);
+    }
+    let label = |index: usize| {
+        labels
+            .get(index)
+            .copied()
+            .ok_or_else(|| error("source block target outside retained plan"))
+    };
+    emitter.a.prologue(frame).map_err(asm_error)?;
+    emitter.a.jmp(label(plan.entry)?).map_err(asm_error)?;
+    let mut block_offsets = Vec::new();
+    for (block_id, block) in plan.blocks.iter().enumerate() {
+        emitter.a.bind(label(block_id)?).map_err(asm_error)?;
+        block_offsets.push(emitter.a.position());
+        let mut adjacent = None;
+        for (index, step) in block.steps.iter().enumerate() {
+            match step {
+                Step::Checked(site) => {
+                    if site.block != block_id
+                        || site.statement != index
+                        || !proof.check_proved("main", site.id)
+                    {
+                        return Err(error(
+                            "proved source statement no longer matches width check",
+                        ));
+                    }
+                    adjacent = Some(*site);
+                    emitter.check_sites.push(CheckSite {
+                        site: *site,
+                        offset: emitter.a.position(),
+                    });
+                }
+                Step::Assign(ops) => emitter.actions(ops, adjacent.take())?,
+            }
+        }
+        match &block.tail {
+            Tail::Return(ops) => {
+                emitter.actions(ops, adjacent.take())?;
+                emitter.a.epilogue().map_err(asm_error)?;
+            }
+            Tail::Jump(to) => emitter.a.jmp(label(*to)?).map_err(asm_error)?,
+            Tail::Branch { condition, yes, no } => {
+                emitter.actions(condition, adjacent.take())?;
+                emitter.a.test(Rax, Rax).map_err(asm_error)?;
+                emitter
+                    .a
+                    .jcc(Condition::Ne, label(*yes)?)
+                    .map_err(asm_error)?;
+                emitter.a.jmp(label(*no)?).map_err(asm_error)?;
+            }
+            Tail::Trap => {
+                if !proof.block_unreachable("main", block_id) {
+                    return Err(error("source trap not independently proved dead"));
+                }
+                emitter.a.trap().map_err(asm_error)?;
+            }
+        }
+    }
+    let trap_offset = if let Some(trap) = emitter.trap {
+        let offset = emitter.a.position();
+        emitter.a.bind(trap).map_err(asm_error)?;
+        emitter.a.trap().map_err(asm_error)?;
+        Some(offset)
+    } else {
+        None
+    };
+    Ok(WidthEmission {
+        bytes: emitter.a.finish().map_err(asm_error)?,
+        frame_bytes: frame.frame_bytes(),
+        block_offsets,
+        check_sites: emitter.check_sites,
+        guards: emitter.guards,
+        trap_offset,
+        result: plan.result,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rable_mir::Statement;
+
+    fn verify(source: &str) -> Result<VerifiedProgram, String> {
+        let parsed = rable_syntax::parse(source).map_err(|why| format!("{why:?}"))?;
+        let mir = rable_mir::lower(&parsed).map_err(|why| format!("{why:?}"))?;
+        rable_logic::verify(&mir)
+            .verified
+            .ok_or_else(|| "original proof unavailable".into())
+    }
+
+    fn contains(bytes: &[u8], sequence: &[u8]) -> bool {
+        bytes
+            .windows(sequence.len())
+            .any(|window| window == sequence)
+    }
+
+    fn branches_to(emission: &WidthEmission, guard: GuardEmission, cc: u8, target: usize) -> usize {
+        emission.bytes[guard.start..guard.end]
+            .windows(6)
+            .enumerate()
+            .filter(|(index, window)| {
+                if window[..2] != [0x0f, cc] {
+                    return false;
+                }
+                let disp = i32::from_le_bytes(window[2..6].try_into().unwrap());
+                (guard.start + index + 6) as i64 + i64::from(disp) == target as i64
+            })
+            .count()
+    }
+
+    fn check_metadata(proof: &VerifiedProgram, text: &WidthEmission) {
+        assert_eq!(
+            text.block_offsets.len(),
+            proof.program().functions[0].blocks.len()
+        );
+        assert!(text.block_offsets.windows(2).all(|pair| pair[0] < pair[1]));
+        assert!(
+            text.block_offsets
+                .iter()
+                .all(|&offset| offset < text.bytes.len())
+        );
+        assert_eq!(text.frame_bytes % 16, 0);
+        assert!(text.check_sites.iter().all(|check| {
+            proof.check_proved("main", check.site.id) && check.offset < text.bytes.len()
+        }));
+        for guard in &text.guards {
+            assert!(guard.start <= guard.end && guard.end <= text.bytes.len());
+            assert!(
+                text.check_sites
+                    .iter()
+                    .any(|check| check.site == guard.site && check.offset <= guard.start)
+            );
+            if guard.machine_guard {
+                let trap = text.trap_offset.expect("machine guard requires trap");
+                assert_eq!(&text.bytes[trap..trap + 2], &[0x0f, 0x0b]);
+            }
+        }
+        if let Some(trap) = text.trap_offset {
+            assert_eq!(trap + 2, text.bytes.len());
+        }
+    }
+
+    #[test]
+    fn exact_all_eight_width_checked_multiplication_without_result_mask() {
+        for ty in ["i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64"] {
+            let source = format!(
+                "#[verified] #[total] fn main()->{ty} ensures{{result==42}}{{let a:{ty}=6;let b:{ty}=7;return a*b;}}"
+            );
+            let proof = verify(&source).unwrap();
+            let text = emit_width(&proof).unwrap();
+            check_metadata(&proof, &text);
+            assert!(matches!(text.result, WordKind::Integer { .. }));
+            assert_eq!(text.trap_offset, None);
+            let guard = text
+                .guards
+                .iter()
+                .find(|guard| guard.site.kind == CheckKind::Overflow)
+                .unwrap();
+            assert!(!guard.machine_guard);
+            assert!(text.bytes[guard.start..guard.end].ends_with(&[0x48, 0x0f, 0xaf, 0xc1]));
+        }
+    }
+
+    #[test]
+    fn exact_shift_guard_and_finite_normalization_before_return() {
+        for (source, sequence) in [
+            (
+                "#[verified] #[total] fn main()->i8 ensures{result==-4}{let a:i8=-8;let c:u64=1;return a>>c;}",
+                &[0x48, 0xd3, 0xf8][..],
+            ),
+            (
+                "#[verified] #[total] fn main()->u8 ensures{result==0}{let a:u8=128;let c:u64=1;return a<<c;}",
+                &[0x48, 0xd3, 0xe0, 0x48, 0x0f, 0xb6, 0xc0][..],
+            ),
+        ] {
+            let proof = verify(source).unwrap();
+            let text = emit_width(&proof).unwrap();
+            check_metadata(&proof, &text);
+            let trap = text.trap_offset.unwrap();
+            let guard = *text
+                .guards
+                .iter()
+                .find(|guard| guard.site.kind == CheckKind::Shift)
+                .unwrap();
+            assert!(guard.machine_guard);
+            let bytes = &text.bytes[guard.start..guard.end];
+            assert!(contains(
+                bytes,
+                &[0x48, 0xb8, 8, 0, 0, 0, 0, 0, 0, 0, 0x48, 0x39, 0xc1]
+            ));
+            assert_eq!(branches_to(&text, guard, 0x83, trap), 1);
+            assert!(bytes.ends_with(sequence));
+        }
+    }
+
+    #[test]
+    fn signed_and_unsigned_division_guards_and_full_word_results() {
+        for (source, signed, sequence) in [
+            (
+                "#[verified] #[total] fn main()->i16 ensures{result==-2}{let a:i16=-7;let b:i16=3;return a/b;}",
+                true,
+                &[0x48, 0x99, 0x48, 0xf7, 0xf9][..],
+            ),
+            (
+                "#[verified] #[total] fn main()->i32 ensures{result==-1}{let a:i32=-7;let b:i32=3;return a%b;}",
+                true,
+                &[0x48, 0x99, 0x48, 0xf7, 0xf9, 0x48, 0x89, 0xd0][..],
+            ),
+            (
+                "#[verified] #[total] fn main()->u8 ensures{result==2}{let a:u8=7;let b:u8=3;return a/b;}",
+                false,
+                &[0x48, 0x31, 0xd2, 0x48, 0xf7, 0xf1][..],
+            ),
+        ] {
+            let proof = verify(source).unwrap();
+            let text = emit_width(&proof).unwrap();
+            check_metadata(&proof, &text);
+            let guard = *text
+                .guards
+                .iter()
+                .find(|guard| guard.site.kind == CheckKind::Division)
+                .unwrap();
+            assert!(guard.machine_guard);
+            let trap = text.trap_offset.unwrap();
+            let bytes = &text.bytes[guard.start..guard.end];
+            assert!(contains(
+                bytes,
+                &[0x48, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0x48, 0x39, 0xc1]
+            ));
+            assert_eq!(
+                branches_to(&text, guard, 0x84, trap),
+                if signed { 2 } else { 1 }
+            );
+            assert!(bytes.ends_with(sequence));
+        }
+    }
+
+    #[test]
+    fn casts_guard_in_source_order_without_normalization_and_bool_is_exact() {
+        for (source, conditions) in [
+            (
+                "#[verified] #[total] fn main()->u8 ensures{result==5}{let a:i8=5;return cast::<u8>(a);}",
+                &[0x8c][..],
+            ),
+            (
+                "#[verified] #[total] fn main()->i8 ensures{result==5}{let a:u16=5;return cast::<i8>(a);}",
+                &[0x87][..],
+            ),
+            (
+                "#[verified] #[total] fn main()->i8 ensures{result==-7}{let a:i16=-7;return cast::<i8>(a);}",
+                &[0x8c, 0x8f][..],
+            ),
+            (
+                "#[verified] #[total] fn main()->i16 ensures{result==5}{let a:i8=5;return cast::<i16>(a);}",
+                &[][..],
+            ),
+        ] {
+            let proof = verify(source).unwrap();
+            let text = emit_width(&proof).unwrap();
+            check_metadata(&proof, &text);
+            let guard = *text
+                .guards
+                .iter()
+                .find(|guard| guard.site.kind == CheckKind::Overflow)
+                .unwrap();
+            if conditions.is_empty() {
+                assert!(!guard.machine_guard);
+                assert_eq!(guard.start, guard.end);
+            } else {
+                assert!(guard.machine_guard);
+                let trap = text.trap_offset.unwrap();
+                for &cc in conditions {
+                    assert_eq!(branches_to(&text, guard, cc, trap), 1);
+                }
+                assert_eq!(guard.end - guard.start, 19 * conditions.len());
+            }
+        }
+        let proof=verify("#[verified] #[total] fn main()->bool ensures{result==true}{let a:i8=-1;let b:i8=1;return a<b;}").unwrap();
+        let text = emit_width(&proof).unwrap();
+        check_metadata(&proof, &text);
+        assert_eq!(text.result, WordKind::Bool);
+        assert!(contains(
+            &text.bytes,
+            &[0x0f, 0x9c, 0xc0, 0x48, 0x0f, 0xb6, 0xc0]
+        ));
+    }
+
+    #[test]
+    fn exact_guarded_negation_and_finite_not_without_masking_checked_result() {
+        let proof =
+            verify("#[verified] #[total] fn main()->i8 ensures{result==-3}{let a:i8=3;return -a;}")
+                .unwrap();
+        let text = emit_width(&proof).unwrap();
+        check_metadata(&proof, &text);
+        let guard = *text
+            .guards
+            .iter()
+            .find(|guard| guard.site.kind == CheckKind::Overflow)
+            .unwrap();
+        assert_eq!(
+            branches_to(&text, guard, 0x84, text.trap_offset.unwrap()),
+            1
+        );
+        assert!(text.bytes[guard.start..guard.end].ends_with(&[0x48, 0x29, 0xc8]));
+        let proof =
+            verify("#[verified] #[total] fn main()->i8 ensures{result==-1}{let a:i8=0;return ~a;}")
+                .unwrap();
+        let text = emit_width(&proof).unwrap();
+        check_metadata(&proof, &text);
+        assert!(contains(
+            &text.bytes,
+            &[0x48, 0x31, 0xc8, 0x48, 0x0f, 0xbe, 0xc0]
+        ));
+        let proof=verify("#[verified] #[total] fn main()->bool ensures{result==true}{let a:bool=false;return !a;}").unwrap();
+        let text = emit_width(&proof).unwrap();
+        check_metadata(&proof, &text);
+        assert!(contains(
+            &text.bytes,
+            &[0x48, 0xb9, 1, 0, 0, 0, 0, 0, 0, 0, 0x48, 0x31, 0xc8]
+        ));
+    }
+
+    #[test]
+    fn independently_reverified_wrong_check_cannot_enter_width_emission() {
+        let proof =
+            verify("#[verified] #[total] fn main()->u8 ensures{result==3}{let a:u8=1;return a+2;}")
+                .unwrap();
+        let mut mir = proof.program().clone();
+        let check = mir.functions[0]
+            .blocks
+            .iter_mut()
+            .flat_map(|block| &mut block.statements)
+            .find(|stmt| {
+                matches!(
+                    stmt,
+                    Statement::Check {
+                        kind: CheckKind::Overflow,
+                        ..
+                    }
+                )
+            })
+            .unwrap();
+        let Statement::Check { kind, .. } = check else {
+            unreachable!()
+        };
+        *kind = CheckKind::Assertion;
+        if let Some(reverified) = rable_logic::verify(&mir).verified {
+            assert!(emit_width(&reverified).is_err());
+        }
+        assert!(emit_width(&proof).is_ok());
+    }
+}

@@ -5,6 +5,7 @@ mod asm;
 mod elf;
 mod lower;
 mod validate;
+mod width_emit;
 mod width_lower;
 mod word_width;
 
