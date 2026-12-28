@@ -129,9 +129,18 @@ pub(super) struct ClosedFrame {
 }
 impl ClosedFrame {
     pub(super) fn new(function: &Function, scratch_words: usize) -> Result<Self, String> {
+        if function.name != "main" {
+            return Err(error("function outside initial closed entry ABI"));
+        }
+        Self::new_selected(function, scratch_words)
+    }
+
+    /// Same closed scalar frame geometry for an original freestanding
+    /// selection. The caller must enforce the selected-entry proof policy;
+    /// this helper never manufactures source identity or proof evidence.
+    pub(super) fn new_selected(function: &Function, scratch_words: usize) -> Result<Self, String> {
         let sig = SignatureMetadata::from_function(function)?;
-        if function.name != "main"
-            || !sig.parameters().is_empty()
+        if !sig.parameters().is_empty()
             || !sig.result().initial()
             || !function.verified
             || !function.total
