@@ -233,3 +233,6 @@ fn exact_own_o0_map_and_set_all_eighty_two_linked_histories_without_launch() {
     assert_eq!(total, 82);
     assert_eq!(normal, [93, 41, 0, 81, 1, 1]);
 }
+
+#[path = "heap_associative_fixed_smoke.rs"]
+mod fixed_smoke;
