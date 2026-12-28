@@ -340,3 +340,9 @@ pub use rable_x86_model::{
     SelectedCompanionBody, SelectedCompanionCall, SelectedCompanionWrapper,
     check_selected_companion_body, check_selected_companion_wrapper,
 };
+
+#[doc(hidden)]
+pub use rable_x86_model::{
+    FixedSharedArrayObservation, FixedSharedArrayOp, FixedSharedArrayPlan, FixedSharedRead,
+    model_closed_o0_fixed_shared_array,
+};

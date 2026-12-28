@@ -39,6 +39,8 @@ pub(super) mod experimental_object;
 #[cfg(test)]
 mod file_prefix_lower;
 #[cfg(test)]
+mod fixed_shared_array;
+#[cfg(test)]
 mod fixed_smoke;
 mod freestanding_object;
 #[cfg(test)]
