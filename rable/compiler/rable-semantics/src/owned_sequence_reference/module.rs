@@ -1222,25 +1222,23 @@ impl ModuleModel<'_> {
                             if self.module.canonical().is_some()
                                 && stop
                                     == Completion::Incomplete(Incomplete::MissingReserveResponse)
-                            {
-                                if let ir::Op::ReserveTo {
+                                && let ir::Op::ReserveTo {
                                     owner,
                                     target,
                                     success,
                                 } = instruction
-                                {
-                                    let target = scalar_u64(&self.inner.operand(target)?)?;
-                                    let cost = self.observation_cost()?;
-                                    self.inner.charge(cost)?;
-                                    self.missing_reserve = Some(CanonicalSequenceMissing {
-                                        site,
-                                        owner: *owner,
-                                        success: *success,
-                                        target,
-                                        resource_events: self.resource_events,
-                                        live: self.canonical_live(),
-                                    });
-                                }
+                            {
+                                let target = scalar_u64(&self.inner.operand(target)?)?;
+                                let cost = self.observation_cost()?;
+                                self.inner.charge(cost)?;
+                                self.missing_reserve = Some(CanonicalSequenceMissing {
+                                    site,
+                                    owner: *owner,
+                                    success: *success,
+                                    target,
+                                    resource_events: self.resource_events,
+                                    live: self.canonical_live(),
+                                });
                             }
                             return Err(stop.into());
                         }
