@@ -70,10 +70,23 @@ fn audit_catalog(graph: &Graph, image: &[u8], plan: &HeapMapPlan) -> Result<(), 
         Slots256,
         graph::HeapMapTier::Slots4096,
     ] {
-        if other != graph.tier()
-            && !matches!(model_closed_heap_map_elf_tier_checked(image,FUEL,plan,&[],decoded_tier(other)),Err(e) if e.contains("tier marker"))
-        {
-            return Err("own wide cross-tier marker accepted or unexpected error".into());
+        if other == graph.tier() {
+            continue;
+        }
+        let wrong_tier = decoded_tier(other);
+        let mismatch = model_closed_heap_map_elf_tier_checked(image, FUEL, plan, &[], wrong_tier);
+        // The sparse tier's stricter 16-site envelope is checked before
+        // image metadata. For an in-envelope catalog the actual tier marker
+        // must be the reason, not an arbitrary decoding failure.
+        let expected = if plan.sites.len() > wrong_tier.max_sites() {
+            "heap map decoded work bound exceeded"
+        } else {
+            "tier marker"
+        };
+        if !matches!(&mismatch,Err(e) if e.contains(expected)) {
+            return Err(format!(
+                "own wide wrong tier {other:?} not rejected at expected {expected}: {mismatch:?}"
+            ));
         }
     }
     Ok(())
