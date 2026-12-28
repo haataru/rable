@@ -3,6 +3,9 @@
 //! instruction bytes, fixed frame addressing and intra-function relocations;
 //! source checking, machine validation and ELF packaging are separate.
 
+#[cfg(test)]
+pub(super) mod heap_associative;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 

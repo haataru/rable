@@ -39,6 +39,15 @@ pub(super) enum Word {
     ExclusiveLoan,
     OwnedResult,
     UnitResult,
+    // Closed collection runtime wires, not source scalar kinds.
+    HeapHandle,
+    HeapCreateHandle,
+    HeapReserveStatus,
+    HeapDropStatus,
+    HeapMapPutPair,
+    HeapMapLookupPair,
+    HeapSetInsertPair,
+    HeapSetPresencePair,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct Signature {
@@ -139,6 +148,67 @@ impl RuntimeImport {
         Self::ALL.into_iter().find(|r| r.graph_id() == id)
     }
 }
+/// Fixed collection imports. Map and Set share some symbol spellings but
+/// have distinct two-word result semantics; never equate their wire modes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub(super) enum HeapRuntimeImport {
+    Create,
+    Reserve,
+    Put,
+    SetInsert,
+    Get,
+    Remove,
+    Drop,
+}
+impl HeapRuntimeImport {
+    pub(super) const ALL: [Self; 7] = [
+        Self::Create,
+        Self::Reserve,
+        Self::Put,
+        Self::SetInsert,
+        Self::Get,
+        Self::Remove,
+        Self::Drop,
+    ];
+    pub(super) fn id(self) -> usize {
+        80 + self as usize
+    }
+    fn from_id(id: usize) -> Option<Self> {
+        Self::ALL.into_iter().find(|r| r.id() == id)
+    }
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Create => "rable_map_create",
+            Self::Reserve => "rable_map_try_reserve",
+            Self::Put => "rable_map_put",
+            Self::SetInsert => "rable_set_insert",
+            Self::Get => "rable_map_get",
+            Self::Remove => "rable_map_remove",
+            Self::Drop => "rable_map_drop",
+        }
+    }
+    pub(super) fn signature(self, set: bool) -> Option<Signature> {
+        use Word::*;
+        let (params, result) = match self {
+            Self::Create => (vec![], HeapCreateHandle),
+            Self::Reserve => (vec![HeapHandle, U64], HeapReserveStatus),
+            Self::Put if !set => (vec![HeapHandle, U64, U64], HeapMapPutPair),
+            Self::SetInsert if set => (vec![HeapHandle, U64], HeapSetInsertPair),
+            Self::Get | Self::Remove => (
+                vec![HeapHandle, U64],
+                if set {
+                    HeapSetPresencePair
+                } else {
+                    HeapMapLookupPair
+                },
+            ),
+            Self::Drop => (vec![HeapHandle], HeapDropStatus),
+            _ => return None,
+        };
+        Some(Signature { params, result })
+    }
+}
+
 pub(super) const CHECKED_COMPANION_IMPORT: usize = 56;
 // Disjoint from all existing base resource and companion imports. Only the
 // sealed typed Mutation flavor can use this fixed existing runtime helper.
@@ -241,7 +311,11 @@ pub(super) enum Flavor {
     /// First exact nested ordinary union: two selected source bodies and
     /// two checked wrappers, global identities 0 and 2, no imports.
     NestedCheckedScalar,
-}
+    /// A single original narrow heap Map or distinct Set caller.
+    HeapAssociative {
+        entry_id: usize,
+        set: bool,
+    }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct RelocText<'a> {
     pub(super) text: &'a [u8],
@@ -299,6 +373,7 @@ impl RelocObject {
 
 fn bounds(input: RelocText<'_>) -> Result<(), String> {
     let catalog_limit = match input.flavor {
+        Flavor::HeapAssociative { .. } => 87,
         Flavor::TypedMutationGraph { .. } => 73,
         Flavor::ResourceGraph { .. } | Flavor::TypedVectorGraph { .. } => 72,
         Flavor::NestedMixedGraph => NESTED_COMPANION_BASE + 3,
@@ -513,6 +588,35 @@ fn bounds(input: RelocText<'_>) -> Result<(), String> {
                 }
             }
         }
+        Flavor::HeapAssociative { entry_id, set } => {
+            if entry_id != 0
+                || input.definitions.len() != 1
+                || exports.len() != 1
+                || exports[0].id != entry_id
+                || !exports[0].signature.params.is_empty()
+                || !(exports[0].signature.result == Word::U64
+                    || set && exports[0].signature.result == Word::Bool)
+                || imports.is_empty()
+                || input.calls.len() > 64
+            {
+                return Err("O0 fixed heap caller entry/import extent differs".into());
+            }
+            for i in input.imports {
+                let runtime =
+                    HeapRuntimeImport::from_id(i.id).ok_or("O0 unknown heap runtime import")?;
+                if runtime.signature(set).as_ref() != Some(&i.signature) {
+                    return Err("O0 heap Map/Set exact wire signature differs".into());
+                }
+            }
+            if input.calls.iter().any(|c| {
+                c.caller != entry_id
+                    || c.block != 0
+                    || c.statement >= 64
+                    || !imports.contains_key(&c.callee)
+            }) {
+                return Err("O0 heap caller must use exact linear source runtime sites".into());
+            }
+        }
         Flavor::CheckedScalarClosure {
             wrapper_id,
             source_id,
@@ -689,6 +793,14 @@ fn bounds(input: RelocText<'_>) -> Result<(), String> {
 }
 
 fn name(id: usize, global: bool, flavor: Flavor) -> String {
+    if let Flavor::HeapAssociative { entry_id, .. } = flavor {
+        if id == entry_id {
+            return "rable_main".into();
+        }
+        if let Some(runtime) = HeapRuntimeImport::from_id(id) {
+            return runtime.name().into();
+        }
+    }
     if matches!(flavor, Flavor::NestedMixedGraph) {
         if id == 4 {
             return "rable_main".into();
@@ -1482,7 +1594,7 @@ mod retained_flavor_tests {
         assert!(scalar.scalar());
         assert!(!scalar.legacy());
         let roles = Signature {
-            params: vec![Word::ExclusiveLoan],
+            params: vec![Word::TakeOwner, Word::SharedLoan, Word::ExclusiveLoan],
             result: Word::UnitResult,
         };
         assert!(!roles.scalar());
@@ -1577,6 +1689,53 @@ mod retained_flavor_tests {
             RelocObject::new(RelocText {
                 flavor: Flavor::TypedVectorGraph { entry_id: 1 },
                 ..old
+            })
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn original_resource_graph_still_has_its_own_export_and_import_namespace() {
+        let runtime = RuntimeImport::New;
+        let text = [0xe8, 0, 0, 0, 0, 0xc3];
+        let definitions = [Definition {
+            id: 0,
+            start: 0,
+            end: text.len(),
+            signature: Signature {
+                params: vec![],
+                result: Word::U8,
+            },
+            export: true,
+        }];
+        let imports = [Import {
+            id: runtime.graph_id(),
+            signature: runtime.signature(),
+        }];
+        let calls = [CallSite {
+            caller: 0,
+            block: 0,
+            statement: 0,
+            callee: runtime.graph_id(),
+            opcode_offset: 0,
+            next_offset: 5,
+            signature: runtime.signature(),
+        }];
+        let graph = RelocText {
+            text: &text,
+            definitions: &definitions,
+            imports: &imports,
+            calls: &calls,
+            flavor: Flavor::ResourceGraph { entry_id: 0 },
+        };
+        assert!(RelocObject::new(graph).is_ok());
+        assert!(
+            RelocObject::new(RelocText {
+                flavor: Flavor::HeapAssociative {
+                    entry_id: 0,
+                    set: false
+                },
+                ..graph
             })
             .is_err()
         );

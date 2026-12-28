@@ -32,6 +32,14 @@ pub(super) mod experimental;
 mod fixed_smoke;
 #[cfg(test)]
 mod freestanding_object;
+#[cfg(test)]
+mod heap_associative_emit;
+#[cfg(test)]
+mod heap_associative_lower;
+#[cfg(test)]
+mod heap_associative_reloc;
+#[cfg(test)]
+mod heap_associative_validate;
 mod loop_artifact;
 #[cfg(test)]
 mod loop_fixed_smoke;
