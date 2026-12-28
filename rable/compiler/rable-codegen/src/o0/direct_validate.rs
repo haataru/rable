@@ -219,6 +219,7 @@ mod tests {
     }
     const SAME: &str = "#[verified] #[total] fn a(x:u64)->u64 ensures{result==42}{return 42;} #[verified] #[total] fn b(x:u64)->u64 ensures{result==42}{return 42;} #[verified] #[total] fn main()->u64 ensures{result==42}{let x:u64=a(298);let y:u64=b(7);return y;}";
     const SIX: &str = "#[verified] #[total] fn choose(a:u64,b:bool,c:u64,d:bool,e:u64,f:u64)->u64 ensures{!(b && !d) || result==f} {if b && !d {return f;} return a;} #[verified] #[total] fn main()->u64 ensures{result==42}{return choose(298,true,17,false,99,42);}";
+    const BOOL: &str = "#[verified] #[total] fn flag(x:bool)->bool ensures{result==x}{return x;} #[verified] #[total] fn main()->u64 ensures{result==42}{let yes:bool=flag(true);if yes{return 42;}return 0;}";
     const DEAD: &str = "#[verified] #[total] fn main()->u64 ensures{result==42}{if true{return 42;}else{return helper();}} #[verified] #[total] fn helper()->u64 ensures{result==5}{return 5;}";
     const ID: &str = "#[verified] #[total] fn identity(x:u64)->u64 ensures{result==x}{return x;} #[verified] #[total] fn main()->u64 ensures{result==298}{return identity(298);}";
     const NESTED: &str = "#[verified] #[total] fn ident(x:u64)->u64 ensures{result==x}{return x;} #[verified] #[total] fn middle(x:u64)->u64 ensures{result==x}{let saved:u64=x;let y:u64=ident(x);if y==saved{return y;}return saved;} #[verified] #[total] fn main()->u64 ensures{result==298}{let a:u64=middle(298);let b:u64=middle(a);return b;}";
@@ -230,6 +231,7 @@ mod tests {
             (NESTED, 298, 3),
             (SAME, 42, 2),
             (DEAD, 42, 1),
+            (BOOL, 42, 2),
         ] {
             let proof = proof(src);
             let candidate = build_direct_candidate(&proof).unwrap();
@@ -297,6 +299,20 @@ mod tests {
         let mut wrong_slot = candidate.bytes().to_vec();
         wrong_slot[at + 8] ^= 8;
         assert!(compare(&proof, &wrong_slot, &plan).is_err());
+        // Static parameter-home, frame extent, and return sequence mutants
+        // fail regardless of whether a different valid stack offset exists.
+        let callee = plan
+            .functions
+            .iter()
+            .find(|f| f.function == first.site.callee)
+            .unwrap();
+        let home = 193 + callee.start + if callee.frame_bytes == 0 { 4 } else { 11 };
+        let mut wrong_home = candidate.bytes().to_vec();
+        wrong_home[home + 3] ^= 8;
+        assert!(compare(&proof, &wrong_home, &plan).is_err());
+        let mut wrong_frame = plan.clone();
+        wrong_frame.functions[0].frame_bytes += 16;
+        assert!(compare(&proof, candidate.bytes(), &wrong_frame).is_err());
         validate(&proof, &candidate).unwrap();
     }
 }
