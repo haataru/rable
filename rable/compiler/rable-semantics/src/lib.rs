@@ -240,3 +240,6 @@ pub fn execute_closed_o0_calls(
 pub use rable_x86_model::{
     WidthCompare, WidthGuardKind, WidthGuardPlan, WidthGuardRegion, check_closed_o0_width_guards,
 };
+
+#[doc(hidden)]
+pub use rable_x86_model::implicit_byte_owner as implicit_machine;

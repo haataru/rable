@@ -203,3 +203,6 @@ fn actual_own_o0_implicit_fixed_threshold_rows_no_launch() {
     }
     assert_eq!(count, 546);
 }
+
+#[path = "implicit_byte_owner_full_effects.rs"]
+mod full_effects;
