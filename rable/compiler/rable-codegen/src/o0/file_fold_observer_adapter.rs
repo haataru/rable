@@ -511,14 +511,14 @@ fn frame_plan(
             kind,
             backedge: g.backedges.contains(&(edge.from, edge.to)),
         });
-        if g.live.contains(&edge.to) {
-            if !independent_edges.insert(rable_semantics::RankedCopySourceEdge {
+        if g.live.contains(&edge.to)
+            && !independent_edges.insert(rable_semantics::RankedCopySourceEdge {
                 from: edge.from,
                 to: edge.to,
                 kind: observed_kind,
-            }) {
-                return Err(err("duplicate original live edge"));
-            }
+            })
+        {
+            return Err(err("duplicate original live edge"));
         }
     }
     if independent_edges != g.edges {
@@ -715,10 +715,10 @@ fn mark(
         }
         merge(old_slots, slots)?;
         merge(old_args, args)?;
-        if let Some(w) = rax {
-            if old_rax.replace(w).is_some_and(|prior| prior != w) {
-                return Err(err("overlapping RAX source expectation differs"));
-            }
+        if let Some(w) = rax
+            && old_rax.replace(w).is_some_and(|prior| prior != w)
+        {
+            return Err(err("overlapping RAX source expectation differs"));
         }
     } else {
         events.push(FoldCopyEvent::Checkpoint {
