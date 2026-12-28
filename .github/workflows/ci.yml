@@ -1235,6 +1235,7 @@ jobs:
       - standalone
       - compiler
       - compiler_tests
+      - compiler_logic_proofs
       - compiler_associative_models
       - compiler_cli_tests
       - compiler_codegen_tests
