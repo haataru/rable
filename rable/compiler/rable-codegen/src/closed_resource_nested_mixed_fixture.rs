@@ -838,17 +838,21 @@ struct PreparedNestedMixed<'resource, 'pure, 'source> {
 }
 impl PreparedNestedMixed<'_, '_, '_> {
     fn check(&self) -> Result<(), String> {
+        self.check_mode(0o400)
+    }
+
+    fn check_mode(&self, mode: u32) -> Result<(), String> {
         if self.proof.graph().source() != NESTED_SOURCE
             || usize::from(self.plan.entry) != self.proof.graph().entry_id()
         {
             return Err("nested retained proof source differs".into());
         }
-        self.original.check(&self.bytes)?;
+        self.original.check_mode(&self.bytes, mode)?;
         for capture in &self.captures {
             capture.bind(&self.bytes, true)?;
         }
         bind_nested_companion(&self.companion_object, &self.bytes, &self.plan)?;
-        self.original.check(&self.bytes)
+        self.original.check_mode(&self.bytes, mode)
     }
     fn observe(
         &self,
@@ -1116,3 +1120,6 @@ fn private_canonical_nested_resource_tampered_source_image_and_observation_rejec
     );
     artifact.check().unwrap();
 }
+
+#[path = "closed_resource_nested_mixed_physical.rs"]
+mod physical;
