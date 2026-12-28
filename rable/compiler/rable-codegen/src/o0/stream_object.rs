@@ -408,7 +408,7 @@ fn u64_at(b: &[u8], at: usize) -> R<u64> {
 fn usize_at(b: &[u8], at: usize) -> R<usize> {
     usize::try_from(u64_at(b, at)?).map_err(|_| err("readback address outside usize"))
 }
-fn section(row: &[u8]) -> R<Section> {
+fn section(row: &[u8; SHDR]) -> R<Section> {
     if u64_at(row, 16)? != 0 {
         return Err(err("nonzero ET_REL section address"));
     }
