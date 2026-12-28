@@ -586,7 +586,9 @@ pub(super) enum Flavor {
             reason = "shared exact relocation validator retains test-only flavor constructors"
         )
     )]
-    Closed { entry_id: usize },
+    Closed {
+        entry_id: usize,
+    },
     /// Explicit internal companion part, no process entry. Exports/imports
     /// use only canonical ID-derived companion names, not arbitrary strings.
     #[cfg_attr(
@@ -622,7 +624,10 @@ pub(super) enum Flavor {
             reason = "shared exact relocation validator retains test-only flavor constructors"
         )
     )]
-    CheckedScalarClosure { wrapper_id: usize, source_id: usize },
+    CheckedScalarClosure {
+        wrapper_id: usize,
+        source_id: usize,
+    },
     /// Original bounded line-exit caller: seventeen fixed reads and two checked scalar calls.
     #[cfg_attr(
         not(test),
@@ -631,7 +636,9 @@ pub(super) enum Flavor {
             reason = "shared exact relocation validator retains test-only flavor constructors"
         )
     )]
-    LineExitMain { entry_id: usize },
+    LineExitMain {
+        entry_id: usize,
+    },
     /// Selected original report Copy closure. Only the private hidden result
     /// transport differs from the checked scalar export; source nominal
     /// shapes remain owned by the retained verified closure.
@@ -642,7 +649,10 @@ pub(super) enum Flavor {
             reason = "shared exact relocation validator retains test-only flavor constructors"
         )
     )]
-    CheckedCopyClosure { wrapper_id: usize, source_id: usize },
+    CheckedCopyClosure {
+        wrapper_id: usize,
+        source_id: usize,
+    },
     /// Original bounded line report: same fixed read framing, four ordered
     /// inspected fields, and at most sixteen single-byte writes.
     #[cfg_attr(
@@ -652,7 +662,9 @@ pub(super) enum Flavor {
             reason = "shared exact relocation validator retains test-only flavor constructors"
         )
     )]
-    LineReportMain { entry_id: usize },
+    LineReportMain {
+        entry_id: usize,
+    },
     /// Original byte-stdio entry, exactly one Read, checked Callback and Write.
     /// Checked callback also returns full status in RAX, independently bound by caller.
     #[cfg_attr(
@@ -662,7 +674,9 @@ pub(super) enum Flavor {
             reason = "shared exact relocation validator retains test-only flavor constructors"
         )
     )]
-    ByteStdioMain { entry_id: usize },
+    ByteStdioMain {
+        entry_id: usize,
+    },
     #[cfg_attr(
         not(test),
         allow(
@@ -670,7 +684,9 @@ pub(super) enum Flavor {
             reason = "shared exact relocation validator retains test-only flavor constructors"
         )
     )]
-    RuntimeMain { entry_id: usize },
+    RuntimeMain {
+        entry_id: usize,
+    },
     /// Original bounded resource graph source IDs 0..64 and disjoint fixed
     /// runtime import IDs 64..72. Only root exported, helpers local.
     #[cfg_attr(
@@ -680,11 +696,15 @@ pub(super) enum Flavor {
             reason = "shared exact relocation validator retains test-only flavor constructors"
         )
     )]
-    ResourceGraph { entry_id: usize },
+    ResourceGraph {
+        entry_id: usize,
+    },
     /// Original packed Vector graph. Same fixed symbols, owner-only helpers.
     /// Repeated runtime calls in a source op are distinguished by exact E8
     /// offset; lane/ordinal authority belongs to the sealed typed adapter.
-    TypedVectorGraph { entry_id: usize },
+    TypedVectorGraph {
+        entry_id: usize,
+    },
     /// Original packed mutation graph, separate typed exit sidecar and fixed
     /// write/truncate helper imports, never a Vector admission.
     TypedMutationGraph { entry_id: usize },
@@ -710,7 +730,9 @@ pub(super) enum Flavor {
     NestedCheckedScalar,
     /// A single original narrow heap Map or distinct Set caller.
     #[cfg(test)]
-    ImplicitByteOwner { entry_id: usize },
+    ImplicitByteOwner {
+        entry_id: usize,
+    },
     #[cfg_attr(
         not(test),
         allow(
@@ -718,7 +740,9 @@ pub(super) enum Flavor {
             reason = "shared exact relocation validator retains test-only flavor constructors"
         )
     )]
-    HeapIterator { entry_id: usize },
+    HeapIterator {
+        entry_id: usize,
+    },
     #[cfg_attr(
         not(test),
         allow(
@@ -726,41 +750,24 @@ pub(super) enum Flavor {
             reason = "shared exact relocation validator retains test-only flavor constructors"
         )
     )]
-    HeapAssociative { entry_id: usize, set: bool },
+    HeapAssociative {
+        entry_id: usize,
+        set: bool,
+    },
     /// Four independently admitted Text/loan source profiles. Hidden loan
     /// token returns are distinct from source Unit and owner-result words.
-    #[cfg_attr(
-        not(test),
-        allow(
-            dead_code,
-            reason = "shared exact relocation validator retains test-only flavor constructors"
-        )
-    )]
-    TypedTextGraph { entry_id: usize },
-    #[cfg_attr(
-        not(test),
-        allow(
-            dead_code,
-            reason = "shared exact relocation validator retains test-only flavor constructors"
-        )
-    )]
-    TypedTextAppendGraph { entry_id: usize },
-    #[cfg_attr(
-        not(test),
-        allow(
-            dead_code,
-            reason = "shared exact relocation validator retains test-only flavor constructors"
-        )
-    )]
-    TypedScopedLoanGraph { entry_id: usize },
-    #[cfg_attr(
-        not(test),
-        allow(
-            dead_code,
-            reason = "shared exact relocation validator retains test-only flavor constructors"
-        )
-    )]
-    TypedScopedPairGraph { entry_id: usize },
+    TypedTextGraph {
+        entry_id: usize,
+    },
+    TypedTextAppendGraph {
+        entry_id: usize,
+    },
+    TypedScopedLoanGraph {
+        entry_id: usize,
+    },
+    TypedScopedPairGraph {
+        entry_id: usize,
+    },
     /// Original tiered/typed Map only. Typed owner kinds remain in caller proof metadata; runtime imports use the unchanged full-word wire ABI.
     #[cfg_attr(
         not(test),

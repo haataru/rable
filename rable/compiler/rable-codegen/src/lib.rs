@@ -37,6 +37,15 @@ pub use o0::experimental_effect::{
 pub use o0::experimental_object::{
     OwnO0ObjectArtifact, OwnO0ObjectRoute, compile_experimental_own_o0_object,
 };
+#[cfg(all(
+    feature = "own-o0-effects-experimental",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::experimental_scoped::{
+    OwnO0ScopedObject, OwnO0ScopedObjectRoute, OwnO0ScopedProof,
+    compile_experimental_own_scoped_object,
+};
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod path_pair_start_fixture;
 mod scalar_entry;

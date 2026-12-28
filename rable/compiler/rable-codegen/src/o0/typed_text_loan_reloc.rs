@@ -134,15 +134,15 @@ pub(super) struct FrameCatalog {
     pub(super) markers: Vec<MarkerCapture>,
 }
 #[derive(Debug, Eq, PartialEq)]
-struct View {
+pub(super) struct View {
     kind: Kind,
-    entry: usize,
+    pub(super) entry: usize,
     text: Vec<u8>,
     defs: Vec<Definition>,
     imports: Vec<Import>,
     calls: Vec<CallSite>,
-    frames: Vec<FrameCatalog>,
-    shapes: Vec<TypedGraphShape>,
+    pub(super) frames: Vec<FrameCatalog>,
+    pub(super) shapes: Vec<TypedGraphShape>,
     names: BTreeMap<usize, String>,
     runtime: BTreeMap<usize, &'static str>,
 }
@@ -448,11 +448,17 @@ impl<'a, 'g> Candidate<'a, 'g> {
     pub(super) fn kind(&self) -> Kind {
         self.view.kind
     }
+    #[cfg(test)]
     pub(super) fn frames(&self) -> &[FrameCatalog] {
         &self.view.frames
     }
+    #[cfg(test)]
     pub(super) fn shapes(&self) -> &[TypedGraphShape] {
         &self.view.shapes
+    }
+    #[cfg(feature = "own-o0-effects-experimental")]
+    pub(super) fn into_unlinked(self) -> (View, Vec<u8>) {
+        (self.view, self.object.bytes().to_vec())
     }
     pub(super) fn object(&self) -> &[u8] {
         self.object.bytes()
@@ -475,6 +481,7 @@ impl<'a, 'g> Candidate<'a, 'g> {
     }
     /// Existing fixed runtime provider; no authentication of arbitrary bytes
     /// merely by format check, actual linker must retain compiler output.
+    #[cfg(test)]
     pub(super) fn validate_fixed_runtime(&self, runtime: &[u8]) -> R<()> {
         self.check(self.abi())?;
         let mut exports = crate::buffer_link::FUNCTIONS
@@ -496,6 +503,7 @@ impl<'a, 'g> Candidate<'a, 'g> {
     /// relocation fields must match and every E8 resolves to its exact
     /// source helper or fixed known runtime. An independent model is still
     /// required; this method never creates an ELF or executes anything.
+    #[cfg(test)]
     pub(super) fn bind_linked_image(&self, image: &[u8]) -> R<()> {
         self.check(self.abi())?;
         use object_reader::{

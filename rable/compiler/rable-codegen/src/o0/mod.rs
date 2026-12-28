@@ -42,6 +42,8 @@ pub(super) mod experimental;
 pub(super) mod experimental_effect;
 #[cfg(feature = "own-o0-experimental")]
 pub(super) mod experimental_object;
+#[cfg(feature = "own-o0-effects-experimental")]
+pub(super) mod experimental_scoped;
 #[cfg(test)]
 pub(crate) mod file_prefix_companion;
 #[cfg(test)]
@@ -142,9 +144,9 @@ mod typed_resource_lower;
 mod typed_scoped_actual_validate;
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod typed_text_actual_validate;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-effects-experimental"))]
 mod typed_text_loan_emit;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-effects-experimental"))]
 mod typed_text_loan_reloc;
 #[cfg(any(test, feature = "own-o0-effects-experimental"))]
 mod typed_vector_emit;

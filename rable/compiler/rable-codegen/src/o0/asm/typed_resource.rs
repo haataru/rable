@@ -1131,7 +1131,6 @@ pub(in super::super) fn emit_typed_vector_frame<'a, 'g>(
 
 /// Separate exact text / scoped-loan route. Existing vector entry retains
 /// its original scope (no implicit widening or profile fallback).
-#[cfg(test)]
 pub(in super::super) fn emit_typed_text_loan_frame<'a, 'g>(
     abi: &'a TypedResourceAbi<'g>,
     id: usize,

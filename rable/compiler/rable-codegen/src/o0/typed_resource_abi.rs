@@ -45,21 +45,7 @@ pub(super) enum TypedProfile<'a> {
         )
     )]
     TextAppend(&'a PreparedComposedTextAppendLayout<'a>),
-    #[cfg_attr(
-        not(test),
-        allow(
-            dead_code,
-            reason = "shared typed ABI match retains test-only effect profile"
-        )
-    )]
     Loan(&'a PreparedScopedLoanMachineLayout<'a>),
-    #[cfg_attr(
-        not(test),
-        allow(
-            dead_code,
-            reason = "shared typed ABI match retains test-only effect profile"
-        )
-    )]
     Pair(&'a PreparedScopedPairMachineLayout<'a>),
 }
 macro_rules! profile_access {
