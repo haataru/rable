@@ -114,17 +114,17 @@ fn interrupted_file_schedules(
             141,
         ),
         (
-            "bad input component",
+            "invalid input UTF-8",
             PathImageTransportPolicy {
-                input: b"a/b",
+                input: b"\xff",
                 ..base
             },
             128,
         ),
         (
-            "bad output component",
+            "invalid output UTF-8",
             PathImageTransportPolicy {
-                output: b"a/b",
+                output: b"\xff",
                 ..base
             },
             129,
