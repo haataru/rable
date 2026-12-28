@@ -46,6 +46,11 @@ struct HeapMapSchedule {
     iter_control: Option<(u64, usize)>,
     iter_writes: RefCell<Vec<u16>>,
 }
+struct ImplicitSchedule {
+    decisions: Vec<ResourceFixtureAllocation>,
+    used: usize,
+    events: Option<Vec<super::implicit_byte_owner::StorageEvent>>,
+}
 struct ResourceSchedule {
     decisions: Vec<ResourceFixtureAllocation>,
     used: usize,
@@ -67,6 +72,7 @@ pub(super) struct Memory {
     next: u64,
     allow_at_most: u64,
     resource: Option<ResourceSchedule>,
+    implicit: Option<ImplicitSchedule>,
     heap_map: Option<HeapMapSchedule>,
     append_access: RefCell<Option<Vec<AppendHeapAccess>>>,
     mixed_stack: Cell<Option<(u64, u64, bool)>>,
@@ -96,6 +102,7 @@ impl Memory {
             next: ARENA_START,
             allow_at_most,
             resource: None,
+            implicit: None,
             heap_map: None,
             append_access: RefCell::new(None),
             mixed_stack: Cell::new(None),
@@ -104,6 +111,88 @@ impl Memory {
         })
     }
 
+    /// Distinct opt-in fixed implicit owner fixture; the existing resource
+    /// schedule and threshold model cannot select this policy.
+    pub(super) fn new_implicit_owner(
+        decisions: &[ResourceFixtureAllocation],
+    ) -> Result<Self, String> {
+        if decisions.len() > 4 {
+            return Err("implicit owner response budget exceeded".into());
+        }
+        let mut memory = Self::new(64)?;
+        memory.implicit = Some(ImplicitSchedule {
+            decisions: decisions.into(),
+            used: 0,
+            events: None,
+        });
+        Ok(memory)
+    }
+    pub(super) fn implicit_begin(&mut self) -> Result<(), String> {
+        let s = self.implicit.as_mut().ok_or("implicit policy absent")?;
+        if s.events.is_some() {
+            return Err("implicit packet already active".into());
+        }
+        s.events = Some(vec![]);
+        Ok(())
+    }
+    pub(super) fn implicit_events(
+        &self,
+    ) -> Result<&[super::implicit_byte_owner::StorageEvent], String> {
+        self.implicit
+            .as_ref()
+            .and_then(|s| s.events.as_deref())
+            .ok_or("implicit packet absent".into())
+    }
+    pub(super) fn implicit_finish(
+        &mut self,
+    ) -> Result<Vec<super::implicit_byte_owner::StorageEvent>, String> {
+        self.implicit
+            .as_mut()
+            .and_then(|s| s.events.take())
+            .ok_or("implicit packet absent".into())
+    }
+    pub(super) fn implicit_remaining(&self) -> Result<usize, String> {
+        let s = self.implicit.as_ref().ok_or("implicit policy absent")?;
+        Ok(s.decisions.len() - s.used)
+    }
+    pub(super) fn implicit_snapshot(
+        &self,
+        base: u64,
+        cap: u64,
+        len: usize,
+    ) -> Result<Vec<u8>, String> {
+        if self.implicit.is_none() || cap == 0 || cap > 64 || len as u64 > cap {
+            return Err("implicit snapshot outside exact bounded mapping".into());
+        }
+        let map = self
+            .maps
+            .iter()
+            .find(|m| m.addr == base && m.bytes.len() as u64 == cap)
+            .ok_or("implicit exact live mapping absent")?;
+        Ok(map.bytes[..len].to_vec())
+    }
+    pub(super) fn implicit_map_count(&self) -> Result<usize, String> {
+        if self.implicit.is_none() {
+            return Err("implicit policy absent".into());
+        }
+        Ok(self.maps.len())
+    }
+    fn implicit_note(
+        schedule: &mut Option<ImplicitSchedule>,
+        event: super::implicit_byte_owner::StorageEvent,
+    ) -> bool {
+        let Some(s) = schedule else {
+            return true;
+        };
+        let Some(events) = s.events.as_mut() else {
+            return false;
+        };
+        if events.len() >= 256 {
+            return false;
+        }
+        events.push(event);
+        true
+    }
     pub(super) fn new_resource_fixture(
         decisions: &[ResourceFixtureAllocation],
     ) -> Result<Self, String> {
@@ -550,6 +639,18 @@ impl Memory {
                 {
                     return false;
                 }
+                for (i, &byte) in src.iter().enumerate() {
+                    if !Self::implicit_note(
+                        &mut self.implicit,
+                        super::implicit_byte_owner::StorageEvent::Write {
+                            base: region.addr,
+                            offset: (off + i) as u64,
+                            byte,
+                        },
+                    ) {
+                        return false;
+                    }
+                }
                 region.bytes[off..off + src.len()].copy_from_slice(src);
                 if self.resource.is_some() {
                     for i in off..off + src.len() {
@@ -687,7 +788,31 @@ impl Memory {
             return Err("mapping attempt budget exhausted (inconclusive)".into());
         }
         self.attempts += 1;
-        if let Some(schedule) = &mut self.resource {
+        if let Some(schedule) = &mut self.implicit {
+            if len > 64 || schedule.events.is_none() {
+                return Err("implicit mapping outside packet or capacity".into());
+            }
+            let response = *schedule
+                .decisions
+                .get(schedule.used)
+                .ok_or("implicit allocation schedule exhausted (inconclusive)")?;
+            schedule.used += 1;
+            if response == ResourceFixtureAllocation::Denied {
+                if !Self::implicit_note(
+                    &mut self.implicit,
+                    super::implicit_byte_owner::StorageEvent::Allocate {
+                        requested: len,
+                        base: None,
+                    },
+                ) {
+                    return Err("implicit storage event budget".into());
+                }
+                return Ok(ENOMEM);
+            }
+            if self.maps.len() >= 5 {
+                return Err("implicit fixed live map bound".into());
+            }
+        } else if let Some(schedule) = &mut self.resource {
             if len > 64 {
                 return Err("resource fixture allocation outside fixed capacity".into());
             }
@@ -730,6 +855,15 @@ impl Memory {
         let addr = self.next;
         let bytes = zeros(len as usize)?;
         self.next += MAX_MAPPING;
+        if !Self::implicit_note(
+            &mut self.implicit,
+            super::implicit_byte_owner::StorageEvent::Allocate {
+                requested: len,
+                base: Some(addr),
+            },
+        ) {
+            return Err("implicit storage event budget".into());
+        }
         self.maps.push(Region {
             addr,
             bytes,
@@ -757,6 +891,15 @@ impl Memory {
             base: addr,
             bytes: len,
         })?;
+        if !Self::implicit_note(
+            &mut self.implicit,
+            super::implicit_byte_owner::StorageEvent::Release {
+                base: addr,
+                capacity: len,
+            },
+        ) {
+            return Err("implicit storage event budget".into());
+        }
         self.maps.remove(index);
         Ok(0)
     }
