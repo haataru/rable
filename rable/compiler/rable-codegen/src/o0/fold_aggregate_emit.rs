@@ -15,13 +15,13 @@ use super::{
         },
     },
     file_fold_callback_plan as fc,
+    file_fold_contract_emit::{FoldContractEmission, GuardKind as ContractKind, guard_fold_entry},
     selected_copy_emit::{
         CallCapture, FillCapture, FillKind, Ingress, ReturnCapture, StageCapture, StageSite,
         WireCapture, canonical_acc, copy_slots, lane_slots, source_region, zero_sentinel,
     },
     width_emit::{CheckSite, Emitter, GuardEmission, LoopEdge, LoopEdgeKind},
     width_lower::{Action, GuardSite},
-    word_width::{Width, WordKind},
 };
 use rable_mir::{BinOp, CheckKind, Ty, UnOp};
 type R<T> = Result<T, String>;
@@ -31,31 +31,13 @@ fn err(s: &str) -> String {
 fn asm<T>(r: Result<T, super::asm::AsmError>) -> R<T> {
     r.map_err(|why| err(&why.to_string()))
 }
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum ContractKind {
-    Canonical { source_word: usize },
-    Requires { index: usize },
-}
-#[derive(Debug, Eq, PartialEq)]
-pub(super) struct ContractGuard {
-    pub(super) kind: ContractKind,
-    pub(super) start: usize,
-    pub(super) end: usize,
-}
-#[derive(Debug, Eq, PartialEq)]
-pub(super) struct Contract {
-    pub(super) identity: fc::Identity,
-    pub(super) start: usize,
-    pub(super) end: usize,
-    pub(super) guards: Vec<ContractGuard>,
-}
 #[derive(Debug)]
 pub(super) struct FrameEmission {
     pub(super) identity: fc::Identity,
     pub(super) function: RelocatableFunction,
     pub(super) result: Ty,
     pub(super) ingress: Ingress,
-    pub(super) contracts: Contract,
+    pub(super) contracts: FoldContractEmission,
     pub(super) blocks: Vec<usize>,
     pub(super) checks: Vec<CheckSite>,
     pub(super) guards: Vec<GuardEmission>,
@@ -154,169 +136,6 @@ fn projected(
         }
     };
     e.actions(&[act], adjacent)
-}
-fn predicate(
-    e: &mut Emitter<'_, '_>,
-    p: &fc::Predicate,
-    homes: &[(StackSlot, WordKind)],
-    scratch: &[StackSlot],
-    depth: usize,
-) -> R<()> {
-    match p {
-        fc::Predicate::Lane {
-            source_word, kind, ..
-        } => {
-            let (s, k) = homes
-                .get(*source_word)
-                .ok_or_else(|| err("scoped formal predicate lane absent"))?;
-            if kind != k {
-                return Err(err("scoped formal predicate lane kind differs"));
-            }
-            asm(e.a.load(G::Rax, *s))?;
-        }
-        fc::Predicate::Constant { kind, bits } => e.actions(
-            &[Action::Immediate {
-                kind: *kind,
-                bits: *bits,
-            }],
-            None,
-        )?,
-        fc::Predicate::Compare { op, kind, lhs, rhs } => {
-            predicate(e, lhs, homes, scratch, depth)?;
-            // Shared scalar machine scratch index is contract depth, in
-            // exact bank after complete aggregate RHS stage.
-            if scratch.get(depth).is_none() {
-                return Err(err("scoped contract scratch extent"));
-            }
-            e.actions(
-                &[Action::Spill {
-                    scratch: depth,
-                    kind: *kind,
-                }],
-                None,
-            )?;
-            predicate(e, rhs, homes, scratch, depth + 1)?;
-            e.actions(
-                &[Action::Compare {
-                    op: *op,
-                    kind: *kind,
-                    lhs: depth,
-                }],
-                None,
-            )?;
-        }
-        fc::Predicate::And(a, b) | fc::Predicate::Or(a, b) => {
-            predicate(e, a, homes, scratch, depth)?;
-            let done = asm(e.a.new_label())?;
-            asm(e.a.test(G::Rax, G::Rax))?;
-            asm(e.a.jcc(
-                if matches!(p, fc::Predicate::And(..)) {
-                    Condition::Eq
-                } else {
-                    Condition::Ne
-                },
-                done,
-            ))?;
-            predicate(e, b, homes, scratch, depth)?;
-            asm(e.a.bind(done))?;
-        }
-        fc::Predicate::Not(a) => {
-            predicate(e, a, homes, scratch, depth)?;
-            e.actions(&[Action::BoolNot], None)?;
-        }
-    }
-    Ok(())
-}
-fn contract(
-    e: &mut Emitter<'_, '_>,
-    body: &FoldBody<'_>,
-    source: &fc::Frame<'_>,
-    frame: &CopyCallFrame<'_>,
-) -> R<Contract> {
-    if body.identity != source.identity
-        || !std::ptr::eq(body.source, source.source)
-        || !std::ptr::eq(frame.source(), source.source)
-        || source.contracts.len() != source.source.requires.len()
-        || frame.parameters().len() != source.formals.len()
-    {
-        return Err(err("scoped contract/frame exact source differs"));
-    }
-    let mut homes = vec![];
-    let mut guards = vec![];
-    let start = e.position();
-    let mut seen = std::collections::BTreeSet::new();
-    for (p, g) in frame.parameters().iter().zip(&source.formals) {
-        if p.formal != g.local
-            || p.shape.ty() != g.shape.ty()
-            || p.shape.lanes() != g.shape.lanes()
-            || p.lanes.len() != g.lanes.len()
-        {
-            return Err(err("scoped contract exact nominal formal differs"));
-        }
-        for (i, (lane, original)) in p.lanes.iter().zip(&g.lanes).enumerate() {
-            if original.source_word != homes.len()
-                || lane.kind != original.kind
-                || lane.ordinal != original.ordinal
-                || lane.received_in != frame.local_word(p.formal, i)?
-                || lane.position != WirePosition::Register(lane.ordinal)
-                || !seen.insert(lane.received_in.displacement())
-            {
-                return Err(err("scoped formal canonical home differs"));
-            }
-            homes.push((lane.received_in, lane.kind));
-            if !matches!(
-                lane.kind,
-                WordKind::Integer {
-                    width: Width::W64,
-                    ..
-                }
-            ) {
-                let at = e.position();
-                asm(e.a.load(G::Rax, lane.received_in))?;
-                canonical_acc(e, lane.kind)?;
-                guards.push(ContractGuard {
-                    kind: ContractKind::Canonical {
-                        source_word: original.source_word,
-                    },
-                    start: at,
-                    end: e.position(),
-                });
-            }
-        }
-    }
-    let scratch = (0..body.scalar_words)
-        .map(|d| frame.scratch(body.stage_words + d))
-        .collect::<R<Vec<_>>>()?;
-    for s in &scratch {
-        if !seen.insert(s.displacement()) {
-            return Err(err("scoped contract scratch aliases formal"));
-        }
-    }
-    for (index, c) in source.contracts.iter().enumerate() {
-        if !std::ptr::eq(c.source, &source.source.requires[index]) {
-            return Err(err("scoped original requires reference differs"));
-        }
-        let p = c
-            .predicate
-            .as_ref()
-            .ok_or_else(|| err("unsupported scoped original requires"))?;
-        let at = e.position();
-        predicate(e, p, &homes, &scratch, 0)?;
-        let trap = e.guard_trap_label()?;
-        asm(e.a.test(G::Rax, G::Rax))?;
-        asm(e.a.jcc(Condition::Eq, trap))?;
-        guards.push(ContractGuard {
-            kind: ContractKind::Requires { index },
-            start: at,
-            end: e.position(),
-        });
-    }
-    Ok(Contract {
-        identity: body.identity,
-        start,
-        end: e.position(),
-        guards,
-    })
 }
 struct Machine<'a, 'p> {
     scalar: Emitter<'a, 'p>,
@@ -757,7 +576,8 @@ fn emit_body<'p>(plan: &Plan<'p>, identity: fc::Identity) -> R<FrameEmission> {
         returns: vec![],
     };
     let ingress = m.ingress()?;
-    let contracts = contract(&mut m.scalar, body, original, frame)?;
+    let guard_trap = m.scalar.guard_trap_label()?;
+    let contracts = guard_fold_entry(&mut m.scalar.a, plan, identity, guard_trap)?;
     let labels = (0..body.blocks.len())
         .map(|_| asm(m.scalar.a.new_label()))
         .collect::<R<Vec<_>>>()?;
@@ -994,6 +814,14 @@ mod tests {
             for g in &frame.contracts.guards {
                 assert_eq!(g.start, cursor);
                 assert!(g.end > g.start);
+                assert_eq!(g.end, g.failure + 6);
+                let branch = &frame.function.bytes()[g.failure..g.end];
+                assert_eq!(branch[0], 0x0f);
+                assert!((0x80..=0x8f).contains(&branch[1]));
+                assert_eq!(
+                    g.end as i64 + i64::from(i32::from_le_bytes(branch[2..6].try_into().unwrap())),
+                    frame.trap.unwrap() as i64
+                );
                 cursor = g.end;
             }
             assert_eq!(cursor, frame.contracts.end);
