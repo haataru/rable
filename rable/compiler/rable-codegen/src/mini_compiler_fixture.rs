@@ -512,6 +512,45 @@ fn private_mini_compiler_prepares_once_and_emits_actual_words_in_decoded_machine
         assert_eq!(obs.words[count - 1][0], 0x050f0000003cb85f);
         assert!(obs.words[count..].iter().all(|w| w[0] == 0));
     }
+    // Additional runtime source programs exercise every target opcode,
+    // a nonzero local slot, wrapping arithmetic, and inactive source padding.
+    let source = b"return 0-1*255;";
+    let wrap = check(&c, &p, source, source.len() as u64, 0xa5);
+    exact_target(&wrap, &[(1, 0), (1, 1), (4, 0), (1, 255), (5, 0), (7, 0)]);
+    let source = b"let d=255;let b=5;return d-b;";
+    let slots = check(&c, &p, source, source.len() as u64, 0);
+    exact_target(
+        &slots,
+        &[
+            (1, 255),
+            (6, 3),
+            (1, 5),
+            (6, 1),
+            (2, 3),
+            (2, 1),
+            (4, 0),
+            (7, 0),
+        ],
+    );
+    let source = b"return 1+2*3;";
+    let add = check(&c, &p, source, source.len() as u64, 0xff);
+    exact_target(&add, &[(1, 1), (1, 2), (3, 0), (1, 3), (5, 0), (7, 0)]);
+    let same = check(&c, &p, b"return 42;", 10, 0xa5);
+    assert_eq!(same.prepared, a.prepared);
+    assert_eq!(same.words, a.words);
+    // Source/proof and aggregate ABI mismatches are rejected before object output.
+    let unrelated = rable_mir::lower(
+        &rable_syntax::parse("#[verified] #[total] fn main()->u64 {return 1;}").unwrap(),
+    )
+    .unwrap();
+    let unrelated_proof = rable_logic::verify(&unrelated).verified.unwrap();
+    assert!(
+        matches!(candidate(&unrelated_proof),Err(why) if why=="mini exact source/proof graph differs")
+    );
+    let mut wrong_abi = p.clone();
+    let driver = unique(&wrong_abi, "driver").unwrap();
+    wrong_abi.functions[driver].ret = Ty::U8;
+    assert!(shape(&wrong_abi).is_err());
     let negative = check(&c, &p, b"return a;", 9, 0);
     assert_eq!((negative.prepared[6], negative.prepared[7]), (2, 0));
     assert!(negative.words.iter().all(|w| *w == [0, 0, 2, 0]));
