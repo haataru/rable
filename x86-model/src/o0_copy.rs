@@ -357,6 +357,12 @@ fn catalog(
         || plan.blocks.len() != plan.width.block_offsets.len()
         || plan.entry >= plan.blocks.len()
         || plan.stage_words > 32
+        || plan.width.trap_offset.is_some_and(|at| at >= total)
+        || plan
+            .width
+            .block_offsets
+            .iter()
+            .any(|&at| at >= plan.width.trap_offset.unwrap_or(total))
         || plan.width.block_offsets.windows(2).any(|p| p[0] >= p[1])
     {
         return err("Copy catalog extent");
@@ -365,6 +371,9 @@ fn catalog(
     let mut at = 0;
     while at < total {
         let i = image.instr(BODY + at as u64)?;
+        if i.next_ip() <= i.ip() || i.next_ip() > BODY + total as u64 {
+            return err("Copy decoded extent differs");
+        }
         code.insert(at, i);
         at = usize::try_from(i.next_ip() - BODY).map_err(|_| "Copy instruction extent")?;
     }
