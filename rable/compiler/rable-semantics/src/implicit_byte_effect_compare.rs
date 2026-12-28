@@ -238,10 +238,11 @@ impl Identities {
             if !new.initialized.starts_with(prior) {
                 return Err(err("existing initialized bytes mutated"));
             }
-            if let Some(old) = before.get(id) {
-                if old.base != new.base && old.capacity >= new.capacity {
-                    return Err(err("unexpected backing change"));
-                }
+            if let Some(old) = before.get(id)
+                && old.base != new.base
+                && old.capacity >= new.capacity
+            {
+                return Err(err("unexpected backing change"));
             }
             for (offset, &byte) in new.initialized.iter().enumerate().skip(prior.len()) {
                 out.push(StorageEvent::Write {

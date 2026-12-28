@@ -218,6 +218,8 @@ fn ec(
         reply,
     }
 }
+// Keep source and independently observed pre/post-state arguments explicit.
+#[allow(clippy::too_many_arguments)]
 fn expected_calls(
     proof: &VerifiedByteBuffer,
     location: Location,
@@ -484,10 +486,10 @@ fn expected_calls(
         }
         _ => return Err(err("unexpected source call oracle location")),
     }
-    if let Some(after) = after {
-        if actual_after.is_none() || after.scalars.len() != before.scalars.len() {
-            return Err(err("source post-state extent differs"));
-        }
+    if let Some(after) = after
+        && (actual_after.is_none() || after.scalars.len() != before.scalars.len())
+    {
+        return Err(err("source post-state extent differs"));
     }
     Ok(out)
 }
@@ -675,79 +677,78 @@ impl Negatives {
         d: &c::DecodedHistory,
         locals: &[usize],
     ) {
-        if !self.call_word || !self.call_site {
-            if let Some((i, j)) = actual.events.iter().enumerate().find_map(|(i, event)| {
+        if (!self.call_word || !self.call_site)
+            && let Some((i, j)) = actual.events.iter().enumerate().find_map(|(i, event)| {
                 event
                     .calls
                     .iter()
                     .enumerate()
                     .find(|(_, call)| !call.args.is_empty())
                     .map(|(j, _)| (i, j))
-            }) {
-                let mut wrong = actual.clone();
-                wrong.events[i].calls[j].args[0] ^= 1 << 56;
-                assert!(compare_calls(proof, e, h, &wrong, d).is_err());
-                self.call_word = true;
-                let mut wrong = actual.clone();
-                wrong.events[i].calls[j].offset ^= 1;
-                assert!(compare_calls(proof, e, h, &wrong, d).is_err());
-                self.call_site = true;
-            }
+            })
+        {
+            let mut wrong = actual.clone();
+            wrong.events[i].calls[j].args[0] ^= 1 << 56;
+            assert!(compare_calls(proof, e, h, &wrong, d).is_err());
+            self.call_word = true;
+            let mut wrong = actual.clone();
+            wrong.events[i].calls[j].offset ^= 1;
+            assert!(compare_calls(proof, e, h, &wrong, d).is_err());
+            self.call_site = true;
         }
-        if !self.byte {
-            if let Some((i, j)) = d.events.iter().enumerate().find_map(|(i, event)| {
+        if !self.byte
+            && let Some((i, j)) = d.events.iter().enumerate().find_map(|(i, event)| {
                 event
                     .storage
                     .iter()
                     .enumerate()
                     .find(|(_, storage)| matches!(storage, c::StorageEvent::Write { .. }))
                     .map(|(j, _)| (i, j))
-            }) {
-                let mut wrong = d.clone();
-                let c::StorageEvent::Write { byte, .. } = &mut wrong.events[i].storage[j] else {
-                    unreachable!()
-                };
-                *byte ^= 1;
-                assert!(c::compare(h, &wrong, locals).is_err());
-                self.byte = true;
-            }
+            })
+        {
+            let mut wrong = d.clone();
+            let c::StorageEvent::Write { byte, .. } = &mut wrong.events[i].storage[j] else {
+                unreachable!()
+            };
+            *byte ^= 1;
+            assert!(c::compare(h, &wrong, locals).is_err());
+            self.byte = true;
         }
-        if !self.order {
-            if let Some((i, j)) = d.events.iter().enumerate().find_map(|(i, event)| {
+        if !self.order
+            && let Some((i, j)) = d.events.iter().enumerate().find_map(|(i, event)| {
                 event
                     .storage
                     .windows(2)
                     .position(|pair| pair[0] != pair[1])
                     .map(|j| (i, j))
-            }) {
-                let mut wrong = d.clone();
-                wrong.events[i].storage.swap(j, j + 1);
-                assert!(c::compare(h, &wrong, locals).is_err());
-                self.order = true;
-            }
+            })
+        {
+            let mut wrong = d.clone();
+            wrong.events[i].storage.swap(j, j + 1);
+            assert!(c::compare(h, &wrong, locals).is_err());
+            self.order = true;
         }
-        if !self.owner {
-            if let Some(i) = d
+        if !self.owner
+            && let Some(i) = d
                 .events
                 .iter()
                 .position(|event| !event.after.mappings.is_empty())
-            {
-                let mut wrong = d.clone();
-                wrong.events[i].after.mappings[0].token ^= 1 << 56;
-                assert!(c::compare(h, &wrong, locals).is_err());
-                self.owner = true;
-            }
+        {
+            let mut wrong = d.clone();
+            wrong.events[i].after.mappings[0].token ^= 1 << 56;
+            assert!(c::compare(h, &wrong, locals).is_err());
+            self.owner = true;
         }
-        if !self.missing {
-            if let m::Completion::Missing(_) = &actual.completion {
-                let mut wrong = actual.clone();
-                let m::Completion::Missing(p) = &mut wrong.completion else {
-                    unreachable!()
-                };
-                p.pending_call.offset ^= 1;
-                assert!(compare_calls(proof, e, h, &wrong, d).is_err());
-                self.missing = true;
-            }
+        if !self.missing
+            && let m::Completion::Missing(_) = &actual.completion
+        {
+            let mut wrong = actual.clone();
+            let m::Completion::Missing(p) = &mut wrong.completion else {
+                unreachable!()
+            };
+            p.pending_call.offset ^= 1;
+            assert!(compare_calls(proof, e, h, &wrong, d).is_err());
+            self.missing = true;
         }
     }
     fn finish(self) {
