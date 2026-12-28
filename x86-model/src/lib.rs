@@ -1146,7 +1146,7 @@ impl Cpu<'_> {
                     {
                         return err("vector store outside modeled writable memory");
                     }
-                    // The fixed compiler zeroes its output staging area with
+                    // The fixed driver zeroes adjacent outgoing ABI words with
                     // unaligned 128-bit stores. Check the entire stack window
                     // before making the two observable little-endian writes.
                     Self::stack_range(addr, 8)?;
