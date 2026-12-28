@@ -3187,3 +3187,9 @@ fn private_sparse4096_public_denial_and_wrong_source_before_link() {
 mod own_model;
 #[cfg(test)]
 pub(crate) use own_model::check_own_fixed_map;
+
+#[cfg(all(test, unix))]
+#[path = "heap_wide_own_model.rs"]
+mod own_wide_model;
+#[cfg(all(test, unix))]
+pub(crate) use own_wide_model::{check_own_fixed_wide_map, own_wide_map_catalog};

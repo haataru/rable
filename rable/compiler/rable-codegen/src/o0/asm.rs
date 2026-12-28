@@ -5,6 +5,8 @@
 
 #[cfg(test)]
 pub(super) mod heap_associative;
+#[cfg(test)]
+pub(super) mod wide_map;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;

@@ -121,6 +121,14 @@ mod wide_call_catalog;
 mod wide_direct;
 #[cfg(test)]
 mod wide_direct_fixed_smoke;
+#[cfg(test)]
+mod wide_map_abi;
+#[cfg(test)]
+mod wide_map_emit;
+#[cfg(test)]
+mod wide_map_reloc;
+#[cfg(all(test, unix))]
+mod wide_map_validate;
 mod wide_validate;
 mod width;
 mod width_abi;

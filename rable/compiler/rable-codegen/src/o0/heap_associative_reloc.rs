@@ -28,7 +28,7 @@ fn same_site(a: SourceSite<'_>, b: SourceSite<'_>) -> bool {
         _ => false,
     }
 }
-fn runtime(p: Primitive) -> H {
+pub(super) fn runtime(p: Primitive) -> H {
     match p {
         Primitive::Create => H::Create,
         Primitive::Reserve => H::Reserve,
@@ -260,142 +260,174 @@ impl<'p> HeapAssociativeObject<'p> {
     /// Later binding of a retained linked image checks every caller byte and
     /// reloc target. It is not a linker, runtime proof or execution admission.
     pub(super) fn bind_linked_image(&self, image: &[u8]) -> R<&ObserverPlan> {
-        use cranelift_object::object::{
-            Architecture, Object, ObjectKind, ObjectSection, ObjectSymbol, SectionKind, SymbolKind,
-            read::elf::ElfFile64,
-        };
         self.check(self.proof)?;
-        let file = ElfFile64::<cranelift_object::object::Endianness>::parse(image)
-            .map_err(|why| err(&why.to_string()))?;
-        if file.kind() != ObjectKind::Executable
-            || file.architecture() != Architecture::X86_64
-            || !file.is_64()
-            || !file.is_little_endian()
-            || file.dynamic_symbols().next().is_some()
+        let marker = if self.view.set() {
+            RuntimeMarker::Set
+        } else {
+            RuntimeMarker::Map(None)
+        };
+        bind_fixed_heap_caller(image, &self.view.text, &self.view.calls, marker)?;
+        Ok(self.observer())
+    }
+}
+
+/// The exact original runtime mode marker expected by a sealed caller.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum RuntimeMarker {
+    Map(Option<u64>),
+    Set,
+}
+pub(super) fn bind_fixed_heap_caller(
+    image: &[u8],
+    text: &[u8],
+    calls: &[CallSite],
+    marker: RuntimeMarker,
+) -> R<()> {
+    let set = marker == RuntimeMarker::Set;
+    use cranelift_object::object::{
+        Architecture, Object, ObjectKind, ObjectSection, ObjectSymbol, SectionKind, SymbolKind,
+        read::elf::ElfFile64,
+    };
+
+    let file = ElfFile64::<cranelift_object::object::Endianness>::parse(image)
+        .map_err(|why| err(&why.to_string()))?;
+    if file.kind() != ObjectKind::Executable
+        || file.architecture() != Architecture::X86_64
+        || !file.is_64()
+        || !file.is_little_endian()
+        || file.dynamic_symbols().next().is_some()
+    {
+        return Err(err("linked static ELF container differs"));
+    }
+    // Exact full compiler-owned runtime catalog, including unused symbols.
+    // Map versus Set has a disjoint insertion symbol and marker.
+    let mut ranges = BTreeMap::new();
+    let mut symbols = BTreeMap::new();
+    let mut names = BTreeSet::from(["rable_main"]);
+    for h in H::ALL {
+        if h.signature(set).is_some() {
+            names.insert(h.name());
+        }
+    }
+    for name in names {
+        let mut found = file.symbols().filter(|s| s.name() == Ok(name));
+        let s = found
+            .next()
+            .ok_or_else(|| err("linked fixed caller/runtime symbol absent"))?;
+        if found.next().is_some()
+            || !s.is_definition()
+            || !s.is_global()
+            || s.is_weak()
+            || s.kind() != SymbolKind::Text
+            || s.size() == 0
         {
-            return Err(err("linked static ELF container differs"));
+            return Err(err("linked fixed function binding differs"));
         }
-        // Exact full compiler-owned runtime catalog, including unused symbols.
-        // Map versus Set has a disjoint insertion symbol and marker.
-        let mut ranges = BTreeMap::new();
-        let mut symbols = BTreeMap::new();
-        let mut names = BTreeSet::from(["rable_main"]);
-        for h in H::ALL {
-            if h.signature(self.view.set()).is_some() {
-                names.insert(h.name());
-            }
+        let sec = file
+            .section_by_index(
+                s.section_index()
+                    .ok_or_else(|| err("linked function section absent"))?,
+            )
+            .map_err(|why| err(&why.to_string()))?;
+        if sec.kind() != SectionKind::Text {
+            return Err(err("linked function outside text"));
         }
-        for name in names {
-            let mut found = file.symbols().filter(|s| s.name() == Ok(name));
-            let s = found
-                .next()
-                .ok_or_else(|| err("linked fixed caller/runtime symbol absent"))?;
-            if found.next().is_some()
-                || !s.is_definition()
-                || !s.is_global()
-                || s.is_weak()
-                || s.kind() != SymbolKind::Text
-                || s.size() == 0
-            {
-                return Err(err("linked fixed function binding differs"));
-            }
+        let data = sec
+            .data_range(s.address(), s.size())
+            .map_err(|why| err(&why.to_string()))?
+            .ok_or_else(|| err("linked function bytes absent"))?;
+        let end = s
+            .address()
+            .checked_add(s.size())
+            .ok_or_else(|| err("linked function extent overflow"))?;
+        if ranges.insert(s.address(), end).is_some() {
+            return Err(err("linked functions alias"));
+        }
+        symbols.insert(name, (s.address(), data));
+    }
+    let mut end = 0;
+    for (start, next) in ranges {
+        if start < end {
+            return Err(err("linked function range overlap"));
+        }
+        end = next;
+    }
+    let wrong = if set {
+        H::Put.name()
+    } else {
+        H::SetInsert.name()
+    };
+    if file.symbols().any(|s|matches!(s.name(),Ok(n) if n==wrong || n=="rable_map_iter_mode" || n=="rable_map_iter_state")){return Err(err("linked runtime crosses original storage mode"));}
+    let expected = match marker {
+        RuntimeMarker::Map(None) => None,
+        RuntimeMarker::Map(Some(v)) => Some(("rable_map_tier", v)),
+        RuntimeMarker::Set => Some(("rable_set_mode", 1u64)),
+    };
+    let mut markers = file
+        .symbols()
+        .filter(|s| matches!(s.name(), Ok("rable_map_tier" | "rable_set_mode")));
+    match (expected, markers.next()) {
+        (None, None) => {}
+        (Some((name, value)), Some(s)) if markers.next().is_none() => {
             let sec = file
                 .section_by_index(
                     s.section_index()
-                        .ok_or_else(|| err("linked function section absent"))?,
+                        .ok_or_else(|| err("collection mode section absent"))?,
                 )
                 .map_err(|why| err(&why.to_string()))?;
-            if sec.kind() != SectionKind::Text {
-                return Err(err("linked function outside text"));
+            if s.name() != Ok(name)
+                || !s.is_definition()
+                || !s.is_global()
+                || s.is_weak()
+                || s.kind() != SymbolKind::Data
+                || s.size() != 8
+                || sec.kind() != SectionKind::ReadOnlyData
+                || sec.align() < 8
+                || !s.address().is_multiple_of(8)
+                || sec
+                    .data_range(s.address(), s.size())
+                    .map_err(|why| err(&why.to_string()))?
+                    != Some(value.to_le_bytes().as_slice())
+            {
+                return Err(err("linked collection mode marker differs"));
             }
-            let data = sec
-                .data_range(s.address(), s.size())
-                .map_err(|why| err(&why.to_string()))?
-                .ok_or_else(|| err("linked function bytes absent"))?;
-            let end = s
-                .address()
-                .checked_add(s.size())
-                .ok_or_else(|| err("linked function extent overflow"))?;
-            if ranges.insert(s.address(), end).is_some() {
-                return Err(err("linked functions alias"));
-            }
-            symbols.insert(name, (s.address(), data));
         }
-        let mut end = 0;
-        for (start, next) in ranges {
-            if start < end {
-                return Err(err("linked function range overlap"));
-            }
-            end = next;
-        }
-        let wrong = if self.view.set() {
-            H::Put.name()
-        } else {
-            H::SetInsert.name()
-        };
-        if file.symbols().any(|s|matches!(s.name(),Ok(n) if n==wrong || n=="rable_map_tier" || n=="rable_map_iter_mode" || n=="rable_map_iter_state")){return Err(err("linked runtime crosses original narrow storage mode"));}
-        let mut markers = file.symbols().filter(|s| s.name() == Ok("rable_set_mode"));
-        match (self.view.set(), markers.next()) {
-            (false, None) => {}
-            (true, Some(s)) if markers.next().is_none() => {
-                let sec = file
-                    .section_by_index(
-                        s.section_index()
-                            .ok_or_else(|| err("Set mode section absent"))?,
-                    )
-                    .map_err(|why| err(&why.to_string()))?;
-                if !s.is_definition()
-                    || !s.is_global()
-                    || s.is_weak()
-                    || s.kind() != SymbolKind::Data
-                    || s.size() != 8
-                    || sec.kind() != SectionKind::ReadOnlyData
-                    || sec.align() < 8
-                    || !s.address().is_multiple_of(8)
-                    || sec
-                        .data_range(s.address(), s.size())
-                        .map_err(|why| err(&why.to_string()))?
-                        != Some(1u64.to_le_bytes().as_slice())
-                {
-                    return Err(err("linked Set mode marker differs"));
-                }
-            }
-            _ => return Err(err("linked Set mode marker inventory differs")),
-        }
-        let (base, actual) = symbols["rable_main"];
-        let mut expected = self.view.text.clone();
-        if actual.len() != expected.len() {
-            return Err(err("linked exact caller extent differs"));
-        }
-        for c in &self.view.calls {
-            let h = H::ALL
-                .into_iter()
-                .find(|h| h.id() == c.callee)
-                .ok_or_else(|| err("linked unknown runtime ID"))?;
-            if actual.get(c.opcode_offset) != Some(&0xe8) {
-                return Err(err("linked caller E8 opcode differs"));
-            }
-            let field = actual
-                .get(c.opcode_offset + 1..c.next_offset)
-                .ok_or_else(|| err("linked call field absent"))?;
-            let disp = i32::from_le_bytes(
-                field
-                    .try_into()
-                    .map_err(|_| err("linked rel32 extent differs"))?,
-            );
-            let next = base
-                .checked_add(c.next_offset as u64)
-                .ok_or_else(|| err("linked next address overflow"))?;
-            if next.checked_add_signed(i64::from(disp)) != Some(symbols[h.name()].0) {
-                return Err(err("linked call target differs"));
-            }
-            expected[c.opcode_offset + 1..c.next_offset].copy_from_slice(field);
-        }
-        if actual != expected.as_slice() {
-            return Err(err("linked caller bytes outside relocation fields differ"));
-        }
-        Ok(self.observer())
+        _ => return Err(err("linked collection mode marker inventory differs")),
     }
+    let (base, actual) = symbols["rable_main"];
+    let mut expected = text.to_vec();
+    if actual.len() != expected.len() {
+        return Err(err("linked exact caller extent differs"));
+    }
+    for c in calls {
+        let h = H::ALL
+            .into_iter()
+            .find(|h| h.id() == c.callee)
+            .ok_or_else(|| err("linked unknown runtime ID"))?;
+        if actual.get(c.opcode_offset) != Some(&0xe8) {
+            return Err(err("linked caller E8 opcode differs"));
+        }
+        let field = actual
+            .get(c.opcode_offset + 1..c.next_offset)
+            .ok_or_else(|| err("linked call field absent"))?;
+        let disp = i32::from_le_bytes(
+            field
+                .try_into()
+                .map_err(|_| err("linked rel32 extent differs"))?,
+        );
+        let next = base
+            .checked_add(c.next_offset as u64)
+            .ok_or_else(|| err("linked next address overflow"))?;
+        if next.checked_add_signed(i64::from(disp)) != Some(symbols[h.name()].0) {
+            return Err(err("linked call target differs"));
+        }
+        expected[c.opcode_offset + 1..c.next_offset].copy_from_slice(field);
+    }
+    if actual != expected.as_slice() {
+        return Err(err("linked caller bytes outside relocation fields differ"));
+    }
+
+    Ok(())
 }
 
 #[cfg(test)]
