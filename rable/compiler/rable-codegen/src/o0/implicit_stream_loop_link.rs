@@ -327,3 +327,6 @@ fn actual_own_o0_original_scalar_stream_ranked_fixed_rows_no_launch() {
     }
     assert_eq!(total, (152, 72));
 }
+
+#[path = "implicit_stream_loop_fixed_smoke.rs"]
+mod fixed_smoke;
