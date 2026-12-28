@@ -526,6 +526,18 @@ fn check_fixed_proof(
                 let [read] = observation.resource.reads.as_slice() else {
                     return Err("fixed source history must read actual owner length".into());
                 };
+                let Some(CanonicalInstruction::Resource(ex::Instruction::Len {
+                    owner: ex::ReadAccess::Owned(owner),
+                    dest,
+                })) = frame
+                    .blocks
+                    .get(read.site.block)
+                    .and_then(|b| b.instructions.get(read.site.instruction))
+                else {
+                    return Err(
+                        "fixed ordinary operand is not the exact planned owned Len site".into(),
+                    );
+                };
                 if call.site != pure.site
                     || call.dest != pure.dest.index()
                     || call.arguments != [SourceValue::U64(1)]
@@ -535,9 +547,12 @@ fn check_fixed_proof(
                     || live.bytes != [42]
                     || read.site.function != frame.function
                     || read.site.dest != input.index()
+                    || read.site.owner != owner.index()
+                    || *dest != *input
+                    || read.role != rable_semantics::resource_reference::StorageReadRole::Owned
                     || read.site.activation != call.activation
                     || read.owner != *live
-                    || read.legacy_events_before > call.legacy_events_before
+                    || read.legacy_events_before != call.legacy_events_before
                     || read.operation != (StorageRead::Len { result: 1 })
                     || !observation.resource.report.live.is_empty()
                     || observation.missing_reserve.is_some()
@@ -1066,6 +1081,26 @@ fn private_canonical_mixed_resource_exact_original_metadata_without_launch() {
             |call| call.target == ResourceGraphTarget::Primitive(ResourceFixturePrimitive::Len)
         )
     );
+    // Both altered helper text and a changed direct-call displacement must
+    // fail the exact linked closure check. No executable image is written.
+    let file = ElfFile64::<cranelift_object::object::Endianness>::parse(&*artifact.bytes).unwrap();
+    let offset = |name: &str| {
+        let symbol = file
+            .symbols()
+            .find(|symbol| symbol.name() == Ok(name))
+            .unwrap();
+        let section = file
+            .section_by_index(symbol.section_index().unwrap())
+            .unwrap();
+        let (start, _) = section.file_range().unwrap();
+        usize::try_from(start + symbol.address() - section.address()).unwrap()
+    };
+    let mut changed_helper = artifact.bytes.clone();
+    changed_helper[offset("rable_fn_0")] ^= 1;
+    assert!(bind_companion(&artifact.companion_object, &changed_helper, &artifact.mixed).is_err());
+    let mut changed_call = artifact.bytes.clone();
+    changed_call[offset("rable_main") + artifact.mixed.pure.offset as usize + 1] ^= 1;
+    assert!(bind_companion(&artifact.companion_object, &changed_call, &artifact.mixed).is_err());
     // A real linked object was produced and retained read-only. This test
     // deliberately makes no whole-image or physical execution claim.
     artifact.check().unwrap();
