@@ -1,4 +1,5 @@
 //! Private source-owned whole-image projection; no native File or image admission.
+use super::path_buffer::{lower_path_buffer_source, preserves_concrete};
 use super::*;
 
 const PACK: &str = "pack";
@@ -11,7 +12,17 @@ pub const PATH_IMAGE_WORDS: usize = PATH_IMAGE_MAX_BYTES / 8;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PathImage {
     original: ast::Program,
+    project: Option<Vec<PathImageModuleSource>>,
     buffer: PathBuffer,
+}
+
+/// Exact UTF-8 module source. The complete bytes and logical path are kept
+/// together, rather than a caller-supplied digest or pre-elaborated graph.
+/// No filesystem path is opened by this model-only constructor.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PathImageModuleSource {
+    pub path: Vec<String>,
+    pub source: String,
 }
 
 pub struct PathImageEntries<'a> {
@@ -24,12 +35,18 @@ impl PathImage {
     pub fn buffer(&self) -> &PathBuffer {
         &self.buffer
     }
+    pub fn project_modules(&self) -> Option<&[PathImageModuleSource]> {
+        self.project.as_deref()
+    }
     pub fn projection(&self) -> &Program {
         self.buffer.projection()
     }
     pub fn checked_entries(&self) -> Result<PathImageEntries<'_>, String> {
-        let rebuilt = lower_path_image_standalone(&self.original)
-            .map_err(|why| format!("path image reconstruction: {why:?}"))?;
+        let rebuilt = match &self.project {
+            Some(modules) => lower_path_image_project(modules),
+            None => lower_path_image_standalone(&self.original),
+        }
+        .map_err(|why| format!("path image reconstruction: {why:?}"))?;
         if self != &rebuilt {
             return Err("path image differs from exact source reconstruction".into());
         }
@@ -86,6 +103,58 @@ impl PathImage {
 }
 
 pub fn lower_path_image_standalone(source: &ast::Program) -> Result<PathImage, Vec<Diagnostic>> {
+    lower_path_image_source(source, None)
+}
+
+/// Explicit private project entry. Parse and resolve the retained original
+/// modules using ordinary project elaboration. Generic specialization is
+/// performed by the existing lowerer before proof; runtime source bytes are
+/// not among these module inputs and cannot specialize this graph.
+pub fn lower_path_image_project(
+    modules: &[PathImageModuleSource],
+) -> Result<PathImage, Vec<Diagnostic>> {
+    let fail = |m| err(Span::default(), m);
+    if modules.is_empty() || modules.len() > 32 {
+        return Err(fail(
+            "path image project module count outside private bound",
+        ));
+    }
+    let mut paths = BTreeSet::new();
+    let mut offset = 0usize;
+    let mut units = Vec::new();
+    for m in modules {
+        if m.source.len() > 262_144 || !paths.insert(m.path.clone()) {
+            return Err(fail(
+                "path image project repeated module or source outside private bound",
+            ));
+        }
+        let file = ast::parse_project_module(&m.source)?;
+        units.push(RawModuleUnit {
+            path: m.path.clone(),
+            file,
+            offset,
+        });
+        offset = offset
+            .checked_add(m.source.len())
+            .and_then(|n| n.checked_add(1))
+            .ok_or_else(|| fail("path image project source offset overflow"))?;
+        if offset > 1_048_576 {
+            return Err(fail(
+                "path image project source total outside private bound",
+            ));
+        }
+    }
+    if !paths.contains(&Vec::<String>::new()) {
+        return Err(fail("path image project requires exact root source"));
+    }
+    let source = crate::resolve_project_modules(units)?;
+    lower_path_image_source(&source, Some(modules.to_vec()))
+}
+
+fn lower_path_image_source(
+    source: &ast::Program,
+    project: Option<Vec<PathImageModuleSource>>,
+) -> Result<PathImage, Vec<Diagnostic>> {
     let span = Span::default();
     let fail = |m| err(span, m);
     if source
@@ -96,7 +165,12 @@ pub fn lower_path_image_standalone(source: &ast::Program) -> Result<PathImage, V
         return Err(fail("image source contains reserved wrapper"));
     }
     // Complete original source is checked BEFORE introducing either wrapper.
-    lower_path_buffer_standalone(source)?;
+    lower_path_buffer_source(source, project.is_some())?;
+    let before = if project.is_some() {
+        Some(lower(source)?)
+    } else {
+        None
+    };
     let select = |name| {
         let mut selected = source
             .functions
@@ -157,9 +231,20 @@ pub fn lower_path_image_standalone(source: &ast::Program) -> Result<PathImage, V
     let mut transformed = source.clone();
     transformed.functions[emit_index].ensures.extend(ensures);
     transformed.functions.extend([pack_wrapper, emit_wrapper]);
-    let buffer = lower_path_buffer_standalone(&transformed)?;
+    let buffer = lower_path_buffer_source(&transformed, project.is_some())?;
+    if let Some(before) = before
+        && !preserves_concrete(
+            &before,
+            buffer.projection(),
+            &["__rable_path_buffer_compile", PACK_WRAPPER, EMIT_WRAPPER],
+            &[("compile", 1), (EMIT, 3)],
+        )
+    {
+        return Err(fail("project path image changed original concrete graph"));
+    }
     let image = PathImage {
         original: source.clone(),
+        project,
         buffer,
     };
     image.entries().map_err(|why| err(span, why))?;

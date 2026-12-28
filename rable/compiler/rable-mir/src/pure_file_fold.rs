@@ -22,8 +22,8 @@ pub use path_buffer::{
     PATH_BUFFER_MAX_INPUT, PATH_BUFFER_MAX_OUTPUT, PathBuffer, lower_path_buffer_standalone,
 };
 pub use path_image::{
-    PATH_IMAGE_MAX_BYTES, PATH_IMAGE_WORDS, PathImage, PathImageEntries,
-    lower_path_image_standalone,
+    PATH_IMAGE_MAX_BYTES, PATH_IMAGE_WORDS, PathImage, PathImageEntries, PathImageModuleSource,
+    lower_path_image_project, lower_path_image_standalone,
 };
 pub use path_report::{
     PATH_REPORT_MAX_INPUT, PATH_REPORT_MAX_OUTPUT, PATH_REPORT_MAX_PATH, PathFileReport,

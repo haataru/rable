@@ -59,6 +59,12 @@ pub(super) struct AppendHeapAccess {
     pub(super) write: bool,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct PathImageMapAccess {
+    pub address: u64,
+    pub byte: u8,
+    pub write: bool,
+}
 pub(super) struct Memory {
     static_regions: Vec<Region>,
     maps: Vec<Region>,
@@ -69,6 +75,8 @@ pub(super) struct Memory {
     resource: Option<ResourceSchedule>,
     heap_map: Option<HeapMapSchedule>,
     append_access: RefCell<Option<Vec<AppendHeapAccess>>>,
+    path_image_mode: bool,
+    path_image_access: RefCell<Option<Vec<PathImageMapAccess>>>,
 }
 
 fn zeros(len: usize) -> Result<Vec<u8>, String> {
@@ -95,6 +103,8 @@ impl Memory {
             resource: None,
             heap_map: None,
             append_access: RefCell::new(None),
+            path_image_mode: false,
+            path_image_access: RefCell::new(None),
         })
     }
 
@@ -428,10 +438,74 @@ impl Memory {
         Ok(())
     }
 
+    pub(super) fn new_path_image_fixture() -> Result<Self, String> {
+        let mut memory = Self::new(312)?;
+        memory.path_image_mode = true;
+        Ok(memory)
+    }
+    pub(super) fn is_path_image_fixture(&self) -> bool {
+        self.path_image_mode
+    }
+    pub(super) fn begin_path_image_runtime(&mut self) -> Result<(), String> {
+        if !self.path_image_mode || self.path_image_access.get_mut().is_some() {
+            return Err("unexpected path runtime activation".into());
+        }
+        *self.path_image_access.get_mut() = Some(Vec::new());
+        Ok(())
+    }
+    pub(super) fn finish_path_image_runtime(&mut self) -> Result<Vec<PathImageMapAccess>, String> {
+        self.path_image_access
+            .get_mut()
+            .take()
+            .ok_or("missing path runtime activation".into())
+    }
+    fn path_image_access_allowed(
+        mode: bool,
+        log: &RefCell<Option<Vec<PathImageMapAccess>>>,
+        addr: u64,
+        bytes: &[u8],
+        write: bool,
+        mapped: bool,
+    ) -> bool {
+        if !mode {
+            return true;
+        }
+        let mut log = log.borrow_mut();
+        let Some(access) = log.as_mut() else {
+            return false;
+        };
+        if !mapped {
+            return true;
+        } // static runtime access: separate descriptor snapshot
+        if access
+            .len()
+            .checked_add(bytes.len())
+            .is_none_or(|n| n > 16384)
+        {
+            return false;
+        }
+        for (i, &byte) in bytes.iter().enumerate() {
+            access.push(PathImageMapAccess {
+                address: addr + i as u64,
+                byte,
+                write,
+            });
+        }
+        true
+    }
     pub(super) fn read(&self, addr: u64, out: &mut [u8]) -> bool {
         for region in &self.static_regions {
             if let Some(off) = region.offset(addr, out.len()) {
-                if !Self::heap_map_control_access(&self.heap_map, addr, out.len(), false) {
+                if !Self::heap_map_control_access(&self.heap_map, addr, out.len(), false)
+                    || !Self::path_image_access_allowed(
+                        self.path_image_mode,
+                        &self.path_image_access,
+                        addr,
+                        &region.bytes[off..off + out.len()],
+                        false,
+                        false,
+                    )
+                {
                     return false;
                 }
                 out.copy_from_slice(&region.bytes[off..off + out.len()]);
@@ -443,6 +517,14 @@ impl Memory {
                 let bytes = &region.bytes[off..off + out.len()];
                 if !Self::heap_map_access(&self.heap_map, addr, bytes, false)
                     || !Self::append_log(&self.append_access, addr, bytes, false)
+                    || !Self::path_image_access_allowed(
+                        self.path_image_mode,
+                        &self.path_image_access,
+                        addr,
+                        bytes,
+                        false,
+                        true,
+                    )
                 {
                     return false;
                 }
@@ -456,7 +538,16 @@ impl Memory {
     pub(super) fn write(&mut self, addr: u64, src: &[u8]) -> bool {
         for region in &mut self.static_regions {
             if let Some(off) = region.offset(addr, src.len()) {
-                if !Self::heap_map_control_access(&self.heap_map, addr, src.len(), true) {
+                if !Self::heap_map_control_access(&self.heap_map, addr, src.len(), true)
+                    || !Self::path_image_access_allowed(
+                        self.path_image_mode,
+                        &self.path_image_access,
+                        addr,
+                        src,
+                        true,
+                        false,
+                    )
+                {
                     return false;
                 }
                 region.bytes[off..off + src.len()].copy_from_slice(src);
@@ -467,6 +558,14 @@ impl Memory {
             if let Some(off) = region.offset(addr, src.len()) {
                 if !Self::heap_map_access(&self.heap_map, addr, src, true)
                     || !Self::append_log(&self.append_access, addr, src, true)
+                    || !Self::path_image_access_allowed(
+                        self.path_image_mode,
+                        &self.path_image_access,
+                        addr,
+                        src,
+                        true,
+                        true,
+                    )
                 {
                     return false;
                 }
@@ -531,6 +630,34 @@ impl Memory {
             }
         }
         Err("file read destination outside live mapped memory".into())
+    }
+
+    /// Snapshot one exact live path-driver mapping without logging observer
+    /// inspection as a decoded memory access. No page slack, static regions
+    /// or released addresses can satisfy this check.
+    pub(super) fn path_image_mapping(&self, base: u64, capacity: usize) -> Result<Vec<u8>, String> {
+        self.maps
+            .iter()
+            .find(|m| m.addr == base && m.bytes.len() == capacity)
+            .map(|m| m.bytes.clone())
+            .ok_or_else(|| "path image Buffer descriptor has no exact live mapping".into())
+    }
+
+    pub(super) fn path_image_map_catalog(&self) -> Vec<(u64, usize)> {
+        self.maps.iter().map(|m| (m.addr, m.bytes.len())).collect()
+    }
+
+    /// Exact separately authenticated writable descriptor range.
+    pub(super) fn path_image_static(&self, base: u64, len: usize) -> Result<Vec<u8>, String> {
+        self.static_regions
+            .iter()
+            .find_map(|r| {
+                r.offset(base, len)
+                    .map(|off| r.bytes[off..off + len].to_vec())
+            })
+            .ok_or_else(|| {
+                "path image descriptor range outside modeled writable static bytes".into()
+            })
     }
 
     pub(super) fn has_live_maps(&self) -> bool {

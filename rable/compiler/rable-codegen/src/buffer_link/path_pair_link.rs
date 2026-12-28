@@ -918,3 +918,6 @@ fn private_path_link_retained_exact_four_objects_no_launch() {
     // directory extent may legitimately remain changed, so do not weaken
     // the baseline or resume using this candidate after the negative case.
 }
+
+#[path = "path_pair_model_tests.rs"]
+mod path_pair_model_tests;
