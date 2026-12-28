@@ -24,6 +24,7 @@ mod file_fold_contract_emit;
 mod file_fold_source_trace;
 mod file_prefix_lower;
 mod fixed_smoke;
+mod fold_aggregate_emit;
 mod freestanding_object;
 mod line_callback_plan;
 mod line_callback_scalar;
