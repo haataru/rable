@@ -3030,7 +3030,10 @@ fn invoke_traced(
     for e in &f.requires {
         frame.check(e, "precondition false")?;
     }
-    let activation = if let Some(trace) = trace.as_mut().filter(|t| t.loop_events.is_none()) {
+    let activation = if let Some(trace) = trace
+        .as_mut()
+        .filter(|t| t.loop_events.is_none() && t.copy_events.is_none())
+    {
         if depth > 8 {
             return Err(Stop::Limit);
         }
@@ -3270,7 +3273,10 @@ fn invoke_traced(
                         },
                     )?;
                 }
-                if let Some(trace) = trace.as_mut().filter(|t| t.loop_events.is_none()) {
+                if let Some(trace) = trace
+                    .as_mut()
+                    .filter(|t| t.loop_events.is_none() && t.copy_events.is_none())
+                {
                     trace.emit(O0CallEvent::Return {
                         activation: activation.ok_or(Stop::Limit)?,
                         value: scalar_word(&value)?,
