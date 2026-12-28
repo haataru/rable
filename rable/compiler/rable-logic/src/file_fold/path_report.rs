@@ -3,10 +3,11 @@
 //! transport is a bounded mathematical reference, not a proof of host IO,
 //! startup argument handling, native File capabilities or executable code.
 use super::*;
-use rable_mir::pure_file_fold::{PATH_REPORT_MAX_INPUT, PATH_REPORT_MAX_OUTPUT, PATH_REPORT_MAX_PATH, PathFileReport};
+use rable_mir::pure_file_fold::{
+    PATH_REPORT_MAX_INPUT, PATH_REPORT_MAX_OUTPUT, PATH_REPORT_MAX_PATH, PathFileReport,
+};
 use rable_semantics::{
-    bounded_file_report_reference::ReportWords,
-    path_file_report_reference as transport,
+    bounded_file_report_reference::ReportWords, path_file_report_reference as transport,
 };
 
 const _: () = assert!(
@@ -79,13 +80,21 @@ pub fn verify_path_file_report(
 ) -> Result<VerifiedPathFileReport, PathReportProofError> {
     source.checked().map_err(PathReportProofError::Shape)?;
     let fold = source.report().fold();
-    let entries = fold.checked_entries().map_err(PathReportProofError::Shape)?;
-    let report_entry = source.report().checked_entry().map_err(PathReportProofError::Shape)?;
+    let entries = fold
+        .checked_entries()
+        .map_err(PathReportProofError::Shape)?;
+    let report_entry = source
+        .report()
+        .checked_entry()
+        .map_err(PathReportProofError::Shape)?;
     let fold_verified = verify(fold.projection());
-    if !fold_verified.findings.iter().all(|f| f.verdict == Verdict::Proved)
-        || ![&entries.step.name, &entries.finish.name].iter().all(|name| {
-            fold_verified.findings.iter().any(|f| &f.function == *name)
-        })
+    if !fold_verified
+        .findings
+        .iter()
+        .all(|f| f.verdict == Verdict::Proved)
+        || ![&entries.step.name, &entries.finish.name]
+            .iter()
+            .all(|name| fold_verified.findings.iter().any(|f| &f.function == *name))
     {
         return Err(PathReportProofError::Ordinary(fold_verified.findings));
     }
@@ -93,8 +102,14 @@ pub fn verify_path_file_report(
         return Err(PathReportProofError::Ordinary(fold_verified.findings));
     };
     let report_verified = verify(source.report().projection());
-    if !report_verified.findings.iter().all(|f| f.verdict == Verdict::Proved)
-        || !report_verified.findings.iter().any(|f| f.function == report_entry.name)
+    if !report_verified
+        .findings
+        .iter()
+        .all(|f| f.verdict == Verdict::Proved)
+        || !report_verified
+            .findings
+            .iter()
+            .any(|f| f.function == report_entry.name)
     {
         return Err(PathReportProofError::Ordinary(report_verified.findings));
     }
@@ -140,7 +155,11 @@ impl VerifiedPathFileReport {
         self.check().map_err(PathReportError::Binding)?;
         let fold = self.source.report().fold();
         let entries = fold.checked_entries().map_err(PathReportError::Binding)?;
-        let formatter = self.source.report().checked_entry().map_err(PathReportError::Binding)?;
+        let formatter = self
+            .source
+            .report()
+            .checked_entry()
+            .map_err(PathReportError::Binding)?;
         let mut computation = None;
         let transport = transport::observe(self.source.input_limit(), schedule, |bytes| {
             let initial = CopyFileFoldState::from_value(
@@ -164,7 +183,12 @@ impl VerifiedPathFileReport {
                 let result = invoke(
                     fold.projection(),
                     entries.step,
-                    &[state.encode(entries.state_ty)?, Value::U64(lo), Value::U64(hi), Value::U64(used)],
+                    &[
+                        state.encode(entries.state_ty)?,
+                        Value::U64(lo),
+                        Value::U64(hi),
+                        Value::U64(used),
+                    ],
                 )?;
                 let after = CopyFileFoldState::from_value(result, entries.state_ty)?;
                 transitions.push(PathReportTransition {
@@ -201,7 +225,11 @@ impl VerifiedPathFileReport {
             if *used > transport::MAX_OUTPUT as u64 {
                 return Err(PathReportEvaluationError::FormatterExtent(*used));
             }
-            let words = ReportWords { lo: *lo, hi: *hi, used: *used };
+            let words = ReportWords {
+                lo: *lo,
+                hi: *hi,
+                used: *used,
+            };
             let active = words.bytes()[..*used as usize].to_vec();
             computation = Some(PathReportComputation {
                 initial,
@@ -213,6 +241,9 @@ impl VerifiedPathFileReport {
             Ok((application_status, active))
         })
         .map_err(PathReportError::Transport)?;
-        Ok(PathReportObservation { transport, computation })
+        Ok(PathReportObservation {
+            transport,
+            computation,
+        })
     }
 }

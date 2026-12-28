@@ -229,7 +229,12 @@ pub fn observe<E>(
     // bounded witness prefix; path validation still checks the full input.
     let mut r = Report {
         input_path: schedule.input_path.iter().take(MAX_PATH).copied().collect(),
-        output_path: schedule.output_path.iter().take(MAX_PATH).copied().collect(),
+        output_path: schedule
+            .output_path
+            .iter()
+            .take(MAX_PATH)
+            .copied()
+            .collect(),
         input_path_len: schedule.input_path.len(),
         output_path_len: schedule.output_path.len(),
         completion: Completion::Missing(Stage::ReadOpen),
@@ -279,7 +284,11 @@ pub fn observe<E>(
     loop {
         let offset = r.acquired.len();
         let probe = offset == input_limit;
-        let requested = if probe { 1 } else { (input_limit - offset).min(CHUNK) };
+        let requested = if probe {
+            1
+        } else {
+            (input_limit - offset).min(CHUNK)
+        };
         let Some(reply) = schedule.reads.get(r.consumed_reads) else {
             r.completion = Completion::Missing(Stage::Read);
             return Ok(r);
@@ -304,7 +313,7 @@ pub fn observe<E>(
             Read::Error => {
                 r.input_offset_known = false;
                 (&[][..], Some(InputTerminal::Error))
-            },
+            }
         };
         r.consumed_reads += 1;
         r.reads.push(ReadEvent {
@@ -451,7 +460,9 @@ pub fn observe<E>(
     } else {
         match r.output_terminal {
             Some(OutputTerminal::Complete) => Completion::Returned(application_status),
-            Some(OutputTerminal::ZeroProgress) => Completion::Transport(Transport::WriteZeroProgress),
+            Some(OutputTerminal::ZeroProgress) => {
+                Completion::Transport(Transport::WriteZeroProgress)
+            }
             Some(OutputTerminal::Error) => Completion::Transport(Transport::WriteError),
             None => unreachable!("only terminal write reaches close"),
         }
