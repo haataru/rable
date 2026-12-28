@@ -275,3 +275,9 @@ No new physical launch is performed by this integration; those harnesses
 remain explicitly ignored opt-in gates. These are additions to private
 evidence and do not change the default backend, public build selection,
 or the scope of the real experimental ordinary library.
+
+Borrowed iterator normal native acceptance at 48a135f4 separately retained
+the two original images, 3 and 15 model histories (18 total), and observed
+the normal statuses 73 and 1. The original source/proof/owner/event
+comparison and exact retained image checks are prerequisites to that
+one fixed smoke. It remains ignored; this integration never repeats it.
