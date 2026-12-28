@@ -257,7 +257,7 @@ fn append(dst: usize, src: usize, success: usize) -> Vec<Step> {
         ],
     )]
 }
-fn op_steps(op: &Op) -> R<Vec<Step>> {
+pub(super) fn op_steps(op: &Op) -> R<Vec<Step>> {
     let reply = temp(Scratch::Reply);
     Ok(match *op {
         Op::Assign { dest, value } => vec![store(dest, operand(value))],
@@ -366,7 +366,7 @@ fn op_steps(op: &Op) -> R<Vec<Step>> {
         }
     })
 }
-fn exit_steps(exit: &Exit) -> R<Vec<Step>> {
+pub(super) fn exit_steps(exit: &Exit) -> R<Vec<Step>> {
     let r = temp(Scratch::Reply);
     Ok(match *exit {
         Exit::Goto(next) => vec![Step::Goto(next)],
@@ -488,7 +488,7 @@ pub(super) struct Layout {
     pub(super) frame_bytes: usize,
 }
 impl Layout {
-    fn new(f: &BufferFunction) -> Self {
+    pub(super) fn new(f: &BufferFunction) -> Self {
         let len = f.locals.len();
         let slots = len + 3;
         Self {
@@ -524,7 +524,7 @@ pub(super) struct Payload<'p> {
     pub(super) imports: BTreeSet<Runtime>,
     pub(super) needs: RuntimeNeeds,
 }
-fn scan(steps: &[Step], imports: &mut BTreeSet<Runtime>) -> R<()> {
+pub(super) fn scan(steps: &[Step], imports: &mut BTreeSet<Runtime>) -> R<()> {
     for step in steps {
         match step {
             Step::Call { runtime, args, .. } => {
