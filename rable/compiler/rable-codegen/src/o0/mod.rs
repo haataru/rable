@@ -5,6 +5,7 @@ mod asm;
 mod call_lower;
 mod direct;
 mod direct_abi;
+mod direct_smoke;
 mod direct_validate;
 mod elf;
 mod fixed_smoke;
