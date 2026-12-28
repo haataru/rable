@@ -62,3 +62,27 @@ proof instance or route. Neither mode provides a path or execution API.
 The separate fixed no-launch interface regression uses the same original
 independent comparators; physical acceptance remains isolated and ignored.
 No existing public/default route changes.
+
+## Fixed composed typed Vector
+
+The separate exact typed Vector model candidate `33994e2a` and fixed
+physical gate `1400db7f` use the own O0 typed resource ABI, whole packed
+Vector emitter, exact local/runtime ET_REL relocations and the existing
+independent source/byte/machine correspondence. Four original fixtures
+cover a packed record, fresh owner, distinct nominal peer with the same
+layout, and repeated owner transfer/growth. The 20 full schedules and 16
+short histories match the original bounded proof, including signed
+minimum bytes, denied growth preservation, independent owners and exact
+retirement. These are model observations.
+
+All four fixed original normal Linux processes were separately approved
+after full same-image preflight and returned **173, 181, 173, 173**.
+No forced physical allocation denial or physical event chronology is
+claimed, and the ignored physical gate is not run by the default suite.
+
+The common private resource interface adds `FixedTypedVector` only for
+these four exact source modules and their original borrowed typed ABI.
+It retains the original object, linked image, complete correspondence
+facts and all actual full/short machine observations or independently
+checked exhaustion diagnostics. Other typed resource modes remain
+separate; no public/default change or runtime replacement.
