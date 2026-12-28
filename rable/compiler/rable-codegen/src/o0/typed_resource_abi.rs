@@ -1389,12 +1389,23 @@ mod tests {
                 .any(|f| matches!(f.abi(), TypedAbi::Owner { take: Some(_), .. }))
         );
 
-        let verified = proof(include_str!(
+        // A one-frame native profile cannot silently acquire composed
+        // admission. Equal-width distinct nominal owners are exercised in
+        // the existing accepted composed mutation fixture below.
+        let one = proof(include_str!(
             "../../../../examples/closed-typed-sequence/distinct-records.rb"
         ));
-        let graph = prepare_composed_byte_graph(&verified).unwrap();
-        let machine = prepare_composed_typed_machine_layout(&graph).unwrap();
-        let abi = TypedResourceAbi::new(TypedProfile::Vector(&machine)).unwrap();
+        assert!(prepare_composed_byte_graph(&one).is_err());
+    }
+
+    #[test]
+    fn typed_mutation_selected_runtime_and_markers() {
+        let verified = proof(include_str!(
+            "../../../../examples/closed-typed-sequence/composed-mixed.rb"
+        ));
+        let graph = prepare_composed_mutation_graph(&verified).unwrap();
+        let machine = prepare_composed_mutation_machine_layout(&graph).unwrap();
+        let abi = TypedResourceAbi::new(TypedProfile::Mutation(&machine)).unwrap();
         common(&abi, &verified);
         let owners: Vec<_> = abi
             .frame(abi.entry())
@@ -1415,17 +1426,6 @@ mod tests {
             abi.shape(b.source.kind.shape()).unwrap().observer().width
         );
         assert!(a.observe_move(b, 7, 0, 0, 7).is_err());
-    }
-
-    #[test]
-    fn typed_mutation_selected_runtime_and_markers() {
-        let verified = proof(include_str!(
-            "../../../../examples/closed-typed-sequence/composed-mixed.rb"
-        ));
-        let graph = prepare_composed_mutation_graph(&verified).unwrap();
-        let machine = prepare_composed_mutation_machine_layout(&graph).unwrap();
-        let abi = TypedResourceAbi::new(TypedProfile::Mutation(&machine)).unwrap();
-        common(&abi, &verified);
         assert!(
             abi.frames()
                 .iter()
