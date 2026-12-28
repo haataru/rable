@@ -15,8 +15,10 @@ const FINISH: &str = "fold_finish";
 const STEP_WRAPPER: &str = "__rable_file_fold_step";
 const FINISH_WRAPPER: &str = "__rable_file_fold_finish";
 mod path_buffer;
+mod path_image;
 mod path_report;
 mod report;
+pub use path_image::{PathImage,PathImageEntries,PATH_IMAGE_MAX_BYTES,PATH_IMAGE_WORDS,lower_path_image_standalone};
 pub use path_buffer::{
     PATH_BUFFER_MAX_INPUT, PATH_BUFFER_MAX_OUTPUT, PathBuffer, lower_path_buffer_standalone,
 };

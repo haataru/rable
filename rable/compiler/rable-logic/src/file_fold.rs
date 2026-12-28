@@ -19,9 +19,11 @@ use rable_semantics::{
 };
 
 mod path_buffer;
+mod path_image;
 mod path_report;
 mod private_abi;
 mod report;
+pub use path_image::{PathImageObservation,PathImageEvaluationError,ImageWordObservation,VerifiedPathImage,verify_path_image};
 pub use path_buffer::{
     PathBufferComputation, PathBufferEvaluationError, PathBufferObservation, VerifiedPathBuffer,
     verify_path_buffer,

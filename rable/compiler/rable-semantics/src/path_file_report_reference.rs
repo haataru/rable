@@ -10,17 +10,27 @@ pub const MAX_OUTPUT: usize = 16;
 pub const MAX_READ_REPLIES: usize = MAX_INPUT + 2;
 pub const MAX_WRITE_REPLIES: usize = MAX_OUTPUT + 1;
 /// Explicit bounded transport mode; the legacy report route always selects
-/// Report16. Only a separate verified whole-input adapter chooses Buffer32.
+/// Report16. Separate verified source adapters select Buffer32 or Image312.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum OutputCapacity {
     Report16,
     Buffer32,
+    Image312,
 }
 impl OutputCapacity {
     pub const fn bytes(self) -> usize {
         match self {
             Self::Report16 => MAX_OUTPUT,
             Self::Buffer32 => 32,
+            Self::Image312 => 312,
+        }
+    }
+    fn request_end(self, offset:usize, len:usize)->usize {
+        match self {
+            // Complete each eight-byte chunk, including retries of its
+            // positively unaccepted suffix, before the next chunk.
+            Self::Image312 => ((offset/8+1)*8).min(len),
+            Self::Report16|Self::Buffer32 => len,
         }
     }
 }
@@ -437,7 +447,7 @@ pub fn observe_with_capacity<E>(
     let active = r.proposed.as_deref().expect("checked active output");
     loop {
         let offset = r.delivered.len();
-        let requested = &active[offset..];
+        let requested = &active[offset..capacity.request_end(offset,active.len())];
         if requested.is_empty() {
             r.output_terminal = Some(OutputTerminal::Complete);
             break;
