@@ -261,6 +261,13 @@ mod tests {
             let (e, bytes) = candidate(&p);
             let a = validate_emission(&p, &bytes, &e).unwrap_or_else(|why| panic!("{src}: {why}"));
             assert_eq!(a.exit_arg, want);
+            let retained = crate::o0::loop_artifact::build_loop_candidate(&p).unwrap();
+            retained.check_binding(&p).unwrap();
+            assert_eq!(retained.bytes(), bytes);
+            assert_eq!(
+                validate_emission(&p, retained.bytes(), retained.emission()).unwrap(),
+                a
+            );
             let plan = source_witness(&p, &e).unwrap();
             let actual = compare(&p, &bytes, &plan).unwrap();
             let back = e
@@ -311,6 +318,30 @@ mod tests {
         let first = &mut wrong.edges[0];
         first.to = (first.to + 1) % wrong.width.block_offsets.len();
         assert!(compare(&p, &bytes, &wrong).is_err());
+        // Rewrite the actual backward source edge to the original Return
+        // block. This still returns 42 but must fail exact source/PC identity.
+        let header = &e.headers[0];
+        let back = plan
+            .edges
+            .iter()
+            .find(|edge| {
+                edge.to == header.block
+                    && header.backedges.contains(&edge.from)
+                    && edge.kind == O0LoopEdgeKind::Jump
+            })
+            .unwrap();
+        let return_block = p.program().functions[0]
+            .blocks
+            .iter()
+            .position(|b| matches!(b.terminator, Terminator::Return(_)))
+            .unwrap();
+        let target = plan.width.block_offsets[return_block];
+        let mut wrong_binary = bytes.clone();
+        let delta = i32::try_from(target as i64 - back.offset as i64 - 5).unwrap();
+        wrong_binary[193 + back.offset + 1..193 + back.offset + 5]
+            .copy_from_slice(&delta.to_le_bytes());
+        assert_eq!(model_linux_elf(&wrong_binary, FUEL).unwrap().exit_arg, 42);
+        assert!(compare(&p, &wrong_binary, &plan).is_err());
         let mut wrong_rank = emit_loop_width(&p).unwrap();
         wrong_rank.headers[0].backedges.clear();
         assert!(source_witness(&p, &wrong_rank).is_err());
