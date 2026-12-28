@@ -1,0 +1,66 @@
+//! Private compile-only path-pair runtime symbol checks. Not reachable from
+//! production or a public linker route, and never executes the object.
+use super::*;
+
+pub(super) const PATH_PAIR_FUNCTIONS:[(&str,usize);4]=[
+    ("rable_path_pair_validate",2),
+    ("rable_file_create_new",1),
+    ("rable_file_write_from",4),
+    ("rable_file_writer_close",1),
+];
+
+fn exports()->BTreeSet<&'static str>{
+    let mut names:BTreeSet<_>=FUNCTIONS.map(|(name,_)|name).into();
+    names.extend(FILE_FUNCTIONS.map(|(name,_)|name));
+    names.insert(PATH_VALID_FUNCTION.0);
+    names.extend(PATH_PAIR_FUNCTIONS.map(|(name,_)|name));
+    names
+}
+
+pub(super) fn compile_path_pair_runtime()->Result<Vec<u8>,String>{
+    let work=tempfile::tempdir().map_err(|e|e.to_string())?;
+    fs::write(work.path().join("runtime.rs"),RUNTIME_SOURCE).map_err(|e|e.to_string())?;
+    run(Command::new("rustc").current_dir(work.path()).args([
+        "--edition","2024","--target","x86_64-unknown-linux-gnu","--crate-type","lib","--emit=obj",
+        "-C","opt-level=2","-C","panic=abort","-C","relocation-model=static","-C","jump-tables=no","-D","warnings",
+        "--cfg","rable_buffer_file","--cfg","rable_buffer_path_valid","--cfg","rable_buffer_path_pair",
+        "runtime.rs","-o","runtime.o",
+    ]))?;
+    let object=fs::read(work.path().join("runtime.o")).map_err(|e|e.to_string())?;
+    validate_object(&object,&BTreeSet::new(),&exports())?;
+    Ok(object)
+}
+
+#[test]
+fn private_path_pair_runtime_exports_are_distinct_and_not_admitted(){
+    let object=compile_path_pair_runtime().unwrap();
+    let mut readonly:BTreeSet<_>=FUNCTIONS.map(|(name,_)|name).into();
+    readonly.extend(FILE_FUNCTIONS.map(|(name,_)|name));
+    readonly.insert(PATH_VALID_FUNCTION.0);
+    assert!(validate_object(&object,&BTreeSet::new(),&readonly).is_err());
+    let old=compile_buffer_runtime_config(false,false,true,true).unwrap();
+    validate_object(&old,&BTreeSet::new(),&readonly).unwrap();
+    assert!(validate_object(&old,&BTreeSet::new(),&exports()).is_err());
+}
+#[test]
+fn private_path_pair_runtime_requires_exclusive_file_and_path_config(){
+    let work=tempfile::tempdir().unwrap();
+    fs::write(work.path().join("runtime.rs"),RUNTIME_SOURCE).unwrap();
+    for flags in [
+        vec![],vec!["rable_buffer_file"],vec!["rable_buffer_path_valid"],
+        vec!["rable_buffer_file","rable_buffer_path_valid","rable_buffer_stream"],
+        vec!["rable_buffer_file","rable_buffer_path_valid","rable_buffer_utf8"],
+        vec!["rable_buffer_file","rable_buffer_path_valid","rable_buffer_bulk"],
+        vec!["rable_buffer_file","rable_buffer_path_valid","rable_buffer_heap_map"],
+        vec!["rable_buffer_file","rable_buffer_path_valid","rable_buffer_typed_tail"],
+    ]{
+        let mut rustc=Command::new("rustc");
+        rustc.current_dir(work.path()).args(["--edition","2024","--target","x86_64-unknown-linux-gnu",
+            "--crate-type","lib","--emit=obj","-C","panic=abort","--cfg","rable_buffer_path_pair"]);
+        for flag in flags {rustc.args(["--cfg",flag]);}
+        let result=rustc.args(["runtime.rs","-o","invalid.o"]).output().unwrap();
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("path-pair runtime requires exclusive"));
+        assert!(!work.path().join("invalid.o").exists());
+    }
+}

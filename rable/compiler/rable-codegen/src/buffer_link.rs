@@ -1,5 +1,7 @@
 //! Experimental compiler-private buffer linkage.
 //! Only the closed byte-buffer admission path and fixed test fixtures can reach this module.
+#[cfg(test)]
+mod path_pair_preparation;
 use super::*;
 #[cfg(test)]
 use cranelift_codegen::ir::{InstBuilder, condcodes::IntCC};
