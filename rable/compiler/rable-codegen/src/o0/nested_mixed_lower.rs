@@ -810,7 +810,7 @@ fn history_bind(plan: &NestedMixedPlan<'_, '_, '_>) -> R<()> {
                 }
                 let returned=report.events.iter().any(|e| matches!(e,Event::Return{activation:1,function:1,result:ReturnValue::Owner(o),borrowed} if o==after&&borrowed.is_empty()));
                 let borrowed=report.events.iter().any(|e|matches!(e,Event::Enter{activation:2,function:3,arguments} if arguments==&[Argument::Borrow(Permission::Shared,after.clone())]));
-                let restored=report.events.iter().any(|e|matches!(e,Event::Return{activation:2,function:3,result:ReturnValue::Scalar(Value::U64(1)),borrowed} if borrowed==&[after.clone()]));
+                let restored=report.events.iter().any(|e|matches!(e,Event::Return{activation:2,function:3,result:ReturnValue::Scalar(Value::U64(1)),borrowed} if borrowed==std::slice::from_ref(after)));
                 if !returned || !borrowed || !restored {
                     return Err(err("Take return / scoped Shared restoration differs"));
                 }
