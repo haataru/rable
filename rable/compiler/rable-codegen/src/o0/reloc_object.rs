@@ -48,6 +48,20 @@ pub(super) enum Word {
     HeapMapLookupPair,
     HeapSetInsertPair,
     HeapSetPresencePair,
+    // Distinct implicit byte-buffer wires; no source or typed-graph alias.
+    ImplicitCapacity,
+    ImplicitHandle,
+    ImplicitByte,
+    ImplicitIndex,
+    ImplicitCount,
+    ImplicitStart,
+    ImplicitHandleOrDenial,
+    ImplicitStatus,
+    ImplicitByteOrError,
+    ImplicitCountOrError,
+    ImplicitBoolOrError,
+    ImplicitStdinResponse,
+    ImplicitWriteResponse,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct Signature {
@@ -209,6 +223,59 @@ impl HeapRuntimeImport {
     }
 }
 
+/// Disjoint fixed catalog; original runtime names are obtained only from the
+/// retained source-bound implicit ABI. Typed graphs and heap flavors cannot
+/// interpret these IDs. The runtime wire result is not a source scalar.
+pub(super) const IMPLICIT_RUNTIMES: [super::implicit_byte_owner::Runtime; 11] = {
+    use super::implicit_byte_owner::Runtime::*;
+    [
+        New,
+        Grow,
+        Push,
+        Read,
+        Len,
+        Cap,
+        Release,
+        Utf8,
+        Append,
+        ReadStdin,
+        WriteStdout,
+    ]
+};
+pub(super) fn implicit_id(r: super::implicit_byte_owner::Runtime) -> usize {
+    90 + r as usize
+}
+fn implicit_runtime(id: usize) -> Option<super::implicit_byte_owner::Runtime> {
+    IMPLICIT_RUNTIMES
+        .into_iter()
+        .find(|r| implicit_id(*r) == id)
+}
+pub(super) fn implicit_signature(r: super::implicit_byte_owner::Runtime) -> Signature {
+    use super::implicit_byte_owner::Wire;
+    fn word(w: Wire) -> Word {
+        match w {
+            Wire::Capacity => Word::ImplicitCapacity,
+            Wire::Handle => Word::ImplicitHandle,
+            Wire::Byte => Word::ImplicitByte,
+            Wire::Index => Word::ImplicitIndex,
+            Wire::Count => Word::ImplicitCount,
+            Wire::Start => Word::ImplicitStart,
+            Wire::HandleOrDenial => Word::ImplicitHandleOrDenial,
+            Wire::Status => Word::ImplicitStatus,
+            Wire::ByteOrError => Word::ImplicitByteOrError,
+            Wire::CountOrError => Word::ImplicitCountOrError,
+            Wire::BoolOrError => Word::ImplicitBoolOrError,
+            Wire::StdinResponse => Word::ImplicitStdinResponse,
+            Wire::WriteResponse => Word::ImplicitWriteResponse,
+        }
+    }
+    let (_, params, result) = r.signature();
+    Signature {
+        params: params.iter().copied().map(word).collect(),
+        result: word(result),
+    }
+}
+
 pub(super) const CHECKED_COMPANION_IMPORT: usize = 56;
 
 /// The exact source declaration ID plus its bound machine extent. A producer
@@ -280,6 +347,9 @@ pub(super) enum Flavor {
         entry_id: usize,
     },
     /// A single original narrow heap Map or distinct Set caller.
+    ImplicitByteOwner {
+        entry_id: usize,
+    },
     HeapAssociative {
         entry_id: usize,
         set: bool,
@@ -341,7 +411,9 @@ impl RelocObject {
 }
 
 fn bounds(input: RelocText<'_>) -> Result<(), String> {
-    let catalog_limit = if matches!(input.flavor, Flavor::HeapAssociative { .. }) {
+    let catalog_limit = if matches!(input.flavor, Flavor::ImplicitByteOwner { .. }) {
+        101
+    } else if matches!(input.flavor, Flavor::HeapAssociative { .. }) {
         87
     } else if matches!(
         input.flavor,
@@ -358,7 +430,12 @@ fn bounds(input: RelocText<'_>) -> Result<(), String> {
             .len()
             .checked_add(input.imports.len())
             .is_none_or(|n| n > catalog_limit)
-        || input.calls.len() > CALL_LIMIT
+        || input.calls.len()
+            > if matches!(input.flavor, Flavor::ImplicitByteOwner { .. }) {
+                4 * 4096 + 256
+            } else {
+                CALL_LIMIT
+            }
     {
         return Err("O0 reloc object text/declaration/call extent exceeds bound".into());
     }
@@ -446,6 +523,27 @@ fn bounds(input: RelocText<'_>) -> Result<(), String> {
                 if runtime == RuntimeImport::Write || i.signature != runtime.signature() {
                     return Err("O0 resource graph fixed runtime role ABI differs".into());
                 }
+            }
+        }
+        Flavor::ImplicitByteOwner { entry_id } => {
+            if entry_id != 0
+                || input.definitions.len() != 1
+                || exports.len() != 1
+                || exports[0].id != entry_id
+                || !exports[0].signature.params.is_empty()
+                || !matches!(
+                    exports[0].signature.result,
+                    Word::UnitResult | Word::U8 | Word::U64 | Word::Bool
+                )
+                || input.imports.iter().any(|i| {
+                    implicit_runtime(i.id).is_none_or(|r| implicit_signature(r) != i.signature)
+                })
+                || input
+                    .calls
+                    .iter()
+                    .any(|c| c.caller != entry_id || !imports.contains_key(&c.callee))
+            {
+                return Err("O0 fixed implicit byte owner source/runtime ABI differs".into());
             }
         }
         Flavor::HeapAssociative { entry_id, set } => {
@@ -599,23 +697,34 @@ fn bounds(input: RelocText<'_>) -> Result<(), String> {
         };
         if target != &c.signature
             || c.block >= 256
-            || c.statement >= 4096
+            || c.statement
+                >= if matches!(input.flavor, Flavor::ImplicitByteOwner { .. }) {
+                    4097
+                } else {
+                    4096
+                }
             || !logical.insert((
                 c.caller,
                 c.block,
                 c.statement,
                 if matches!(
                     input.flavor,
-                    Flavor::RuntimeMain { .. } | Flavor::ResourceGraph { .. }
-                ) || (matches!(input.flavor, Flavor::TypedVectorGraph { .. })
-                    && imports.contains_key(&c.callee))
+                    Flavor::RuntimeMain { .. }
+                        | Flavor::ResourceGraph { .. }
+                        | Flavor::ImplicitByteOwner { .. }
+                ) || (matches!(
+                    input.flavor,
+                    Flavor::TypedVectorGraph { .. } | Flavor::ImplicitByteOwner { .. }
+                ) && imports.contains_key(&c.callee))
                 {
                     c.callee
                 } else {
                     usize::MAX
                 },
-                if matches!(input.flavor, Flavor::TypedVectorGraph { .. })
-                    && imports.contains_key(&c.callee)
+                if matches!(
+                    input.flavor,
+                    Flavor::TypedVectorGraph { .. } | Flavor::ImplicitByteOwner { .. }
+                ) && imports.contains_key(&c.callee)
                 {
                     c.opcode_offset
                 } else {
@@ -647,6 +756,14 @@ fn bounds(input: RelocText<'_>) -> Result<(), String> {
 }
 
 fn name(id: usize, global: bool, flavor: Flavor) -> String {
+    if let Flavor::ImplicitByteOwner { entry_id } = flavor {
+        if id == entry_id {
+            return "rable_main".into();
+        }
+        if let Some(r) = implicit_runtime(id) {
+            return r.signature().0.into();
+        }
+    }
     if let Flavor::HeapAssociative { entry_id, .. } = flavor {
         if id == entry_id {
             return "rable_main".into();

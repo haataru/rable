@@ -362,8 +362,8 @@ pub(in super::super) fn emit(proof: &VerifiedByteBuffer) -> R<Emission> {
         return Err(err("emitted source blocks/imports differ"));
     }
     // Every raw E8 is tied to a source microstep. The original source limits
-    // imply at most 3 static calls per operation plus one per terminator.
-    if e.calls.len() > 3 * 4096 + 256 {
+    // imply at most four static calls per operation (append has two alternative sites) plus one per terminator.
+    if e.calls.len() > 4 * 4096 + 256 {
         return Err(err("original call extent exceeded"));
     }
     e.steps
