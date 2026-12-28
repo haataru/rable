@@ -64,3 +64,26 @@ fn private_path_pair_runtime_requires_exclusive_file_and_path_config(){
         assert!(!work.path().join("invalid.o").exists());
     }
 }
+
+/// Compile only the fixed driver object, with exactly known unresolved
+/// runtime and ordinary helper imports. No link/launch route exists yet.
+#[test]
+fn private_path_image_driver_has_only_exact_fixed_imports() {
+    let source=include_str!("../../../rable-runtime/native/linux-path-image-driver.rs");
+    let work=tempfile::tempdir().unwrap();
+    fs::write(work.path().join("driver.rs"),source).unwrap();
+    run(Command::new("rustc").current_dir(work.path()).args([
+        "--edition","2024","--target","x86_64-unknown-linux-gnu","--crate-type","lib","--emit=obj",
+        "-C","opt-level=2","-C","panic=abort","-C","relocation-model=static","-C","jump-tables=no","-D","warnings",
+        "driver.rs","-o","driver.o",
+    ])).unwrap();
+    let object=fs::read(work.path().join("driver.o")).unwrap();
+    let imports=[
+        "rable_buffer_new","rable_buffer_push","rable_buffer_read","rable_buffer_len","rable_buffer_release",
+        "rable_file_path_valid","rable_path_pair_validate","rable_file_open_readonly","rable_file_read_into",
+        "rable_file_close","rable_file_create_new","rable_file_write_from","rable_file_writer_close",
+        "rable_mini_path_prepare","rable_mini_path_word_at",
+    ].into();
+    validate_object(&object,&imports,&["rable_path_pair_handoff"].into()).unwrap();
+    assert!(validate_object(&object,&BTreeSet::new(),&["rable_path_pair_handoff"].into()).is_err());
+}
