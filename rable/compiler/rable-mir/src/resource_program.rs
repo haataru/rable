@@ -7,7 +7,7 @@ use crate::{BinOp, BlockId, LocalId};
 mod check;
 mod source;
 pub use check::check;
-pub use source::lower_source;
+pub use source::{lower_canonical_resource_bodies, lower_source};
 
 pub const MAX_CAPACITY: u64 = 64;
 pub const MAX_LIVE_OWNERS: usize = 4;
@@ -213,6 +213,68 @@ pub struct ResourceFunction {
 pub struct ResourceProgram {
     pub functions: Vec<ResourceFunction>,
     pub entry: usize,
+}
+
+// A pure declaration is an external scalar boundary in this projection,
+// never a fabricated resource body or a resource proof. Its actual body
+// belongs to the ordinary MIR of the same canonical source module.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CanonicalPureSignature {
+    name: String,
+    params: Vec<ResourceParam>,
+    result: ResultMode,
+}
+impl CanonicalPureSignature {
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    pub fn params(&self) -> &[ResourceParam] {
+        &self.params
+    }
+    pub fn result(&self) -> ResultMode {
+        self.result
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum CanonicalBody {
+    Resource(ResourceFunction),
+    Pure(CanonicalPureSignature),
+}
+
+/// Single global source-order function catalog for the first mixed
+/// resource/ordinary-call boundary. Constructed only by the checked source
+/// projection. Pure bodies are not lowered or proved here; callers must
+/// separately bind the ordinary MIR and verify actual pure execution.
+/// Structural checks cover resource ownership, not numeric obligations,
+/// allocation outcomes, pure execution, or native admission.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CanonicalResourceBodies {
+    functions: Vec<CanonicalBody>,
+    entry: usize,
+}
+impl CanonicalResourceBodies {
+    pub fn len(&self) -> usize {
+        self.functions.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.functions.is_empty()
+    }
+    pub fn entry(&self) -> usize {
+        self.entry
+    }
+    pub fn body(&self, id: usize) -> Option<&ResourceFunction> {
+        match self.functions.get(id)? {
+            CanonicalBody::Resource(body) => Some(body),
+            CanonicalBody::Pure(_) => None,
+        }
+    }
+    pub fn pure_signature(&self, id: usize) -> Option<&CanonicalPureSignature> {
+        match self.functions.get(id)? {
+            CanonicalBody::Pure(signature) => Some(signature),
+            CanonicalBody::Resource(_) => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
