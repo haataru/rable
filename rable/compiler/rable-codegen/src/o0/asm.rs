@@ -65,6 +65,12 @@ pub(super) struct StackSlot {
     displacement: i32,
 }
 
+impl StackSlot {
+    pub(super) const fn displacement(&self) -> i32 {
+        self.displacement
+    }
+}
+
 impl FrameLayout {
     pub(super) fn new(slot_count: usize) -> Result<Self, AsmError> {
         if slot_count > MAX_STACK_SLOTS {
@@ -78,12 +84,16 @@ impl FrameLayout {
         })
     }
 
+    pub(super) const fn slot_count(&self) -> usize {
+        self.slots
+    }
+
     pub(super) const fn frame_bytes(&self) -> u32 {
         self.bytes
     }
 
     pub(super) fn slot(&self, index: usize) -> Result<StackSlot, AsmError> {
-        if index >= self.slots {
+        if index >= self.slot_count() {
             return Err(AsmError::InvalidSlot {
                 index,
                 slots: self.slots,
@@ -226,10 +236,10 @@ impl Assembler {
 
     fn frame_disp(&self, slot: StackSlot) -> Result<[u8; 4], AsmError> {
         let frame = self.frame.ok_or(AsmError::MissingFrame)?;
-        if frame.slots != slot.slots {
+        if frame.slot_count() != slot.slots {
             return Err(AsmError::SlotFrameMismatch);
         }
-        Ok(slot.displacement.to_le_bytes())
+        Ok(slot.displacement().to_le_bytes())
     }
 
     pub(super) fn load(&mut self, dst: Register, slot: StackSlot) -> Result<(), AsmError> {
@@ -374,7 +384,11 @@ impl Assembler {
             }
         }
         for fixup in self.fixups {
-            let target = self.labels[fixup.label.0].ok_or(AsmError::UnboundLabel(fixup.label.0))?;
+            let target = self
+                .labels
+                .get(fixup.label.0)
+                .ok_or(AsmError::UnknownLabel(fixup.label.0))?
+                .ok_or(AsmError::UnboundLabel(fixup.label.0))?;
             let disp = rel32(target, fixup.next)?.to_le_bytes();
             let patch_end = fixup
                 .displacement_at
