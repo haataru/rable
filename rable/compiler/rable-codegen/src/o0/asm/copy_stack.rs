@@ -47,6 +47,7 @@ impl FrameRegion {
         self.first
     }
 
+    #[cfg(test)]
     pub(in super::super) const fn word_count(&self) -> usize {
         self.words
     }
@@ -121,8 +122,11 @@ impl FrameRegion {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum CellWidth {
     B1,
+    #[cfg(test)]
     B2,
+    #[cfg(test)]
     B4,
+    #[cfg(test)]
     B8,
 }
 
@@ -130,8 +134,11 @@ impl CellWidth {
     pub(in super::super) const fn bytes(self) -> usize {
         match self {
             Self::B1 => 1,
+            #[cfg(test)]
             Self::B2 => 2,
+            #[cfg(test)]
             Self::B4 => 4,
+            #[cfg(test)]
             Self::B8 => 8,
         }
     }
@@ -173,12 +180,18 @@ fn encode_cell(cell: RawCell, register: Register, load: bool) -> Result<EncodedC
     let mut bytes = [0; 8];
     let prefix: &[u8] = match (load, cell.width()) {
         (true, CellWidth::B1) => &[0x48, 0x0f, 0xb6, modrm],
+        #[cfg(test)]
         (true, CellWidth::B2) => &[0x48, 0x0f, 0xb7, modrm],
+        #[cfg(test)]
         (true, CellWidth::B4) => &[0x8b, modrm], // 32-bit write zero-extends
+        #[cfg(test)]
         (true, CellWidth::B8) => &[0x48, 0x8b, modrm],
         (false, CellWidth::B1) => &[0x88, modrm],
+        #[cfg(test)]
         (false, CellWidth::B2) => &[0x66, 0x89, modrm],
+        #[cfg(test)]
         (false, CellWidth::B4) => &[0x89, modrm],
+        #[cfg(test)]
         (false, CellWidth::B8) => &[0x48, 0x89, modrm],
     };
     bytes[..prefix.len()].copy_from_slice(prefix);
