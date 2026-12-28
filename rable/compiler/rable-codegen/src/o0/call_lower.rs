@@ -279,6 +279,9 @@ fn flow(f: &Function, body: &Body) -> Result<(), String> {
 }
 
 fn plan(proof: &VerifiedProgram) -> Result<Plan<'_>, String> {
+    plan_for(proof, None)
+}
+fn plan_for<'a>(proof: &'a VerifiedProgram, selected: Option<&str>) -> Result<Plan<'a>, String> {
     let functions = &proof.program().functions;
     if functions.is_empty() || functions.len() > MAX_FUNCTIONS {
         return Err(error("function count budget"));
@@ -309,7 +312,10 @@ fn plan(proof: &VerifiedProgram) -> Result<Plan<'_>, String> {
     let scratch = bodies.iter().map(|b| b.scratch).collect::<Vec<_>>();
     // One authority for closed source graph, exact signature/param/dest
     // identity, recursion, stored dead-edge scan and active frame bounds.
-    let abi = DirectAbiPlan::from_proof(proof, &scratch)?;
+    let abi = match selected {
+        Some(entry) => DirectAbiPlan::from_selected_proof(proof, &scratch, entry)?,
+        None => DirectAbiPlan::from_proof(proof, &scratch)?,
+    };
     if !std::ptr::eq(abi.proof(), proof) || abi.function_count() != bodies.len() {
         return Err(error("ABI not bound to exact retained proof"));
     }
@@ -361,7 +367,17 @@ struct Site {
 /// relocations. The resulting DirectText is still only a private candidate,
 /// with no decoder admission or permission to run it.
 pub(super) fn lower_direct(proof: &VerifiedProgram) -> Result<DirectText, String> {
-    let plan = plan(proof)?;
+    emit_plan(plan(proof)?)
+}
+
+pub(super) fn lower_direct_selected(
+    proof: &VerifiedProgram,
+    entry: &str,
+) -> Result<DirectText, String> {
+    emit_plan(plan_for(proof, Some(entry))?)
+}
+
+fn emit_plan(plan: Plan<'_>) -> Result<DirectText, String> {
     let abi = &plan.abi;
     let mut relocatable = vec![];
     let mut local_sites = BTreeMap::new();

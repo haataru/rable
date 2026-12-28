@@ -237,6 +237,13 @@ fn visit(
 /// helper on intentionally invalid raw MIR; the external metadata wrapper
 /// requires a sealed VerifiedProgram, and remains non-admission.
 fn catalog<'p>(program: &'p Program, scratch_words: &[usize]) -> Result<Catalog<'p>, String> {
+    catalog_for(program, scratch_words, "main")
+}
+fn catalog_for<'p>(
+    program: &'p Program,
+    scratch_words: &[usize],
+    entry: &str,
+) -> Result<Catalog<'p>, String> {
     if program.functions.is_empty()
         || program.functions.len() > MAX_FUNCTIONS
         || scratch_words.len() != program.functions.len()
@@ -251,9 +258,11 @@ fn catalog<'p>(program: &'p Program, scratch_words: &[usize]) -> Result<Catalog<
         }
         signatures.push(Signature::new(function)?);
     }
-    let root = *ids.get("main").ok_or_else(|| err("missing unique main"))?;
+    let root = *ids
+        .get(entry)
+        .ok_or_else(|| err("missing unique selected entry"))?;
     if !signatures[root.index()].metadata.parameters().is_empty() {
-        return Err(err("main must have no arguments"));
+        return Err(err("selected entry must have no arguments"));
     }
 
     let mut max_arity = vec![0; signatures.len()];
@@ -269,7 +278,7 @@ fn catalog<'p>(program: &'p Program, scratch_words: &[usize]) -> Result<Catalog<
                         .get(function.as_str())
                         .ok_or_else(|| err("call target not in exact source catalog"))?;
                     if callee == root {
-                        return Err(err("main is entry, not a callable helper"));
+                        return Err(err("selected entry is not a callable helper"));
                     }
                     let signature = &signatures[callee.index()].metadata;
                     if args.len() != signature.parameters().len() {
@@ -385,6 +394,18 @@ impl<'p> DirectAbiPlan<'p> {
         Ok(Self {
             proof,
             catalog: catalog(proof.program(), scratch_words)?,
+        })
+    }
+
+    pub(super) fn from_selected_proof(
+        proof: &'p VerifiedProgram,
+        scratch_words: &[usize],
+        entry: &str,
+    ) -> Result<Self, String> {
+        rable_mir::freestanding_entry(proof.program(), entry)?;
+        Ok(Self {
+            proof,
+            catalog: catalog_for(proof.program(), scratch_words, entry)?,
         })
     }
 
