@@ -24,6 +24,7 @@ mod loop_validate;
 mod lower;
 pub(crate) mod mixed_companion_reloc;
 mod mixed_lower;
+pub(crate) mod mixed_own_validate;
 pub(crate) mod mixed_resource_reloc;
 mod object;
 mod reloc_object;
