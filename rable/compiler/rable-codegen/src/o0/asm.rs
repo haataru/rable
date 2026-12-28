@@ -147,7 +147,7 @@ pub(super) struct CallSite {
     pub(super) return_offset: usize,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct RelocatableFunction {
     identity: FunctionId,
     text: Vec<u8>,
