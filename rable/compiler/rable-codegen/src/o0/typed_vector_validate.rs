@@ -437,3 +437,129 @@ fn exact_own_typed_vector_paths_compare_original_machine_and_all_allocation_hist
         retained.check().unwrap();
     }
 }
+
+// The common private migration seam retains the original borrowed proof and
+// actual image; no caller can supply a file, allocation schedule or evidence.
+use super::{
+    typed_resource_abi::{TypedProfile, TypedResourceAbi},
+    typed_vector_reloc::TypedVectorObject,
+};
+
+#[derive(Debug)]
+struct TypedHistory {
+    schedule: Vec<A>,
+    observation: R<ComposedTypedObservation>,
+}
+
+#[derive(Debug)]
+pub(super) struct FixedTypedVectorModel<'a, 'g> {
+    candidate: TypedVectorObject<'a, 'g>,
+    kind: Fixture,
+    bytes: Vec<u8>,
+    facts: Vec<CompleteObservation>,
+    histories: Vec<TypedHistory>,
+}
+impl<'a, 'g> FixedTypedVectorModel<'a, 'g> {
+    pub(super) fn build(abi: &'a TypedResourceAbi<'g>) -> R<Self> {
+        let TypedProfile::Vector(plan) = abi.profile() else {
+            return Err(err(
+                "explicit fixed Vector model requires original Vector proof",
+            ));
+        };
+        // Same four original fixtures, including nominal distinction even
+        // when packed bytes match. No admission of other verified graphs.
+        let mut selected = None;
+        for kind in [
+            Fixture::Record,
+            Fixture::Fresh,
+            Fixture::Nominal,
+            Fixture::Repeated,
+        ] {
+            let exact = rable_mir::owned_sequence::lower_module(
+                &rable_syntax::parse(&kind.source()).map_err(|why| format!("{why:?}"))?,
+            )
+            .map_err(|why| format!("{why:?}"))?;
+            if abi.verified_module().module() == &exact && selected.replace(kind).is_some() {
+                return Err(err("ambiguous exact Vector fixture"));
+            }
+        }
+        let kind =
+            selected.ok_or_else(|| err("original Vector proof outside four fixed fixtures"))?;
+        if plan.max_growth_responses() != kind.growth() || plan.capacity_limit() != 64 {
+            return Err(err("proof profile outside exact fixture horizon"));
+        }
+        let candidate = TypedVectorObject::build(abi)?;
+        let runtime = crate::buffer_link::compile_buffer_runtime(false, false)?;
+        candidate.validate_fixed_runtime(&runtime)?;
+        let retained = Retained::link(candidate.object(), &runtime)?;
+        candidate.bind_linked_image(&retained.bytes)?;
+        let mut histories = vec![];
+        let facts = compare::compare_all(plan, candidate.descriptor(), |schedule| {
+            let actual = retained.observe(candidate.descriptor(), schedule);
+            if let Ok(ref actual) = actual {
+                literal_check(kind, schedule, actual)?;
+            }
+            // Keep the actual machine observation or exact source-checked
+            // exhausted prefix diagnostic, not just projected exit statuses.
+            histories.push(TypedHistory {
+                schedule: schedule.to_vec(),
+                observation: actual.clone(),
+            });
+            actual
+        })
+        .map_err(|why| why.to_string())?;
+        retained.check()?;
+        candidate.bind_linked_image(&retained.bytes)?;
+        let artifact = Self {
+            candidate,
+            kind,
+            bytes: retained.bytes.clone(),
+            facts,
+            histories,
+        };
+        if artifact.history_counts() != (1usize << kind.growth(), (1usize << kind.growth()) - 1) {
+            return Err(err("complete and short Vector history inventory differs"));
+        }
+        artifact.check_binding(abi)?;
+        Ok(artifact)
+    }
+    pub(super) fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+    pub(super) fn check_binding(&self, abi: &TypedResourceAbi<'_>) -> R<()> {
+        self.candidate.check(abi)?;
+        self.candidate.bind_linked_image(&self.bytes)
+    }
+    pub(super) fn history_counts(&self) -> (usize, usize) {
+        let full = self
+            .histories
+            .iter()
+            .filter(|h| h.schedule.len() == self.kind.growth())
+            .count();
+        let short = self.histories.len() - full;
+        (full, short)
+    }
+    pub(super) fn checked_statuses(&self) -> std::collections::BTreeSet<u8> {
+        // Full observations and source/byte correspondence both remain.
+        let from_actual: std::collections::BTreeSet<u8> = self
+            .histories
+            .iter()
+            .filter_map(|h| h.observation.as_ref().ok())
+            .map(|actual| actual.elf.exit)
+            .collect();
+        let from_proof: std::collections::BTreeSet<u8> =
+            self.facts.iter().map(|f| f.status).collect();
+        assert_eq!(from_actual, from_proof);
+        from_actual
+    }
+}
+
+pub(super) fn fixed_vector_fixtures() -> [(String, usize, u8); 4] {
+    [
+        Fixture::Record,
+        Fixture::Fresh,
+        Fixture::Nominal,
+        Fixture::Repeated,
+    ]
+    .map(|kind| (kind.source(), kind.growth(), kind.code()))
+}

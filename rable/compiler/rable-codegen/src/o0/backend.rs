@@ -160,6 +160,7 @@ impl ModelledExecutable {
 // Resource execution has a distinct sealed proof type and an entire finite
 // history inventory, not one ordinary return. Keep both separate from the
 // scalar routes: no common fallback or implicit route discovery.
+use super::{typed_resource_abi::TypedResourceAbi, typed_vector_validate::FixedTypedVectorModel};
 use crate::closed_resource_fixture::{FixedMixedModel, FixedRecordModel};
 use rable_logic::{PreparedBoundedResourceGraph, canonical_resource::VerifiedCanonicalResource};
 use rable_semantics::CanonicalMixedResourceRun;
@@ -168,18 +169,21 @@ use rable_semantics::CanonicalMixedResourceRun;
 enum VerifiedResourceRoute {
     FixedByteRecord,
     FixedCanonicalMixed,
+    FixedTypedVector,
 }
 
 #[derive(Clone, Copy)]
 enum ResourceProof<'a, 'b, 'c> {
     Byte(&'a PreparedBoundedResourceGraph<'b, 'c>),
     Mixed(&'a VerifiedCanonicalResource<'b, 'c>),
+    TypedVector(&'a TypedResourceAbi<'b>),
 }
 
 #[derive(Debug)]
 enum ModelledResource<'a, 'b, 'c> {
     FixedByteRecord(Box<FixedRecordModel<'a, 'b, 'c>>),
     FixedCanonicalMixed(Box<FixedMixedModel<'a, 'b, 'c>>),
+    FixedTypedVector(Box<FixedTypedVectorModel<'a, 'b>>),
 }
 impl<'a, 'b, 'c> ModelledResource<'a, 'b, 'c> {
     fn compile(
@@ -193,6 +197,9 @@ impl<'a, 'b, 'c> ModelledResource<'a, 'b, 'c> {
             (ResourceProof::Mixed(resource), VerifiedResourceRoute::FixedCanonicalMixed) => {
                 Self::FixedCanonicalMixed(Box::new(FixedMixedModel::build(resource)?))
             }
+            (ResourceProof::TypedVector(abi), VerifiedResourceRoute::FixedTypedVector) => {
+                Self::FixedTypedVector(Box::new(FixedTypedVectorModel::build(abi)?))
+            }
             _ => return Err("private O0 resource explicit route/proof kind differs".into()),
         };
         artifact.check_binding(proof, route)?;
@@ -202,12 +209,14 @@ impl<'a, 'b, 'c> ModelledResource<'a, 'b, 'c> {
         match self {
             Self::FixedByteRecord(_) => VerifiedResourceRoute::FixedByteRecord,
             Self::FixedCanonicalMixed(_) => VerifiedResourceRoute::FixedCanonicalMixed,
+            Self::FixedTypedVector(_) => VerifiedResourceRoute::FixedTypedVector,
         }
     }
     fn bytes(&self) -> &[u8] {
         match self {
             Self::FixedByteRecord(artifact) => artifact.bytes(),
             Self::FixedCanonicalMixed(artifact) => artifact.bytes(),
+            Self::FixedTypedVector(artifact) => artifact.bytes(),
         }
     }
     fn check_binding(
@@ -226,13 +235,18 @@ impl<'a, 'b, 'c> ModelledResource<'a, 'b, 'c> {
                 ResourceProof::Mixed(proof),
                 VerifiedResourceRoute::FixedCanonicalMixed,
             ) => artifact.check_binding(proof),
+            (
+                Self::FixedTypedVector(artifact),
+                ResourceProof::TypedVector(abi),
+                VerifiedResourceRoute::FixedTypedVector,
+            ) => artifact.check_binding(abi),
             _ => Err("private O0 resource retained route/proof kind differs".into()),
         }
     }
     fn mixed_histories(&self) -> Option<&[CanonicalMixedResourceRun]> {
         match self {
             Self::FixedCanonicalMixed(artifact) => Some(artifact.histories()),
-            Self::FixedByteRecord(_) => None,
+            Self::FixedByteRecord(_) | Self::FixedTypedVector(_) => None,
         }
     }
 }
@@ -618,5 +632,50 @@ mod tests {
                 .check_binding(ResourceProof::Mixed(&other), FixedCanonicalMixed)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn fixed_typed_vector_route_retains_all_four_original_history_sets_no_launch() {
+        use super::super::{
+            typed_resource_abi::TypedProfile, typed_vector_validate::fixed_vector_fixtures,
+        };
+        use VerifiedResourceRoute::*;
+        use rable_logic::{
+            prepare_composed_byte_graph, prepare_composed_typed_machine_layout,
+            verify_sequence_module,
+        };
+        use rable_mir::owned_sequence as ir;
+        let mut totals = (0, 0);
+        for (original, growth, value) in fixed_vector_fixtures() {
+            let source = ir::lower_module(&rable_syntax::parse(&original).unwrap()).unwrap();
+            let verified = verify_sequence_module(&source).unwrap();
+            let graph = prepare_composed_byte_graph(&verified).unwrap();
+            let plan = prepare_composed_typed_machine_layout(&graph).unwrap();
+            let abi = TypedResourceAbi::new(TypedProfile::Vector(&plan)).unwrap();
+            let proof = ResourceProof::TypedVector(&abi);
+            assert!(ModelledResource::compile(proof, FixedByteRecord).is_err());
+            assert!(ModelledResource::compile(proof, FixedCanonicalMixed).is_err());
+            let artifact = ModelledResource::compile(proof, FixedTypedVector).unwrap();
+            assert_eq!(artifact.route(), FixedTypedVector);
+            assert_eq!(&artifact.bytes()[..4], b"\x7fELF");
+            assert!(artifact.check_binding(proof, FixedTypedVector).is_ok());
+            assert!(artifact.check_binding(proof, FixedCanonicalMixed).is_err());
+            assert!(artifact.mixed_histories().is_none());
+            let other = TypedResourceAbi::new(TypedProfile::Vector(&plan)).unwrap();
+            assert!(
+                artifact
+                    .check_binding(ResourceProof::TypedVector(&other), FixedTypedVector)
+                    .is_err()
+            );
+            let ModelledResource::FixedTypedVector(evidence) = artifact else {
+                panic!("wrong typed route")
+            };
+            let counts = evidence.history_counts();
+            assert_eq!(counts, (1 << growth, (1 << growth) - 1));
+            assert_eq!(evidence.checked_statuses(), [17, value].into());
+            totals.0 += counts.0;
+            totals.1 += counts.1;
+        }
+        assert_eq!(totals, (20, 16));
     }
 }
