@@ -442,7 +442,9 @@ fn require_watch_authority(_proof: &VerifiedStreamTransition) -> R<WatchAuthorit
 }
 pub(super) fn prepare(proof: &VerifiedStreamTransition) -> R<Candidate<'_>> {
     let authority = require_watch_authority(proof)?;
-    Candidate::link_model_only(proof, authority)
+    let candidate = Candidate::link_model_only(proof, authority)?;
+    candidate.require_independent_watch()?;
+    Ok(candidate)
 }
 
 #[cfg(test)]
