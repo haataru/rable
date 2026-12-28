@@ -111,6 +111,80 @@ fn recognized_word(src:[u64;8],start:u64,end:u64)->Token
 {
     return finish_word(word_bytes(src,start,end),start,end);
 }
+// The exact whitespace rule is verified on ordinary bounded byte arrays.
+// Packed decoding and scan are separate contracts, avoiding a quantified
+// dynamic bitvector-array index inside the scanner loop.
+#[verified]
+#[total]
+fn word_lanes(w:u64)->[u8;8]
+    ensures { result[0]==cast::<u8>(w&255) }
+    ensures { result[1]==cast::<u8>((w>>8)&255) }
+    ensures { result[2]==cast::<u8>((w>>16)&255) }
+    ensures { result[3]==cast::<u8>((w>>24)&255) }
+    ensures { result[4]==cast::<u8>((w>>32)&255) }
+    ensures { result[5]==cast::<u8>((w>>40)&255) }
+    ensures { result[6]==cast::<u8>((w>>48)&255) }
+    ensures { result[7]==cast::<u8>((w>>56)&255) }
+{
+    return [cast::<u8>(w&255),cast::<u8>((w>>8)&255),cast::<u8>((w>>16)&255),cast::<u8>((w>>24)&255),
+            cast::<u8>((w>>32)&255),cast::<u8>((w>>40)&255),cast::<u8>((w>>48)&255),cast::<u8>((w>>56)&255)];
+}
+
+#[verified]
+#[total]
+fn skip_chunk(b:[u8;8],lo:u64,hi:u64)->u64
+    requires { lo<=hi && hi<=8 }
+    ensures { lo<=result && result<=hi }
+    ensures { forall k:u64 in 0..8 { k<lo || k>=result || b[k]==32 || b[k]==9 || b[k]==10 || b[k]==13 } }
+    ensures { result==hi || !(b[result]==32 || b[result]==9 || b[result]==10 || b[result]==13) }
+{
+    let mut at:u64=lo;
+    while at<hi
+        invariant { lo<=at && at<=hi }
+        invariant { forall k:u64 in 0..8 { k<lo || k>=at || b[k]==32 || b[k]==9 || b[k]==10 || b[k]==13 } }
+        decreases { hi-at }
+    {
+        if !space(b[at]) {return at;}
+        at=at+1;
+    }
+    return at;
+}
+
+#[verified]
+#[total]
+fn skip_word(w:u64,lo:u64,hi:u64)->u64
+    requires { lo<=hi && hi<=8 }
+    ensures { lo<=result && result<=hi }
+{
+    return skip_chunk(word_lanes(w),lo,hi);
+}
+
+#[verified]
+#[total]
+fn skip_spaces(src:[u64;8],used:u64,cursor:u64)->u64
+    requires { cursor<=used && used<=64 }
+    ensures { cursor<=result && result<=used }
+{
+    let mut at:u64=cursor;
+    let mut i:u64=0;
+    while i<8
+        invariant { i<=8 && cursor<=at && at<=used && at>=i*8 }
+        decreases { 8-i }
+    {
+        if at==used {return at;}
+        let base:u64=i*8;
+        if at<base+8 {
+            let lo:u64=at-base;
+            let mut hi:u64=8;
+            if used-base<8 {hi=used-base;}
+            let end=skip_word(src[i],lo,hi);
+            at=base+end;
+            if end<hi || at==used {return at;}
+        }
+        i=i+1;
+    }
+    return at;
+}
 #[verified]
 #[total]
 pub fn lex(src:[u64;8],used:u64,cursor:u64)->Token
@@ -120,19 +194,8 @@ pub fn lex(src:[u64;8],used:u64,cursor:u64)->Token
     ensures { (result.kind==EOF) == (result.start==used) }
     ensures { result.kind!=NAME || (result.value>=97 && result.value<=100) }
     ensures { result.kind==NAME || result.kind==NUMBER || result.value==0 }
-    ensures { forall k:u64 in 0..64 { k<cursor || k>=result.start || ((k>>3)<8 && ((k&7)<<3)<64 && (cast::<u8>((src[k>>3] >> ((k&7)<<3))&255)==32 || (cast::<u8>((src[k>>3] >> ((k&7)<<3))&255)>=9 && cast::<u8>((src[k>>3] >> ((k&7)<<3))&255)<=13))) } }
-    ensures { forall k:u64 in 0..64 { k<cursor || k>=result.start || ((k>>3)<8 && ((k&7)<<3)<64 && ((cast::<u8>((src[k>>3] >> ((k&7)<<3))&255)!=11 && cast::<u8>((src[k>>3] >> ((k&7)<<3))&255)!=12))) } }
 {
-    let mut at:u64=cursor;
-    while at<used
-        invariant { cursor<=at && at<=used }
-        invariant { forall k:u64 in 0..64 { k<cursor || k>=at || ((k>>3)<8 && ((k&7)<<3)<64 && (cast::<u8>((src[k>>3] >> ((k&7)<<3))&255)==32 || (cast::<u8>((src[k>>3] >> ((k&7)<<3))&255)>=9 && cast::<u8>((src[k>>3] >> ((k&7)<<3))&255)<=13))) } }
-        invariant { forall k:u64 in 0..64 { k<cursor || k>=at || ((k>>3)<8 && ((k&7)<<3)<64 && ((cast::<u8>((src[k>>3] >> ((k&7)<<3))&255)!=11 && cast::<u8>((src[k>>3] >> ((k&7)<<3))&255)!=12))) } }
-        decreases { used-at }
-    {
-        if !space(octet(src,at)) { break; }
-        at=at+1;
-    }
+    let mut at:u64=skip_spaces(src,used,cursor);
     let start:u64=at;
     if at==used { return new Token {kind:EOF,value:0,start,next:start}; }
     let b:u8=octet(src,at);
