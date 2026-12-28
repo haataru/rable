@@ -4,6 +4,7 @@ mod abi;
 mod asm;
 mod call_lower;
 mod copy_abi;
+mod copy_emit;
 mod copy_lower;
 mod direct;
 mod direct_abi;
