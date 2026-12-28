@@ -526,6 +526,9 @@ fn compare_calls(
     actual: &m::Observation,
     decoded: &c::DecodedHistory,
 ) -> R<()> {
+    if h.events.len() != actual.events.len() || h.events.len() != decoded.events.len() {
+        return Err(err("actual source runtime event count differs"));
+    }
     for ((s, raw), d) in h.events.iter().zip(&actual.events).zip(&decoded.events) {
         let want = expected_calls(
             proof,
@@ -651,8 +654,116 @@ fn decoded(e: &Emission, actual: &m::Observation) -> R<c::DecodedHistory> {
     };
     Ok(c::DecodedHistory { events, completion })
 }
+// Mutate observations only after they have been independently obtained from
+// the retained actual ELF. These checks do not modify or execute the image.
+#[derive(Default)]
+struct Negatives {
+    call_word: bool,
+    call_site: bool,
+    byte: bool,
+    order: bool,
+    owner: bool,
+    missing: bool,
+}
+impl Negatives {
+    fn observe(
+        &mut self,
+        proof: &VerifiedByteBuffer,
+        e: &Emission,
+        h: &History,
+        actual: &m::Observation,
+        d: &c::DecodedHistory,
+        locals: &[usize],
+    ) {
+        if !self.call_word || !self.call_site {
+            if let Some((i, j)) = actual.events.iter().enumerate().find_map(|(i, event)| {
+                event
+                    .calls
+                    .iter()
+                    .enumerate()
+                    .find(|(_, call)| !call.args.is_empty())
+                    .map(|(j, _)| (i, j))
+            }) {
+                let mut wrong = actual.clone();
+                wrong.events[i].calls[j].args[0] ^= 1 << 56;
+                assert!(compare_calls(proof, e, h, &wrong, d).is_err());
+                self.call_word = true;
+                let mut wrong = actual.clone();
+                wrong.events[i].calls[j].offset ^= 1;
+                assert!(compare_calls(proof, e, h, &wrong, d).is_err());
+                self.call_site = true;
+            }
+        }
+        if !self.byte {
+            if let Some((i, j)) = d.events.iter().enumerate().find_map(|(i, event)| {
+                event
+                    .storage
+                    .iter()
+                    .enumerate()
+                    .find(|(_, storage)| matches!(storage, c::StorageEvent::Write { .. }))
+                    .map(|(j, _)| (i, j))
+            }) {
+                let mut wrong = d.clone();
+                let c::StorageEvent::Write { byte, .. } = &mut wrong.events[i].storage[j] else {
+                    unreachable!()
+                };
+                *byte ^= 1;
+                assert!(c::compare(h, &wrong, locals).is_err());
+                self.byte = true;
+            }
+        }
+        if !self.order {
+            if let Some((i, j)) = d.events.iter().enumerate().find_map(|(i, event)| {
+                event
+                    .storage
+                    .windows(2)
+                    .position(|pair| pair[0] != pair[1])
+                    .map(|j| (i, j))
+            }) {
+                let mut wrong = d.clone();
+                wrong.events[i].storage.swap(j, j + 1);
+                assert!(c::compare(h, &wrong, locals).is_err());
+                self.order = true;
+            }
+        }
+        if !self.owner {
+            if let Some(i) = d
+                .events
+                .iter()
+                .position(|event| !event.after.mappings.is_empty())
+            {
+                let mut wrong = d.clone();
+                wrong.events[i].after.mappings[0].token ^= 1 << 56;
+                assert!(c::compare(h, &wrong, locals).is_err());
+                self.owner = true;
+            }
+        }
+        if !self.missing {
+            if let m::Completion::Missing(_) = &actual.completion {
+                let mut wrong = actual.clone();
+                let m::Completion::Missing(p) = &mut wrong.completion else {
+                    unreachable!()
+                };
+                p.pending_call.offset ^= 1;
+                assert!(compare_calls(proof, e, h, &wrong, d).is_err());
+                self.missing = true;
+            }
+        }
+    }
+    fn finish(self) {
+        assert!(
+            self.call_word
+                && self.call_site
+                && self.byte
+                && self.order
+                && self.owner
+                && self.missing
+        );
+    }
+}
 #[test]
 fn actual_own_implicit_all_independent_source_effect_histories_without_launch() {
+    let mut negatives = Negatives::default();
     let mut total = 0;
     let mut complete = 0;
     for case in Case::ALL {
@@ -711,6 +822,7 @@ fn actual_own_implicit_all_independent_source_effect_histories_without_launch() 
             let d = decoded(e.emission(), &actual).unwrap();
             c::compare(h, &d, &owner_locals).unwrap();
             compare_calls(&proof, e.emission(), h, &actual, &d).unwrap();
+            negatives.observe(&proof, e.emission(), h, &actual, &d, &owner_locals);
             match h.completion {
                 Completion::Returned(_) => full += 1,
                 Completion::Missing { .. } => partial += 1,
@@ -728,4 +840,5 @@ fn actual_own_implicit_all_independent_source_effect_histories_without_launch() 
     }
     assert!(total > 800);
     assert!(complete > 500);
+    negatives.finish();
 }
