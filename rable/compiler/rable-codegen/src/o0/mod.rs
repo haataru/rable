@@ -111,6 +111,8 @@ mod scalar_wide_object;
 #[cfg(test)]
 mod selected_companion;
 #[cfg(test)]
+mod selected_copy_callback;
+#[cfg(test)]
 mod selected_copy_emit;
 #[cfg(test)]
 mod typed_mutation_emit;

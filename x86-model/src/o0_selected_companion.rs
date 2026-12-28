@@ -109,7 +109,44 @@ pub fn check_selected_companion_wrapper(
     bytes: &[u8],
     w: &SelectedCompanionWrapper,
 ) -> Result<(), String> {
-    if w.params.len() > 2 {
+    check_wrapper(bytes, w, 2)
+}
+/// Independent exact six-word original report wrapper. Keeps the mixed
+/// two-word gate unchanged.
+#[doc(hidden)]
+pub fn check_selected_copy_wrapper(
+    bytes: &[u8],
+    target: u64,
+    params: Vec<O0WordKind>,
+    call_offset: usize,
+    invalid_offset: usize,
+) -> Result<(), String> {
+    if params
+        != [
+            O0WordKind::U64,
+            O0WordKind::U64,
+            O0WordKind::U64,
+            O0WordKind::U8,
+            O0WordKind::U8,
+            O0WordKind::Bool,
+        ]
+    {
+        return err("selected report wrapper original formals");
+    }
+    check_wrapper(
+        bytes,
+        &SelectedCompanionWrapper {
+            address: 0,
+            target,
+            params,
+            call_offset,
+            invalid_offset,
+        },
+        6,
+    )
+}
+fn check_wrapper(bytes: &[u8], w: &SelectedCompanionWrapper, max: usize) -> Result<(), String> {
+    if w.params.len() > max {
         return err("selected wrapper arity");
     }
     let frame = w.params.len().div_ceil(2) * 16;

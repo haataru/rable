@@ -87,6 +87,11 @@ pub use rable_x86_model::{
     ScopedMachineObservation, model_closed_composed_typed_elf, model_closed_scoped_pair_elf,
     model_closed_scoped_typed_elf,
 };
+#[doc(hidden)]
+pub use rable_x86_model::{
+    CopyCallModelFrame, CopyCallModelObservation, CopyCallModelPlan, CopyCallModelSite,
+    CopyCheckpoint, check_selected_copy_wrapper, model_selected_copy_calls_elf,
+};
 pub use rable_x86_model::{
     DescriptorEvent, DescriptorRole, ElfFileObservation, ElfFileValidatorObservation,
     FileClosePolicy, FileOpenObservation, FileOpenOutcome, FileOpenPolicy, FilePolicy,
@@ -152,7 +157,19 @@ pub use rable_x86_model::{
 };
 pub use transport::{ScalarObservation, execute_scalar_entry};
 
+#[doc(hidden)]
+pub use machine::SelectedCopySourceEvent;
 use rable_mir::Program;
+#[doc(hidden)]
+pub fn trace_selected_copy(
+    program: &Program,
+    entry: &str,
+    args: &[Value],
+    fuel: u64,
+) -> Result<(Value, Vec<SelectedCopySourceEvent>), String> {
+    machine::run_selected_copy_trace(program, entry, args, fuel)
+        .map_err(|why| format!("selected Copy original source trace: {why:?}"))
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Value {
