@@ -109,6 +109,8 @@ pub use closed_resource_fixture::{
 mod byte_stdio;
 mod closed_stream_fixture;
 mod mini_compiler_fixture;
+mod mini_target_fixture;
+pub use mini_target_fixture::model_closed_mini_target_elf;
 pub use mini_compiler_fixture::{
     MiniCompilerObservation, MiniCompilerPlan, model_closed_mini_compiler_elf,
 };

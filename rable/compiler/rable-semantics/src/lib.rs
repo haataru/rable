@@ -137,6 +137,7 @@ pub use rable_x86_model::{
     TextTypedPrimitiveObservation, TextTypedUtf8CallSite, TextTypedUtf8Observation,
     model_closed_text_append_elf, model_closed_text_typed_elf,
 };
+pub use rable_x86_model::model_closed_mini_target_elf;
 pub use transport::{ScalarObservation, execute_scalar_entry};
 
 use rable_mir::Program;
