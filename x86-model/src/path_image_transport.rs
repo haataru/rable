@@ -341,21 +341,10 @@ impl<'a> PathImageTransportLedger<'a> {
             || policy.output.len() > 4096
             || policy.input.contains(&0)
             || policy.output.contains(&0)
-            || policy.reads.len() > 65
+            || policy.reads.len() > MAX_INPUT + 2
             || policy.writes.len() > 313
         {
             return err("path image synthetic policy outside bounded schedule");
-        }
-        let mut supplied = 0usize;
-        for r in policy.reads {
-            if let PathImageRead::Data(b) = r {
-                supplied = supplied
-                    .checked_add(b.len())
-                    .ok_or("path image read bytes overflow")?;
-                if b.is_empty() || supplied > 65 {
-                    return err("path image read policy outside bounded extent");
-                }
-            }
         }
         let zero = [0; 32];
         let (input, input_len, output, output_len) = if policy.argc == 3 {
@@ -795,7 +784,7 @@ impl<'a> PathImageTransportLedger<'a> {
             return Ok(self.missing(PathImageStage::Read));
         };
         let (raw, data, terminal) = match reply {
-            PathImageRead::Data(data) if data.len() <= requested => (
+            PathImageRead::Data(data) if !data.is_empty() && data.len() <= requested => (
                 data.len() as i64,
                 data.to_vec(),
                 probe.then_some(PathImageInputTerminal::TooLong),
