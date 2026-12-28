@@ -1,0 +1,494 @@
+//! Independent source/model comparison for exact private direct-call O0.
+//! No assembler helpers or lowering plans construct expected values.
+use super::{
+    wide_direct::{WideDirectEmission, WideFunction},
+    width_lower::GuardSite,
+    width_validate::expected_guard,
+};
+use rable_logic::VerifiedProgram;
+use rable_mir::{Expr, ExprKind, Function, Statement, Terminator, Ty};
+use rable_semantics::{
+    O0CallSiteId, O0MachineCall, O0MachineFunction, O0MachineObservation, O0MachinePlan,
+    O0WordKind, Outcome, WideCallFunction, WideCallTail, WidthGuardKind, WidthGuardPlan,
+    WidthGuardRegion, compare_model_return, execute, execute_closed_o0_wide_calls,
+    model_closed_o0_wide_calls_elf,
+};
+use std::collections::{BTreeMap, BTreeSet};
+const FUEL: u64 = 100_000;
+
+fn kind(t: &Ty) -> Result<O0WordKind, String> {
+    match t {
+        Ty::U64 => Ok(O0WordKind::U64),
+        Ty::Bool => Ok(O0WordKind::Bool),
+        Ty::U8 => Ok(O0WordKind::U8),
+        Ty::U16 => Ok(O0WordKind::U16),
+        Ty::U32 => Ok(O0WordKind::U32),
+        Ty::I8 => Ok(O0WordKind::I8),
+        Ty::I16 => Ok(O0WordKind::I16),
+        Ty::I32 => Ok(O0WordKind::I32),
+        Ty::I64 => Ok(O0WordKind::I64),
+        _ => Err("direct O0 non-scalar type in independent source witness".into()),
+    }
+}
+fn witness(
+    proof: &VerifiedProgram,
+    candidate: &WideDirectEmission,
+) -> Result<(O0MachinePlan, Vec<WideCallFunction>), String> {
+    let source = &proof.program().functions;
+    if !(2..=16).contains(&source.len()) {
+        return Err("direct O0 source count outside bound".into());
+    }
+    let mut names = BTreeMap::new();
+    for (id, f) in source.iter().enumerate() {
+        if names.insert(f.name.as_str(), id).is_some() {
+            return Err("duplicate function name".into());
+        }
+    }
+    let root = *names.get("main").ok_or("original main absent")?;
+    if !source[root].params.is_empty() {
+        return Err("main parameters absent from initial subset".into());
+    }
+    let mut live = BTreeMap::new();
+    let mut staging = vec![0; source.len()];
+    let mut edges = vec![BTreeSet::new(); source.len()];
+    let mut types = vec![];
+    for (id, f) in source.iter().enumerate() {
+        if !f.verified
+            || !f.total
+            || f.params.len() > 6
+            || f.requires
+                .iter()
+                .any(|e| e.ty != Ty::Bool || e.kind != rable_mir::ExprKind::Bool(true))
+        {
+            return Err("direct O0 original function precondition/profile differs".into());
+        }
+        let local_types = f
+            .locals
+            .iter()
+            .map(|l| kind(&l.ty))
+            .collect::<Result<Vec<_>, _>>()?;
+        let result = kind(&f.ret)?;
+        let mut ps = BTreeSet::new();
+        if f.params
+            .iter()
+            .any(|&p| p >= local_types.len() || f.locals[p].mutable || !ps.insert(p))
+        {
+            return Err("direct O0 invalid original formal".into());
+        }
+        types.push((local_types, result));
+        for (block, b) in f.blocks.iter().enumerate() {
+            for (statement, s) in b.statements.iter().enumerate() {
+                if let Statement::Call {
+                    dest,
+                    function,
+                    args,
+                } = s
+                {
+                    let callee = *names
+                        .get(function.as_str())
+                        .ok_or("direct O0 original callee absent")?;
+                    let g = &source[callee];
+                    if callee == root
+                        || *dest >= f.locals.len()
+                        || f.locals[*dest].ty != g.ret
+                        || args.len() != g.params.len()
+                        || args.len() > 6
+                        || args
+                            .iter()
+                            .zip(&g.params)
+                            .any(|(a, &p)| g.locals.get(p).is_none_or(|l| a.ty != l.ty))
+                    {
+                        return Err("direct O0 original typed call differs".into());
+                    }
+                    staging[id] = staging[id].max(args.len());
+                    edges[id].insert(callee);
+                    if !proof.block_unreachable(&f.name, block) {
+                        let site = O0CallSiteId {
+                            caller: id,
+                            block,
+                            statement,
+                            callee,
+                            destination: *dest,
+                        };
+                        if live.insert((id, block, statement), site).is_some() {
+                            return Err("duplicate original site".into());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    fn closure(
+        id: usize,
+        edges: &[BTreeSet<usize>],
+        active: &mut Vec<usize>,
+        depth: &mut [usize],
+    ) -> Result<usize, String> {
+        if active.contains(&id) || active.len() >= 8 {
+            return Err("recursive or excessive original direct O0 closure".into());
+        }
+        if depth[id] > 0 {
+            return Ok(depth[id]);
+        }
+        active.push(id);
+        let mut n = 1;
+        for &g in &edges[id] {
+            n = n.max(1 + closure(g, edges, active, depth)?);
+        }
+        active.pop();
+        if n > 8 {
+            return Err("direct O0 original depth exceeds bound".into());
+        }
+        depth[id] = n;
+        Ok(n)
+    }
+    let mut depths = vec![0; source.len()];
+    closure(root, &edges, &mut vec![], &mut depths)?;
+    if depths.contains(&0) {
+        return Err("disconnected direct O0 source function".into());
+    }
+    let mut functions = Vec::new();
+    let mut guards = vec![];
+    let mut frames = vec![0; source.len()];
+    for e in &candidate.functions {
+        let f = source
+            .get(e.function)
+            .ok_or("direct O0 unknown function witness")?;
+        let (locals, result) = &types[e.function];
+        if e.staging_words != staging[e.function]
+            || super::word_width::WordKind::from_ty(&f.ret).map_err(|why| format!("{why:?}"))?
+                != e.result
+        {
+            return Err("wide call staging/result kind differs".into());
+        }
+        guards.push(guard_function(proof, f, e)?);
+        frames[e.function] = e.frame_bytes as usize;
+        functions.push(O0MachineFunction {
+            function: e.function,
+            start: e.start,
+            end: e.end,
+            frame_bytes: e.frame_bytes as usize,
+            locals: locals.clone(),
+            scratch_words: e.scratch_words,
+            staging_words: staging[e.function],
+            parameters: f.params.clone(),
+            result: *result,
+        });
+    }
+    let mut calls = Vec::new();
+    for c in &candidate.calls {
+        let site = live
+            .remove(&(c.caller, c.block, c.statement))
+            .ok_or("unbound emitted source call site")?;
+        if c.callee != site.callee {
+            return Err("emitted source call target differs".into());
+        }
+        calls.push(O0MachineCall {
+            site,
+            offset: c.offset,
+        });
+    }
+    if !live.is_empty() || functions.len() != source.len() {
+        return Err("direct O0 machine/source witness missing call or function".into());
+    }
+    fn stack(
+        id: usize,
+        edges: &[BTreeSet<usize>],
+        frames: &[usize],
+        memo: &mut [Option<usize>],
+    ) -> usize {
+        if let Some(n) = memo[id] {
+            return n;
+        }
+        let n = frames[id]
+            + 16
+            + edges[id]
+                .iter()
+                .map(|&g| stack(g, edges, frames, memo))
+                .max()
+                .unwrap_or(0);
+        memo[id] = Some(n);
+        n
+    }
+    let chain = stack(root, &edges, &frames, &mut vec![None; frames.len()]);
+    if candidate.entry != root
+        || candidate.max_depth != depths[root]
+        || candidate.max_chain_bytes != chain
+        || chain > 32768
+    {
+        return Err("wide call original closure bounds differ".into());
+    }
+    Ok((
+        O0MachinePlan {
+            root,
+            functions,
+            calls,
+        },
+        guards,
+    ))
+}
+pub(super) fn validate_emission(
+    proof: &VerifiedProgram,
+    bytes: &[u8],
+    candidate: &WideDirectEmission,
+) -> Result<O0MachineObservation, String> {
+    if bytes.get(193..) != Some(candidate.bytes.as_slice()) {
+        return Err("wide call retained bytes differ".into());
+    }
+    let (plan, guards) = witness(proof, candidate)?;
+    let (value, events) = execute_closed_o0_wide_calls(proof.program(), FUEL)?;
+    let independent = execute(proof.program(), "main", &[], FUEL);
+    if independent != Outcome::Returned(value) {
+        return Err("wide source trace return differs".into());
+    }
+    let actual = model_closed_o0_wide_calls_elf(bytes, FUEL, &plan, &guards)?;
+    compare_model_return(&independent, &actual.elf)?;
+    if actual.elf.exit != actual.elf.exit_arg as u8
+        || actual.events != events
+        || actual.max_depth > candidate.max_depth
+        || actual.max_stack_bytes > candidate.max_chain_bytes
+    {
+        return Err("wide call full original argument/return/store trace or stack differs".into());
+    }
+    Ok(actual)
+}
+
+fn scratch_need(e: &Expr) -> usize {
+    match &e.kind {
+        ExprKind::Binary(_, a, b) => scratch_need(a).max(1 + scratch_need(b)),
+        ExprKind::Unary(_, a) | ExprKind::Cast(a) => scratch_need(a),
+        _ => 0,
+    }
+}
+fn guard_function(
+    p: &VerifiedProgram,
+    f: &Function,
+    e: &WideFunction,
+) -> Result<WideCallFunction, String> {
+    if f.blocks.len() != e.block_offsets.len()
+        || f.entry >= f.blocks.len()
+        || e.block_offsets.is_empty()
+        || e.block_offsets.windows(2).any(|p| p[0] >= p[1])
+    {
+        return Err("wide call original blocks differ".into());
+    }
+    let size = e.end.checked_sub(e.start).ok_or("wide function range")?;
+    let limit = e.trap_offset.unwrap_or(size);
+    if limit > size || e.block_offsets.last().is_none_or(|&b| b >= limit) {
+        return Err("wide function extent".into());
+    }
+    let mut checks = BTreeMap::new();
+    let mut guards = BTreeMap::new();
+    let mut tails = vec![];
+    let mut scratch = 0;
+    for (block, b) in f.blocks.iter().enumerate() {
+        let dead = p.block_unreachable(&f.name, block);
+        let mut adj = None;
+        let mut discover = |check: Option<GuardSite>, expr: &Expr| -> Result<(), String> {
+            scratch = scratch.max(scratch_need(expr));
+            if !dead && let Some((kind, g)) = expected_guard(expr)? {
+                let s = check.ok_or("wide original guarded expression absent adjacent check")?;
+                if s.kind != kind || guards.insert((s.block, s.statement), (s, g)).is_some() {
+                    return Err("wide original guard identity differs".into());
+                }
+            }
+            Ok(())
+        };
+        for (statement, s) in b.statements.iter().enumerate() {
+            match s {
+                Statement::Check { id, kind, .. } => {
+                    let site = GuardSite {
+                        block,
+                        statement,
+                        id: *id,
+                        kind: *kind,
+                    };
+                    if !dead
+                        && (!p.check_proved(&f.name, *id)
+                            || checks.insert((block, statement), site).is_some())
+                    {
+                        return Err("wide original unproved/reused check".into());
+                    }
+                    adj = Some(site);
+                }
+                Statement::Assign { value, .. } => discover(adj.take(), value)?,
+                Statement::Call { args, .. } => {
+                    adj = None;
+                    for arg in args {
+                        discover(None, arg)?;
+                    }
+                }
+            }
+        }
+        let tail = match &b.terminator {
+            Terminator::Goto(to) => WideCallTail::Jump(*to),
+            Terminator::Branch {
+                condition,
+                then_block,
+                else_block,
+            } => {
+                discover(adj.take(), condition)?;
+                WideCallTail::Branch(*then_block, *else_block)
+            }
+            Terminator::Return(expr) => {
+                discover(adj.take(), expr)?;
+                WideCallTail::Return
+            }
+            Terminator::Unreachable if dead => WideCallTail::Dead,
+            _ => return Err("wide original tail unsupported".into()),
+        };
+        tails.push(if dead { WideCallTail::Dead } else { tail });
+    }
+    if scratch != e.scratch_words {
+        return Err("wide original expression scratch differs".into());
+    }
+    let block_end = |b: usize| e.block_offsets.get(b + 1).copied().unwrap_or(limit);
+    let mut check_offsets = BTreeMap::new();
+    for c in &e.check_sites {
+        let k = (c.site.block, c.site.statement);
+        if checks.remove(&k) != Some(c.site)
+            || c.offset < e.block_offsets[c.site.block]
+            || c.offset > block_end(c.site.block)
+            || check_offsets.insert(k, c.offset).is_some()
+        {
+            return Err("wide exact original check site differs".into());
+        }
+    }
+    if !checks.is_empty() {
+        return Err("wide missing original checks".into());
+    }
+    let mut regions = vec![];
+    for g in &e.guards {
+        let k = (g.site.block, g.site.statement);
+        let (s, kind) = guards.remove(&k).ok_or("wide extra original guard")?;
+        let runtime = match kind {
+            WidthGuardKind::Add | WidthGuardKind::Sub | WidthGuardKind::Mul => false,
+            WidthGuardKind::Cast { lower, upper, .. } => lower.is_some() || upper.is_some(),
+            _ => true,
+        };
+        if s != g.site
+            || runtime != g.machine_guard
+            || check_offsets.get(&k).is_none_or(|&n| n > g.start)
+            || g.start < e.block_offsets[s.block]
+            || g.end > block_end(s.block)
+            || g.start > g.end
+        {
+            return Err("wide original guard region differs".into());
+        }
+        regions.push(WidthGuardRegion {
+            start: g.start,
+            end: g.end,
+            kind,
+        });
+    }
+    if !guards.is_empty() {
+        return Err("wide missing original machine guards".into());
+    }
+    Ok(WideCallFunction {
+        function: e.function,
+        entry: f.entry,
+        width: WidthGuardPlan {
+            frame_bytes: e.frame_bytes as usize,
+            block_offsets: e.block_offsets.clone(),
+            trap_offset: e.trap_offset,
+            guards: regions,
+        },
+        tails,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::o0::{Text, image, wide_direct::emit_wide_direct};
+    use rable_semantics::model_linux_elf;
+    use std::{fs, os::unix::fs::PermissionsExt};
+    fn proof(src: &str) -> VerifiedProgram {
+        let ast = rable_syntax::parse(src).unwrap();
+        let m = rable_mir::lower(&ast).unwrap();
+        let r = rable_logic::verify(&m);
+        r.verified
+            .unwrap_or_else(|| panic!("{src}: {:?}", r.findings))
+    }
+    const ID: &str = "#[verified] #[total] fn identity(x:i8, yes:bool, other:u16)->i8 ensures{result==x}{return x;} #[verified] #[total] fn main()->i8 ensures{result==-1}{let x:i8=-1;let u:u16=65535;return identity(x,true,u);}";
+    const SHIFT: &str = "#[verified] #[total] fn shift(x:i8)->i8 ensures{result==x>>1}{let c:u64=1;return x>>c;} #[verified] #[total] fn helper(x:i8)->i8 ensures{result==x>>1}{return shift(x);} #[verified] #[total] fn main()->i8 ensures{result==-4}{let x:i8=-8;return helper(x);}";
+    const SIX: &str = "#[verified] #[total] fn select(a:i8,b:i16,c:i32,d:i64,e:u8,f:u32)->i64 ensures{result==d}{return d;} #[verified] #[total] fn main()->i64 ensures{result==-9223372036854775808}{return select(-128,-32768,-2147483648,-9223372036854775808,255,4294967295);}";
+    const DIV: &str = "#[verified] #[total] fn divide(x:i16)->i16 ensures{result==x/3}{let d:i16=3;return x/d;} #[verified] #[total] fn main()->i16 ensures{result==-2}{return divide(-7);}";
+    const REPEAT: &str = "#[verified] #[total] fn ident(x:u16)->u16 ensures{result==x}{return x;} #[verified] #[total] fn main()->u16 ensures{result==65535}{let x:u16=ident(255);return ident(65535);}";
+    const SAME: &str = "#[verified] #[total] fn a(x:i8)->u64 ensures{result==42}{return 42;} #[verified] #[total] fn b(x:i8)->u64 ensures{result==42}{return 42;} #[verified] #[total] fn main()->u64 ensures{result==42}{let x:u64=a(-1);return b(-1);}";
+    #[test]
+    fn wide_direct_original_full_calls_and_old_backend() {
+        for (src, want) in [
+            (ID, u64::MAX),
+            (SHIFT, (-4i8) as u64),
+            (SIX, i64::MIN as u64),
+            (DIV, (-2i16) as u64),
+            (REPEAT, 65535),
+            (SAME, 42),
+        ] {
+            let p = proof(src);
+            let e = emit_wide_direct(&p).unwrap();
+            let bytes = image(&Text::new(e.bytes.clone(), 0).unwrap()).unwrap();
+            let a = validate_emission(&p, &bytes, &e).unwrap_or_else(|why| panic!("{src}: {why}"));
+            assert_eq!(a.elf.exit_arg, want);
+            let d = tempfile::Builder::new()
+                .permissions(fs::Permissions::from_mode(0o700))
+                .tempdir()
+                .unwrap();
+            let path = d.path().join("old-data");
+            crate::emit_elf(&p, &path).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
+            let old = model_linux_elf(&fs::read(path).unwrap(), FUEL).unwrap();
+            assert_eq!(old.exit_arg, want);
+        }
+    }
+    #[test]
+    fn wide_same_result_wrong_call_argument_guard_rejected() {
+        let p = proof(SAME);
+        let mut e = emit_wide_direct(&p).unwrap();
+        let at = e
+            .bytes
+            .windows(10)
+            .position(|w| w[..2] == [0x48, 0xb8] && w[2..] == u64::MAX.to_le_bytes())
+            .unwrap()
+            + 2;
+        e.bytes[at + 1..at + 8].fill(0);
+        let b = image(&Text::new(e.bytes.clone(), 0).unwrap()).unwrap();
+        assert_eq!(model_linux_elf(&b, FUEL).unwrap().exit_arg, 42);
+        assert!(validate_emission(&p, &b, &e).is_err());
+        let mut e = emit_wide_direct(&p).unwrap();
+        let call = e.calls[0];
+        let other = e.calls[1].callee;
+        let target = e
+            .functions
+            .iter()
+            .find(|f| f.function == other)
+            .unwrap()
+            .start;
+        let delta = i32::try_from(target as i64 - call.offset as i64 - 5).unwrap();
+        e.bytes[call.offset + 1..call.offset + 5].copy_from_slice(&delta.to_le_bytes());
+        let b = image(&Text::new(e.bytes.clone(), 0).unwrap()).unwrap();
+        assert_eq!(model_linux_elf(&b, FUEL).unwrap().exit_arg, 42);
+        assert!(validate_emission(&p, &b, &e).is_err());
+        let p = proof(SHIFT);
+        let mut e = emit_wide_direct(&p).unwrap();
+        let f = e
+            .functions
+            .iter()
+            .find(|f| f.trap_offset.is_some())
+            .unwrap();
+        let at = f.start
+            + e.bytes[f.start..f.end]
+                .windows(3)
+                .position(|w| w == [0x48, 0xd3, 0xf8])
+                .unwrap();
+        e.bytes[at + 2] = 0xe8;
+        let b = image(&Text::new(e.bytes.clone(), 0).unwrap()).unwrap();
+        assert!(validate_emission(&p, &b, &e).is_err());
+        let e = emit_wide_direct(&p).unwrap();
+        let (plan, _) = witness(&p, &e).unwrap();
+        let b = image(&Text::new(e.bytes.clone(), 0).unwrap()).unwrap();
+        assert!(rable_semantics::model_closed_o0_calls_elf(&b, FUEL, &plan).is_err());
+        assert!(rable_semantics::execute_closed_o0_calls(p.program(), FUEL).is_err());
+    }
+}
