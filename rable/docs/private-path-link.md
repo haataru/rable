@@ -1,6 +1,6 @@
-# Private four-object link boundary (source only)
+# Private four-object link boundary
 
-The future decoded path compiler uses four independently selected objects:
+The fixed path compiler fixture uses four independently selected objects:
 fixed startup, fixed owned transport driver, isolated native runtime,
 and one exact ordinary helper object built only from the resolved mini
 compiler source and its checked proof. The helper builder exports only
@@ -32,9 +32,8 @@ never fallback to generic codegen or host execution.
 The returned metadata/image are only a test fixture boundary for
 the future same-image observer. Successful metadata validation alone
 does not establish the compiler output, filesystem behavior,
-runtime resource correctness or native admission. This source
-depends on the exact separate helper object builder and is not
-compiled/linked yet.
+runtime resource correctness or native admission. The no-launch test links the actual helper object and checks this boundary;
+real file I/O and execution of the generated target are separate gates.
 
 ## Independent static decode catalog
 
