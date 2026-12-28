@@ -930,6 +930,12 @@ mod tests {
         // Direct independent machine guard mutation: do not rely on emitter
         // equality to reject wrong active discrimination.
         let mut raw = b.clone();
+        // Missing and duplicated guard witnesses are rejected directly by
+        // the independent actual decoder, even with unchanged object bytes.
+        assert!(model_closed_o0_sum_copy_elf(&raw, FUEL, &e.machine, &[]).is_err());
+        let mut duplicate = e.guards.clone();
+        duplicate.push(e.guards[0]);
+        assert!(model_closed_o0_sum_copy_elf(&raw, FUEL, &e.machine, &duplicate).is_err());
         let mut wrong = e.guards.clone();
         wrong[0].variant ^= 1;
         assert!(model_closed_o0_sum_copy_elf(&raw, FUEL, &e.machine, &wrong).is_err());

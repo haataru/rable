@@ -406,6 +406,24 @@ fn catalog(
     let mut used_dispatch = BTreeSet::new();
     let mut trap_branches = vec![];
     let mut used_sum = BTreeSet::new();
+    // Bound the opt-in witness by the same source node/guard budget and
+    // index it once. A large unrelated guard list must not be rescanned
+    // for every scalar fill, and repeated source PCs cannot be authority.
+    if sum.len() > 16_384 {
+        return err("Copy nominal sum guard budget");
+    }
+    let mut sum_by_stage = BTreeMap::<usize, BTreeMap<usize, &CopySumGuard>>::new();
+    for g in sum {
+        if g.start >= total
+            || sum_by_stage
+                .entry(g.stage)
+                .or_default()
+                .insert(g.start, g)
+                .is_some()
+        {
+            return err("Copy nominal sum guard identity/extent");
+        }
+    }
     let target = |n: usize| {
         plan.width
             .block_offsets
@@ -487,9 +505,13 @@ fn catalog(
                         // This opt-in extension accepts exactly one decoded
                         // tag check and immediately guarded payload read per
                         // witness, within its original scalar fill.
-                        for g in sum.iter().filter(|g| {
-                            g.stage == stage.id && (fill.start..fill.end).contains(&g.start)
-                        }) {
+                        for g in sum_by_stage
+                            .get(&stage.id)
+                            .into_iter()
+                            .flat_map(|by_start| {
+                                by_start.range(fill.start..fill.end).map(|(_, g)| *g)
+                            })
+                        {
                             let end = g.start.checked_add(33).ok_or("sum guard extent")?;
                             if end > fill.end
                                 || g.tag_slot >= plan.local_words
