@@ -13,6 +13,26 @@ fn err(reason: &str) -> String {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum ScalarTransport {
+    Register6,
+    #[cfg(any(test, feature = "own-o0-experimental"))]
+    Stack8,
+    #[cfg(any(test, feature = "own-o0-experimental"))]
+    Stack32,
+}
+impl ScalarTransport {
+    pub(super) const fn limit(self) -> usize {
+        match self {
+            Self::Register6 => 6,
+            #[cfg(any(test, feature = "own-o0-experimental"))]
+            Self::Stack8 => 8,
+            #[cfg(any(test, feature = "own-o0-experimental"))]
+            Self::Stack32 => 32,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[cfg(test)]
 pub(super) struct TransportWord {
     kind: WordKind,
@@ -100,7 +120,12 @@ impl<'p> WideFrame<'p> {
         scratch_words: usize,
         staging_words: usize,
     ) -> Result<Self, String> {
-        Self::new_frame(source, scratch_words, staging_words, false)
+        Self::new_for_transport(
+            source,
+            scratch_words,
+            staging_words,
+            ScalarTransport::Register6,
+        )
     }
     #[cfg(test)]
     pub(super) fn from_line(
@@ -115,20 +140,39 @@ impl<'p> WideFrame<'p> {
         {
             return Err(err("exact selected line frame/contract scratch differs"));
         }
-        Self::new_frame(f.source, scratch_words, staging_words, true)
+        Self::new_frame(
+            f.source,
+            scratch_words,
+            staging_words,
+            true,
+            ScalarTransport::Register6,
+        )
+    }
+    pub(super) fn new_for_transport(
+        source: &'p Function,
+        scratch_words: usize,
+        staging_words: usize,
+        transport: ScalarTransport,
+    ) -> Result<Self, String> {
+        Self::new_frame(source, scratch_words, staging_words, false, transport)
     }
     fn new_frame(
         source: &'p Function,
         scratch_words: usize,
         staging_words: usize,
         exact_line: bool,
+        transport: ScalarTransport,
     ) -> Result<Self, String> {
+        if exact_line && transport != ScalarTransport::Register6 {
+            return Err(err("line frame retains original six-word transport"));
+        }
+        let limit = transport.limit();
         if !source.verified
             || !source.total
             || source.blocks.is_empty()
             || source.entry >= source.blocks.len()
-            || source.params.len() > 6
-            || staging_words > 6
+            || source.params.len() > limit
+            || staging_words > limit
             || (!exact_line
                 && (source
                     .requires
@@ -150,6 +194,20 @@ impl<'p> WideFrame<'p> {
             .and_then(|n| n.checked_add(staging_words))
             .filter(|&n| n <= 256)
             .ok_or_else(|| err("combined word bank budget exceeded"))?;
+        let outgoing = staging_words.saturating_sub(6);
+        // Keep all evaluation/staging homes at their original offsets.
+        // Padding is before the outgoing bank; argument 6 is at pre-CALL RSP.
+        let words = words
+            .checked_add(outgoing)
+            .map(|n| {
+                if outgoing == 0 {
+                    n
+                } else {
+                    n.next_multiple_of(2)
+                }
+            })
+            .filter(|&n| n <= 256)
+            .ok_or_else(|| err("outgoing stack word bank budget exceeded"))?;
         let layout =
             FrameLayout::new(words).map_err(|why| format!("O0 assembler frame: {why:?}"))?;
         if layout.slot_count() != words || layout.frame_bytes() as usize != words.div_ceil(2) * 16 {
@@ -242,6 +300,20 @@ impl<'p> WideFrame<'p> {
             return Err(err("staging outside role bank"));
         }
         self.slot(self.locals.len() + self.scratch_words + position)
+    }
+    pub(super) fn outgoing(&self, position: usize) -> Result<StackSlot, String> {
+        if position < 6 || position >= self.staging_words {
+            return Err(err("outgoing position outside stack bank"));
+        }
+        let index = self
+            .layout
+            .slot_count()
+            .checked_sub(1 + (position - 6))
+            .ok_or_else(|| err("outgoing stack slot underflow"))?;
+        if index < self.locals.len() + self.scratch_words + self.staging_words {
+            return Err(err("outgoing stack slot aliases local/scratch/staging"));
+        }
+        self.slot(index)
     }
     #[cfg(test)]
     pub(super) fn observe_local(&self, local: usize, raw: u64) -> Result<TransportWord, String> {

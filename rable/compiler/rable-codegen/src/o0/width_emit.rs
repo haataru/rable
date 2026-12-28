@@ -204,12 +204,30 @@ impl<'a, 'p> Emitter<'a, 'p> {
         scratch_words: usize,
         frame: FrameLayout,
     ) -> Result<Self, String> {
+        Self::dense_for_transport(
+            proof,
+            function,
+            locals,
+            scratch_words,
+            frame,
+            super::width_abi::ScalarTransport::Register6,
+        )
+    }
+    pub(super) fn dense_for_transport(
+        proof: &'p VerifiedProgram,
+        function: &str,
+        locals: &'a [WordKind],
+        scratch_words: usize,
+        frame: FrameLayout,
+        transport: super::width_abi::ScalarTransport,
+    ) -> Result<Self, String> {
         Self::dense_scoped(
             ScalarProof::Ordinary(proof),
             function,
             locals,
             scratch_words,
             frame,
+            transport,
         )
     }
     #[cfg(test)]
@@ -231,6 +249,7 @@ impl<'a, 'p> Emitter<'a, 'p> {
             locals,
             scratch_words,
             frame,
+            super::width_abi::ScalarTransport::Register6,
         )
     }
     fn dense_scoped(
@@ -239,6 +258,7 @@ impl<'a, 'p> Emitter<'a, 'p> {
         locals: &'a [WordKind],
         scratch_words: usize,
         frame: FrameLayout,
+        transport: super::width_abi::ScalarTransport,
     ) -> Result<Self, String> {
         let mut names = proof
             .program()
@@ -264,7 +284,13 @@ impl<'a, 'p> Emitter<'a, 'p> {
             .len()
             .checked_add(scratch_words)
             .ok_or_else(|| error("dense scalar frame extent overflow"))?;
-        if needed > frame.slot_count() || frame.slot_count() - needed > 6 {
+        let limit = transport.limit();
+        let data_bank_limit = if limit > 6 {
+            limit + (limit - 6) + 1
+        } else {
+            6
+        };
+        if needed > frame.slot_count() || frame.slot_count() - needed > data_bank_limit {
             return Err(error("dense scalar frame role extent differs"));
         }
         Ok(Self {

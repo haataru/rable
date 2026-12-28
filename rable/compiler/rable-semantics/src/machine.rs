@@ -2849,27 +2849,52 @@ pub(crate) fn execute_closed_o0_calls(
     program: &Program,
     fuel: u64,
 ) -> Result<(Value, Vec<O0CallEvent>)> {
-    execute_o0_call_trace(program, "main", fuel, false)
+    execute_o0_call_trace(program, "main", fuel, false, 6)
 }
 pub(crate) fn execute_selected_o0_calls(
     program: &Program,
     entry: &str,
     fuel: u64,
 ) -> Result<(Value, Vec<O0CallEvent>)> {
-    execute_o0_call_trace(program, entry, fuel, false)
+    execute_o0_call_trace(program, entry, fuel, false, 6)
 }
 pub(crate) fn execute_closed_o0_wide_calls(
     program: &Program,
     fuel: u64,
 ) -> Result<(Value, Vec<O0CallEvent>)> {
-    execute_o0_call_trace(program, "main", fuel, true)
+    execute_o0_call_trace(program, "main", fuel, true, 6)
+}
+pub(crate) fn execute_selected_o0_wide_calls(
+    program: &Program,
+    entry: &str,
+    fuel: u64,
+) -> Result<(Value, Vec<O0CallEvent>)> {
+    execute_o0_call_trace(program, entry, fuel, true, 6)
+}
+pub(crate) fn execute_selected_o0_stack8_calls(
+    program: &Program,
+    entry: &str,
+    fuel: u64,
+) -> Result<(Value, Vec<O0CallEvent>)> {
+    execute_o0_call_trace(program, entry, fuel, true, 8)
+}
+pub(crate) fn execute_selected_o0_stack32_calls(
+    program: &Program,
+    entry: &str,
+    fuel: u64,
+) -> Result<(Value, Vec<O0CallEvent>)> {
+    execute_o0_call_trace(program, entry, fuel, true, 32)
 }
 fn execute_o0_call_trace(
     program: &Program,
     entry: &str,
     mut fuel: u64,
     wide: bool,
+    limit: usize,
 ) -> Result<(Value, Vec<O0CallEvent>)> {
+    if !matches!(limit, 6 | 8 | 32) {
+        return Err(Stop::Limit);
+    }
     if !(2..=16).contains(&program.functions.len()) || fuel > 1_000_000 {
         return Err(Stop::Limit);
     }
@@ -2879,7 +2904,7 @@ fn execute_o0_call_trace(
         .ok_or_else(|| Stop::Trap("O0 trace root absent".into()))?;
     let scalar = |t: &Ty| matches!(t, Ty::U64 | Ty::Bool) || wide && t.is_integer();
     for g in &program.functions {
-        if g.params.len() > 6 || !scalar(&g.ret) || g.locals.iter().any(|l| !scalar(&l.ty)) {
+        if g.params.len() > limit || !scalar(&g.ret) || g.locals.iter().any(|l| !scalar(&l.ty)) {
             return trap("O0 trace source scalar subset differs");
         }
     }

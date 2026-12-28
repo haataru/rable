@@ -1,17 +1,19 @@
 //! Private closed wide scalar direct-call O0 emitter. Retains the exact
 //! original source function/check/site identities across independently linked
 //! frames; no default/public backend selection, fallback or host execution.
+#[cfg(any(test, feature = "own-o0-experimental"))]
+use super::wide_call_catalog::selected_ids;
 #[cfg(test)]
 use super::{
     line_callback_plan::ScalarLine,
     line_contract_emit::{ContractEmission, guard_entry},
-    wide_call_catalog::selected_ids,
 };
 #[cfg(not(test))]
 type ContractEmission = ();
 use super::{
     asm::{Condition, FunctionId, Register, RelocatableFunction, link_functions},
     wide_call_catalog::WideCallCatalog,
+    width_abi::ScalarTransport,
     width_emit::{CheckSite, Emitter, GuardEmission},
     width_lower::{
         Action, Adjacent, GuardSite, Planner, Tail, edges, validate_action_guards,
@@ -58,15 +60,24 @@ struct BodyPlan<'p> {
 
 /// No source body or action plan can be supplied by a caller. The shared
 /// exact expression planner reconstructs each original checked predicate.
-fn plan_body(proof: &VerifiedProgram, function: usize) -> Result<BodyPlan<'_>, String> {
-    plan_body_mode(proof, function, None)
+fn plan_body(
+    proof: &VerifiedProgram,
+    function: usize,
+    transport: ScalarTransport,
+) -> Result<BodyPlan<'_>, String> {
+    plan_body_mode(proof, function, transport, None)
 }
 fn plan_body_mode<'p>(
     proof: &'p VerifiedProgram,
     function: usize,
+    transport: ScalarTransport,
     #[cfg(test)] line: Option<&ScalarLine<'p>>,
     #[cfg(not(test))] line: Option<&()>,
 ) -> Result<BodyPlan<'p>, String> {
+    if line.is_some() && transport != ScalarTransport::Register6 {
+        return Err(err("line source retains original six-word transport"));
+    }
+    let limit = transport.limit();
     let source = proof
         .program()
         .functions
@@ -85,7 +96,7 @@ fn plan_body_mode<'p>(
     }
     if !source.verified
         || !source.total
-        || source.params.len() > 6
+        || source.params.len() > limit
         || source.locals.len() > MAX_FRAME_WORDS
         || source.blocks.is_empty()
         || source.blocks.len() > super::MAX_BLOCKS
@@ -165,7 +176,7 @@ fn plan_body_mode<'p>(
                 Statement::Assign { .. } => return Err(err("nonlocal destination unsupported")),
                 Statement::Call { dest, args, .. } => {
                     adjacent = None;
-                    if *dest >= locals.len() || args.len() > 6 {
+                    if *dest >= locals.len() || args.len() > limit {
                         return Err(err("call destination/arity"));
                     }
                     let mut arguments = Vec::new();
@@ -461,14 +472,14 @@ pub(super) fn emit_wide_direct(proof: &VerifiedProgram) -> Result<WideDirectEmis
         return Err(err("expected bounded multi-function original"));
     }
     let bodies = (0..count)
-        .map(|id| Ok((id, plan_body(proof, id)?)))
+        .map(|id| Ok((id, plan_body(proof, id, ScalarTransport::Register6)?)))
         .collect::<Result<BTreeMap<_, _>, String>>()?;
     let scratch = bodies
         .values()
         .map(|body| body.scratch_words)
         .collect::<Vec<_>>();
     let abi = WideCallCatalog::from_proof(proof, &scratch)?;
-    let raw = emit_raw(proof, &bodies, &abi)?;
+    let raw = emit_raw(proof, &bodies, &abi, ScalarTransport::Register6)?;
     finish_link(raw, abi.entry())
 }
 
@@ -483,29 +494,63 @@ pub(super) struct RawWideEmission {
     pub(super) max_chain_bytes: usize,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-experimental"))]
 pub(super) fn emit_selected_wide(
     proof: &VerifiedProgram,
     entry: usize,
 ) -> Result<RawWideEmission, String> {
     let bodies = selected_ids(proof, entry)?
         .into_iter()
-        .map(|id| Ok((id, plan_body(proof, id)?)))
+        .map(|id| Ok((id, plan_body(proof, id, ScalarTransport::Register6)?)))
         .collect::<Result<BTreeMap<_, _>, String>>()?;
     let scratch = bodies
         .iter()
         .map(|(&id, body)| (id, body.scratch_words))
         .collect();
     let abi = WideCallCatalog::from_selected_proof(proof, entry, &scratch)?;
-    emit_raw(proof, &bodies, &abi)
+    emit_raw(proof, &bodies, &abi, ScalarTransport::Register6)
 }
 
+#[cfg(any(test, feature = "own-o0-experimental"))]
+pub(super) fn emit_selected_wide_stack8(
+    proof: &VerifiedProgram,
+    entry: usize,
+) -> Result<RawWideEmission, String> {
+    let bodies = selected_ids(proof, entry)?
+        .into_iter()
+        .map(|id| Ok((id, plan_body(proof, id, ScalarTransport::Stack8)?)))
+        .collect::<Result<BTreeMap<_, _>, String>>()?;
+    let scratch = bodies
+        .iter()
+        .map(|(&id, body)| (id, body.scratch_words))
+        .collect();
+    let abi = WideCallCatalog::from_selected_stack8_proof(proof, entry, &scratch)?;
+    emit_raw(proof, &bodies, &abi, ScalarTransport::Stack8)
+}
+
+#[cfg(any(test, feature = "own-o0-experimental"))]
+pub(super) fn emit_selected_wide_stack32(
+    proof: &VerifiedProgram,
+    entry: usize,
+) -> Result<RawWideEmission, String> {
+    let bodies = selected_ids(proof, entry)?
+        .into_iter()
+        .map(|id| Ok((id, plan_body(proof, id, ScalarTransport::Stack32)?)))
+        .collect::<Result<BTreeMap<_, _>, String>>()?;
+    let scratch = bodies
+        .iter()
+        .map(|(&id, body)| (id, body.scratch_words))
+        .collect();
+    let abi = WideCallCatalog::from_selected_stack32_proof(proof, entry, &scratch)?;
+    emit_raw(proof, &bodies, &abi, ScalarTransport::Stack32)
+}
 fn emit_raw(
     proof: &VerifiedProgram,
     bodies: &BTreeMap<usize, BodyPlan<'_>>,
     abi: &WideCallCatalog<'_>,
+    transport: ScalarTransport,
 ) -> Result<RawWideEmission, String> {
-    Ok(emit_raw_mode(proof, bodies, abi, None)?.0)
+    Ok(emit_raw_mode(proof, bodies, abi, transport, None)?.0)
 }
 #[cfg(test)]
 pub(super) fn emit_line_scalar(
@@ -515,22 +560,37 @@ pub(super) fn emit_line_scalar(
     let bodies = plan
         .frames
         .keys()
-        .map(|&id| Ok((id, plan_body_mode(plan.ordinary, id, Some(line))?)))
+        .map(|&id| {
+            Ok((
+                id,
+                plan_body_mode(plan.ordinary, id, ScalarTransport::Register6, Some(line))?,
+            ))
+        })
         .collect::<Result<BTreeMap<_, _>, String>>()?;
     let scratch = bodies
         .iter()
         .map(|(&id, b)| (id, b.scratch_words))
         .collect();
     let abi = WideCallCatalog::from_line(line, &scratch)?;
-    emit_raw_mode(plan.ordinary, &bodies, &abi, Some(line))
+    emit_raw_mode(
+        plan.ordinary,
+        &bodies,
+        &abi,
+        ScalarTransport::Register6,
+        Some(line),
+    )
 }
 fn emit_raw_mode(
     proof: &VerifiedProgram,
     bodies: &BTreeMap<usize, BodyPlan<'_>>,
     abi: &WideCallCatalog<'_>,
+    transport: ScalarTransport,
     #[cfg(test)] line: Option<&ScalarLine<'_>>,
     #[cfg(not(test))] line: Option<&()>,
 ) -> Result<(RawWideEmission, BTreeMap<usize, ContractEmission>), String> {
+    if line.is_some() && transport != ScalarTransport::Register6 {
+        return Err(err("line emitter retains original six-word transport"));
+    }
     if !std::ptr::eq(abi.proof(), proof) {
         return Err(err("ABI original proof differs"));
     }
@@ -554,12 +614,13 @@ fn emit_raw_mode(
         {
             return Err(err("exact ABI frame/body differ"));
         }
-        let mut emit = Emitter::dense(
+        let mut emit = Emitter::dense_for_transport(
             proof,
             &body.source.name,
             &body.locals,
             body.scratch_words,
             frame.layout(),
+            transport,
         )?;
         let labels = (0..body.blocks.len())
             .map(|_| emit.a.new_label().map_err(asm_err))
@@ -573,11 +634,25 @@ fn emit_raw_mode(
             {
                 return Err(err("parameter role differs"));
             }
+            let register = if transport.limit() > 6 && i >= 6 {
+                // Preserve original exact 7/8 ingress bytes; the separate
+                // selected scalar32 capability covers only original formal positions.
+                if i < 8 {
+                    emit.a.load_external_stack_word(i).map_err(asm_err)?;
+                } else {
+                    #[cfg(any(test, feature = "own-o0-experimental"))]
+                    emit.a
+                        .load_internal_wide_stack_word(i, frame.parameters().len())
+                        .map_err(asm_err)?;
+                    #[cfg(not(any(test, feature = "own-o0-experimental")))]
+                    return Err(err("stack32 only private original proof route"));
+                }
+                Register::Rax
+            } else {
+                Register::sysv_argument(i).map_err(asm_err)?
+            };
             emit.a
-                .store(
-                    parameter.received_in,
-                    Register::sysv_argument(i).map_err(asm_err)?,
-                )
+                .store(parameter.received_in, register)
                 .map_err(asm_err)?;
         }
         #[cfg(test)]
@@ -669,7 +744,17 @@ fn emit_raw_mode(
                                 .store(arg.staged_in, Register::Rax)
                                 .map_err(asm_err)?;
                         }
-                        for (i, arg) in call.arguments.iter().enumerate() {
+                        // Transport the staged stack arguments before
+                        // loading register arguments. No RSP adjustment.
+                        if transport.limit() > 6 {
+                            for (i, arg) in call.arguments.iter().enumerate().skip(6) {
+                                emit.a.load(Register::Rax, arg.staged_in).map_err(asm_err)?;
+                                emit.a
+                                    .store(frame.outgoing(i)?, Register::Rax)
+                                    .map_err(asm_err)?;
+                            }
+                        }
+                        for (i, arg) in call.arguments.iter().enumerate().take(6) {
                             emit.a
                                 .load(Register::sysv_argument(i).map_err(asm_err)?, arg.staged_in)
                                 .map_err(asm_err)?;
@@ -774,7 +859,10 @@ fn emit_raw_mode(
     ))
 }
 
-fn finish_link(raw: RawWideEmission, entry: usize) -> Result<WideDirectEmission, String> {
+pub(super) fn finish_link(
+    raw: RawWideEmission,
+    entry: usize,
+) -> Result<WideDirectEmission, String> {
     let RawWideEmission {
         functions: relocatable,
         mut metadata,
