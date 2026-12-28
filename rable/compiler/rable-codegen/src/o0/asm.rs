@@ -12,6 +12,8 @@ mod copy_stack;
 pub(super) mod mixed;
 #[path = "asm/resource.rs"]
 pub(super) mod resource;
+#[path = "asm/sret.rs"]
+pub(super) mod sret;
 pub(super) use copy_stack::{
     CellWidth, DispatchArm, DispatchSite, FrameRegion, IndexSign, IndexedProjection, RawCell,
 };
