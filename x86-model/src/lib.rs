@@ -50,6 +50,11 @@ pub use bulk_stdio::{
     MAX_BULK_BYTES,
 };
 pub use closed_resource_fixture::{
+    CanonicalMixedMissingResponse, CanonicalMixedResourceObservation, CanonicalMixedResourcePlan,
+    CanonicalMixedResourceRun, MixedPureCallObservation, MixedPureCallSite, MixedPureFunction,
+    MixedPureNestedObservation, MixedReserveSite, model_closed_canonical_resource_elf_checked,
+};
+pub use closed_resource_fixture::{
     ComposedMutationBoundary, ComposedMutationFixtureFrame, ComposedMutationFixturePlan,
     ComposedMutationObservation, ComposedTypedAbi, ComposedTypedBoundary, ComposedTypedCallSite,
     ComposedTypedCopyBinding, ComposedTypedEvent, ComposedTypedFixtureFrame,
@@ -425,6 +430,9 @@ impl Cpu<'_> {
         Ok(())
     }
     fn mem(&self, a: u64, w: usize) -> Result<u64, String> {
+        if let Some(memory) = &self.memory {
+            memory.check_mixed_access(a, w, false)?;
+        }
         mask(w)?;
         let mut bytes = [0; 8];
         if self
@@ -461,6 +469,9 @@ impl Cpu<'_> {
         Ok(v)
     }
     fn setmem(&mut self, a: u64, w: usize, v: u64) -> Result<(), String> {
+        if let Some(memory) = &self.memory {
+            memory.check_mixed_access(a, w, true)?;
+        }
         mask(w)?;
         if self
             .memory
@@ -1628,6 +1639,7 @@ enum CallWatch<'w> {
     ClosedStreamFixture(&'w mut closed_stream_fixture::FixtureWatch),
     RepeatedStreamFixture(&'w mut repeated_stream_fixture::RepeatedWatch),
     ClosedResource(&'w mut closed_resource_fixture::Watch),
+    CanonicalMixed(&'w mut closed_resource_fixture::CanonicalMixedWatch),
     FilePrefixComposite(&'w mut file_prefix_composite::Watch),
     FileFold(&'w mut file_fold::Watch),
 }
@@ -1641,6 +1653,7 @@ impl CallWatch<'_> {
             Self::ClosedStreamFixture(watch) => watch.init_entry,
             Self::RepeatedStreamFixture(watch) => watch.init_entry,
             Self::ClosedResource(watch) => watch.main_entry(),
+            Self::CanonicalMixed(watch) => watch.main_entry(),
             Self::FilePrefixComposite(watch) => watch.entry(),
             Self::FileFold(watch) => watch.entry(),
         }
@@ -1652,6 +1665,7 @@ impl CallWatch<'_> {
             Self::ClosedStreamFixture(watch) => watch.before(cpu, instruction),
             Self::RepeatedStreamFixture(watch) => watch.before(cpu, instruction),
             Self::ClosedResource(watch) => watch.before(cpu, instruction),
+            Self::CanonicalMixed(watch) => watch.before(cpu, instruction),
             Self::FilePrefixComposite(watch) => watch.before(cpu, instruction),
             Self::FileFold(watch) => watch.before(cpu, instruction),
             _ => Ok(()),
@@ -1666,6 +1680,7 @@ impl CallWatch<'_> {
             Self::ClosedStreamFixture(watch) => watch.entered(cpu, instruction),
             Self::RepeatedStreamFixture(watch) => watch.entered(cpu, instruction),
             Self::ClosedResource(watch) => watch.entered(cpu, instruction),
+            Self::CanonicalMixed(watch) => watch.entered(cpu, instruction),
             Self::FilePrefixComposite(watch) => watch.entered(cpu, instruction),
             Self::FileFold(watch) => watch.entered(cpu, instruction),
         }
@@ -1708,6 +1723,9 @@ fn model_observed<'a>(
             if image.entry == fixture.step_entry || image.entry == fixture.main_entry {
                 return err("observed fixture step cannot be the process entry");
             }
+        }
+        if let CallWatch::CanonicalMixed(resource) = watch {
+            resource.validate_entries(&image)?;
         }
         if let CallWatch::ClosedResource(resource) = watch {
             resource.validate_entries(&image)?;
