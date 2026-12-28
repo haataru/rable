@@ -626,3 +626,6 @@ fn actual_own_o0_text_and_append_all_original_histories_no_launch() {
     }
     assert_eq!(count, 66);
 }
+
+#[path = "typed_text_fixed_smoke.rs"]
+mod fixed_smoke;
