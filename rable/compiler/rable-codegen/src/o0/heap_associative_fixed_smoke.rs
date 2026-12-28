@@ -135,7 +135,10 @@ impl Original {
         }
         let mut bytes = vec![0; id.len as usize];
         file.read_exact_at(&mut bytes, 0).map_err(io)?;
-        let descriptor = object.bind_linked_image(&bytes)?.clone();
+        let descriptor = match object.bind_linked_image(&bytes)? {
+            ObserverPlan::Map(p) => ObserverPlan::Map(p.clone()),
+            ObserverPlan::Set(p) => ObserverPlan::Set(p.clone()),
+        };
         let original = Self {
             case,
             path,
