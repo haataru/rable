@@ -777,6 +777,7 @@ mod tests {
         assert_eq!(c.selected(), c.emission().plan.abi.entry());
         assert_eq!(c.bytes().len(), c.ranges().last().unwrap().end);
         assert_eq!(c.calls().len(), c.model.sites.len());
+        let mut hidden_cases = 0;
         for kind in 0..=4 {
             for used in [0, 1, 7, 8, 15, 16, 17] {
                 for selector in 0..=4 {
@@ -792,11 +793,14 @@ mod tests {
                         let got = c.observe(&a).unwrap_or_else(|why| panic!("{a:?}: {why}"));
                         if got.hidden_writes != 0 {
                             assert_eq!(got.hidden_writes, 4);
+                            hidden_cases += 1;
                         }
                     }
                 }
             }
         }
+        assert!(hidden_cases > 0, "actual aggregate returns never observed");
+        eprintln!("original report 350 cases, {hidden_cases} actual four-word returns");
         for words in [
             [0, 0, 0, 256, 0, 1],
             [0, 0, 0, 0, 256, 0],
@@ -827,7 +831,11 @@ mod tests {
             .find(|f| f.id == r.function.index())
             .unwrap();
         let at = r.start + *f.hidden_stores.keys().next().unwrap();
+        let words = (0..=4)
+            .flat_map(|kind| (0..=16).map(move |used| [0x1122334455667788, 2, used, kind, 0, 0]))
+            .find(|w| c.observe(w).is_ok_and(|o| o.hidden_writes == 4))
+            .expect("original valid evaluation exercises actual sret");
         c.bytes[at + 3] ^= 8;
-        assert!(c.observe(&[1, 2, 1, 0, 0, 1]).is_err());
+        assert!(c.observe(&words).is_err());
     }
 }
