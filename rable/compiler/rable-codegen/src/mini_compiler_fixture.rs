@@ -235,12 +235,18 @@ fn capture_sites(
     {
         let at = usize::try_from(offset - start).map_err(|_| "mini relocation offset")?;
         if at == 0
-            || reloc.kind() != RelocationKind::Relative
+            || !matches!(
+                reloc.kind(),
+                RelocationKind::Relative | RelocationKind::PltRelative
+            )
             || reloc.size() != 32
             || reloc.has_implicit_addend()
             || expected.get(at - 1..at + 4) != Some(&[0xe8, 0, 0, 0, 0])
         {
-            return Err("mini driver relocation not exact direct call".into());
+            return Err(format!(
+                "mini driver relocation not exact direct call: {reloc:?} at {at}, bytes {:?}",
+                expected.get(at.saturating_sub(1)..at + 4)
+            ));
         }
         let (target_section, base) = match reloc.target() {
             RelocationTarget::Symbol(id) => {
