@@ -197,6 +197,14 @@ struct Expected {
     bounds: Vec<GuardSite>,
     len_roots: Vec<usize>,
     guards: Vec<(GuardSite, WidthGuardKind)>,
+    scratch: usize,
+}
+fn scratch_need(e: &Expr) -> usize {
+    match &e.kind {
+        ExprKind::Binary(_, a, b) => scratch_need(a).max(1 + scratch_need(b)),
+        ExprKind::Unary(_, a) | ExprKind::Cast(a) => scratch_need(a),
+        _ => 0,
+    }
 }
 fn discover(
     f: &Function,
@@ -281,6 +289,7 @@ fn discover(
                 }
                 out.guards.push((site, g));
             }
+            out.scratch = out.scratch.max(scratch_need(e));
             let mut reads = vec![];
             scalar_reads(f, off, e, &mut reads)?;
             (
@@ -343,6 +352,7 @@ fn witness(
     let mut bounds = BTreeMap::new();
     let mut next = 0;
     let mut max_stage = 0;
+    let mut max_scratch = 0;
     for (block, b) in f.blocks.iter().enumerate() {
         let mut stages = vec![];
         if p.block_unreachable(&f.name, block) {
@@ -364,6 +374,7 @@ fn witness(
             max_stage = max_stage.max(n);
             let mut expected = Expected::default();
             discover(f, &off, expr, check, 0, &mut expected)?;
+            max_scratch = max_scratch.max(expected.scratch);
             if st.site != which
                 || st.ty != expr.ty
                 || st.word_count != n
@@ -396,13 +407,12 @@ fn witness(
                     return Err("Copy repeated bound".into());
                 }
             }
-            if let Some(b) = dst_bound {
-                if bounds
+            if let Some(b) = dst_bound
+                && bounds
                     .insert((b.block, b.statement), (b, st.commit_start, st.commit_end))
                     .is_some()
-                {
-                    return Err("Copy repeated destination bound".into());
-                }
+            {
+                return Err("Copy repeated destination bound".into());
             }
             for (s, g) in expected.guards {
                 if guards.insert((s.block, s.statement), (s, g)).is_some() {
@@ -492,7 +502,7 @@ fn witness(
         };
         machine_blocks.push(CopyMachineBlock { stages, tail });
     }
-    if next != e.stages.len() || max_stage != e.stage_words {
+    if next != e.stages.len() || max_stage != e.stage_words || max_scratch != e.scalar_words {
         return Err("Copy extra machine stage or bank extent".into());
     }
     let mut check_offsets = BTreeMap::new();
