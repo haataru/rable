@@ -5,6 +5,7 @@ mod asm;
 mod backend;
 mod call_lower;
 mod copy_abi;
+mod copy_artifact;
 mod copy_emit;
 mod copy_lower;
 mod copy_validate;

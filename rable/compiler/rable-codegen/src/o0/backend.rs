@@ -3,6 +3,7 @@
 //! No auto-profile selection, route retry, file/path or host execution API.
 use super::{
     Artifact, build_candidate,
+    copy_artifact::CopyValidated,
     direct::{DirectArtifact, build_direct_candidate},
     direct_validate, freestanding_object,
     loop_artifact::{LoopArtifact, build_loop_candidate},
@@ -19,6 +20,7 @@ enum VerifiedExecutableRoute {
     ClosedWidth,
     ClosedScalarDirect,
     RankedScalarLoop,
+    FixedCopy,
 }
 
 // Keep the original route-specific artifact and evidence together. A common
@@ -42,6 +44,7 @@ enum ModelledExecutable {
         artifact: LoopArtifact,
         observed: ElfObservation,
     },
+    FixedCopy(CopyValidated),
 }
 
 impl ModelledExecutable {
@@ -74,6 +77,7 @@ impl ModelledExecutable {
                     loop_validate::validate_emission(proof, artifact.bytes(), artifact.emission())?;
                 Self::RankedScalarLoop { artifact, observed }
             }
+            VerifiedExecutableRoute::FixedCopy => Self::FixedCopy(CopyValidated::build(proof)?),
         };
         candidate.check_binding(proof, route)?;
         Ok(candidate)
@@ -85,6 +89,7 @@ impl ModelledExecutable {
             Self::ClosedWidth { .. } => VerifiedExecutableRoute::ClosedWidth,
             Self::ClosedScalarDirect { .. } => VerifiedExecutableRoute::ClosedScalarDirect,
             Self::RankedScalarLoop { .. } => VerifiedExecutableRoute::RankedScalarLoop,
+            Self::FixedCopy(_) => VerifiedExecutableRoute::FixedCopy,
         }
     }
 
@@ -94,6 +99,7 @@ impl ModelledExecutable {
             Self::ClosedWidth { artifact, .. } => artifact.bytes(),
             Self::ClosedScalarDirect { artifact, .. } => artifact.bytes(),
             Self::RankedScalarLoop { artifact, .. } => artifact.bytes(),
+            Self::FixedCopy(artifact) => artifact.bytes(),
         }
     }
 
@@ -103,6 +109,7 @@ impl ModelledExecutable {
             | Self::ClosedWidth { observed, .. }
             | Self::RankedScalarLoop { observed, .. } => observed,
             Self::ClosedScalarDirect { observed, .. } => &observed.elf,
+            Self::FixedCopy(artifact) => artifact.observation(),
         }
     }
 
@@ -127,6 +134,7 @@ impl ModelledExecutable {
             Self::ClosedWidth { artifact, .. } => artifact.check_binding(proof),
             Self::ClosedScalarDirect { artifact, .. } => artifact.check_binding(proof),
             Self::RankedScalarLoop { artifact, .. } => artifact.check_binding(proof),
+            Self::FixedCopy(artifact) => artifact.check_binding(proof),
         }
     }
 }
@@ -406,5 +414,26 @@ mod tests {
                 .is_err()
         );
         assert!(ModelledObject::compile(&checked, SelectedCheckedScalar, "selected", &[]).is_err());
+    }
+
+    #[test]
+    fn fixed_copy_is_explicit_and_retains_independent_original_stage_validation() {
+        let p = proof(
+            "#[verified] #[total] fn main()->u64 ensures{result==42}{let mut a:[u64;2]=[7,42];a=a;return a[1];}",
+        );
+        let model = ModelledExecutable::compile(&p, VerifiedExecutableRoute::FixedCopy).unwrap();
+        assert_eq!(model.route(), VerifiedExecutableRoute::FixedCopy);
+        assert_eq!(model.observation().exit_arg, 42);
+        assert!(
+            model
+                .check_binding(&p, VerifiedExecutableRoute::FixedCopy)
+                .is_ok()
+        );
+        assert!(
+            model
+                .check_binding(&p, VerifiedExecutableRoute::ClosedWidth)
+                .is_err()
+        );
+        assert!(ModelledExecutable::compile(&p, VerifiedExecutableRoute::ClosedWidth).is_err());
     }
 }
