@@ -30,6 +30,7 @@ mod resource_lower;
 pub(crate) mod resource_reloc;
 mod scalar_object;
 mod scalar_wide_object;
+mod selected_companion;
 mod validate;
 mod verified_link;
 mod wide_call_catalog;

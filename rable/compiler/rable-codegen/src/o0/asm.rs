@@ -150,6 +150,20 @@ pub(super) struct RelocatableFunction {
     frame: FrameLayout,
     calls: Vec<CallSite>,
 }
+impl RelocatableFunction {
+    pub(super) fn identity(&self) -> FunctionId {
+        self.identity
+    }
+    pub(super) fn bytes(&self) -> &[u8] {
+        &self.text
+    }
+    pub(super) fn frame(&self) -> FrameLayout {
+        self.frame
+    }
+    pub(super) fn call_sites(&self) -> &[CallSite] {
+        &self.calls
+    }
+}
 
 impl RelocatableFunction {
     pub(super) fn raw_text(&self) -> &[u8] {
