@@ -304,3 +304,11 @@ is pinned at existing object v0.36.7; the independently reviewed own
 linked metadata binder namespaces no longer rely on a Cranelift reexport.
 Legacy runtime/linker and shared existing object validation remain until
 their own separately verified migration.
+
+The accepted LineExit normal observations used two original source images,
+each compared across 1,863 independent actual-model histories before its
+eight fixed physical cases (3,726 model rows and 16 normal native cases
+total). In each fixed run, expected status and exact consumed input
+offset agreed and stdout/stderr were empty; the retained image remained
+unchanged. This is bounded input evidence, not a general line-driver
+claim.
