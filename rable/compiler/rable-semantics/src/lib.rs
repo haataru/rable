@@ -35,6 +35,8 @@ pub mod typed_heap_map_bridge;
 pub mod typed_heap_map_observation;
 pub mod typed_map_reference;
 pub use observation::{compare_linux_exit, compare_model_return, expected_linux_exit};
+#[doc(hidden)]
+pub use rable_x86_model::path_image_transport;
 pub use rable_x86_model::{
     BulkResponseKind, BulkStdin, BulkStreamPolicy, ClosedStreamFixtureFrame,
     ClosedStreamFixtureObservation, ElfBulkStreamObservation, RepeatedStreamFixtureFrame,

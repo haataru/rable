@@ -129,6 +129,11 @@ pub struct PathImageWriteRecord {
     pub accepted: Vec<u8>,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PathImagePrepareInput {
+    pub words: [u64; 8],
+    pub used: u64,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PathImagePrepared {
     pub code: [u64; 4],
     pub used: u64,
@@ -199,6 +204,7 @@ pub struct PathImageTransportObservation {
     pub input_offset_known: bool,
     pub reads: Vec<PathImageReadRecord>,
     pub reader_close: Option<FileClosePolicy>,
+    pub prepare_input: Option<PathImagePrepareInput>,
     pub prepared: Option<PathImagePrepared>,
     pub words: Vec<PathImageWordRecord>,
     pub staged: Vec<u8>,
@@ -265,6 +271,7 @@ pub struct PathImageTransportLedger<'a> {
     input_terminal: Option<PathImageInputTerminal>,
     reads: Vec<PathImageReadRecord>,
     pending_read: Option<PendingRead>,
+    prepare_input: Option<PathImagePrepareInput>,
     prepared: Option<PathImagePrepared>,
     words: Vec<PathImageWordRecord>,
     staged: Vec<u8>,
@@ -402,6 +409,7 @@ impl<'a> PathImageTransportLedger<'a> {
             input_terminal: None,
             reads: vec![],
             pending_read: None,
+            prepare_input: None,
             prepared: None,
             words: vec![],
             staged: vec![],
@@ -889,6 +897,7 @@ impl<'a> PathImageTransportLedger<'a> {
         {
             return err("incorrect compiler diagnostic namespace");
         }
+        self.prepare_input = Some(PathImagePrepareInput { words: input, used });
         self.prepared = Some(p);
         if p.source_error != 0 || p.target_error != 0 {
             if p.code != [0; 4] || p.used != 0 || p.total != 0 {
@@ -1164,6 +1173,7 @@ impl<'a> PathImageTransportLedger<'a> {
             input_offset_known: self.input_terminal != Some(PathImageInputTerminal::Error),
             reads: self.reads,
             reader_close: self.reader_close,
+            prepare_input: self.prepare_input,
             prepared: self.prepared,
             words: self.words,
             staged: self.staged,
