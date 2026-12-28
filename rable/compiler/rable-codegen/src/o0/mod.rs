@@ -16,6 +16,10 @@ mod typed_resource_abi;
 #[cfg(test)]
 mod typed_resource_lower;
 #[cfg(test)]
+mod typed_text_loan_emit;
+#[cfg(test)]
+mod typed_text_loan_reloc;
+#[cfg(test)]
 mod typed_vector_emit;
 #[cfg(test)]
 mod typed_vector_reloc;

@@ -212,6 +212,9 @@ fn project(e: &MutationEmission<'_, '_>) -> R<MutationView> {
                         });
                         (callee, signature(target.abi())?)
                     }
+                    Target::Append { .. } | Target::LoanCall { .. } => {
+                        return Err(err("Text/loan capture outside this separate profile"));
+                    }
                 };
                 (source_op, callee, sig)
             } else {
