@@ -401,6 +401,9 @@ pub(super) enum Flavor {
     ImplicitByteOwner {
         entry_id: usize,
     },
+    ImplicitStreamLoop {
+        entry_id: usize,
+    },
     ImplicitFileOwner {
         entry_id: usize,
     },
@@ -467,7 +470,10 @@ impl RelocObject {
 fn bounds(input: RelocText<'_>) -> Result<(), String> {
     let catalog_limit = if matches!(input.flavor, Flavor::ImplicitFileOwner { .. }) {
         114
-    } else if matches!(input.flavor, Flavor::ImplicitByteOwner { .. }) {
+    } else if matches!(
+        input.flavor,
+        Flavor::ImplicitByteOwner { .. } | Flavor::ImplicitStreamLoop { .. }
+    ) {
         101
     } else if matches!(input.flavor, Flavor::HeapAssociative { .. }) {
         87
@@ -582,6 +588,66 @@ fn bounds(input: RelocText<'_>) -> Result<(), String> {
                 if runtime == RuntimeImport::Write || i.signature != runtime.signature() {
                     return Err("O0 resource graph fixed runtime role ABI differs".into());
                 }
+            }
+        }
+        Flavor::ImplicitStreamLoop { entry_id } => {
+            use super::implicit_byte_owner::Runtime;
+            let roles = [
+                Runtime::New,
+                Runtime::Grow,
+                Runtime::Push,
+                Runtime::Len,
+                Runtime::Cap,
+                Runtime::Release,
+                Runtime::ReadStdin,
+            ];
+            if entry_id != 0
+                || input.definitions.len() != 1
+                || exports.len() != 1
+                || exports[0].id != entry_id
+                || !exports[0].signature.params.is_empty()
+                || exports[0].signature.result != Word::U64
+                || imports.len() != roles.len()
+                || roles.iter().any(|&r| {
+                    imports
+                        .get(&implicit_id(r))
+                        .is_none_or(|i| i.signature != implicit_signature(r))
+                })
+                || input
+                    .calls
+                    .iter()
+                    .any(|c| c.caller != entry_id || !imports.contains_key(&c.callee))
+                || input
+                    .calls
+                    .iter()
+                    .filter(|c| {
+                        c.callee == implicit_id(Runtime::ReadStdin)
+                            && (c.block, c.statement) == (3, 0)
+                    })
+                    .count()
+                    != 1
+                || input
+                    .calls
+                    .iter()
+                    .filter(|c| c.callee == implicit_id(Runtime::ReadStdin))
+                    .count()
+                    != 1
+                || input
+                    .calls
+                    .iter()
+                    .filter(|c| {
+                        c.callee == implicit_id(Runtime::Push) && (c.block, c.statement) == (4, 0)
+                    })
+                    .count()
+                    != 1
+                || input
+                    .calls
+                    .iter()
+                    .filter(|c| c.callee == implicit_id(Runtime::Push))
+                    .count()
+                    != 1
+            {
+                return Err("O0 fixed implicit StreamLoop source/runtime ABI differs".into());
             }
         }
         Flavor::ImplicitFileOwner { entry_id } => {
@@ -781,7 +847,9 @@ fn bounds(input: RelocText<'_>) -> Result<(), String> {
             || c.statement
                 >= if matches!(
                     input.flavor,
-                    Flavor::ImplicitByteOwner { .. } | Flavor::ImplicitFileOwner { .. }
+                    Flavor::ImplicitByteOwner { .. }
+                        | Flavor::ImplicitFileOwner { .. }
+                        | Flavor::ImplicitStreamLoop { .. }
                 ) {
                     4097
                 } else {
@@ -801,6 +869,7 @@ fn bounds(input: RelocText<'_>) -> Result<(), String> {
                     Flavor::TypedVectorGraph { .. }
                         | Flavor::ImplicitByteOwner { .. }
                         | Flavor::ImplicitFileOwner { .. }
+                        | Flavor::ImplicitStreamLoop { .. }
                 ) && imports.contains_key(&c.callee))
                 {
                     c.callee
@@ -812,6 +881,7 @@ fn bounds(input: RelocText<'_>) -> Result<(), String> {
                     Flavor::TypedVectorGraph { .. }
                         | Flavor::ImplicitByteOwner { .. }
                         | Flavor::ImplicitFileOwner { .. }
+                        | Flavor::ImplicitStreamLoop { .. }
                 ) && imports.contains_key(&c.callee)
                 {
                     c.opcode_offset
@@ -855,7 +925,8 @@ fn name(id: usize, global: bool, flavor: Flavor) -> String {
             return r.signature().0.into();
         }
     }
-    if let Flavor::ImplicitByteOwner { entry_id } = flavor {
+    if let Flavor::ImplicitByteOwner { entry_id } | Flavor::ImplicitStreamLoop { entry_id } = flavor
+    {
         if id == entry_id {
             return "rable_main".into();
         }
