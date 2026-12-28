@@ -180,4 +180,3 @@ Retain exact source/image/policy catalog and deterministic observations.
 Use a bounded fuel and memory limit; report inconclusive rather than
 dropping rows. No production public route and no host child until a
 separate reviewed fixed-fixture physical gate authorizes execution.
-

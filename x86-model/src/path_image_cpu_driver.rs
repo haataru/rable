@@ -151,7 +151,7 @@ impl<'a> DriverWatch<'a> {
                 let b = before.buffer(a[0])?;
                 let expected = self.exact_bytes(role)?;
                 if expected.get(b.len).copied().map(u64::from) != Some(a[1])
-                    || &b.bytes[..b.len] != &expected[..b.len]
+                    || b.bytes[..b.len] != expected[..b.len]
                     || match role {
                         InputPath => self.input_valid,
                         OutputPath => self.output_valid,
