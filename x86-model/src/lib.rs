@@ -18,11 +18,11 @@ pub use closed_heap_map::{
     model_closed_heap_set_elf_checked,
 };
 mod closed_text_append_observation;
-#[doc(hidden)]
-pub mod path_image_transport;
 mod path_image_cpu;
 mod path_image_cpu_driver;
 mod path_image_cpu_runtime;
+#[doc(hidden)]
+pub mod path_image_transport;
 #[doc(hidden)]
 pub use path_image_cpu::{PathImageMachineObservation, model_closed_path_image_elf};
 #[doc(hidden)]
@@ -801,6 +801,18 @@ impl Cpu<'_> {
             }
             M::Push if i.op0_kind() == K::Register && i.op0_register().size() == 8 => {
                 self.push(self.read(i, 0)?)?;
+            }
+            M::Push
+                if self
+                    .memory
+                    .as_ref()
+                    .is_some_and(|m| m.is_path_image_fixture())
+                    && i.code() == iced_x86::Code::Push_rm64
+                    && i.op0_kind() == K::Memory =>
+            {
+                // PUSH r/m64 reads the source using the pre-decrement RSP.
+                let value = self.read(i, 0)?;
+                self.push(value)?;
             }
             M::Pop if i.op0_kind() == K::Register && i.op0_register().size() == 8 => {
                 let v = self.pop()?;
