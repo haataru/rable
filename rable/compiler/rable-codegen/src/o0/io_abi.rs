@@ -38,6 +38,8 @@ pub(super) struct CallAbi<'p> {
     pub(super) args: Vec<Argument>,
     pub(super) result: WordKind,
     pub(super) result_max: u64,
+    prefix_limit: Option<u64>,
+    line_tuple: bool,
 }
 impl CallAbi<'_> {
     /// All source operands are staged before installing any ABI register.
@@ -45,13 +47,17 @@ impl CallAbi<'_> {
     /// either source result publication or subsequent I/O.
     pub(super) fn check_args(&self, words: &[u64]) -> R<()> {
         if words.len() != self.args.len()
-            || self
-                .args
-                .iter()
-                .zip(words)
-                .any(|(a, &w)| !a.kind.canonical(w))
+            || self.args.iter().zip(words).any(|(a, &w)| {
+                !a.kind.canonical(w) || matches!(a.origin, SourceWord::Literal(n) if n != w)
+            })
         {
             return Err(err("noncanonical or unordered staged input"));
+        }
+        if self.prefix_limit.is_some_and(|limit| words[2] > limit) {
+            return Err(err("conditional prefix input exceeds limit"));
+        }
+        if self.line_tuple {
+            check_line_tuple([words[0], words[1], words[2], words[3]])?;
         }
         Ok(())
     }
@@ -107,6 +113,8 @@ fn call_abi<'p>(
         args,
         result: WordKind::from_ty(&result).map_err(|why| format!("{why:?}"))?,
         result_max,
+        prefix_limit: None,
+        line_tuple: false,
     })
 }
 
@@ -179,14 +187,16 @@ pub(super) fn prefix_callback<'p>(plan: &PrefixPlan<'p>) -> R<CallAbi<'p>> {
             Ok((SourceWord::Local(id), stage))
         })
         .collect::<R<Vec<_>>>()?;
-    call_abi(
+    let mut abi = call_abi(
         cb.entries().wrapper,
         binding.wrapper,
         &[Ty::U64, Ty::U64, Ty::U64],
         Ty::U8,
         u64::from(rable_mir::pure_prefix_continuation::MAX_APPLICATION_STATUS),
         &sources,
-    )
+    )?;
+    abi.prefix_limit = Some(binding.limit);
+    Ok(abi)
 }
 
 /// Complete Ready predicate on actual frame words. These are observations
@@ -414,7 +424,9 @@ pub(super) fn plan_line<'p>(proof: LineProfile<'p>) -> R<LineAbi<'p>> {
             } else {
                 u64::MAX
             };
-            calls.push(call_abi(entry, selected, &types, Ty::U64, max, &args)?);
+            let mut abi = call_abi(entry, selected, &types, Ty::U64, max, &args)?;
+            abi.line_tuple = true;
+            calls.push(abi);
         }
     }
     Ok(LineAbi {
@@ -536,6 +548,7 @@ mod tests {
         roles[binding.copy.lo] = 0x030201;
         assert_eq!(check_ready(binding, &roles).unwrap(), [0x030201, 0, 3]);
         assert!(abi.check_args(&[0x030201, 0, 3]).is_ok());
+        assert!(abi.check_args(&[0, 0, 17]).is_err());
         assert!(abi.check_result(0, 128).is_err());
         roles[p.ids.file] = (i64::MIN as u64) + 1;
         assert!(check_ready(binding, &roles).is_err());
@@ -575,7 +588,7 @@ mod tests {
                 .after(0, owner, BufferObservation { len: 1, ..peer })
                 .is_err()
         );
-        assert_eq!(close_file(roles[p.ids.file], 0, 0).unwrap(), true);
+        assert!(close_file(roles[p.ids.file], 0, 0).unwrap());
         assert!(!close_file(roles[p.ids.file], (-10i64) as u64, 0).unwrap());
         assert!(close_file(roles[p.ids.file], 0, roles[p.ids.file]).is_err());
         assert!(!live_file(i64::MIN as u64));
