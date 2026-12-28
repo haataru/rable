@@ -176,6 +176,7 @@ mod tests {
                 Value::Bool(false),
             ),
         ];
+        let mut images_with_42 = std::collections::BTreeSet::new();
         let mut first = None;
         let mut second = None;
         for (src, want) in cases {
@@ -189,12 +190,19 @@ mod tests {
             let old = baseline(&p);
             assert_eq!((actual.exit_arg, actual.exit), (old.exit_arg, old.exit));
             assert_eq!(candidate.bytes(), before);
+            if actual.exit_arg == 42 {
+                // No compile-time evaluation masquerading as our O0 backend:
+                // the four different source bodies with equal output must
+                // produce distinct generated images.
+                assert!(images_with_42.insert(before.clone()));
+            }
             if src == LITERAL {
                 first = Some(before);
             } else if src == SAME_LOW_BYTE {
                 second = Some(before);
             }
         }
+        assert_eq!(images_with_42.len(), 4);
         assert_ne!(first, second);
     }
 
