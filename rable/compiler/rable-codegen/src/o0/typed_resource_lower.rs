@@ -623,7 +623,24 @@ impl<'p, 'a> Planner<'p, 'a> {
             _ => return Err(error("call not in selected prepared profile")),
         }
         let mut owners: BTreeMap<usize, bool> = BTreeMap::new();
-        for b in &bindings {
+        for (index, b) in bindings.iter().enumerate() {
+            let (position, formal) = match b {
+                Binding::Copy {
+                    position, formal, ..
+                }
+                | Binding::Take {
+                    position, formal, ..
+                }
+                | Binding::Share {
+                    position, formal, ..
+                }
+                | Binding::Mut {
+                    position, formal, ..
+                } => (*position, *formal),
+            };
+            if position != index || target.params.get(position) != Some(&formal.local) {
+                return Err(error("ordered exact original call formal differs"));
+            }
             let (actual, shared) = match b {
                 Binding::Copy { .. } => continue,
                 Binding::Take { actual, .. } | Binding::Mut { actual, .. } => (*actual, false),
@@ -1023,11 +1040,8 @@ impl<'p, 'a> Planner<'p, 'a> {
             let role = self.role(function, id)?;
             match role.source.kind {
                 LocalKind::Owner(_) if Some(role) != clear_return => require_vacant.push(role),
-                LocalKind::Shared(_) | LocalKind::Exclusive(_) => {
-                    if !f.params.contains(&id) {
-                        return Err(error("nonformal loan at close"));
-                    }
-                    // Ordered machine return packet follows source parameter order below.
+                LocalKind::Shared(_) | LocalKind::Exclusive(_) if !f.params.contains(&id) => {
+                    return Err(error("nonformal loan at close"));
                 }
                 _ => {}
             }
@@ -1245,12 +1259,11 @@ impl<'p, 'a> Planner<'p, 'a> {
                 if role.owner() != Some(owner) {
                     return Err(error("owner return flavor/shape differs"));
                 }
-                if let OwnerOrigin::TransferParam(param) = rel.origin {
-                    if !f.params.contains(&param)
-                        || self.role(function, param)?.owner() != Some(owner)
-                    {
-                        return Err(error("transfer origin not exact owner formal"));
-                    }
+                if let OwnerOrigin::TransferParam(param) = rel.origin
+                    && (!f.params.contains(&param)
+                        || self.role(function, param)?.owner() != Some(owner))
+                {
+                    return Err(error("transfer origin not exact owner formal"));
                 }
                 return self.close(
                     function,
@@ -1286,10 +1299,18 @@ fn set(state: &mut [bool], role: Role, live: bool) -> Result<(), String> {
     Ok(())
 }
 fn copy_read(state: &[bool], value: &CopyValue<'_>) -> Result<(), String> {
-    if let CopySource::Local(role) = value.bytes {
-        live(state, role)
-    } else {
-        Ok(())
+    match (value.original, &value.bytes) {
+        (Operand::Local(local), CopySource::Local(role))
+            if *local == role.local && role.shape == value.shape =>
+        {
+            live(state, *role)
+        }
+        (Operand::Literal { shape, .. }, CopySource::Literal(bytes))
+            if *shape == value.shape.id && bytes.len() as u64 == value.shape.stride =>
+        {
+            Ok(())
+        }
+        _ => Err(error("copy flow lost exact source binding")),
     }
 }
 fn typed_flow(state: &mut [bool], operation: &Operation<'_>) -> Result<(), String> {
@@ -1591,9 +1612,36 @@ fn bind_machine_operation(
     let (typed, text, loan) = machine_sites(function, block, Some(op))?;
     let evidence = frame.evidence();
     match operation {
-        Operation::Reserve {
-            requested_bytes, ..
+        Operation::Project {
+            source,
+            field,
+            dest,
+            bytes,
         } => {
+            let layout = abi
+                .layout(source.shape.id)
+                .ok_or_else(|| error("record projection layout absent"))?;
+            let leaf = layout
+                .leaves()
+                .get(*field)
+                .filter(|leaf| leaf.field() == Some(*field))
+                .ok_or_else(|| error("record projection field absent"))?;
+            if bytes.start != leaf.offset()
+                || bytes.end.checked_sub(bytes.start) != Some(leaf.width())
+                || dest.shape.stride != leaf.width()
+            {
+                return Err(error("record projection exact stage extent differs"));
+            }
+        }
+        Operation::Reserve {
+            owner,
+            requested_elements,
+            requested_bytes,
+            ..
+        } => {
+            if owner.role.shape.byte_count(*requested_elements) != Some(*requested_bytes) {
+                return Err(error("reserve logical element/byte extent differs"));
+            }
             let expected = match evidence {
                 FrameEvidence::Vector(f) | FrameEvidence::Mutation(f) => {
                     f.reserve_byte_target(typed)
@@ -1610,7 +1658,15 @@ fn bind_machine_operation(
                 ));
             }
         }
-        Operation::Read { bytes, .. } => {
+        Operation::Read {
+            owner,
+            element,
+            bytes,
+            ..
+        } => {
+            if owner.role.shape.element(*element).as_ref() != Some(bytes) {
+                return Err(error("read logical element/byte extent differs"));
+            }
             let expected = match evidence {
                 FrameEvidence::Vector(f) | FrameEvidence::Mutation(f) => f.read_byte_range(typed),
                 FrameEvidence::Text(f) | FrameEvidence::TextAppend(f) => f.read_byte_range(text),
