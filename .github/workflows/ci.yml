@@ -515,6 +515,11 @@ jobs:
       - name: Test codegen default suite except separately required proof corpus tests
         run: >-
           cargo +1.100.1 test --locked -p rable-codegen --
+          --skip mini_compiler_fixture::private_mini_compiler_prepares_once_and_emits_actual_words_in_decoded_machine
+          --skip mini_compiler_fixture::private_mini_path_helpers_exact_two_export_object_without_launch
+          --skip buffer_link::path_pair_link::private_path_link_retained_exact_four_objects_no_launch
+          --skip buffer_link::path_pair_link::path_pair_model_tests::same_retained_compiler_decodes_runtime_file_sources_without_launch
+          --skip mini_path_fixed_plan::private_fixed_mini_file_all_cases_same_image_preflight_no_launch
           --skip pure_line_exit::compact_line_build_matches_all_independent_decoded_and_controlled_cases
           --skip pure_line_exit::report::private_report_model_matches_actual_source_and_bounded_write_reference
           --skip pure_line_exit::private_stream_candidate::cases::actual_temperature_source_matches_independent_completed_and_rejected_schedules
@@ -683,6 +688,31 @@ jobs:
           listed=$(cargo +1.100.1 test --locked -p rable-codegen --lib -- --list)
           grep -Fx "$report: test" <<< "$listed"
           cargo +1.100.1 test --locked -p rable-codegen --lib -- "$report" --exact --test-threads=1
+
+  compiler_codegen_bootstrap_corpus:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    defaults: *rable_defaults
+    env: *rable_env
+    steps:
+      - uses: actions/checkout@v4
+      - *install_host
+      - *install_z3
+      - name: Verify isolated mini compiler proof and machine-model corpus
+        run: |
+          set -euo pipefail
+          cases=(
+            'mini_compiler_fixture::private_mini_compiler_prepares_once_and_emits_actual_words_in_decoded_machine'
+            'mini_compiler_fixture::private_mini_path_helpers_exact_two_export_object_without_launch'
+            'buffer_link::path_pair_link::private_path_link_retained_exact_four_objects_no_launch'
+            'buffer_link::path_pair_link::path_pair_model_tests::same_retained_compiler_decodes_runtime_file_sources_without_launch'
+            'mini_path_fixed_plan::private_fixed_mini_file_all_cases_same_image_preflight_no_launch'
+          )
+          listed=$(cargo +1.100.1 test --locked -p rable-codegen --lib -- --list)
+          for case in "${cases[@]}"; do
+            grep -Fx "$case: test" <<< "$listed"
+            cargo +1.100.1 test --locked -p rable-codegen --lib -- "$case" --exact --test-threads=1
+          done
 
   compiler_codegen_stream_corpus:
     runs-on: ubuntu-24.04
@@ -1127,6 +1157,7 @@ jobs:
       - compiler_cli_tests
       - compiler_codegen_tests
       - compiler_codegen_proof_corpus
+      - compiler_codegen_bootstrap_corpus
       - compiler_codegen_stream_corpus
       - integration_memory
       - integration_collections
@@ -1150,6 +1181,7 @@ jobs:
           CLI_TESTS: ${{ needs.compiler_cli_tests.result }}
           CODEGEN_TESTS: ${{ needs.compiler_codegen_tests.result }}
           CODEGEN_PROOF_CORPUS: ${{ needs.compiler_codegen_proof_corpus.result }}
+          CODEGEN_BOOTSTRAP_CORPUS: ${{ needs.compiler_codegen_bootstrap_corpus.result }}
           CODEGEN_STREAM_CORPUS: ${{ needs.compiler_codegen_stream_corpus.result }}
           MEMORY: ${{ needs.integration_memory.result }}
           COLLECTIONS: ${{ needs.integration_collections.result }}
@@ -1164,7 +1196,7 @@ jobs:
           LEAN: ${{ needs.lean.result }}
         run: |
           failed=0
-          for job in STANDALONE COMPILER COMPILER_TESTS COMPILER_ASSOCIATIVE_MODELS CLI_TESTS CODEGEN_TESTS CODEGEN_PROOF_CORPUS CODEGEN_STREAM_CORPUS MEMORY COLLECTIONS TEXT APPLICATION LINE_STDIO LINE_OUTPUT_FIELDS LINE_REPORT TEMPERATURE_STREAM_STEP STREAM_REFERENCE STREAM_REPORT LEAN; do
+          for job in STANDALONE COMPILER COMPILER_TESTS COMPILER_ASSOCIATIVE_MODELS CLI_TESTS CODEGEN_TESTS CODEGEN_PROOF_CORPUS CODEGEN_BOOTSTRAP_CORPUS CODEGEN_STREAM_CORPUS MEMORY COLLECTIONS TEXT APPLICATION LINE_STDIO LINE_OUTPUT_FIELDS LINE_REPORT TEMPERATURE_STREAM_STEP STREAM_REFERENCE STREAM_REPORT LEAN; do
             result="${!job}"
             printf '%s: %s\n' "$job" "$result"
             if [[ "$result" != success ]]; then
