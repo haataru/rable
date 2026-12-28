@@ -19,7 +19,8 @@ No code, design or implementation from another verifying compiler is used.
   `Vec<T>` cover explicitly admitted shape/operation profiles; arbitrary nested
   owning fields and automatic drop are not thereby admitted. The new private
   canonical byte-owner graph below is the first bounded cross-domain call
-  composition, not a general typed owning aggregate.
+  composition. The separate canonical typed sequence proof/reference gate
+  extends this to typed owner histories, not general typed owning aggregates.
 - Public bounded Map/Set support includes explicit type/tier selection and
   complete finite histories. Private typed Map cursors have two fixed real
   Linux observations; they are not a public iterator API or general lifetimes.
@@ -65,12 +66,12 @@ execution cost. Reconstruction is source binding, not proof admission.
 | Gate | Current evidence and remaining boundary | Required evidence |
 | --- | --- | --- |
 | C1. Canonical mixed source/entry/call graph | **Locally accepted** `dea0f196` (70 targeted checks) | One retained source, declaration and call identity, real resource-to-ordinary-helper call, exact typed structural owner/cleanup checks; old profiles unchanged; no public/native route. |
-| C2. Mixed proof and semantic interpreter | **Locally accepted, bounded closed entry:** `7eec4dfc` ordinary proof; `68c3e99d` finite resource histories; `48858901` nested transfer/borrow and multiple ordinary calls. Not universal resource SMT or arbitrary mixed execution. | Admit ordinary helper via existing verifier, interpret actual pure MIR at exact dynamic arguments; independently check resource capacities/ownership/denial/contracts/return and complete call trace. False contract and changed source/target denied, no fake postcondition assumptions. |
-| C3. Mixed native execution | **Model accepted:** fixed single resource frame + ordinary helper ELF, all three complete/short histories on one retained original (`6ee182b3`). Actual Linux execution and nested native owner calls remain pending. | Exact pure/helper object ABI, independently decoded call+return, same retained ELF/typed owner effect trace and complete finite histories; only fixed source normal Linux tests after gate. Keep general publication separately gated. |
+| C2. Mixed proof and semantic interpreter | **Locally accepted, bounded closed entry:** `7eec4dfc` ordinary proof; `68c3e99d` finite resource histories; `48858901` nested transfer/borrow and multiple ordinary calls. Typed sequence composition (`c2d89536`) adds finite proof/reference histories for typed owners, scoped loans and immediate UTF-8 conversion with ordinary calls. Not universal resource SMT, native typed composition or arbitrary mixed execution. | Admit ordinary helper via existing verifier, interpret actual pure MIR at exact dynamic arguments; independently check resource capacities/ownership/denial/contracts/return and complete call trace. False contract and changed source/target denied, no fake postcondition assumptions. |
+| C3. Mixed native execution | **Fixed native observations accepted:** single frame and nested owner calls with ordinary helpers; model checked all three and seven complete/short histories respectively against their retained originals (`8ea2f1a3`, `fa31dec6`, `bd40fe1f`). Each fixed normal Linux execution returned 73. Physical runs do not establish all allocation outcomes; general native typed ownership and public admission remain pending. | Exact pure/helper object ABI, independently decoded call+return, same retained ELF/typed owner effect trace and complete finite histories; only fixed source normal Linux tests after gate. Keep general publication separately gated. |
 | C4. Runtime source input/output | **Model accepted:** bounded path-pair argv capture (`1779e68f`) and exact compiler PathImage scheduled read/write/cleanup (`c1af72fd`). Real argv→file→compiler→create-new composition is not yet demonstrated. | Typed read and create-new output capabilities with bounded runtime path/bytes, partial read/write, EOF, no-progress and errors; explicit cleanup, no callbacks on failed acquisition. Source-independent executable and model/actual observations. |
 | C5. AST, identifiers, symbol table and errors | **Source/model accepted:** bounded nominal Copy AST arena, tokenizer, symbol resolution, typed diagnostics, tested actual Rable modules in `c1af72fd`. General identifiers/heap AST outside this subset. | Runtime input, bounded typed record nodes/IDs, lex/parse/type/resolve exact malformed/duplicate/unknown diagnostics. No recursive owner requirement for first bounded arena; checked capacities and source spans. |
 | C6. Mini compiler implemented in Rable | **Source/model accepted:** actual Rable runtime source→AST→bytecode→ELF compilation of documented tiny language, one verified MIR project and exact PathImage transport (`c1af72fd`). Standalone native compiler handling real files is still pending. | Tokenize, parse, build AST/symbol table, typecheck a documented subset, generate actual bytecode/output in Rable; one compiler binary handles distinct runtime sources without rebuilding or a host parser. Independent oracle and typed errors. |
-| C7. Own native backend for the mini language | **Source/model accepted:** original Rable-written narrow x86-64 ELF emitter and independent decoded target oracle (`c1af72fd`). Neither native execution of that compiler nor its generated target file is yet accepted. | Explicit narrow instruction/relocation/ELF layout in Rable; exact independent decoded object and code model, no dependence on Cranelift for this output stage; reject unsupported language rather than delegate to Rust/Cranelift. |
+| C7. Own native backend for the mini language | **Source/decoded model accepted:** original Rable-written narrow x86-64 ELF emitter and independent decoded target oracle (`c1af72fd`). The actual ordinary Rable compiler machine instructions now handle nine fixed runtime cases, matching the independent output oracle (`05dad3fb`). This remains model-only with bounded private stack ABI. Neither real-files native execution of that compiler nor physical execution of its generated target file is yet accepted. | Explicit narrow instruction/relocation/ELF layout in Rable; exact independent decoded object and code model, no dependence on Cranelift for this output stage; reject unsupported language rather than delegate to Rust/Cranelift. |
 | C8. Bootstrap subset self-reproduction | Pending | Define a Rable subset sufficient to implement lexer/parser/resolution/typed MIR/own backend; stage0 existing compiler builds stage1, stage1 compiles the same actual source to stage2, independent semantic corpus and reproducible equivalent bytes under pinned environment. |
 | C9. Broader self-hosting | Pending | Grow subset towards all required compiler functionality, generic/owning data, real files, module resolution, verified effect/ABI boundaries, independent proof-checker strategy. Self-hosting does not automatically prove compiler correctness. |
 
@@ -106,9 +107,15 @@ proved and interpreted at dynamic typed values with exact consumed fuel and
 full-width return. The finite resource proof covers the complete binary
 allocation tree, including exact shorter histories; a nested source returns
 the same owner between functions, retains a peer and borrows the return.
-The first fixed mixed ELF is independently decoded against all three source
-histories without launching it. Nested native resource calls, general
-ownership and actual controlled Linux execution remain distinct gates.
+The fixed single-frame and nested mixed ELFs are independently decoded against
+all three and seven allocation histories respectively. One normal controlled
+Linux execution of each returns 73. The nested physical status does not
+distinguish the final grow outcome. The typed sequence proof/reference gate
+is separate and does not confer native typed ownership or general admission.
+The ordinary mini compiler now also has a fixed private machine-model driver
+that uses its actual aggregate call ABI and compares exact generated bytes
+across nine runtime cases. No runtime file driver, native compiler process or
+physical generated-target execution is admitted by that checkpoint.
 
 ## Parallel ownership during this cycle
 
