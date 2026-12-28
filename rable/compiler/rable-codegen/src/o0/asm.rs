@@ -143,6 +143,12 @@ pub(super) struct RelocatableFunction {
     calls: Vec<CallSite>,
 }
 
+impl RelocatableFunction {
+    pub(super) fn raw_text(&self) -> &[u8] {
+        &self.text
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct FunctionRange {
     pub(super) function: FunctionId,
@@ -419,6 +425,18 @@ impl Assembler {
             disp[2],
             disp[3],
         ])
+    }
+
+    /// Only the two external SysV stack words at fixed positive RBP offsets.
+    /// No arbitrary displacement, read of saved RBP/return PC or positive store.
+    pub(super) fn load_external_stack_word(&mut self, position: usize) -> Result<(), AsmError> {
+        self.frame.ok_or(AsmError::MissingFrame)?;
+        let displacement = match position {
+            6 => 16u8,
+            7 => 24u8,
+            _ => return Err(AsmError::InvalidArgumentRegister(position)),
+        };
+        self.emit(&[0x48, 0x8b, 0x85, displacement, 0, 0, 0])
     }
 
     pub(super) fn store(&mut self, slot: StackSlot, src: Register) -> Result<(), AsmError> {

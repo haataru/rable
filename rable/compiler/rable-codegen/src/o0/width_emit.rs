@@ -3,11 +3,13 @@
 //! evidence. Returned text is not an admitted executable or public route.
 
 use super::asm::{
-    Assembler, Condition, DivisionResult, FrameLayout, IntegerWidth, Label, Register,
-    ShiftDirection, Signedness as MachineSign, StackSlot,
+    Assembler, Condition, DivisionResult, FrameLayout, FunctionId, IntegerWidth, Label, Register,
+    RelocatableFunction, ShiftDirection, Signedness as MachineSign, StackSlot,
 };
 use super::loop_flow::plan_loop_width;
-use super::width_lower::{Action, GuardSite, Step, Tail, WidthPlan, plan_width};
+use super::width_lower::{
+    Action, GuardSite, Step, Tail, WidthPlan, plan_selected_width, plan_width,
+};
 use super::word_width::{MathValue, Signedness, Width, WordKind};
 use rable_logic::VerifiedProgram;
 use rable_mir::{BinOp, CheckKind};
@@ -186,7 +188,10 @@ impl Emitter<'_, '_> {
     ) -> Result<usize, String> {
         if adjacent.take() != Some(site)
             || site.kind != expected
-            || !self.plan.proof.check_proved("main", site.id)
+            || !self.plan.proof.check_proved(
+                &self.plan.proof.program().functions[self.plan.function].name,
+                site.id,
+            )
         {
             return Err(error("guarded opcode lost original adjacent proof binding"));
         }
@@ -433,7 +438,10 @@ impl Emitter<'_, '_> {
 pub(super) fn emit_width(proof: &VerifiedProgram) -> Result<WidthEmission, String> {
     let plan = plan_width(proof)?;
     // Existing route still obtains only the same acyclic WidthPlan.
-    let (width, _) = emit_plan(proof, &plan)?;
+    let (width, _, body) = emit_plan(proof, &plan, false)?;
+    if body.is_some() {
+        return Err(error("ordinary width unexpectedly relocatable"));
+    }
     Ok(width)
 }
 
@@ -442,7 +450,10 @@ pub(super) fn emit_width(proof: &VerifiedProgram) -> Result<WidthEmission, Strin
 /// This separate entry intentionally does not alter width/public admission.
 pub(super) fn emit_loop_width(proof: &VerifiedProgram) -> Result<LoopEmission, String> {
     let loop_plan = plan_loop_width(proof)?;
-    let (width, edges) = emit_plan(proof, loop_plan.width())?;
+    let (width, edges, body) = emit_plan(proof, loop_plan.width(), false)?;
+    if body.is_some() {
+        return Err(error("loop width unexpectedly relocatable"));
+    }
     if loop_plan.initialized_on_entry.len() != width.block_offsets.len() {
         return Err(error(
             "loop dataflow extent differs from emitted source labels",
@@ -481,15 +492,36 @@ pub(super) fn emit_loop_width(proof: &VerifiedProgram) -> Result<LoopEmission, S
     })
 }
 
-// Internal implementation only. The two sealed-proof entry points above
+pub(super) fn emit_selected_width(
+    proof: &VerifiedProgram,
+    entry: &str,
+) -> Result<(WidthEmission, RelocatableFunction), String> {
+    let plan = plan_selected_width(proof, entry)?;
+    let (emission, _, body) = emit_plan(proof, &plan, true)?;
+    Ok((
+        emission,
+        body.ok_or_else(|| error("selected width body absent"))?,
+    ))
+}
+
+// Internal implementation only. The sealed-proof entry points above
 // obtain their own fully validated plans; no arbitrary action list can be
 // supplied by another module.
 fn emit_plan(
     proof: &VerifiedProgram,
     plan: &WidthPlan<'_>,
-) -> Result<(WidthEmission, Vec<LoopEdge>), String> {
+    selected: bool,
+) -> Result<(WidthEmission, Vec<LoopEdge>, Option<RelocatableFunction>), String> {
     if !std::ptr::eq(proof, plan.proof) {
         return Err(error("plan no longer retains exact verification token"));
+    }
+    let source = proof
+        .program()
+        .functions
+        .get(plan.function)
+        .ok_or_else(|| error("width retained source absent"))?;
+    if source.params != plan.parameters {
+        return Err(error("width retained formals differ"));
     }
     let slots = plan
         .locals
@@ -516,6 +548,21 @@ fn emit_plan(
             .ok_or_else(|| error("source block target outside retained plan"))
     };
     emitter.a.prologue(frame).map_err(asm_error)?;
+    for (position, &local) in plan.parameters.iter().enumerate() {
+        let slot = frame.slot(local).map_err(asm_error)?;
+        if position < 6 {
+            emitter
+                .a
+                .store(slot, Register::sysv_argument(position).map_err(asm_error)?)
+                .map_err(asm_error)?;
+        } else {
+            emitter
+                .a
+                .load_external_stack_word(position)
+                .map_err(asm_error)?;
+            emitter.a.store(slot, Rax).map_err(asm_error)?;
+        }
+    }
     emitter.a.jmp(label(plan.entry)?).map_err(asm_error)?;
     let mut block_offsets = Vec::new();
     let mut edges = Vec::new();
@@ -528,7 +575,7 @@ fn emit_plan(
                 Step::Checked(site) => {
                     if site.block != block_id
                         || site.statement != index
-                        || !proof.check_proved("main", site.id)
+                        || !proof.check_proved(&source.name, site.id)
                     {
                         return Err(error(
                             "proved source statement no longer matches width check",
@@ -579,7 +626,7 @@ fn emit_plan(
                 emitter.a.jmp(label(*no)?).map_err(asm_error)?;
             }
             Tail::Trap => {
-                if !proof.block_unreachable("main", block_id) {
+                if !proof.block_unreachable(&source.name, block_id) {
                     return Err(error("source trap not independently proved dead"));
                 }
                 emitter.a.trap().map_err(asm_error)?;
@@ -594,9 +641,18 @@ fn emit_plan(
     } else {
         None
     };
+    let (bytes, body) = if selected {
+        let body = emitter
+            .a
+            .finish_relocatable(FunctionId::new(plan.function))
+            .map_err(asm_error)?;
+        (body.raw_text().to_vec(), Some(body))
+    } else {
+        (emitter.a.finish().map_err(asm_error)?, None)
+    };
     Ok((
         WidthEmission {
-            bytes: emitter.a.finish().map_err(asm_error)?,
+            bytes,
             frame_bytes: frame.frame_bytes(),
             block_offsets,
             check_sites: emitter.check_sites,
@@ -605,6 +661,7 @@ fn emit_plan(
             result: plan.result,
         },
         edges,
+        body,
     ))
 }
 

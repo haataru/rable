@@ -21,6 +21,7 @@ pub use o0_loop::{
 #[doc(hidden)]
 pub use o0_width::{
     WidthCompare, WidthGuardKind, WidthGuardPlan, WidthGuardRegion, check_closed_o0_width_guards,
+    check_selected_o0_width_guards,
 };
 mod closed_heap_map;
 pub use closed_heap_map::{
