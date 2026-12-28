@@ -84,3 +84,97 @@ fn loaned_owner_snapshot_and_pure_result_precede_short_reserve_boundary() {
         assert!(full.resource.live.is_empty());
     }
 }
+
+const APPEND: &str = include_str!("fixtures/canonical_typed_append.rb");
+#[test]
+fn append_growth_short_boundary_and_deny_preserve_exact_words_and_loan() {
+    use rable_semantics::owned_sequence_reference::{Event, ModuleEvent};
+    let graph = lower_typed_source(APPEND).unwrap();
+    let short = run_canonical_module(&graph, &[R::Available, R::Available], 65_536).unwrap();
+    assert_eq!(
+        short.resource.completion,
+        ModuleCompletion::Incomplete(Incomplete::MissingReserveResponse)
+    );
+    let missing = short.missing_reserve.as_ref().unwrap();
+    assert_eq!(
+        (
+            missing.site.activation,
+            missing.target,
+            missing.completed_appends
+        ),
+        (1, 5, 0)
+    );
+    assert_ne!(missing.append_source, Some(missing.owner));
+    assert_eq!(missing.live.len(), 4);
+    let dst = missing
+        .live
+        .iter()
+        .find(|o| o.activation == 1 && o.local == missing.owner)
+        .unwrap();
+    let src = missing
+        .live
+        .iter()
+        .find(|o| o.activation == 1 && Some(o.local) == missing.append_source)
+        .unwrap();
+    assert_eq!(
+        (dst.capacity, dst.initialized.as_slice()),
+        (2, &[Value::U8(194), Value::U8(128)][..])
+    );
+    assert_eq!(
+        (src.capacity, src.initialized.as_slice()),
+        (3, &[Value::U8(226), Value::U8(130), Value::U8(172)][..])
+    );
+    assert_ne!(dst.identity, src.identity);
+    assert_eq!(short.ordinary_calls.len(), 1);
+    assert_eq!(short.ordinary_calls[0].live, missing.live);
+    for (response, code, len) in [(R::Available, 42, 5), (R::Denied, 22, 2)] {
+        let full =
+            run_canonical_module(&graph, &[R::Available, R::Available, response], 65_536).unwrap();
+        assert_eq!(
+            full.resource.completion,
+            ModuleCompletion::Returned(Some(Value::U8(code)))
+        );
+        assert!(full.resource.live.is_empty());
+        assert_eq!(full.ordinary_calls.len(), 2);
+        let post = &full.ordinary_calls[1].live;
+        assert_eq!(post.len(), missing.live.len());
+        for (old, new) in missing.live.iter().zip(post) {
+            if old.identity == dst.identity && response == R::Available {
+                let mut expected = old.clone();
+                expected.initialized.extend(src.initialized.clone());
+                expected.capacity = 5;
+                assert_eq!(*new, expected);
+            } else {
+                assert_eq!(old, new);
+            }
+        }
+        assert_eq!(full.ordinary_calls[1].arguments[0].value, Value::U64(len));
+        assert_eq!(
+            full.resource
+                .steps
+                .iter()
+                .filter(|s| matches!(s.event, ModuleEvent::Operation(Event::TextAppend { .. })))
+                .count(),
+            1
+        );
+        assert!(
+            full.resource
+                .steps
+                .iter()
+                .any(|s| matches!(s.event, ModuleEvent::LoanEnd { .. }))
+        );
+    }
+}
+
+#[test]
+fn append_without_growth_consumes_no_allocator_choice() {
+    let source = APPEND.replace("vec_try_reserve(&mut a,2)", "vec_try_reserve(&mut a,5)");
+    let graph = lower_typed_source(&source).unwrap();
+    let full = run_canonical_module(&graph, &[R::Available, R::Available], 65_536).unwrap();
+    assert_eq!(
+        full.resource.completion,
+        ModuleCompletion::Returned(Some(Value::U8(42)))
+    );
+    assert!(full.missing_reserve.is_none());
+    assert_eq!(full.resource.reserves_consumed, 2);
+}

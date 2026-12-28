@@ -208,6 +208,7 @@ struct Path {
     events: Vec<SequenceModuleEvent>,
     ordinary: Vec<CanonicalSequenceCall>,
     boundaries: Vec<CanonicalSequenceMissing>,
+    appends: Vec<canonical::AppendObservation>,
 }
 
 #[derive(Clone, Copy)]
@@ -684,6 +685,11 @@ impl Replay<'_> {
             self.charge(1)?;
             self.charge_live(&boundary.live)?;
         }
+        for append in &path.appends {
+            self.charge(1)?;
+            self.charge_live(&append.before)?;
+            self.charge_live(&append.after)?;
+        }
         budget(transfer::arguments_work(
             &available.captures,
             &mut self.work,
@@ -709,6 +715,7 @@ impl Replay<'_> {
             events: path.events.clone(),
             ordinary: path.ordinary.clone(),
             boundaries: path.boundaries.clone(),
+            appends: path.appends.clone(),
         })
     }
 
@@ -951,33 +958,53 @@ impl Replay<'_> {
         site: SequenceModuleSite,
         op: &Op,
     ) -> Result<Option<CanonicalSequenceMissing>> {
-        if self.input.canonical().is_none() {
+        if self.input.canonical().is_none()
+            || !matches!(op, Op::ReserveTo { .. } | Op::TextAppend { .. })
+        {
             return Ok(None);
         }
-        let Op::ReserveTo {
-            owner,
-            target,
-            success,
-        } = op
-        else {
+        let growth = self.context(site, |ctx| {
+            match op {
+                Op::ReserveTo {
+                    owner,
+                    target,
+                    success,
+                } => {
+                    let target = ctx.u64(&frame.state, target, site.site)?;
+                    let id = ctx.storage(&frame.state, *owner, true, site.site)?;
+                    let capacity = frame
+                        .state
+                        .live
+                        .get(&id)
+                        .ok_or(OwnedSequenceProofError::InvalidState(site.site))?
+                        .capacity;
+                    Ok((target > capacity).then_some((*owner, *success, None, target)))
+                }
+                Op::TextAppend { dst, src, success } => {
+                    let dst_id = ctx.checked_text_owner(&frame.state, *dst, site.site)?;
+                    let src_id = ctx.checked_text_owner(&frame.state, *src, site.site)?;
+                    let target_owner = &frame.state.live[&dst_id];
+                    let source_owner = &frame.state.live[&src_id];
+                    let target = (target_owner.prefix.len() as u64)
+                        .checked_add(source_owner.prefix.len() as u64)
+                        .ok_or(OwnedSequenceProofError::ResourceLimit)?;
+                    let limit = ctx.max_capacity(target_owner.shape, site.site)?;
+                    // A capacity-limit refusal consumes no allocator response.
+                    Ok(
+                        (target <= limit && target > target_owner.capacity).then_some((
+                            *dst,
+                            *success,
+                            Some(*src),
+                            target,
+                        )),
+                    )
+                }
+                _ => Ok(None),
+            }
+        })?;
+        let Some((owner, success, append_source, target)) = growth else {
             return Ok(None);
         };
-        let (target, capacity) = self.context(site, |ctx| {
-            let target = ctx.u64(&frame.state, target, site.site)?;
-            let id = ctx.storage(&frame.state, *owner, true, site.site)?;
-            Ok((
-                target,
-                frame
-                    .state
-                    .live
-                    .get(&id)
-                    .ok_or(OwnedSequenceProofError::InvalidState(site.site))?
-                    .capacity,
-            ))
-        })?;
-        if target <= capacity {
-            return Ok(None);
-        }
         let live = self.canonical_live(path, frame, site)?;
         self.charge(1)?;
         Ok(Some(CanonicalSequenceMissing {
@@ -987,12 +1014,44 @@ impl Replay<'_> {
                 block: site.site.block,
                 op: site.site.op,
             },
-            owner: *owner,
-            success: *success,
+            owner,
+            success,
+            append_source,
             target,
+            completed_appends: path.appends.len(),
             resource_events: path.events.len(),
             live,
         }))
+    }
+
+    fn append_observation(
+        &mut self,
+        path: &mut Path,
+        frame: &Frame,
+        site: SequenceModuleSite,
+        op: &Op,
+        before: Vec<CanonicalSequenceOwner>,
+    ) -> Result<()> {
+        let Op::TextAppend { dst, src, success } = op else {
+            return Err(SequenceModuleProofError::InvalidState(site));
+        };
+        let Some(Some(Slot::Value(value))) = frame.state.slots.get(*success) else {
+            return Err(SequenceModuleProofError::InvalidState(site));
+        };
+        let Value::Bool(accepted) = value.value else {
+            return Err(SequenceModuleProofError::InvalidState(site));
+        };
+        let after = self.canonical_live(path, frame, site)?;
+        self.charge(1)?;
+        path.appends.push(canonical::AppendObservation {
+            site,
+            dst: *dst,
+            src: *src,
+            accepted,
+            before,
+            after,
+        });
+        Ok(())
     }
 
     fn call(
@@ -1254,6 +1313,7 @@ fn replay_module(input: ReplayInput<'_>) -> Result<ReplayReport> {
         events: vec![],
         ordinary: vec![],
         boundaries: vec![],
+        appends: vec![],
     }];
     let mut observations = Vec::new();
     let mut histories = Vec::new();
@@ -1304,6 +1364,12 @@ fn replay_module(input: ReplayInput<'_>) -> Result<ReplayReport> {
                     continue;
                 }
                 let boundary = replay.reserve_boundary(&path, &frame, site, op)?;
+                let append_before =
+                    if input.canonical().is_some() && matches!(op, Op::TextAppend { .. }) {
+                        Some(replay.canonical_live(&path, &frame, site)?)
+                    } else {
+                        None
+                    };
                 let denied =
                     replay.context(site, |ctx| ctx.apply(&mut frame.state, op, site.site))?;
                 path.next_owner = frame.state.next_id;
@@ -1331,6 +1397,16 @@ fn replay_module(input: ReplayInput<'_>) -> Result<ReplayReport> {
                         site,
                         SequenceGrowthOutcome::Denied,
                     )?;
+                    if let Some(before) = &append_before {
+                        replay.charge_live(before)?;
+                        replay.append_observation(
+                            &mut forked,
+                            &denied_frame,
+                            site,
+                            op,
+                            before.clone(),
+                        )?;
+                    }
                     forked.frames.push(denied_frame);
                     pending.push(forked);
                     replay.growth(
@@ -1341,6 +1417,9 @@ fn replay_module(input: ReplayInput<'_>) -> Result<ReplayReport> {
                     )?;
                 } else if !frame.state.growth.is_empty() {
                     return Err(SequenceModuleProofError::InvalidState(site));
+                }
+                if let Some(before) = append_before {
+                    replay.append_observation(&mut path, &frame, site, op, before)?;
                 }
                 path.frames.push(frame);
                 continue;
@@ -1443,6 +1522,7 @@ fn replay_module(input: ReplayInput<'_>) -> Result<ReplayReport> {
                                 observation,
                                 ordinary: path.ordinary,
                                 boundaries: path.boundaries,
+                                appends: path.appends,
                             });
                         } else {
                             observations.push(observation);
@@ -1560,6 +1640,7 @@ mod tests {
             events: vec![],
             ordinary: vec![],
             boundaries: vec![],
+            appends: vec![],
         };
         for generation in 1..=2 {
             let caller = path.frames.pop().unwrap();
@@ -1646,6 +1727,7 @@ mod tests {
             events: vec![],
             ordinary: vec![],
             boundaries: vec![],
+            appends: vec![],
         };
         let entry = &module.functions[module.entry];
         for (index, op) in entry.blocks[0].ops[..3].iter().enumerate() {

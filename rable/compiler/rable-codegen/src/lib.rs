@@ -7,6 +7,8 @@ mod lower;
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod mini_compiler_fixture;
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+mod mini_path_fixed_plan;
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod o0;
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod path_pair_start_fixture;
@@ -947,11 +949,18 @@ enum NativeTarget {
     Linux,
     Freestanding,
     ScalarFreestanding,
+    #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+    MiniPathHelpers {
+        prepare: usize,
+        word: usize,
+    },
 }
 impl NativeTarget {
     fn triple(&self) -> &'static str {
         match self {
             Self::Linux => "x86_64-unknown-linux-gnu",
+            #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+            Self::MiniPathHelpers { .. } => "x86_64-unknown-linux-gnu",
             Self::Freestanding | Self::ScalarFreestanding => "x86_64-unknown-none-elf",
         }
     }
@@ -960,6 +969,8 @@ impl NativeTarget {
             Self::Linux => "rable_main",
             Self::Freestanding => "rable_entry",
             Self::ScalarFreestanding => "rable_entry_scalar",
+            #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+            Self::MiniPathHelpers { .. } => "rable_mini_path_prepare",
         }
     }
 }
@@ -1034,10 +1045,21 @@ fn object_for_graph_impl(
             sig.params.push(ir::AbiParam::new(ir::types::I64));
         }
         sig.returns.push(ir::AbiParam::new(ir::types::I64));
-        let (symbol, linkage) = if i == graph.entry && !scalar_wrapper {
-            (target.entry_symbol().to_owned(), Linkage::Export)
-        } else {
-            (format!("rable_fn_{i}"), Linkage::Local)
+        let (symbol, linkage) = match &target {
+            #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+            NativeTarget::MiniPathHelpers { prepare, word: _ } if i == *prepare => {
+                ("rable_mini_path_prepare".to_owned(), Linkage::Export)
+            }
+            #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+            NativeTarget::MiniPathHelpers { prepare: _, word } if i == *word => {
+                ("rable_mini_path_word_at".to_owned(), Linkage::Export)
+            }
+            #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+            NativeTarget::MiniPathHelpers { .. } => (format!("rable_fn_{i}"), Linkage::Local),
+            _ if i == graph.entry && !scalar_wrapper => {
+                (target.entry_symbol().to_owned(), Linkage::Export)
+            }
+            _ => (format!("rable_fn_{i}"), Linkage::Local),
         };
         let id = module
             .declare_function(&symbol, linkage, &sig)

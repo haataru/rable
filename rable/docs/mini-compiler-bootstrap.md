@@ -64,3 +64,30 @@ creation/argv adapter, general heap collection, object link, or standalone
 target executable claim. Later acceptance should connect the Rable
 compiler's bytecode output to target lowering and bounded real file I/O,
 while retaining exact diagnostics and byte-for-byte reference comparison.
+
+## Fixed native file-to-ELF checkpoint
+
+The accepted private fixed test at `3d05805e` joins that Rable source compiler
+with its original Rable-written narrow x86-64 ELF emitter. One retained
+compiler ran six runtime source files without recompiling or a host parser:
+
+| Source | Compiler result | Generated target Linux exit |
+| --- | ---: | ---: |
+| `return 42;` | 0, exact new file | 42 |
+| `return 6*7;` | 0, exact new file | 42 |
+| `let a=7;return a*6;` | 0, exact new file | 42 |
+| `return 0-1;` | 0, exact new file | 255 |
+| `return a;` | 2, no file created | not executed |
+| `return 1+2*3;` | 135, existing sentinel unchanged | not executed |
+
+All six exact machine-model cases preceded the one fixed physical batch;
+output bytes agreed with the independently verified project and literal
+oracle, including the proposed-but-undelivered existing-file image. The
+first three targets encode different machine programs despite their equal
+results. The four original successful output inodes were independently
+decoded and executed once each after all compiler cases; output was empty,
+full modeled exit words were 42, 42, 42, u64::MAX and Linux reports the low
+byte only. The physical run took 90.95 seconds including model preflight
+and is not part of ordinary tests. It does not establish a general filesystem
+API, a full source-to-target theorem, Rable's own general-purpose backend,
+self-reproduction or independence of the stage0 Cranelift compiler.

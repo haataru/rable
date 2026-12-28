@@ -54,6 +54,21 @@ pub use closed_heap_map::{
     model_closed_heap_set_elf_checked,
 };
 mod closed_text_append_observation;
+mod path_image_cpu;
+mod path_image_cpu_driver;
+mod path_image_cpu_runtime;
+#[doc(hidden)]
+pub mod path_image_transport;
+#[doc(hidden)]
+pub use path_image_cpu::{PathImageMachineObservation, model_closed_path_image_elf};
+#[doc(hidden)]
+pub use path_image_cpu_driver::{PathImageAllocationObservation, PathImageBufferRole};
+mod path_image_catalog;
+pub use path_image_catalog::{
+    PathImageBufferStateRange, PathImageMachineCall, PathImageMachineCatalog,
+    PathImageMachineOrigin, PathImageMachinePlan, PathImageMachineRange, PathImageSyscallSite,
+    PathImageTailTransfer, PathRuntimeEffectRole, authenticate_path_image_machine_catalog,
+};
 mod path_pair_start;
 pub use path_pair_start::{
     PathPairClassification, PathPairStartObservation, model_closed_path_pair_start,
@@ -141,9 +156,11 @@ pub use closed_resource_fixture::{
 mod byte_stdio;
 mod closed_stream_fixture;
 mod mini_compiler_fixture;
+mod mini_target_fixture;
 pub use mini_compiler_fixture::{
     MiniCompilerObservation, MiniCompilerPlan, model_closed_mini_compiler_elf,
 };
+pub use mini_target_fixture::model_closed_mini_target_elf;
 mod repeated_stream_fixture;
 pub use closed_stream_fixture::{
     ClosedStreamFixtureFrame, ClosedStreamFixtureObservation, StreamFixtureStepObservation,
@@ -792,7 +809,7 @@ impl Cpu<'_> {
                     || self
                         .memory
                         .as_ref()
-                        .is_some_and(byte_memory::Memory::is_heap_map_fixture) =>
+                        .is_some_and(|m| m.is_heap_map_fixture() || m.is_path_image_fixture()) =>
             {
                 get(f.sf)?
             }
@@ -839,6 +856,18 @@ impl Cpu<'_> {
             }
             M::Push if i.op0_kind() == K::Register && i.op0_register().size() == 8 => {
                 self.push(self.read(i, 0)?)?;
+            }
+            M::Push
+                if self
+                    .memory
+                    .as_ref()
+                    .is_some_and(|m| m.is_path_image_fixture())
+                    && i.code() == iced_x86::Code::Push_rm64
+                    && i.op0_kind() == K::Memory =>
+            {
+                // PUSH r/m64 reads the source using the pre-decrement RSP.
+                let value = self.read(i, 0)?;
+                self.push(value)?;
             }
             M::Pop if i.op0_kind() == K::Register && i.op0_register().size() == 8 => {
                 let v = self.pop()?;
@@ -1015,7 +1044,7 @@ impl Cpu<'_> {
                 if self
                     .memory
                     .as_ref()
-                    .is_some_and(byte_memory::Memory::is_heap_map_fixture) =>
+                    .is_some_and(|m| m.is_heap_map_fixture() || m.is_path_image_fixture()) =>
             {
                 let w = Self::width(i, 0)?;
                 let width = mask(w)?;
@@ -1110,7 +1139,11 @@ impl Cpu<'_> {
                 self.xmm[dst] = Some([0; 16]);
             }
             M::Movaps
-                if self.file.is_some()
+                if (self.file.is_some()
+                    || self
+                        .memory
+                        .as_ref()
+                        .is_some_and(byte_memory::Memory::is_path_image_fixture))
                     && i.op0_kind() == K::Memory
                     && i.op1_kind() == K::Register
                     && i.memory_size().size() == 16 =>
@@ -1126,7 +1159,11 @@ impl Cpu<'_> {
                 self.file_stack_write(addr, &value)?;
             }
             M::Mul
-                if self.file.is_some()
+                if (self.file.is_some()
+                    || self
+                        .memory
+                        .as_ref()
+                        .is_some_and(byte_memory::Memory::is_path_image_fixture))
                     && i.op0_kind() == K::Register
                     && Self::width(i, 0)? == 8 =>
             {
@@ -1157,7 +1194,24 @@ impl Cpu<'_> {
                     window.mapped(addr, &val, true)?;
                 }
                 if !self.memory.as_mut().unwrap().write(addr, &val) {
-                    return err("vector store outside modeled writable memory");
+                    if !self
+                        .memory
+                        .as_ref()
+                        .is_some_and(|m| m.is_path_image_fixture())
+                    {
+                        return err("vector store outside modeled writable memory");
+                    }
+                    // The fixed driver zeroes adjacent outgoing ABI words with
+                    // unaligned 128-bit stores. Check the entire stack window
+                    // before making the two observable little-endian writes.
+                    Self::stack_range(addr, 8)?;
+                    Self::stack_range(
+                        addr.checked_add(8).ok_or("vector stack extent overflow")?,
+                        8,
+                    )?;
+                    for (n, lane) in val.as_chunks::<8>().0.iter().enumerate() {
+                        self.setmem(addr + n as u64 * 8, 8, u64::from_le_bytes(*lane))?;
+                    }
                 }
             }
             M::Neg | M::Not => {
