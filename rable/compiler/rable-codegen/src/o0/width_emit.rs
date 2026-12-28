@@ -156,10 +156,34 @@ enum ScalarSlots<'a, 'p> {
     },
 }
 
+enum CheckAuthority<'a, 'p> {
+    Ordinary(&'p VerifiedProgram),
+    Fold {
+        plan: &'a super::file_fold_callback_plan::Plan<'p>,
+        namespace: super::file_fold_callback_plan::Namespace,
+    },
+}
+impl CheckAuthority<'_, '_> {
+    fn check_proved(&self, function: &str, id: u32) -> bool {
+        match self {
+            Self::Ordinary(p) => p.check_proved(function, id),
+            Self::Fold {
+                plan,
+                namespace: super::file_fold_callback_plan::Namespace::Fold,
+            } => plan.fold_abi().check_proved(function, id),
+            Self::Fold {
+                plan,
+                namespace: super::file_fold_callback_plan::Namespace::Formatter,
+            } => plan
+                .report_abi()
+                .is_some_and(|p| p.formatter_check_proved(function, id)),
+        }
+    }
+}
 pub(super) struct Emitter<'a, 'p> {
     pub(super) a: Assembler,
     frame: FrameLayout,
-    proof: &'p VerifiedProgram,
+    proof: CheckAuthority<'a, 'p>,
     function: &'p str,
     slots: ScalarSlots<'a, 'p>,
     pub(super) trap: Option<Label>,
@@ -205,7 +229,7 @@ impl<'a, 'p> Emitter<'a, 'p> {
         Ok(Self {
             a: Assembler::new(),
             frame,
-            proof,
+            proof: CheckAuthority::Ordinary(proof),
             function: &source.name,
             slots: ScalarSlots::Dense {
                 locals,
@@ -240,7 +264,7 @@ impl<'a, 'p> Emitter<'a, 'p> {
         Ok(Self {
             a: Assembler::new(),
             frame: frame.layout(),
-            proof,
+            proof: CheckAuthority::Ordinary(proof),
             function: &source.name,
             slots: ScalarSlots::Copy {
                 frame,
@@ -279,7 +303,7 @@ impl<'a, 'p> Emitter<'a, 'p> {
         Ok(Self {
             a: Assembler::new(),
             frame: frame.layout(),
-            proof,
+            proof: CheckAuthority::Ordinary(proof),
             function: &source.name,
             slots: ScalarSlots::SelectedCopy {
                 frame,
@@ -292,6 +316,77 @@ impl<'a, 'p> Emitter<'a, 'p> {
         })
     }
 
+    /// Scoped conditional authority is retained by reference, not converted
+    /// into a general ordinary VerifiedProgram. Exact original function and
+    /// frame are obtained from the independently planned FileFold body.
+    pub(super) fn for_scoped_fold(
+        plan: &'a super::copy_lower::selected::fold::Plan<'p>,
+        identity: super::file_fold_callback_plan::Identity,
+    ) -> Result<Self, String> {
+        use super::file_fold_callback_plan::Namespace;
+        let (source_graph, graph) = match identity.namespace {
+            Namespace::Fold => (&plan.original.fold, &plan.fold),
+            Namespace::Formatter => (
+                plan.original
+                    .formatter
+                    .as_ref()
+                    .ok_or_else(|| error("scoped formatter source absent"))?,
+                plan.formatter
+                    .as_ref()
+                    .ok_or_else(|| error("scoped formatter frame absent"))?,
+            ),
+        };
+        let original = source_graph
+            .frames
+            .get(&identity.source)
+            .ok_or_else(|| error("scoped exact source absent"))?;
+        let body = graph
+            .bodies
+            .get(&identity.source)
+            .ok_or_else(|| error("scoped body absent"))?;
+        let frame = graph
+            .abi
+            .frames
+            .get(&identity.source)
+            .ok_or_else(|| error("scoped ABI frame absent"))?;
+        if original.identity != identity
+            || body.identity != identity
+            || !std::ptr::eq(original.source, frame.source())
+            || !std::ptr::eq(body.source, frame.source())
+            || !std::ptr::eq(
+                original.source,
+                &source_graph.program.functions[identity.source],
+            )
+            || !original.source.verified
+            || !original.source.total
+        {
+            return Err(error("scoped original body/frame authority differs"));
+        }
+        let total = body
+            .stage_words
+            .checked_add(body.scalar_words)
+            .ok_or_else(|| error("scoped stage bank overflow"))?;
+        if total > 0 && frame.scratch(total - 1).is_err() || frame.scratch(total).is_ok() {
+            return Err(error("scoped exact scratch extent differs"));
+        }
+        Ok(Self {
+            a: Assembler::new(),
+            frame: frame.layout(),
+            proof: CheckAuthority::Fold {
+                plan: &plan.original,
+                namespace: identity.namespace,
+            },
+            function: &original.source.name,
+            slots: ScalarSlots::SelectedCopy {
+                frame,
+                stage_words: body.stage_words,
+                scalar_words: body.scalar_words,
+            },
+            trap: None,
+            check_sites: vec![],
+            guards: vec![],
+        })
+    }
     pub(super) fn assembler(&mut self) -> &mut Assembler {
         &mut self.a
     }

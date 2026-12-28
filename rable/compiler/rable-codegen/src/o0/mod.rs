@@ -22,6 +22,7 @@ mod elf;
 mod file_fold_callback_plan;
 mod file_prefix_lower;
 mod fixed_smoke;
+mod fold_aggregate_emit;
 mod freestanding_object;
 mod line_callback_plan;
 mod line_callback_scalar;
