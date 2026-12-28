@@ -676,7 +676,8 @@ fn exact_original_fixed_shared_ascending_owner_and_repeated_peer_reads() {
     fn proof(src: &str) -> VerifiedProgram {
         let p = rable_mir::lower(&rable_syntax::parse(src).unwrap()).unwrap();
         let r = rable_logic::verify(&p);
-        r.verified.unwrap_or_else(|| panic!("{:?}", r.findings))
+        r.verified
+            .unwrap_or_else(|| panic!("{src}: {:?}", r.findings))
     }
     let p = proof(
         "#[total] fn read(a:&[u64;3])->u64 ensures{result==(*a)[1]}{return (*a)[1];}
@@ -724,7 +725,8 @@ fn exact_twenty_cell_copy_owner_bool_and_narrow_capability_bounds() {
     fn proof(src: &str) -> VerifiedProgram {
         let p = rable_mir::lower(&rable_syntax::parse(src).unwrap()).unwrap();
         let r = rable_logic::verify(&p);
-        r.verified.unwrap_or_else(|| panic!("{:?}", r.findings))
+        r.verified
+            .unwrap_or_else(|| panic!("{src}: {:?}", r.findings))
     }
     let p = proof(
         "#[total] fn read(a:&[i16;20])->i16 ensures{result==(*a)[19]}{return (*a)[19];}
@@ -760,7 +762,8 @@ fn existing_reference_policy_does_not_authorize_other_leaf_or_source_identity() 
     fn proof(src: &str) -> VerifiedProgram {
         let p = rable_mir::lower(&rable_syntax::parse(src).unwrap()).unwrap();
         let r = rable_logic::verify(&p);
-        r.verified.unwrap_or_else(|| panic!("{:?}", r.findings))
+        r.verified
+            .unwrap_or_else(|| panic!("{src}: {:?}", r.findings))
     }
     let shared = proof("#[total] fn read(a:&[i16;2])->i16 ensures{result==(*a)[1]}{return (*a)[1];}
       #[verified] #[total] fn main()->i16 ensures{result==73}{let a:[i16;2]=[4,73];return read(&a);}");
@@ -776,11 +779,11 @@ fn existing_reference_policy_does_not_authorize_other_leaf_or_source_identity() 
     };
     *owner = owner.checked_add(1).unwrap();
     assert!(observe(&shared, &actual, &bytes).is_err());
-    let exclusive = proof("#[total] fn read(a:&mut [i16;2])->i16 ensures{result==(*a)[1]}{return (*a)[1];}
+    let exclusive = proof("#[total] fn read(a:&mut [i16;2])->i16 ensures{result==old(*a)[1] && (*a)[0]==old(*a)[0] && (*a)[1]==old(*a)[1]}{return (*a)[1];}
       #[verified] #[total] fn main()->i16 ensures{result==73}{let mut a:[i16;2]=[4,73];return read(&mut a);}");
     assert!(crate::shared_ref::validate(exclusive.program()).is_ok());
     assert!(candidate(&exclusive).is_err());
-    let dynamic = proof("#[total] fn read(a:&[i16;2],idx:u64)->i16 requires{idx==1} ensures{result==(*a)[idx]}{return (*a)[idx];}
+    let dynamic = proof("#[total] fn read(a:&[i16;2],idx:u64)->i16 requires{idx<2} ensures{result==old(*a)[idx]}{return (*a)[idx];}
       #[verified] #[total] fn main()->i16 ensures{result==73}{let a:[i16;2]=[4,73];return read(&a,1);}");
     assert!(crate::shared_ref::validate(dynamic.program()).is_ok());
     assert!(candidate(&dynamic).is_err());
