@@ -45,8 +45,10 @@ fn words(code: &[(u8, u8)], pad: u8) -> Value {
     }
     Value::Array(
         bytes
-            .chunks_exact(8)
-            .map(|p| Value::U64(u64::from_le_bytes(p.try_into().unwrap())))
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|p| Value::U64(u64::from_le_bytes(*p)))
             .collect(),
     )
 }
@@ -132,7 +134,7 @@ fn u64_at(b: &[u8], i: usize) -> u64 {
 
 /// Independent field-oriented ELF parser; no section table or executable stack.
 fn text(b: &[u8]) -> &[u8] {
-    assert!((200..=312).contains(&b.len()) && b.len() % 8 == 0);
+    assert!((200..=312).contains(&b.len()) && b.len().is_multiple_of(8));
     assert_eq!(
         &b[..16],
         &[0x7f, b'E', b'L', b'F', 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]
@@ -186,7 +188,7 @@ fn decode(code: &[u8]) -> (u64, Vec<(u8, u8)>) {
     }
     let rest = &code[8..];
     let count = rest.len() / 8;
-    for (i, b) in rest.chunks_exact(8).enumerate() {
+    for (i, b) in rest.as_chunks::<8>().0.iter().enumerate() {
         match b {
             [0x68, arg, 0, 0, 0, 0x90, 0x90, 0x90] => {
                 decoded.push((1, *arg));
@@ -288,7 +290,8 @@ fn original_rable_target_lowers_runtime_postfix_without_evaluating_it() {
 #[test]
 fn invalid_postfix_has_no_partial_elf_even_at_header_or_max_index() {
     let p = mir();
-    let malformed: Vec<(Vec<(u8, u8)>, u64, u8)> = vec![
+    type Malformed = (Vec<(u8, u8)>, u64, u8);
+    let malformed: Vec<Malformed> = vec![
         (vec![], 0, 1),
         (vec![(1, 1)], 3, 1),
         (vec![(1, 1)], 34, 1),
@@ -317,7 +320,9 @@ fn pack_preserves_every_little_endian_word() {
     let p = mir();
     let input: Vec<u16> = (0..16).map(|i| (i * 4011 + 233) as u16).collect();
     let expect: Vec<_> = input
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|w| {
             let bytes: Vec<_> = w.iter().flat_map(|x| x.to_le_bytes()).collect();
             Value::U64(u64::from_le_bytes(bytes.try_into().unwrap()))

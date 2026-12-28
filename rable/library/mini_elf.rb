@@ -12,9 +12,9 @@ pub struct ImageWord {bits:u64, total:u64, error:u8}
 #[verified]
 #[total]
 fn pack4(a:u16,b:u16,c:u16,d:u16)->u64
-    ensures {result==(cast::<u64>(a) | (cast::<u64>(b)<<16) | (cast::<u64>(c)<<32) | (cast::<u64>(d)<<48))}
+    ensures {result==(cast::<u64>(a)+cast::<u64>(b)*65536+cast::<u64>(c)*4294967296+cast::<u64>(d)*281474976710656)}
 {
-    return cast::<u64>(a) | (cast::<u64>(b)<<16) | (cast::<u64>(c)<<32) | (cast::<u64>(d)<<48);
+    return cast::<u64>(a)+cast::<u64>(b)*65536+cast::<u64>(c)*4294967296+cast::<u64>(d)*281474976710656;
 }
 
 #[verified]
@@ -30,9 +30,48 @@ pub fn pack(words:[u16;16])->[u64;4] {
 #[total]
 fn instruction(code:[u64;4],i:u64)->u16
     requires {i<16}
-    ensures {result==cast::<u16>((code[i/4] >> ((i%4)*16))%65536)}
+    ensures {result==cast::<u16>((code[i>>2] >> ((i & 3)*16)) & 65535)}
 {
-    return cast::<u16>((code[i/4] >> ((i%4)*16))%65536);
+    return cast::<u16>((code[i>>2] >> ((i & 3)*16)) & 65535);
+}
+
+struct ScanStep {depth:u64,local:[bool;4],error:u8,halted:bool}
+
+#[verified]
+#[total]
+fn scan_step(op:u8,arg:u64,depth:u64,local:[bool;4],last:bool)->ScanStep
+    requires {depth<=16}
+    ensures {result.depth<=16 && result.error<=BAD_HALT && result.error!=BAD_LENGTH}
+    ensures {!result.halted || result.error==0}
+{
+    if op==1 || op==2 {
+        if op==2 {
+            if arg>=4 {return new ScanStep{depth,local,error:BAD_LOCAL,halted:false};}
+            if !local[arg] {return new ScanStep{depth,local,error:BAD_LOCAL,halted:false};}
+        }
+        if depth==16 {return new ScanStep{depth,local,error:BAD_STACK,halted:false};}
+        return new ScanStep{depth:depth+1,local,error:0,halted:false};
+    }
+    if op==3 || op==4 || op==5 {
+        if arg!=0 {return new ScanStep{depth,local,error:BAD_OPCODE,halted:false};}
+        if depth<2 {return new ScanStep{depth,local,error:BAD_STACK,halted:false};}
+        return new ScanStep{depth:depth-1,local,error:0,halted:false};
+    }
+    if op==6 {
+        if arg>=4 {return new ScanStep{depth,local,error:BAD_LOCAL,halted:false};}
+        if local[arg] {return new ScanStep{depth,local,error:BAD_LOCAL,halted:false};}
+        if depth!=1 {return new ScanStep{depth,local,error:BAD_STACK,halted:false};}
+        let mut next=local;
+        next[arg]=true;
+        return new ScanStep{depth:0,local:next,error:0,halted:false};
+    }
+    if op==7 {
+        if arg!=0 {return new ScanStep{depth,local,error:BAD_OPCODE,halted:false};}
+        if !last {return new ScanStep{depth,local,error:BAD_HALT,halted:false};}
+        if depth!=1 {return new ScanStep{depth,local,error:BAD_STACK,halted:false};}
+        return new ScanStep{depth,local,error:0,halted:true};
+    }
+    return new ScanStep{depth,local,error:BAD_OPCODE,halted:false};
 }
 
 // Accept only closed postfix programs with single-assignment local slots,
@@ -42,9 +81,9 @@ fn instruction(code:[u64;4],i:u64)->u16
 #[total]
 pub fn validate(code:[u64;4],used:u64)->u8
     ensures {result<=BAD_HALT}
-    ensures {(result==BAD_LENGTH)==(used<4 || used>32 || used%2!=0)}
+    ensures {(result==BAD_LENGTH)==!(used==4 || used==6 || used==8 || used==10 || used==12 || used==14 || used==16 || used==18 || used==20 || used==22 || used==24 || used==26 || used==28 || used==30 || used==32)}
 {
-    if used<4 || used>32 || used%2!=0 {return BAD_LENGTH;}
+    if !(used==4 || used==6 || used==8 || used==10 || used==12 || used==14 || used==16 || used==18 || used==20 || used==22 || used==24 || used==26 || used==28 || used==30 || used==32) {return BAD_LENGTH;}
     let n:u64=used/2;
     let mut i:u64=0;
     let mut depth:u64=0;
@@ -56,35 +95,11 @@ pub fn validate(code:[u64;4],used:u64)->u8
         let w:u16=instruction(code,i);
         let op:u8=cast::<u8>(w%256);
         let arg:u64=cast::<u64>(w/256);
-        if op==1 || op==2 {
-            if op==2 {
-                if arg>=4 {return BAD_LOCAL;}
-                if !local[arg] {return BAD_LOCAL;}
-            }
-            if depth==16 {return BAD_STACK;}
-            depth=depth+1;
-        } else {
-            if op==3 || op==4 || op==5 {
-                if arg!=0 {return BAD_OPCODE;}
-                if depth<2 {return BAD_STACK;}
-                depth=depth-1;
-            } else {
-                if op==6 {
-                    if arg>=4 {return BAD_LOCAL;}
-                    if local[arg] {return BAD_LOCAL;}
-                    if depth!=1 {return BAD_STACK;}
-                    local[arg]=true;
-                    depth=0;
-                } else {
-                    if op==7 {
-                        if arg!=0 {return BAD_OPCODE;}
-                        if i+1!=n {return BAD_HALT;}
-                        if depth!=1 {return BAD_STACK;}
-                        return 0;
-                    } else {return BAD_OPCODE;}
-                }
-            }
-        }
+        let next:ScanStep=scan_step(op,arg,depth,local,i+1==n);
+        if next.error!=0 {return next.error;}
+        if next.halted {return 0;}
+        depth=next.depth;
+        local=next.local;
         i=i+1;
     }
     return BAD_HALT;
@@ -137,20 +152,19 @@ fn template(word:u16)->u64 {
 #[total]
 pub fn emit_word(code:[u64;4],used:u64,index:u64)->ImageWord
     ensures {result.error<=BAD_HALT}
-    ensures {result.error!=0 || (result.total>=200 && result.total<=312 && result.total%8==0)}
-    ensures {result.error!=0 || (used>=4 && used<=32 && used%2==0 && result.total==184+(used/2)*8)}
+    ensures {result.error!=0 || (result.total>=200 && result.total<=312 && (result.total & 7)==0)}
+    ensures {result.error!=0 || ((used==4 || used==6 || used==8 || used==10 || used==12 || used==14 || used==16 || used==18 || used==20 || used==22 || used==24 || used==26 || used==28 || used==30 || used==32) && result.total==184+used*4)}
     ensures {result.error==0 || (result.total==0 && result.bits==0)}
-    ensures {result.error!=0 || index<result.total/8 || result.bits==0}
+    ensures {result.error!=0 || index<(result.total>>3) || result.bits==0}
 {
     let error:u8=validate(code,used);
     if error!=0 {return new ImageWord{bits:0,total:0,error};}
     // Reassert bounds locally rather than requiring a caller contract.
-    if used<4 || used>32 || used%2!=0 {
+    if !(used==4 || used==6 || used==8 || used==10 || used==12 || used==14 || used==16 || used==18 || used==20 || used==22 || used==24 || used==26 || used==28 || used==30 || used==32) {
         return new ImageWord{bits:0,total:0,error:BAD_LENGTH};
     }
-    let n:u64=used/2;
-    let total:u64=184+n*8;
-    if index>=total/8 {return new ImageWord{bits:0,total,error:0};}
+    let total:u64=184+used*4;
+    if index>=(total>>3) {return new ImageWord{bits:0,total,error:0};}
     if index<22 {return new ImageWord{bits:header(index,total),total,error:0};}
     if index==22 {return new ImageWord{bits:0x90e5894820ec8348,total,error:0};}
     // sub rsp,32 ; mov rbp,rsp ; nop

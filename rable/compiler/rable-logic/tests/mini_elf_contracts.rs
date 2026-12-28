@@ -12,9 +12,9 @@ use crate::mini_elf::emit_word;
 #[verified] #[total]
 fn run(code:[u64;4],used:u64,index:u64)->ImageWord
     ensures {result.error<=5}
-    ensures {result.error!=0 || (result.total>=200 && result.total<=312 && result.total%8==0)}
+    ensures {result.error!=0 || (result.total>=200 && result.total<=312 && (result.total & 7)==0)}
     ensures {result.error==0 || (result.total==0 && result.bits==0)}
-    ensures {result.error!=0 || index<result.total/8 || result.bits==0}
+    ensures {result.error!=0 || index<(result.total>>3) || result.bits==0}
 {return emit_word(code,used,index);}
 "#;
     let units = [
