@@ -2,6 +2,7 @@
 //! shape/stage/scalar planner and exact call ABI. Only actual checked line
 //! callback authority, no fabricated parameterless Program or erased requires.
 use super::*;
+pub(in super::super) mod fold;
 use crate::o0::{
     copy_abi::SelectedLocals,
     copy_call_abi::{ReturnKind, SelectedCallAbi, SiteResult},
