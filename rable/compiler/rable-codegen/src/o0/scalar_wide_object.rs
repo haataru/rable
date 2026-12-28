@@ -274,6 +274,67 @@ fn observe_object(
     }
     Ok(expected)
 }
+/// Data-only exact relocation view of the actual checked wrapper/body, not a
+/// synthetic source compiler or a link authority. Re-exporting the original
+/// bound call as PC32 must recover the same text after local resolution.
+pub(super) fn relocation_view(
+    proof: &VerifiedProgram,
+    entry: &str,
+) -> Result<
+    (
+        Vec<u8>,
+        Vec<super::reloc_object::Definition>,
+        Vec<super::reloc_object::CallSite>,
+    ),
+    String,
+> {
+    use super::reloc_object::{CallSite, Definition, Signature};
+    let c = Candidate::build(proof, entry)?;
+    c.check_binding(proof, entry)?;
+    let signature = Signature {
+        params: c
+            .body
+            .formals
+            .iter()
+            .map(|(_, word)| super::verified_link::word(*word))
+            .collect(),
+        result: super::verified_link::word(c.body.emission.result),
+    };
+    let definitions = c
+        .body
+        .ranges
+        .iter()
+        .map(|range| Definition {
+            id: range.source_id,
+            start: range.start,
+            end: range.end,
+            signature: signature.clone(),
+            export: range.source_id == object::SCALAR_WRAPPER_ID,
+        })
+        .collect::<Vec<_>>();
+    let call = CallSite {
+        caller: object::SCALAR_WRAPPER_ID,
+        block: 0,
+        statement: 0,
+        callee: c.body.selected,
+        opcode_offset: c.body.call.opcode_offset,
+        next_offset: c.body.call.return_offset,
+        signature,
+    };
+    let mut text = c.body.text.clone();
+    text[call.opcode_offset + 1..call.next_offset].fill(0);
+    // Independently restore exact local displacement from source/body range
+    // (not the original instruction bytes) before returning a relocation.
+    let mut restored = text.clone();
+    let delta = i32::try_from(definitions[1].start as i64 - call.next_offset as i64)
+        .map_err(|_| "checked scalar relocation range")?;
+    restored[call.opcode_offset + 1..call.next_offset].copy_from_slice(&delta.to_le_bytes());
+    if restored != c.body.text {
+        return Err("checked scalar relocation round trip differs from actual object body".into());
+    }
+    Ok((text, definitions, vec![call]))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -19,8 +19,21 @@ const CALL_ADDEND: i64 = -4;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Word {
+    U8,
+    U16,
+    U32,
     U64,
+    I8,
+    I16,
+    I32,
+    I64,
     Bool,
+    // Runtime machine-wire roles; never a source Copy word or pointer.
+    BufferHandle,
+    HandleOrError,
+    StatusOrError,
+    ByteOrError,
+    CountOrError,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct Signature {
@@ -29,12 +42,93 @@ pub(super) struct Signature {
 }
 impl Signature {
     fn check(&self) -> Result<(), String> {
-        if self.params.len() > 6 {
-            return Err("O0 reloc object scalar signature exceeds register ABI".into());
+        if self.params.len() > 8 {
+            return Err("O0 reloc object scalar signature exceeds eight-word ABI".into());
         }
         Ok(())
     }
+    fn legacy(&self) -> bool {
+        self.params.len() <= 6
+            && self
+                .params
+                .iter()
+                .chain([&self.result])
+                .all(|w| matches!(w, Word::U64 | Word::Bool))
+    }
+    fn scalar(&self) -> bool {
+        self.params.iter().chain([&self.result]).all(|w| {
+            matches!(
+                w,
+                Word::U8
+                    | Word::U16
+                    | Word::U32
+                    | Word::U64
+                    | Word::I8
+                    | Word::I16
+                    | Word::I32
+                    | Word::I64
+                    | Word::Bool
+            )
+        })
+    }
 }
+/// Exact unchanged compiler-owned base buffer runtime symbols. Reserved IDs
+/// are disjoint from source IDs in the first one-frame resource adapter.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub(super) enum RuntimeImport {
+    New,
+    Grow,
+    Push,
+    Read,
+    Write,
+    Len,
+    Cap,
+    Release,
+}
+impl RuntimeImport {
+    pub(super) const ALL: [Self; 8] = [
+        Self::New,
+        Self::Grow,
+        Self::Push,
+        Self::Read,
+        Self::Write,
+        Self::Len,
+        Self::Cap,
+        Self::Release,
+    ];
+    pub(super) fn id(self) -> usize {
+        48 + self as usize
+    }
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::New => "rable_buffer_new",
+            Self::Grow => "rable_buffer_grow",
+            Self::Push => "rable_buffer_push",
+            Self::Read => "rable_buffer_read",
+            Self::Write => "rable_buffer_write",
+            Self::Len => "rable_buffer_len",
+            Self::Cap => "rable_buffer_cap",
+            Self::Release => "rable_buffer_release",
+        }
+    }
+    pub(super) fn signature(self) -> Signature {
+        use Word::*;
+        let (params, result) = match self {
+            Self::New => (vec![U64], HandleOrError),
+            Self::Grow => (vec![BufferHandle, U64], StatusOrError),
+            Self::Push => (vec![BufferHandle, U8], StatusOrError),
+            Self::Read => (vec![BufferHandle, U64], ByteOrError),
+            Self::Write => (vec![BufferHandle, U64, U8], StatusOrError),
+            Self::Len | Self::Cap => (vec![BufferHandle], CountOrError),
+            Self::Release => (vec![BufferHandle], StatusOrError),
+        };
+        Signature { params, result }
+    }
+    fn from_id(id: usize) -> Option<Self> {
+        Self::ALL.into_iter().find(|r| r.id() == id)
+    }
+}
+pub(super) const CHECKED_COMPANION_IMPORT: usize = 56;
 
 /// The exact source declaration ID plus its bound machine extent. A producer
 /// must derive this from original verified MIR, not user-supplied names.
@@ -73,6 +167,16 @@ pub(super) enum Flavor {
     /// Explicit internal companion part, no process entry. Exports/imports
     /// use only canonical ID-derived companion names, not arbitrary strings.
     Companion,
+    /// Original checked wrapper, status in RAX, declared scalar value in RDX;
+    /// local body has the same source signature with only RAX as result.
+    CheckedScalar {
+        wrapper_id: usize,
+        source_id: usize,
+        global_id: Option<usize>,
+    },
+    /// First source-bound resource caller, one rable_main, exact reserved
+    /// base-runtime or checked-companion imports. No arbitrary symbol names.
+    RuntimeMain { entry_id: usize },
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct RelocText<'a> {
@@ -170,7 +274,63 @@ fn bounds(input: RelocText<'_>) -> Result<(), String> {
         .iter()
         .filter(|d| d.export)
         .collect::<Vec<_>>();
+    if matches!(input.flavor, Flavor::Closed { .. } | Flavor::Companion)
+        && input
+            .definitions
+            .iter()
+            .map(|d| &d.signature)
+            .chain(input.imports.iter().map(|i| &i.signature))
+            .any(|s| !s.legacy())
+    {
+        return Err("O0 legacy relocation signature outside u64/bool register ABI".into());
+    }
     match input.flavor {
+        Flavor::CheckedScalar {
+            wrapper_id,
+            source_id,
+            global_id,
+        } => {
+            if wrapper_id != 63
+                || source_id >= 63
+                || global_id.is_some_and(|id| id >= 64)
+                || !imports.is_empty()
+                || input.definitions.len() != 2
+                || exports.len() != 1
+                || exports[0].id != wrapper_id
+                || input.definitions[0].id != wrapper_id
+                || input.definitions[1].id != source_id
+                || !exports[0].signature.scalar()
+                || input.definitions[1].signature != exports[0].signature
+                || input.calls.len() != 1
+                || input.calls[0].caller != wrapper_id
+                || input.calls[0].callee != source_id
+                || input.calls[0].block != 0
+                || input.calls[0].statement != 0
+            {
+                return Err("O0 checked scalar wrapper/source relocation shape differs".into());
+            }
+        }
+        Flavor::RuntimeMain { entry_id } => {
+            if entry_id >= 48
+                || input.definitions.len() != 1
+                || exports.len() != 1
+                || exports[0].id != entry_id
+                || !exports[0].signature.params.is_empty()
+                || exports[0].signature.result != Word::U64
+                || imports.is_empty()
+            {
+                return Err("O0 resource caller entry/import shape differs".into());
+            }
+            for i in input.imports {
+                if let Some(runtime) = RuntimeImport::from_id(i.id) {
+                    if i.signature != runtime.signature() {
+                        return Err("O0 exact fixed runtime wire signature differs".into());
+                    }
+                } else if i.id != CHECKED_COMPANION_IMPORT || !i.signature.scalar() {
+                    return Err("O0 unknown private runtime/companion import".into());
+                }
+            }
+        }
         Flavor::Closed { entry_id } => {
             if !imports.is_empty()
                 || exports.len() != 1
@@ -214,7 +374,16 @@ fn bounds(input: RelocText<'_>) -> Result<(), String> {
         if target != &c.signature
             || c.block >= 256
             || c.statement >= 4096
-            || !logical.insert((c.caller, c.block, c.statement))
+            || !logical.insert((
+                c.caller,
+                c.block,
+                c.statement,
+                if matches!(input.flavor, Flavor::RuntimeMain { .. }) {
+                    c.callee
+                } else {
+                    usize::MAX
+                },
+            ))
             || c.opcode_offset < caller.start
             || c.opcode_offset.checked_add(5) != Some(c.next_offset)
             || c.next_offset > caller.end
@@ -240,6 +409,29 @@ fn bounds(input: RelocText<'_>) -> Result<(), String> {
 }
 
 fn name(id: usize, global: bool, flavor: Flavor) -> String {
+    if let Flavor::CheckedScalar {
+        wrapper_id,
+        global_id,
+        ..
+    } = flavor
+        && id == wrapper_id
+    {
+        return global_id.map_or_else(
+            || "rable_entry_scalar".into(),
+            |n| format!("rable_entry_scalar_{n}"),
+        );
+    }
+    if let Flavor::RuntimeMain { entry_id } = flavor {
+        if id == entry_id {
+            return "rable_main".into();
+        }
+        if id == CHECKED_COMPANION_IMPORT {
+            return "rable_entry_scalar".into();
+        }
+        if let Some(runtime) = RuntimeImport::from_id(id) {
+            return runtime.name().into();
+        }
+    }
     if let Flavor::Closed { entry_id } = flavor
         && id == entry_id
     {
