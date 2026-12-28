@@ -3021,6 +3021,196 @@ fn invoke(
 ) -> Result<Invocation> {
     invoke_traced(names, f, args, fuel, depth, &mut None, None)
 }
+// Keep trace event/aggregate snapshots and return-contract/exclusive-effect
+// temporaries out of the recursively retained activation stack. Debug builds
+// reserve temporaries for inactive match arms too; at the existing depth cap
+// that used to exhaust the host test thread before the explicit StepLimit.
+// These nonrecursive helpers run only at the same source boundaries as
+// before and do not consume additional MIR fuel.
+#[inline(never)]
+fn observe_activation(
+    trace: &mut Option<ScalarTrace<'_>>,
+    f: &Function,
+    args: &[Value],
+    depth: usize,
+    origin: Option<(usize, O0CallSiteId)>,
+) -> Result<Option<usize>> {
+    let activation = if let Some(trace) = trace
+        .as_mut()
+        .filter(|t| t.loop_events.is_none() && t.copy_events.is_none())
+    {
+        if depth > 8 {
+            return Err(Stop::Limit);
+        }
+        let activation = trace.next;
+        trace.next += 1;
+        let function = trace.id(f)?;
+        trace.emit(O0CallEvent::Enter {
+            activation,
+            parent: origin.map(|o| o.0),
+            function,
+            site: origin.map(|o| o.1),
+            args: args.iter().map(scalar_word).collect::<Result<Vec<_>>>()?,
+        })?;
+        Some(activation)
+    } else {
+        None
+    };
+    Ok(activation)
+}
+#[inline(never)]
+fn observe_destination(
+    trace: &mut Option<ScalarTrace<'_>>,
+    frame: &Frame<'_, '_>,
+    dest: usize,
+    ret: &Ty,
+    activation: Option<usize>,
+    site: Option<O0CallSiteId>,
+) -> Result<()> {
+    if let Some(trace) = trace.as_mut() {
+        trace.emit(O0CallEvent::Destination {
+            activation: activation.ok_or(Stop::Limit)?,
+            site: site.ok_or(Stop::Limit)?,
+            value: scalar_word(
+                &frame.slots[dest]
+                    .as_ref()
+                    .ok_or_else(|| Stop::Trap("O0 source destination absent".into()))?
+                    .clone()
+                    .export(ret)?,
+            )?,
+        })?;
+    }
+    Ok(())
+}
+#[inline(never)]
+fn observe_assignment(
+    trace: &mut Option<ScalarTrace<'_>>,
+    frame: &mut Frame<'_, '_>,
+    pc: usize,
+    stmt_index: usize,
+    place: &Place,
+    value: &Expr,
+) -> Result<()> {
+    let before = copy_snapshot(trace, frame)?;
+    let rhs = frame.set(place, value, before.is_some())?;
+    if let (Some(before), Some(rhs)) = (before, rhs) {
+        copy_record(
+            trace,
+            crate::CopySourceEvent::Stage {
+                site: crate::CopySourceSite::Assign {
+                    block: pc,
+                    statement: stmt_index,
+                },
+                before,
+                rhs,
+                after: copy_slots(frame)?,
+            },
+        )?;
+    }
+    Ok(())
+}
+#[inline(never)]
+fn observe_branch(
+    trace: &mut Option<ScalarTrace<'_>>,
+    frame: &Frame<'_, '_>,
+    pc: usize,
+    condition_value: bool,
+) -> Result<()> {
+    if let Some(before) = copy_snapshot(trace, frame)? {
+        copy_record(
+            trace,
+            crate::CopySourceEvent::Stage {
+                site: crate::CopySourceSite::Branch { block: pc },
+                rhs: Value::Bool(condition_value),
+                after: before.clone(),
+                before,
+            },
+        )?;
+    }
+    Ok(())
+}
+#[inline(never)]
+fn finish_invocation(
+    trace: &mut Option<ScalarTrace<'_>>,
+    frame: &mut Frame<'_, '_>,
+    f: &Function,
+    pc: usize,
+    expr: &Expr,
+    activation: Option<usize>,
+) -> Result<Invocation> {
+    if expr.ty != f.ret {
+        return trap("return type mismatch");
+    }
+    let value = frame.eval(expr, Mode::Machine)?;
+    if let Some(before) = copy_snapshot(trace, frame)? {
+        copy_record(
+            trace,
+            crate::CopySourceEvent::Stage {
+                site: crate::CopySourceSite::Return { block: pc },
+                rhs: value.clone().export(&expr.ty)?,
+                after: before.clone(),
+                before,
+            },
+        )?;
+    }
+    frame.result = Some(value.clone());
+    for post in &f.ensures {
+        frame.check(post, "postcondition false")?;
+    }
+    let mut exclusive = Vec::new();
+    for (arg_index, &id) in f.params.iter().enumerate() {
+        let ty = &f.locals[id].ty;
+        if is_exclusive(ty) {
+            let post = frame.slots[id]
+                .clone()
+                .ok_or_else(|| Stop::Trap("missing exclusive parameter state".into()))?;
+            if ty.borrowed_slice().is_some() {
+                let (
+                    Some(Data::SliceReference {
+                        ty: old_ty,
+                        elements: old,
+                    }),
+                    Data::SliceReference {
+                        ty: post_ty,
+                        elements: new,
+                    },
+                ) = (&frame.entry[id], &post)
+                else {
+                    return trap("invalid exclusive slice effect");
+                };
+                if old_ty != post_ty || old.len() != new.len() {
+                    return trap("exclusive slice effect length mismatch");
+                }
+            }
+            exclusive.push((arg_index, post.export(ty)?));
+        }
+    }
+    let value = value.export(&f.ret)?;
+    if trace.as_ref().is_some_and(|t| t.loop_events.is_some()) {
+        loop_event(
+            trace,
+            O0LoopEvent::Return {
+                block: pc,
+                word: loop_word(&value)?,
+            },
+        )?;
+    }
+    if let Some(trace) = trace
+        .as_mut()
+        .filter(|t| t.loop_events.is_none() && t.copy_events.is_none())
+    {
+        trace.emit(O0CallEvent::Return {
+            activation: activation.ok_or(Stop::Limit)?,
+            value: scalar_word(&value)?,
+        })?;
+    }
+    Ok(Invocation {
+        value,
+        exclusive,
+        activation,
+    })
+}
+
 fn invoke_traced(
     names: &Functions<'_>,
     f: &Function,
@@ -3056,27 +3246,7 @@ fn invoke_traced(
     for e in &f.requires {
         frame.check(e, "precondition false")?;
     }
-    let activation = if let Some(trace) = trace
-        .as_mut()
-        .filter(|t| t.loop_events.is_none() && t.copy_events.is_none())
-    {
-        if depth > 8 {
-            return Err(Stop::Limit);
-        }
-        let activation = trace.next;
-        trace.next += 1;
-        let function = trace.id(f)?;
-        trace.emit(O0CallEvent::Enter {
-            activation,
-            parent: origin.map(|o| o.0),
-            function,
-            site: origin.map(|o| o.1),
-            args: args.iter().map(scalar_word).collect::<Result<Vec<_>>>()?,
-        })?;
-        Some(activation)
-    } else {
-        None
-    };
+    let activation = observe_activation(trace, f, args, depth, origin)?;
     let mut pc = f.entry;
     loop {
         frame.tick()?;
@@ -3151,39 +3321,10 @@ fn invoke_traced(
                         return trap("missing exclusive call effect");
                     }
                     frame.slots[*dest] = Some(Data::import(&value.value, &callee.ret)?);
-                    if let Some(trace) = trace.as_mut() {
-                        trace.emit(O0CallEvent::Destination {
-                            activation: value.activation.ok_or(Stop::Limit)?,
-                            site: site.ok_or(Stop::Limit)?,
-                            value: scalar_word(
-                                &frame.slots[*dest]
-                                    .as_ref()
-                                    .ok_or_else(|| {
-                                        Stop::Trap("O0 source destination absent".into())
-                                    })?
-                                    .clone()
-                                    .export(&callee.ret)?,
-                            )?,
-                        })?;
-                    }
+                    observe_destination(trace, &frame, *dest, &callee.ret, value.activation, site)?;
                 }
                 Statement::Assign { place, value } => {
-                    let before = copy_snapshot(trace, &frame)?;
-                    let rhs = frame.set(place, value, before.is_some())?;
-                    if let (Some(before), Some(rhs)) = (before, rhs) {
-                        copy_record(
-                            trace,
-                            crate::CopySourceEvent::Stage {
-                                site: crate::CopySourceSite::Assign {
-                                    block: pc,
-                                    statement: stmt_index,
-                                },
-                                before,
-                                rhs,
-                                after: copy_slots(&frame)?,
-                            },
-                        )?;
-                    }
+                    observe_assignment(trace, &mut frame, pc, stmt_index, place, value)?
                 }
                 Statement::Check {
                     id,
@@ -3222,17 +3363,7 @@ fn invoke_traced(
                 else_block,
             } => {
                 let condition_value = frame.eval(condition, Mode::Machine)?.boolean()?;
-                if let Some(before) = copy_snapshot(trace, &frame)? {
-                    copy_record(
-                        trace,
-                        crate::CopySourceEvent::Stage {
-                            site: crate::CopySourceSite::Branch { block: pc },
-                            rhs: Value::Bool(condition_value),
-                            after: before.clone(),
-                            before,
-                        },
-                    )?;
-                }
+                observe_branch(trace, &frame, pc, condition_value)?;
                 let (to, kind) = if condition_value {
                     (*then_block, O0LoopEdgeKind::BranchTrue)
                 } else {
@@ -3242,77 +3373,7 @@ fn invoke_traced(
                 pc = to;
             }
             Terminator::Return(expr) => {
-                if expr.ty != f.ret {
-                    return trap("return type mismatch");
-                }
-                let value = frame.eval(expr, Mode::Machine)?;
-                if let Some(before) = copy_snapshot(trace, &frame)? {
-                    copy_record(
-                        trace,
-                        crate::CopySourceEvent::Stage {
-                            site: crate::CopySourceSite::Return { block: pc },
-                            rhs: value.clone().export(&expr.ty)?,
-                            after: before.clone(),
-                            before,
-                        },
-                    )?;
-                }
-                frame.result = Some(value.clone());
-                for post in &f.ensures {
-                    frame.check(post, "postcondition false")?;
-                }
-                let mut exclusive = Vec::new();
-                for (arg_index, &id) in f.params.iter().enumerate() {
-                    let ty = &f.locals[id].ty;
-                    if is_exclusive(ty) {
-                        let post = frame.slots[id].clone().ok_or_else(|| {
-                            Stop::Trap("missing exclusive parameter state".into())
-                        })?;
-                        if ty.borrowed_slice().is_some() {
-                            let (
-                                Some(Data::SliceReference {
-                                    ty: old_ty,
-                                    elements: old,
-                                }),
-                                Data::SliceReference {
-                                    ty: post_ty,
-                                    elements: new,
-                                },
-                            ) = (&frame.entry[id], &post)
-                            else {
-                                return trap("invalid exclusive slice effect");
-                            };
-                            if old_ty != post_ty || old.len() != new.len() {
-                                return trap("exclusive slice effect length mismatch");
-                            }
-                        }
-                        exclusive.push((arg_index, post.export(ty)?));
-                    }
-                }
-                let value = value.export(&f.ret)?;
-                if trace.as_ref().is_some_and(|t| t.loop_events.is_some()) {
-                    loop_event(
-                        trace,
-                        O0LoopEvent::Return {
-                            block: pc,
-                            word: loop_word(&value)?,
-                        },
-                    )?;
-                }
-                if let Some(trace) = trace
-                    .as_mut()
-                    .filter(|t| t.loop_events.is_none() && t.copy_events.is_none())
-                {
-                    trace.emit(O0CallEvent::Return {
-                        activation: activation.ok_or(Stop::Limit)?,
-                        value: scalar_word(&value)?,
-                    })?;
-                }
-                return Ok(Invocation {
-                    value,
-                    exclusive,
-                    activation,
-                });
+                return finish_invocation(trace, &mut frame, f, pc, expr, activation);
             }
             Terminator::Unreachable => return trap("unreachable executed"),
         }
