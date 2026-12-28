@@ -455,3 +455,84 @@ pub use build::{ClosedResourceArtifactReport, build_closed_resource_elf};
 #[cfg(test)]
 #[path = "closed_resource_graph_fixture_cases.rs"]
 mod cases;
+
+/// Private fixed-source own O0 link acceptance. The existing immutable
+/// graph comparator and original-file retention are used unchanged. This
+/// test invokes only the trusted compiler-owned runtime builder/assembler/
+/// linker, never a generated child, arbitrary path, or public build route.
+#[cfg(test)]
+#[test]
+#[ignore = "requires separate explicit approval for exact fixed own O0 resource link/model only"]
+fn own_o0_fixed_record_builder_link_and_model_no_launch() {
+    use rable_logic::{
+        prepare_bounded_resource_graph, prepare_closed_resource_plan, verify_resource_program,
+    };
+    use rable_mir::resource_program as rp;
+    use std::os::unix::fs::PermissionsExt;
+    let source = include_str!("../../../tests/spec/resource-record-builder/future-main.rb.txt");
+    let program = rp::lower_source(&rable_syntax::parse(source).unwrap()).unwrap();
+    let proof = verify_resource_program(&program).unwrap();
+    let prepared = prepare_closed_resource_plan(proof.execution_plan().unwrap()).unwrap();
+    let graph = prepare_bounded_resource_graph(&prepared).unwrap();
+    let candidate = crate::o0::resource_reloc::Candidate::build(&graph).unwrap();
+    candidate.check(&graph).unwrap();
+    let retained_object = candidate.object().to_vec();
+    // Same compiler-owned storage-only runtime as the existing graph gate.
+    let runtime = buffer_link::compile_buffer_runtime(false, false).unwrap();
+    candidate.validate_fixed_runtime(&runtime).unwrap();
+    let directory = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap();
+    let output = directory.path().join("fixed-own-o0-record-model-only");
+    assert!(!output.exists());
+    link_parts(candidate.object(), Some(&runtime), None, &output).unwrap();
+    let (image, bytes) = retain_graph_image(directory, &output).unwrap();
+    candidate.bind_linked_image(&bytes).unwrap();
+    let fixture = PreparedGraphFixture {
+        graph: &graph,
+        bytes,
+        entry: u16::try_from(graph.entry()).unwrap(),
+        frames: candidate.frames().to_vec(),
+    };
+    let width = graph.entry_bound().positive_reserve_sites;
+    assert!(width <= 3);
+    let count = 1usize << width;
+    let mut exits = BTreeSet::new();
+    let mut events = 0usize;
+    let mut consumed = 0usize;
+    let mut retired = 0usize;
+    let mut accepted = 0usize;
+    for mask in 0..count {
+        let schedule = (0..width)
+            .rev()
+            .map(|bit| {
+                if mask & (1usize << bit) == 0 {
+                    ResourceFixtureAllocation::Denied
+                } else {
+                    ResourceFixtureAllocation::Available
+                }
+            })
+            .collect::<Vec<_>>();
+        image.check(&fixture.bytes).unwrap();
+        candidate.bind_linked_image(&fixture.bytes).unwrap();
+        let history = check::check_history(&fixture, &schedule)
+            .unwrap_or_else(|why| panic!("own O0 fixed record history {mask}/{count}: {why}"));
+        image.check(&fixture.bytes).unwrap();
+        candidate.bind_linked_image(&fixture.bytes).unwrap();
+        exits.insert(history.result);
+        events += history.events.len();
+        consumed += history.consumed;
+        retired += history.retired.len();
+        accepted += history.accepted.len();
+        if mask + 1 == count {
+            assert_eq!(history.result, 42);
+        }
+    }
+    image.check(&fixture.bytes).unwrap();
+    assert_eq!(candidate.object(), retained_object);
+    println!(
+        "own O0 exact fixed record ELF: {count} histories, exits {exits:?}, {events} source/role/machine events, {consumed} allocations, {retired} retired owners, {accepted} returned acceptances, {} retained bytes, no generated launch",
+        fixture.bytes.len()
+    );
+}

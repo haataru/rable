@@ -16,7 +16,7 @@ mod reloc_object;
 mod resource_abi;
 mod resource_emit;
 mod resource_lower;
-mod resource_reloc;
+pub(crate) mod resource_reloc;
 mod scalar_object;
 mod scalar_wide_object;
 mod validate;

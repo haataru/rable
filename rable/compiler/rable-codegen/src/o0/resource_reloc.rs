@@ -313,13 +313,13 @@ fn project(emission: &ResourceEmission<'_, '_, '_>) -> Result<View, String> {
 /// Retain the actual immutable emission, relocation and observer sidecar
 /// from the original borrowed proof. An object alone is not model admission.
 #[derive(Debug)]
-pub(super) struct Candidate<'g, 'p, 'proof> {
+pub(crate) struct Candidate<'g, 'p, 'proof> {
     emission: ResourceEmission<'g, 'p, 'proof>,
     view: View,
     object: RelocObject,
 }
 impl<'g, 'p, 'proof> Candidate<'g, 'p, 'proof> {
-    pub(super) fn build(
+    pub(crate) fn build(
         graph: &'g PreparedBoundedResourceGraph<'p, 'proof>,
     ) -> Result<Self, String> {
         let emission = emit_resource(graph)?;
@@ -333,7 +333,7 @@ impl<'g, 'p, 'proof> Candidate<'g, 'p, 'proof> {
         c.check(graph)?;
         Ok(c)
     }
-    pub(super) fn check(&self, graph: &PreparedBoundedResourceGraph<'_, '_>) -> Result<(), String> {
+    pub(crate) fn check(&self, graph: &PreparedBoundedResourceGraph<'_, '_>) -> Result<(), String> {
         if !std::ptr::eq(self.emission.graph(), graph) {
             return Err("own resource original borrowed graph differs".into());
         }
@@ -351,17 +351,17 @@ impl<'g, 'p, 'proof> Candidate<'g, 'p, 'proof> {
             &["rable_main"].into(),
         )
     }
-    pub(super) fn object(&self) -> &[u8] {
+    pub(crate) fn object(&self) -> &[u8] {
         self.object.bytes()
     }
-    pub(super) fn frames(&self) -> &[ResourceGraphFrame] {
+    pub(crate) fn frames(&self) -> &[ResourceGraphFrame] {
         &self.view.frames
     }
     /// Existing compiler-owned storage runtime must provide exactly its full
     /// old export inventory. This parser check does not authenticate arbitrary
     /// provider code; actual link gate must retain the original output of
     /// compile_buffer_runtime(false,false), not obtain it from a caller.
-    pub(super) fn validate_fixed_runtime(&self, runtime: &[u8]) -> Result<(), String> {
+    pub(crate) fn validate_fixed_runtime(&self, runtime: &[u8]) -> Result<(), String> {
         self.check(self.emission.graph())?;
         let exports = crate::buffer_link::FUNCTIONS.map(|(name, _)| name).into();
         crate::buffer_link::validate_object(runtime, &BTreeSet::new(), &exports)
@@ -370,7 +370,7 @@ impl<'g, 'p, 'proof> Candidate<'g, 'p, 'proof> {
     /// four-byte relocation fields may differ, each actual E8 must reach its
     /// exact local source helper or fixed trusted runtime function. Still not
     /// authorization to execute; all resource histories must be observed.
-    pub(super) fn bind_linked_image(&self, image: &[u8]) -> Result<(), String> {
+    pub(crate) fn bind_linked_image(&self, image: &[u8]) -> Result<(), String> {
         self.check(self.emission.graph())?;
         use cranelift_object::object::{
             Architecture, Object, ObjectKind, ObjectSection, ObjectSymbol, SectionKind, SymbolKind,
