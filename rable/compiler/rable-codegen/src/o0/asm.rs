@@ -20,6 +20,11 @@ use std::fmt;
 #[path = "asm/copy_stack.rs"]
 mod copy_stack;
 #[cfg(test)]
+#[path = "asm/shared_array.rs"]
+mod shared_array;
+#[cfg(test)]
+pub(super) use shared_array::{AscendingArray, SharedArrayCell};
+#[cfg(test)]
 #[path = "asm/mixed.rs"]
 pub(super) mod mixed;
 #[cfg(test)]

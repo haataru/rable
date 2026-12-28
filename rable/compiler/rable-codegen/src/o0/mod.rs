@@ -55,6 +55,8 @@ mod file_prefix_lower;
 #[cfg(test)]
 pub(crate) mod file_prefix_reloc;
 #[cfg(test)]
+mod fixed_shared_array;
+#[cfg(test)]
 mod fixed_smoke;
 mod freestanding_object;
 #[cfg(any(test, feature = "own-o0-experimental"))]

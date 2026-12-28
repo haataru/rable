@@ -1,0 +1,86 @@
+//! Narrow ascending backing capability and one fixed shared-array formal.
+//! No generic raw-address, arbitrary base register, pointer store or indexing.
+use super::{AsmError, Assembler, FrameLayout, StackSlot};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in super::super) struct AscendingArray {
+    frame: FrameLayout,
+    first: usize,
+    len: usize,
+}
+impl AscendingArray {
+    pub(in super::super) fn new(
+        frame: FrameLayout,
+        first: usize,
+        len: usize,
+    ) -> Result<Self, AsmError> {
+        if len == 0
+            || len > 256
+            || first
+                .checked_add(len)
+                .is_none_or(|n| n > frame.slot_count())
+        {
+            return Err(AsmError::InvalidRegion {
+                first,
+                words: len,
+                slots: frame.slot_count(),
+            });
+        }
+        Ok(Self { frame, first, len })
+    }
+    pub(in super::super) fn cell(self, index: usize) -> Result<StackSlot, AsmError> {
+        if index >= self.len {
+            return Err(AsmError::InvalidProjection {
+                offset: index,
+                words: 1,
+                extent: self.len,
+            });
+        }
+        // Logical slot 0 occupies deepest address; every next cell is +8.
+        self.frame.slot(self.first + self.len - 1 - index)
+    }
+}
+#[derive(Clone, Copy)]
+pub(in super::super) struct SharedArrayCell {
+    len: usize,
+    index: usize,
+}
+impl SharedArrayCell {
+    pub(in super::super) fn new(len: usize, index: usize) -> Result<Self, AsmError> {
+        if len == 0 || len > 256 || index >= len {
+            return Err(AsmError::InvalidProjection {
+                offset: index,
+                words: 1,
+                extent: len,
+            });
+        }
+        Ok(Self { len, index })
+    }
+}
+impl Assembler {
+    /// Exact first private argument only; no pointer value exposed to caller.
+    pub(in super::super) fn shared_array_argument(
+        &mut self,
+        owner: AscendingArray,
+    ) -> Result<(), AsmError> {
+        let disp = self.frame_disp(owner.cell(0)?)?;
+        self.emit(&[0x48, 0x8d, 0xbd, disp[0], disp[1], disp[2], disp[3]])
+    }
+    /// Exact RDI fixed shared formal -> RAX one canonical source word.
+    /// Authority remains with source plan and independent observer.
+    pub(in super::super) fn shared_array_cell(
+        &mut self,
+        cell: SharedArrayCell,
+    ) -> Result<(), AsmError> {
+        self.frame.ok_or(AsmError::MissingFrame)?;
+        if cell.index >= cell.len {
+            return Err(AsmError::InvalidProjection {
+                offset: cell.index,
+                words: 1,
+                extent: cell.len,
+            });
+        }
+        let d = ((cell.index * 8) as i32).to_le_bytes();
+        self.emit(&[0x48, 0x8b, 0x87, d[0], d[1], d[2], d[3]])
+    }
+}

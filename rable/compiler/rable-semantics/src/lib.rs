@@ -399,3 +399,9 @@ pub use rable_x86_model::{
 
 #[doc(hidden)]
 pub use rable_x86_model::implicit_byte_owner as implicit_machine;
+
+#[doc(hidden)]
+pub use rable_x86_model::{
+    FixedSharedArrayObservation, FixedSharedArrayOp, FixedSharedArrayPlan, FixedSharedRead,
+    model_closed_o0_fixed_shared_array,
+};
