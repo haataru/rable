@@ -241,7 +241,7 @@ fn expected_calls(
                 }),
                 None,
             ) if requested == size => Ok(Some(response == AllocationChoice::Available)),
-            (None, Some(Need::Allocation(requested))) if requested == size => Ok(None),
+            (None, Some(Need::Allocation { requested })) if requested == size => Ok(None),
             _ => Err(err("original expected allocation effect differs")),
         }
     };
