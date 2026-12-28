@@ -71,4 +71,196 @@ fn same_retained_compiler_decodes_runtime_file_sources_without_launch() {
         }
         assert_eq!(compiler.checked_image().unwrap().0, bytes);
     }
+    interrupted_file_schedules(bytes, catalog.plan(), proof.get().unwrap());
+}
+
+fn interrupted_file_schedules(
+    image: &[u8],
+    plan: &rable_semantics::PathImageMachinePlan,
+    proof: &rable_logic::file_fold::VerifiedPathImage,
+) {
+    use PathImageRead::{Data, Eof};
+    use PathImageWrite::{Progress, Zero};
+    use rable_semantics::OpenFailure;
+    use rable_semantics::path_image_transport::{PathImageStage as S, PathWriterReject};
+    let good = [Data(b"return 42;"), Eof];
+    let full = [Progress(8); 39];
+    let base = PathImageTransportPolicy {
+        argc: 3,
+        input: b"unit.rb",
+        output: b"image.bin",
+        open: Some(FileOpenPolicy::Opened),
+        reads: &good,
+        reader_close: Some(FileClosePolicy::Closed),
+        create: Some(PathWriterCreate::Created),
+        writes: &full,
+        writer_close: Some(FileClosePolicy::Closed),
+    };
+    let check = |label, policy: PathImageTransportPolicy<'_>, expected, words, prefix: &[u8]| {
+        let obs = model_closed_path_image_elf(image, 5_000_000, plan, policy)
+            .unwrap_or_else(|why| panic!("{label}: {why}"));
+        compare_path_image_transport(proof, policy, &obs.transport)
+            .unwrap_or_else(|why| panic!("{label}: {why}"));
+        assert_eq!(obs.exit_arg, expected, "{label}");
+        assert_eq!(obs.ordinary_calls, words, "{label}");
+        assert_eq!(obs.transport.delivered, prefix, "{label}");
+        obs.transport.stop
+    };
+    use rable_semantics::path_image_transport::PathImageTransportStop::Missing;
+    for (name, p, exit) in [
+        (
+            "wrong arity",
+            PathImageTransportPolicy { argc: 1, ..base },
+            141,
+        ),
+        (
+            "bad input component",
+            PathImageTransportPolicy {
+                input: b"a/b",
+                ..base
+            },
+            128,
+        ),
+        (
+            "bad output component",
+            PathImageTransportPolicy {
+                output: b"a/b",
+                ..base
+            },
+            129,
+        ),
+        (
+            "aliased input/output",
+            PathImageTransportPolicy {
+                output: base.input,
+                ..base
+            },
+            130,
+        ),
+        (
+            "input identity mismatch",
+            PathImageTransportPolicy {
+                open: Some(FileOpenPolicy::Deny(OpenFailure::ReadableIdentityMismatch)),
+                ..base
+            },
+            131,
+        ),
+        (
+            "read error followed by close error",
+            PathImageTransportPolicy {
+                reads: &[PathImageRead::Error],
+                reader_close: Some(FileClosePolicy::Error),
+                ..base
+            },
+            134,
+        ),
+    ] {
+        check(name, p, Some(exit), 0, &[]);
+    }
+    let rejected = Some(PathWriterCreate::CreatedRejected(
+        PathWriterReject::NotRegular,
+    ));
+    for (name, p, exit) in [
+        (
+            "zero followed by close failure",
+            PathImageTransportPolicy {
+                writes: &[Zero],
+                writer_close: Some(FileClosePolicy::Error),
+                ..base
+            },
+            139,
+        ),
+        (
+            "error followed by close failure",
+            PathImageTransportPolicy {
+                writes: &[PathImageWrite::Error],
+                writer_close: Some(FileClosePolicy::Error),
+                ..base
+            },
+            139,
+        ),
+        (
+            "created entry rejects policy",
+            PathImageTransportPolicy {
+                create: rejected,
+                ..base
+            },
+            140,
+        ),
+        (
+            "rejection close error",
+            PathImageTransportPolicy {
+                create: rejected,
+                writer_close: Some(FileClosePolicy::Error),
+                ..base
+            },
+            139,
+        ),
+    ] {
+        check(name, p, Some(exit), 40, &[]);
+    }
+    for (name, p, stage, calls) in [
+        (
+            "missing open",
+            PathImageTransportPolicy { open: None, ..base },
+            S::ReadOpen,
+            0,
+        ),
+        (
+            "missing read",
+            PathImageTransportPolicy { reads: &[], ..base },
+            S::Read,
+            0,
+        ),
+        (
+            "missing reader close",
+            PathImageTransportPolicy {
+                reader_close: None,
+                ..base
+            },
+            S::ReaderClose,
+            0,
+        ),
+        (
+            "missing create",
+            PathImageTransportPolicy {
+                create: None,
+                ..base
+            },
+            S::CreateNew,
+            40,
+        ),
+        (
+            "missing write",
+            PathImageTransportPolicy {
+                writes: &[],
+                ..base
+            },
+            S::Write,
+            40,
+        ),
+        (
+            "missing rejected private close",
+            PathImageTransportPolicy {
+                create: rejected,
+                writer_close: None,
+                ..base
+            },
+            S::WriterClose,
+            40,
+        ),
+    ] {
+        assert_eq!(check(name, p, None, calls, &[]), Missing(stage), "{name}");
+    }
+    let partial = [Progress(3), PathImageWrite::Error];
+    check(
+        "partial prefix survives write failure",
+        PathImageTransportPolicy {
+            writes: &partial,
+            ..base
+        },
+        Some(138),
+        40,
+        b"\x7fEL",
+    );
 }
