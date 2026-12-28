@@ -9,7 +9,7 @@ pub(super) const PATH_PAIR_FUNCTIONS:[(&str,usize);4]=[
     ("rable_file_writer_close",1),
 ];
 
-fn exports()->BTreeSet<&'static str>{
+pub(super) fn exports()->BTreeSet<&'static str>{
     let mut names:BTreeSet<_>=FUNCTIONS.map(|(name,_)|name).into();
     names.extend(FILE_FUNCTIONS.map(|(name,_)|name));
     names.insert(PATH_VALID_FUNCTION.0);
@@ -65,37 +65,47 @@ fn private_path_pair_runtime_requires_exclusive_file_and_path_config(){
     }
 }
 
-/// Compile only the fixed driver object, with exactly known unresolved
-/// runtime and ordinary helper imports. No link/launch route exists yet.
-#[test]
-fn private_path_image_driver_has_only_exact_fixed_imports() {
-    let source=include_str!("../../../rable-runtime/native/linux-path-image-driver.rs");
-    let work=tempfile::tempdir().unwrap();
-    fs::write(work.path().join("driver.rs"),source).unwrap();
-    run(Command::new("rustc").current_dir(work.path()).args([
-        "--edition","2024","--target","x86_64-unknown-linux-gnu","--crate-type","lib","--emit=obj",
-        "-C","opt-level=2","-C","panic=abort","-C","relocation-model=static","-C","jump-tables=no","-D","warnings",
-        "driver.rs","-o","driver.o",
-    ])).unwrap();
-    let object=fs::read(work.path().join("driver.o")).unwrap();
-    let imports=[
+pub(super) fn driver_imports()->BTreeSet<&'static str>{
+    [
         "rable_buffer_new","rable_buffer_push","rable_buffer_read","rable_buffer_len","rable_buffer_release",
         "rable_file_path_valid","rable_path_pair_validate","rable_file_open_readonly","rable_file_read_into",
         "rable_file_close","rable_file_create_new","rable_file_write_from","rable_file_writer_close",
         "rable_mini_path_prepare","rable_mini_path_word_at",
-    ].into();
-    validate_object(&object,&imports,&["rable_path_pair_handoff"].into()).unwrap();
+    ].into()
+}
+/// Compile only the fixed driver object, with exactly known unresolved
+/// runtime and ordinary helper imports.
+pub(super) fn compile_path_pair_driver()->Result<Vec<u8>,String> {
+    let source=include_str!("../../../rable-runtime/native/linux-path-image-driver.rs");
+    let work=tempfile::tempdir().map_err(|e|e.to_string())?;
+    fs::write(work.path().join("driver.rs"),source).map_err(|e|e.to_string())?;
+    run(Command::new("rustc").current_dir(work.path()).args([
+        "--edition","2024","--target","x86_64-unknown-linux-gnu","--crate-type","lib","--emit=obj",
+        "-C","opt-level=2","-C","panic=abort","-C","relocation-model=static","-C","jump-tables=no","-D","warnings",
+        "driver.rs","-o","driver.o",
+    ]))?;
+    let object=fs::read(work.path().join("driver.o")).map_err(|e|e.to_string())?;
+    validate_object(&object,&driver_imports(),&["rable_path_pair_handoff"].into())?;
+    Ok(object)
+}
+#[test]
+fn private_path_image_driver_has_only_exact_fixed_imports() {
+    let object=compile_path_pair_driver().unwrap();
     assert!(validate_object(&object,&BTreeSet::new(),&["rable_path_pair_handoff"].into()).is_err());
 }
 
-/// Only the exact compiler-owned startup object, no linked or executed ELF.
-/// Its sole external target is the separately admitted path driver handoff.
+/// Only the exact compiler-owned startup object. Its sole external target
+/// is the separately admitted path driver handoff.
+pub(super) fn compile_path_pair_start()->Result<Vec<u8>,String> {
+    let source=include_str!("../../../rable-runtime/native/linux-path-image-start.S");
+    let work=tempfile::tempdir().map_err(|e|e.to_string())?;
+    fs::write(work.path().join("start.s"),source).map_err(|e|e.to_string())?;
+    run(Command::new("as").current_dir(work.path()).args(["--64","-o","start.o","start.s"]))?;
+    let object=fs::read(work.path().join("start.o")).map_err(|e|e.to_string())?;
+    validate_object(&object,&["rable_path_pair_handoff"].into(),&["_start"].into())?;
+    Ok(object)
+}
 #[test]
 fn private_path_image_start_has_only_exact_handoff_import() {
-    let source=include_str!("../../../rable-runtime/native/linux-path-image-start.S");
-    let work=tempfile::tempdir().unwrap();
-    fs::write(work.path().join("start.s"),source).unwrap();
-    run(Command::new("as").current_dir(work.path()).args(["--64","-o","start.o","start.s"])).unwrap();
-    let object=fs::read(work.path().join("start.o")).unwrap();
-    validate_object(&object,&["rable_path_pair_handoff"].into(),&["_start"].into()).unwrap();
+    compile_path_pair_start().unwrap();
 }

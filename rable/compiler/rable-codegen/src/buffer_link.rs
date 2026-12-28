@@ -2,6 +2,8 @@
 //! Only the closed byte-buffer admission path and fixed test fixtures can reach this module.
 #[cfg(test)]
 mod path_pair_preparation;
+#[cfg(all(test,target_os="linux",target_arch="x86_64"))]
+pub(super) mod path_pair_link;
 use super::*;
 #[cfg(test)]
 use cranelift_codegen::ir::{InstBuilder, condcodes::IntCC};
