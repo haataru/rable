@@ -128,10 +128,9 @@ struct Signature {
 fn signature(f: &ast::Function, canonical: bool) -> R<Signature> {
     need(
         f.verified
-            && !f.total
             && !f.is_generic()
-            && f.decreases.is_none()
-            && (f.effects == [ast::Effect::Alloc] || (canonical && f.effects.is_empty())),
+            && ((!f.total && f.decreases.is_none() && f.effects == [ast::Effect::Alloc])
+                || (canonical && f.effects.is_empty())),
         f.span,
         "resource functions require #[verified], no generics/totality, exactly effects [Alloc]",
     )?;
