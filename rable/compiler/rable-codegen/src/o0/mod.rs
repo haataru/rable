@@ -27,6 +27,7 @@ mod mixed_lower;
 pub(crate) mod mixed_own_validate;
 pub(crate) mod mixed_resource_reloc;
 mod nested_mixed_lower;
+mod nested_mixed_reloc;
 mod object;
 mod reloc_object;
 mod resource_abi;
