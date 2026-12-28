@@ -284,3 +284,10 @@ pub fn execute_closed_o0_copy(
     machine::execute_closed_o0_copy(program, fuel)
         .map_err(|why| format!("Copy source trace incomplete: {why:?}"))
 }
+
+#[doc(hidden)]
+pub use rable_x86_model::{
+    CopyMachineBlock, CopyMachineEvent, CopyMachineFill, CopyMachineFillKind,
+    CopyMachineObservation, CopyMachinePlan, CopyMachineStage, CopyMachineTail,
+    model_closed_o0_copy_elf,
+};
