@@ -3,6 +3,7 @@
 //! instruction bytes, fixed frame addressing and intra-function relocations;
 //! source checking, machine validation and ELF packaging are separate.
 
+#[cfg(test)]
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -30,7 +31,9 @@ pub(super) use widths::{DivisionResult, IntegerWidth, ShiftDirection, Signedness
 const MAX_STACK_SLOTS: usize = 256;
 const MAX_TEXT_BYTES: usize = 1024 * 1024;
 const MAX_LABELS: usize = 65_536;
+#[cfg(test)]
 const MAX_FUNCTIONS: usize = 64;
+#[cfg(test)]
 const MAX_CALL_SITES: usize = 4096;
 
 /// The scalar scratch pair and the remaining System V integer argument
@@ -133,8 +136,10 @@ pub(super) struct Label(usize);
 /// address. The direct lowerer must construct it from the admitted canonical
 /// source function index and independently bind that identity in its plan.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg(test)]
 pub(super) struct FunctionId(usize);
 
+#[cfg(test)]
 impl FunctionId {
     pub(super) const fn new(index: usize) -> Self {
         Self(index)
@@ -146,6 +151,7 @@ impl FunctionId {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg(test)]
 pub(super) struct CallSite {
     pub(super) target: FunctionId,
     pub(super) opcode_offset: usize,
@@ -153,12 +159,15 @@ pub(super) struct CallSite {
 }
 
 #[derive(Debug)]
+#[cfg(test)]
 pub(super) struct RelocatableFunction {
     identity: FunctionId,
     text: Vec<u8>,
     frame: FrameLayout,
+    #[cfg(test)]
     calls: Vec<CallSite>,
 }
+#[cfg(test)]
 impl RelocatableFunction {
     pub(super) fn identity(&self) -> FunctionId {
         self.identity
@@ -174,6 +183,7 @@ impl RelocatableFunction {
     }
 }
 
+#[cfg(test)]
 impl RelocatableFunction {
     pub(super) fn raw_text(&self) -> &[u8] {
         &self.text
@@ -181,6 +191,7 @@ impl RelocatableFunction {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg(test)]
 pub(super) struct FunctionRange {
     pub(super) function: FunctionId,
     pub(super) start: usize,
@@ -189,6 +200,7 @@ pub(super) struct FunctionRange {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg(test)]
 pub(super) struct LinkedCallSite {
     pub(super) caller: FunctionId,
     pub(super) target: FunctionId,
@@ -199,12 +211,14 @@ pub(super) struct LinkedCallSite {
 }
 
 #[derive(Debug)]
+#[cfg(test)]
 pub(super) struct LinkedFunctions {
     bytes: Vec<u8>,
     ranges: Vec<FunctionRange>,
     calls: Vec<LinkedCallSite>,
 }
 
+#[cfg(test)]
 impl LinkedFunctions {
     pub(super) fn into_parts(self) -> (Vec<u8>, Vec<FunctionRange>, Vec<LinkedCallSite>) {
         (self.bytes, self.ranges, self.calls)
@@ -277,25 +291,34 @@ pub(super) enum AsmError {
     MissingFrame,
     FrameNotAtStart,
     SlotFrameMismatch,
+    #[cfg(test)]
     InvalidRegion {
         first: usize,
         words: usize,
         slots: usize,
     },
+    #[cfg(test)]
     InvalidProjection {
         offset: usize,
         words: usize,
         extent: usize,
     },
+    #[cfg(test)]
     InvalidRawCell {
         offset: usize,
         bytes: usize,
     },
+    #[cfg(test)]
     RegionFrameMismatch,
+    #[cfg(test)]
     RegionLengthMismatch,
+    #[cfg(test)]
     OverlappingRegions,
+    #[cfg(test)]
     InvalidIndexedProjection,
+    #[cfg(test)]
     InvalidIndexSlot,
+    #[cfg(test)]
     IndexAliasesRegion,
     UnsupportedScratchRegister(Register),
     InvalidArgumentRegister(usize),
@@ -310,13 +333,21 @@ pub(super) enum AsmError {
         next: usize,
     },
     InvalidFixup,
+    #[cfg(test)]
     UnlinkedCalls,
+    #[cfg(test)]
     TooManyFunctions,
+    #[cfg(test)]
     TooManyCallSites,
+    #[cfg(test)]
     InvalidFunctionId(FunctionId),
+    #[cfg(test)]
     DuplicateFunction(FunctionId),
+    #[cfg(test)]
     UnknownFunction(FunctionId),
+    #[cfg(test)]
     CallCycle,
+    #[cfg(test)]
     InvalidCallRelocation,
     EmptyText,
 }
@@ -335,6 +366,7 @@ impl fmt::Display for AsmError {
             Self::SlotFrameMismatch => {
                 f.write_str("O0 stack slot belongs to a different frame layout")
             }
+            #[cfg(test)]
             Self::InvalidRegion {
                 first,
                 words,
@@ -345,6 +377,7 @@ impl fmt::Display for AsmError {
                     "O0 region at word {first} of length {words} is outside frame of {slots}"
                 )
             }
+            #[cfg(test)]
             Self::InvalidProjection {
                 offset,
                 words,
@@ -355,23 +388,30 @@ impl fmt::Display for AsmError {
                     "O0 region projection at {offset} of length {words} is outside {extent} words"
                 )
             }
+            #[cfg(test)]
             Self::InvalidRawCell { offset, bytes } => {
                 write!(
                     f,
                     "O0 raw cell of {bytes} bytes at lane offset {offset} is unaligned or crosses its lane"
                 )
             }
+            #[cfg(test)]
             Self::RegionFrameMismatch => f.write_str("O0 region belongs to another frame layout"),
+            #[cfg(test)]
             Self::RegionLengthMismatch => {
                 f.write_str("O0 fixed copy regions have different word lengths")
             }
+            #[cfg(test)]
             Self::OverlappingRegions => f.write_str("O0 fixed copy regions overlap"),
+            #[cfg(test)]
             Self::InvalidIndexedProjection => {
                 f.write_str("O0 dynamic fixed-array projection geometry differs")
             }
+            #[cfg(test)]
             Self::InvalidIndexSlot => {
                 f.write_str("O0 dynamic index is not an exact scalar frame slot")
             }
+            #[cfg(test)]
             Self::IndexAliasesRegion => {
                 f.write_str("O0 dynamic index aliases an array or staging region")
             }
@@ -394,15 +434,23 @@ impl fmt::Display for AsmError {
                 )
             }
             Self::InvalidFixup => f.write_str("invalid O0 relocation position"),
+            #[cfg(test)]
             Self::UnlinkedCalls => f.write_str("O0 direct-call text requires module relocation"),
+            #[cfg(test)]
             Self::TooManyFunctions => write!(f, "O0 module exceeds {MAX_FUNCTIONS} functions"),
+            #[cfg(test)]
             Self::TooManyCallSites => write!(f, "O0 module exceeds {MAX_CALL_SITES} call sites"),
+            #[cfg(test)]
             Self::InvalidFunctionId(id) => write!(f, "invalid O0 function identity {}", id.index()),
+            #[cfg(test)]
             Self::DuplicateFunction(id) => {
                 write!(f, "duplicate O0 function identity {}", id.index())
             }
+            #[cfg(test)]
             Self::UnknownFunction(id) => write!(f, "unknown O0 function identity {}", id.index()),
+            #[cfg(test)]
             Self::CallCycle => f.write_str("cyclic O0 direct-call relocation graph"),
+            #[cfg(test)]
             Self::InvalidCallRelocation => f.write_str("invalid O0 direct-call relocation"),
             Self::EmptyText => f.write_str("empty O0 function text"),
         }
@@ -423,6 +471,7 @@ pub(super) struct Assembler {
     text: Vec<u8>,
     labels: Vec<Option<usize>>,
     fixups: Vec<Fixup>,
+    #[cfg(test)]
     calls: Vec<CallSite>,
     frame: Option<FrameLayout>,
 }
@@ -433,6 +482,7 @@ impl Assembler {
             text: Vec::new(),
             labels: Vec::new(),
             fixups: Vec::new(),
+            #[cfg(test)]
             calls: Vec::new(),
             frame: None,
         }
@@ -656,6 +706,7 @@ impl Assembler {
 
     /// Emit an unresolved direct call. Its target cannot be a CFG Label.
     /// The fixed frame prologue provides aligned RSP at each ordinary call.
+    #[cfg(test)]
     pub(super) fn call_local(&mut self, target: FunctionId) -> Result<CallSite, AsmError> {
         self.frame.ok_or(AsmError::MissingFrame)?;
         if target.index() >= MAX_FUNCTIONS {
@@ -676,6 +727,7 @@ impl Assembler {
     }
 
     pub(super) fn finish(mut self) -> Result<Vec<u8>, AsmError> {
+        #[cfg(test)]
         if !self.calls.is_empty() {
             return Err(AsmError::UnlinkedCalls);
         }
@@ -683,6 +735,7 @@ impl Assembler {
         Ok(self.text)
     }
 
+    #[cfg(test)]
     pub(super) fn finish_relocatable(
         mut self,
         identity: FunctionId,
@@ -738,6 +791,7 @@ impl Assembler {
 /// Link independently emitted functions in deterministic layout order:
 /// the startup target first, then ascending canonical relocation identities.
 /// A failed relocation cannot return a partially patched module.
+#[cfg(test)]
 pub(super) fn link_functions(
     mut functions: Vec<RelocatableFunction>,
     root: FunctionId,

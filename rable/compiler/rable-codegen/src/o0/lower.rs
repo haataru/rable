@@ -483,6 +483,7 @@ pub(super) fn lower(proof: &VerifiedProgram) -> Result<Text, String> {
 /// proof regeneration. Restrict to a closed function with no calls in this
 /// first object subset. All unreachable/unselected source still belongs to
 /// the same original proof-bearing program.
+#[cfg(test)]
 pub(super) fn lower_selected(proof: &VerifiedProgram, name: &str) -> Result<(usize, Text), String> {
     let program = proof.program();
     let selected = rable_mir::freestanding_entry(program, name)?;
@@ -498,7 +499,10 @@ pub(super) fn lower_selected(proof: &VerifiedProgram, name: &str) -> Result<(usi
 
 fn emit_plan(plan: &Plan<'_>, frame: &ClosedFrame) -> Result<Text, String> {
     let source = &plan.proof.program().functions[plan.function];
-    if frame.local_count() != plan.locals || frame.scratch_words() != plan.slots - plan.locals {
+    if frame.local_count() != plan.locals
+        || frame.scratch_words() != plan.slots - plan.locals
+        || frame.result() != super::abi::ScalarWord::from_ty(&source.ret)?
+    {
         return Err(error(
             "ABI frame role geometry differs from verified scalar plan",
         ));

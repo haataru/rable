@@ -3,9 +3,11 @@
 //! evidence. Returned text is not an admitted executable or public route.
 
 use super::asm::{
-    Assembler, Condition, DivisionResult, FrameLayout, FunctionId, IntegerWidth, Label, Register,
-    RelocatableFunction, ShiftDirection, Signedness as MachineSign, StackSlot,
+    Assembler, Condition, DivisionResult, FrameLayout, IntegerWidth, Label, Register,
+    ShiftDirection, Signedness as MachineSign, StackSlot,
 };
+#[cfg(test)]
+use super::asm::{FunctionId, RelocatableFunction};
 #[cfg(test)]
 use super::copy_abi::CopyFrame;
 #[cfg(test)]
@@ -616,19 +618,33 @@ impl<'a, 'p> Emitter<'a, 'p> {
         block_offsets: Vec<usize>,
         result: WordKind,
     ) -> Result<WidthEmission, String> {
-        let (emission, body) = self.finish_mode(block_offsets, result, None)?;
-        if body.is_some() {
-            return Err(error("closed scalar unexpectedly relocatable"));
-        }
+        let (emission, ()) = self.finish_with(block_offsets, result, |assembler| {
+            Ok((assembler.finish().map_err(asm_error)?, ()))
+        })?;
         Ok(emission)
     }
 
-    fn finish_mode(
+    #[cfg(test)]
+    fn finish_selected(
+        self,
+        block_offsets: Vec<usize>,
+        result: WordKind,
+        selected: FunctionId,
+    ) -> Result<(WidthEmission, RelocatableFunction), String> {
+        self.finish_with(block_offsets, result, |assembler| {
+            let body = assembler.finish_relocatable(selected).map_err(asm_error)?;
+            Ok((body.raw_text().to_vec(), body))
+        })
+    }
+
+    // One shared machine-text finalization and metadata path. Only the
+    // test-only selected object route can install a relocation finalizer.
+    fn finish_with<T>(
         mut self,
         block_offsets: Vec<usize>,
         result: WordKind,
-        selected: Option<FunctionId>,
-    ) -> Result<(WidthEmission, Option<RelocatableFunction>), String> {
+        finalize: impl FnOnce(Assembler) -> Result<(Vec<u8>, T), String>,
+    ) -> Result<(WidthEmission, T), String> {
         let trap_offset = if let Some(trap) = self.trap {
             let offset = self.a.position();
             self.a.bind(trap).map_err(asm_error)?;
@@ -637,12 +653,7 @@ impl<'a, 'p> Emitter<'a, 'p> {
         } else {
             None
         };
-        let (bytes, body) = if let Some(selected) = selected {
-            let body = self.a.finish_relocatable(selected).map_err(asm_error)?;
-            (body.raw_text().to_vec(), Some(body))
-        } else {
-            (self.a.finish().map_err(asm_error)?, None)
-        };
+        let (bytes, body) = finalize(self.a)?;
         Ok((
             WidthEmission {
                 bytes,
@@ -664,8 +675,9 @@ impl<'a, 'p> Emitter<'a, 'p> {
 pub(super) fn emit_width(proof: &VerifiedProgram) -> Result<WidthEmission, String> {
     let plan = plan_width(proof)?;
     // Existing route still obtains only the same acyclic WidthPlan.
-    let (width, _, body) = emit_plan(proof, &plan, false)?;
-    if body.is_some() {
+    let (width, _, _body) = emit_plan(proof, &plan, false)?;
+    #[cfg(test)]
+    if _body.is_some() {
         return Err(error("ordinary width unexpectedly relocatable"));
     }
     Ok(width)
@@ -735,11 +747,16 @@ pub(super) fn emit_selected_width(
 // Internal implementation only. The sealed-proof entry points above
 // obtain their own fully validated plans; no arbitrary action list can be
 // supplied by another module.
+#[cfg(test)]
+type SelectedBody = Option<RelocatableFunction>;
+#[cfg(not(test))]
+type SelectedBody = ();
+
 fn emit_plan(
     proof: &VerifiedProgram,
     plan: &WidthPlan<'_>,
     selected: bool,
-) -> Result<(WidthEmission, Vec<LoopEdge>, Option<RelocatableFunction>), String> {
+) -> Result<(WidthEmission, Vec<LoopEdge>, SelectedBody), String> {
     if !std::ptr::eq(proof, plan.proof) {
         return Err(error("plan no longer retains exact verification token"));
     }
@@ -748,6 +765,12 @@ fn emit_plan(
         .functions
         .get(plan.function)
         .ok_or_else(|| error("width retained source absent"))?;
+    #[cfg(not(test))]
+    if selected || !source.params.is_empty() {
+        return Err(error(
+            "normal experimental library accepts only closed width main",
+        ));
+    }
     if source.params != plan.parameters {
         return Err(error("width retained formals differ"));
     }
@@ -851,11 +874,16 @@ fn emit_plan(
             }
         }
     }
-    let (emission, body) = emitter.finish_mode(
-        block_offsets,
-        plan.result,
-        selected.then(|| FunctionId::new(plan.function)),
-    )?;
+    #[cfg(test)]
+    let (emission, body) = if selected {
+        let (emission, body) =
+            emitter.finish_selected(block_offsets, plan.result, FunctionId::new(plan.function))?;
+        (emission, Some(body))
+    } else {
+        (emitter.finish(block_offsets, plan.result)?, None)
+    };
+    #[cfg(not(test))]
+    let (emission, body) = (emitter.finish(block_offsets, plan.result)?, ());
     Ok((emission, edges, body))
 }
 

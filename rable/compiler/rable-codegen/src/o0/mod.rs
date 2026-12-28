@@ -112,6 +112,7 @@ mod word_width;
 use rable_logic::VerifiedProgram;
 use rable_mir::{Place, Program, Statement, Terminator, Ty};
 
+#[cfg(test)]
 const HEADER: usize = 176;
 const START_BYTES: usize = 17;
 const MAX_TEXT: usize = 1024 * 1024;

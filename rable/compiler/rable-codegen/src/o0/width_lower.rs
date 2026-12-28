@@ -244,7 +244,9 @@ impl Planner<'_> {
                 out,
                 Action::Immediate {
                     kind,
-                    bits: u64::from(*b),
+                    bits: kind
+                        .encode(MathValue::Bool(*b))
+                        .map_err(|why| error(&format!("canonical bool literal: {why:?}")))?,
                 },
             ),
             ExprKind::Local(id) => {

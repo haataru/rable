@@ -3,7 +3,9 @@
 //! is deliberately not wired into the first u64/bool ABI or public route.
 //! Canonical input validation is distinct from deliberate finite-word
 //! truncation: validating an ABI argument must never repair its high bits.
-use rable_mir::{BinOp, Ty, UnOp};
+use rable_mir::Ty;
+#[cfg(test)]
+use rable_mir::{BinOp, UnOp};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Width {
@@ -57,7 +59,9 @@ pub(super) enum WordError {
     TypeMismatch,
     Noncanonical,
     OutOfRange,
+    #[cfg(test)]
     Undefined,
+    #[cfg(test)]
     UnsupportedOperation,
 }
 type Result<T> = std::result::Result<T, WordError>;
@@ -141,6 +145,7 @@ impl WordKind {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn decode(self, raw: u64) -> Result<MathValue> {
         if !self.canonical(raw) {
             return Err(WordError::Noncanonical);
@@ -158,6 +163,7 @@ impl WordKind {
         })
     }
 
+    #[cfg(test)]
     fn integer(self, raw: u64) -> Result<i128> {
         match self.decode(raw)? {
             MathValue::Integer(n) => Ok(n),
@@ -168,11 +174,13 @@ impl WordKind {
     /// Exact checked integer cast, not a C-style bit reinterpretation.
     /// Every successful cast happens to preserve the same canonical u64
     /// transport word; no mask can turn a failed checked cast into success.
+    #[cfg(test)]
     pub(super) fn checked_cast(self, raw: u64, to: WordKind) -> Result<u64> {
         let n = self.integer(raw)?;
         to.encode(MathValue::Integer(n))
     }
 
+    #[cfg(test)]
     pub(super) fn arithmetic(self, op: BinOp, left: u64, right: u64) -> Result<u64> {
         let (l, r) = (self.integer(left)?, self.integer(right)?);
         if matches!(op, BinOp::Div | BinOp::Rem) {
@@ -205,6 +213,7 @@ impl WordKind {
         self.encode(MathValue::Integer(n))
     }
 
+    #[cfg(test)]
     pub(super) fn unary(self, op: UnOp, raw: u64) -> Result<u64> {
         match (op, self) {
             (UnOp::Not, Self::Bool) => {
@@ -238,6 +247,7 @@ impl WordKind {
     /// Right shift is arithmetic on signed words and logical on unsigned.
     /// The source shift count is a separate u64 scalar; even the hardware's
     /// masked shift semantics must not allow counts >= declared width.
+    #[cfg(test)]
     pub(super) fn finite_binary(self, op: BinOp, left: u64, right: u64) -> Result<u64> {
         let Self::Integer { width, sign } = self else {
             return Err(WordError::TypeMismatch);
@@ -273,6 +283,7 @@ impl WordKind {
     /// Compare mathematical source values. Integer ordering corresponds
     /// to signed or unsigned machine conditions, not whichever register's
     /// 64-bit representation is convenient. Bool allows equality only.
+    #[cfg(test)]
     pub(super) fn compare(self, op: BinOp, left: u64, right: u64) -> Result<u64> {
         let result = match (self.decode(left)?, self.decode(right)?) {
             (MathValue::Bool(l), MathValue::Bool(r)) => match op {
