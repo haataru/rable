@@ -768,3 +768,9 @@ pub(super) fn all_histories(
 mod mixed;
 #[cfg(test)]
 pub(crate) use mixed::compare_canonical_mixed_history;
+
+#[cfg(test)]
+#[path = "closed_resource_nested_check.rs"]
+mod nested;
+#[cfg(test)]
+pub(crate) use nested::compare_canonical_nested_history;
