@@ -1,7 +1,7 @@
 //! Private source-only planner for fixed Copy records and arrays. All
 //! executable regions are whole canonical scalar lanes. No raw cells,
 //! pointers, allocation, aggregate calls, dynamic indices, or public gate.
-use super::copy_abi::{CopyFrame, CopyShape, Projection};
+use super::copy_abi::{CopyFrame, CopyRegion, CopyShape, Projection, SelectedLocals};
 use super::width_lower::{Action, GuardSite, plan_projection_free_scalar};
 use super::word_width::{MathValue, WordKind};
 use rable_logic::VerifiedProgram;
@@ -11,6 +11,7 @@ use rable_mir::{
 use std::collections::{BTreeSet, VecDeque};
 
 pub(super) mod dynamic;
+pub(super) mod selected;
 
 const MAX_BLOCKS: usize = 256;
 const MAX_NODES: usize = 16384;
@@ -183,14 +184,27 @@ fn fixed_index(
     Ok((i, check.site))
 }
 
-struct Planner<'p> {
+trait LogicalLocals<'p> {
+    fn local(&self, id: usize) -> Result<&CopyRegion<'p>, String>;
+}
+impl<'p> LogicalLocals<'p> for CopyFrame<'p> {
+    fn local(&self, id: usize) -> Result<&CopyRegion<'p>, String> {
+        self.local(id)
+    }
+}
+impl<'p> LogicalLocals<'p> for SelectedLocals<'p> {
+    fn local(&self, id: usize) -> Result<&CopyRegion<'p>, String> {
+        self.local(id)
+    }
+}
+struct Planner<'p, L = CopyFrame<'p>> {
     source: &'p Function,
-    locals: CopyFrame<'p>,
+    locals: L,
     stage_words: usize,
     scalar_words: usize,
     nodes: usize,
 }
-impl<'p> Planner<'p> {
+impl<'p, L: LogicalLocals<'p>> Planner<'p, L> {
     fn budget(&mut self, depth: usize) -> Result<(), String> {
         self.nodes = self
             .nodes
@@ -394,7 +408,7 @@ impl<'p> Planner<'p> {
     }
 }
 
-fn rebind_region(frame: &CopyFrame<'_>, region: &Region<'_>) -> Result<(), String> {
+fn rebind_region<'p>(frame: &impl LogicalLocals<'p>, region: &Region<'_>) -> Result<(), String> {
     let mut actual = frame.local(region.local)?.clone();
     for &step in &region.path {
         actual = match step {
@@ -415,8 +429,8 @@ fn rebind_region(frame: &CopyFrame<'_>, region: &Region<'_>) -> Result<(), Strin
 // and every scalar local read. Each leaf is initialized exactly once before
 // commit; no prezero can fabricate a missing initializer. Scalar actions
 // came from the exact existing width planner with retained guard sites.
-fn validate_stage_banks(
-    frame: &CopyFrame<'_>,
+fn validate_stage_banks<'p>(
+    frame: &impl LogicalLocals<'p>,
     stage_words: usize,
     scalar_words: usize,
     stage: &Stage<'_>,

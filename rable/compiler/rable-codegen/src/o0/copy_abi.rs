@@ -372,6 +372,49 @@ impl<'p> CopyFrame<'p> {
     }
 }
 
+/// Shape-only logical local catalog for a source-selected ordinary body.
+/// Unlike the closed CopyFrame it does not pretend the function has no
+/// parameters/calls or a scalar result. The later exact ABI frame supplies
+/// the sole physical layout; only relative local positions are used here.
+#[derive(Debug)]
+pub(super) struct SelectedLocals<'p> {
+    locals: Vec<CopyRegion<'p>>,
+    words: usize,
+}
+impl<'p> SelectedLocals<'p> {
+    pub(super) fn new(source: &'p Function) -> Result<Self, String> {
+        if !source.verified || !source.total || source.locals.len() > MAX_FRAME_WORDS {
+            return Err(err("selected local shape outside exact bounds"));
+        }
+        let mut words = 0usize;
+        let mut shapes = Vec::new();
+        for local in &source.locals {
+            let shape = CopyShape::new(&local.ty)?;
+            let count = shape.word_count();
+            shapes.push((words, shape));
+            words = words
+                .checked_add(count)
+                .filter(|n| *n <= MAX_FRAME_WORDS)
+                .ok_or_else(|| err("selected local extent exceeds frame"))?;
+        }
+        let layout =
+            FrameLayout::new(words).map_err(|why| format!("selected local geometry: {why:?}"))?;
+        let locals = shapes
+            .into_iter()
+            .map(|(first, shape)| CopyRegion::new(layout, first, shape))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Self { locals, words })
+    }
+    pub(super) fn local(&self, id: usize) -> Result<&CopyRegion<'p>, String> {
+        self.locals
+            .get(id)
+            .ok_or_else(|| err("selected local ID absent"))
+    }
+    pub(super) fn words(&self) -> usize {
+        self.words
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
