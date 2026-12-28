@@ -156,7 +156,7 @@ fn inspect_object(
                 }
                 imports.insert(target);
                 meta.import_calls.push(PathImportCall{
-                    caller:name.clone(),callee:target.into(),instruction:return_to-5,return_to,origin,
+                    caller:name.clone(),callee:target.into(),instruction:return_to.checked_sub(5).ok_or("call instruction address")?,return_to,origin,
                 });
             } else {
                 meta.internal_relocations+=1;
@@ -222,6 +222,7 @@ fn capture(objects:[&[u8];4],image:&[u8],ordinary_functions:&[u16])->Result<Path
 
 pub(crate) struct PrivatePathLink {
     directory:tempfile::TempDir,
+    canonical_directory:std::path::PathBuf,
     original:fs::File,
     bytes:Vec<u8>,
     metadata:PathLinkMetadata,
@@ -229,8 +230,9 @@ pub(crate) struct PrivatePathLink {
 
 impl PrivatePathLink {
     pub(crate) fn checked_image(&self)->Result<(&[u8],&PathLinkMetadata),String>{
-        let path=self.directory.path().join("candidate");
-        if fs::canonicalize(&path).map_err(|e|e.to_string())?!=path
+        let path=self.canonical_directory.join("candidate");
+        if fs::canonicalize(self.directory.path()).map_err(|e|e.to_string())?!=self.canonical_directory
+            || fs::canonicalize(&path).map_err(|e|e.to_string())?!=path
             || fs::metadata(self.directory.path()).map_err(|e|e.to_string())?.mode()&0o777!=0o700 {
             return Err("path image location not private exact".into());
         }
@@ -285,9 +287,37 @@ pub(crate) fn link_private_path_image()->Result<PrivatePathLink,String>{
         }
     }
     let metadata=capture(objects,&bytes,helpers.ordinary_functions())?;
-    let result=PrivatePathLink{directory,original,bytes,metadata};
+    let canonical_directory=fs::canonicalize(directory.path()).map_err(|e|e.to_string())?;
+    // Exercise negatives on a private memory clone; never alter the held
+    // original or execute either image.
+    reject_link_tamper(objects,&bytes,helpers.ordinary_functions(),&metadata)?;
+    let result=PrivatePathLink{directory,canonical_directory,original,bytes,metadata};
     result.checked_image()?;
     Ok(result)
+}
+
+fn reject_link_tamper(objects:[&[u8];4],image:&[u8],ids:&[u16],metadata:&PathLinkMetadata)->Result<(),String>{
+    let linked=Obj::parse(image).map_err(|e|e.to_string())?;
+    let catalog=funcs(&linked)?;
+    let start=catalog.get("_start").ok_or("missing startup for tamper checks")?;
+    let file_offset=|name:&str,address:u64|->Result<usize,String>{
+        let function=catalog.get(name).ok_or("missing function tamper identity")?;
+        let section=linked.section_by_index(function.section).map_err(|e|e.to_string())?;
+        let (offset,size)=section.file_range().ok_or("missing function file range")?;
+        let relative=address.checked_sub(section.address()).ok_or("tamper offset")?;
+        if relative>=size{return Err("tamper outside function section".into());}
+        usize::try_from(offset.checked_add(relative).ok_or("tamper file offset")?).map_err(|_|"tamper file index".into())
+    };
+    let call=metadata.import_calls.iter().find(|c|c.callee=="rable_mini_path_prepare")
+        .ok_or("missing exact prepare import for negative")?;
+    for index in [file_offset("_start",start.start)?,file_offset(&call.caller,call.instruction+1)?]{
+        let mut wrong=image.to_vec();
+        *wrong.get_mut(index).ok_or("tamper outside linked image")?^=1;
+        if capture(objects,&wrong,ids).is_ok(){
+            return Err("link metadata accepted tampered text or direct import displacement".into());
+        }
+    }
+    Ok(())
 }
 
 #[test]

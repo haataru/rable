@@ -14,7 +14,7 @@ non-executable-stack ET_EXEC, and immediately makes the retained
 original readable only (0400). All input objects remain byte-identical.
 The output must name the same held inode with one link, private 0700
 parent and unchanged bytes. No generated process is launched or
-published.
+published. Separate in-memory negative clones change exact startup text and prepare-call displacement; both must refuse without changing the retained original.
 
 The metadata captures every nonempty text function's exact name,
 origin, address/extent and linkage; the complete linked function
