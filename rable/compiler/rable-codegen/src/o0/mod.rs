@@ -1,5 +1,6 @@
 //! Private clean-room x86-64 O0 experiment. The default Cranelift route and
 //! all existing public profiles remain unchanged. No file/host launch API.
+mod abi;
 mod asm;
 mod elf;
 mod lower;
@@ -18,7 +19,7 @@ const MAX_STATEMENTS: usize = 4096;
 /// The initial O0 contract intentionally excludes every other scalar width
 /// and aggregate. Verify first; an admitted MIR is not necessarily supported.
 fn scalar(ty: &Ty) -> bool {
-    matches!(ty, Ty::U8 | Ty::U64 | Ty::Bool)
+    matches!(ty, Ty::U64 | Ty::Bool)
 }
 
 fn admit(proof: &VerifiedProgram) -> Result<(), String> {

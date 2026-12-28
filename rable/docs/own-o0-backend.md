@@ -12,7 +12,7 @@ remains in the workspace; only the new emission route is independent from it.
 The existing backend is an independent differential comparator, not a fallback.
 
 The first checkpoint accepts just one retained verified, total, parameterless
-ordinary `main` returning `u8`, `u64` or `bool`, with locals of those same scalar
+ordinary `main` returning `u64` or `bool`, with locals of those same scalar
 types. No nontrivial entry precondition is admitted. No external source graph,
 foreign/external calls, recursive calls, even internal helper calls, allocation,
 references, records, arrays, heap, effects, I/O, arbitrary syscalls, enums,
@@ -30,7 +30,7 @@ must refuse it rather than silently switch to the existing backend.
    never allowed to write or launch an executable.
 2. **Typed lowering (`o0/lower.rs`, and ABI layout module).** Traverse actual
    MIR block/local identities, distinguish values by declared type, preserve
-   the original CFG, allocate stable stack slots for locals and bounded
+   the original acyclic CFG, allocate stable stack slots for locals and bounded
    temporaries. First planned operations are boolean/unsigned scalar
    constants and locals, checked add/subtract/multiply, selected scalar
    comparisons/logical operators, local assignment, branch/goto and return.
@@ -46,7 +46,8 @@ must refuse it rather than silently switch to the existing backend.
    unsupported registers/conditions. Use a simple RBP-based SysV stack frame,
    fixed aligned words and bounded scratch slots. No register allocator yet;
    RAX/RCX are caller-saved scratch and ordinary return uses RAX. Initial
-   scalar values are canonical full register words (u8/bool zero-extended).
+   scalar values are canonical full register words (bool zero-extended). Narrow
+   u8 metadata is reserved for a future explicit implementation, not admitted.
    This layer is not a general assembler and does not parse external assembly.
 4. **Own image packer (`o0/elf.rs`).** Pack a static sectionless Linux x86-64
    ET_EXEC with one exact RX load image (base `0x400000`), a non-executable
