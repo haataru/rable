@@ -20,6 +20,8 @@ pub use closed_heap_map::{
 mod closed_text_append_observation;
 #[doc(hidden)]
 pub mod path_image_transport;
+mod path_image_catalog;
+pub use path_image_catalog::{PathImageBufferStateRange,PathImageMachineOrigin,PathImageMachineRange,PathImageMachineCall,PathImageMachinePlan,PathImageMachineCatalog,PathImageSyscallSite,PathImageTailTransfer,PathRuntimeEffectRole,authenticate_path_image_machine_catalog};
 mod path_pair_start;
 pub use path_pair_start::{
     PathPairClassification, PathPairStartObservation, model_closed_path_pair_start,
@@ -95,6 +97,10 @@ pub use closed_resource_fixture::{
 };
 mod byte_stdio;
 mod closed_stream_fixture;
+mod mini_compiler_fixture;
+pub use mini_compiler_fixture::{
+    MiniCompilerObservation, MiniCompilerPlan, model_closed_mini_compiler_elf,
+};
 mod repeated_stream_fixture;
 pub use closed_stream_fixture::{
     ClosedStreamFixtureFrame, ClosedStreamFixtureObservation, StreamFixtureStepObservation,
@@ -297,6 +303,7 @@ struct Cpu<'a> {
     r: [Reg; 16],
     stack: BTreeMap<u64, u8>,
     file_fold_window: Option<file_fold_scratch::Window>,
+    mini_stack: Option<mini_compiler_fixture::StackGuard>,
     // Only the fixed aggregate fixture observer arms this bounded write bitmap.
     fixture_result: Option<closed_stream_fixture::ResultSlot>,
     repeated_state_slot: Option<closed_stream_fixture::ResultSlot>,
@@ -449,8 +456,23 @@ impl Cpu<'_> {
                 .and_then(|off| usize::try_from(off).ok())
                 && off < seg.data.len()
             {
+                if let Some(guard) = &self.mini_stack
+                    && self.image.code.iter().any(|code| {
+                        a.checked_add(w as u64).is_some_and(|end| {
+                            a < code.addr.saturating_add(code.data.len() as u64) && code.addr < end
+                        })
+                    })
+                {
+                    guard.literal_access(a, w)?;
+                }
                 return word(seg.data, off, w);
             }
+        }
+        // Immutable image reads are resolved above; mini guard applies only to actual stack reads.
+        if let Some(guard) = &self.mini_stack {
+            guard
+                .access(a, w, false)
+                .map_err(|why| format!("{why}: read {a:#x}/{w}"))?;
         }
         Self::stack_range(a, w)?;
         let mut b = [0; 8];
@@ -467,6 +489,11 @@ impl Cpu<'_> {
         Ok(v)
     }
     fn setmem(&mut self, a: u64, w: usize, v: u64) -> Result<(), String> {
+        if let Some(guard) = &self.mini_stack {
+            guard
+                .access(a, w, true)
+                .map_err(|why| format!("{why}: write {a:#x}/{w}"))?;
+        }
         mask(w)?;
         if self
             .memory
@@ -481,6 +508,9 @@ impl Cpu<'_> {
         Self::stack_range(a, w)?;
         if let Some(window) = &self.file_fold_window {
             window.note(a, w, file_fold_scratch::Direction::Write, v)?;
+        }
+        if let Some(guard) = &mut self.mini_stack {
+            guard.note_write(a, w);
         }
         for (j, b) in v.to_le_bytes()[..w].iter().enumerate() {
             self.stack.insert(a + j as u64, *b);
@@ -1734,6 +1764,7 @@ fn model_observed<'a>(
         r: [Reg::default(); 16],
         stack: BTreeMap::new(),
         file_fold_window: None,
+        mini_stack: None,
         fixture_result: None,
         repeated_state_slot: None,
         resource_frames: Vec::new(),
@@ -1818,6 +1849,7 @@ mod heap_map_sign_conditions {
             r: [Reg::default(); 16],
             stack: BTreeMap::new(),
             file_fold_window: None,
+            mini_stack: None,
             fixture_result: None,
             repeated_state_slot: None,
             resource_frames: vec![],

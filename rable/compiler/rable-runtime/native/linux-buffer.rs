@@ -12,6 +12,22 @@
 )))]
 compile_error!("requires Linux x86-64 LP64");
 
+// Separate private path-pair runtime; requires both existing readonly
+// file and strict path predicate, excludes every other optional mode.
+#[cfg(all(
+    rable_buffer_path_pair,
+    any(
+        not(rable_buffer_file),
+        not(rable_buffer_path_valid),
+        rable_buffer_bulk,
+        rable_buffer_utf8,
+        rable_buffer_stream,
+        rable_buffer_typed_tail,
+        rable_buffer_heap_map,
+    )
+))]
+compile_error!("path-pair runtime requires exclusive file and path-valid configuration");
+
 // The experimental typed-tail ABI is intentionally a separate exact object,
 // never combined with the previously supported bulk/stream/file/text modes.
 #[cfg(all(
@@ -129,7 +145,7 @@ const RELEASE: i64 = -8;
 const CAPACITY_MAX: u64 = 1024 * 1024;
 const LIVE_MAX: usize = 16;
 
-#[cfg_attr(rable_buffer_heap_map, repr(C))]
+#[cfg_attr(any(rable_buffer_heap_map, rable_buffer_path_pair), repr(C))]
 struct Buffer {
     handle: u64,
     data: *mut u8,
@@ -146,19 +162,20 @@ impl Buffer {
     };
 }
 
-#[cfg_attr(rable_buffer_heap_map, repr(C))]
+#[cfg_attr(any(rable_buffer_heap_map, rable_buffer_path_pair), repr(C))]
 struct State {
     buffers: [Buffer; LIVE_MAX],
     next_handle: u64,
 }
 
 #[cfg_attr(rable_buffer_heap_map, unsafe(export_name = "rable_map_state"))]
+#[cfg_attr(rable_buffer_path_pair, unsafe(export_name = "rable_path_buffer_state"))]
 static mut STATE: State = State {
     buffers: [const { Buffer::EMPTY }; LIVE_MAX],
     next_handle: 1,
 };
 
-#[cfg(rable_buffer_heap_map)]
+#[cfg(any(rable_buffer_heap_map, rable_buffer_path_pair))]
 const _: () = {
     assert!(core::mem::size_of::<Buffer>() == 32);
     assert!(core::mem::align_of::<Buffer>() == 8);
@@ -936,6 +953,10 @@ mod file_capability {
 
     const FILE_BIT: u64 = 1 << 63;
     const FILE_MAX: usize = 16;
+    #[cfg(rable_buffer_path_pair)]
+    const READER_LIMIT: u64 = 1 << 62;
+    #[cfg(not(rable_buffer_path_pair))]
+    const READER_LIMIT: u64 = FILE_BIT;
     const OPEN_HOST_ERROR: u64 = 1;
     const OPEN_BAD_BUFFER: u64 = 2;
     const OPEN_BAD_PATH: u64 = 3;
@@ -1242,6 +1263,11 @@ mod file_capability {
         }
 
         fn open(&mut self, source: &Buffer) -> u64 {
+            #[cfg(rable_buffer_path_pair)]
+            if path_pair_writer::live_writer() {
+                return OPEN_LIMIT;
+            }
+
             if source.len == 0 || source.len > PATH_MAX {
                 return OPEN_BAD_PATH;
             }
@@ -1259,7 +1285,7 @@ mod file_capability {
             }
             // SAFETY: len <= PATH_MAX leaves exactly room for the terminator.
             unsafe { ptr.add(source.len as usize).write_volatile(0) };
-            if self.next >= FILE_BIT {
+            if self.next >= READER_LIMIT {
                 return OPEN_LIMIT;
             }
             let Some(slot) = self.slots.iter_mut().find(|s| s.token == 0) else {
@@ -1369,6 +1395,314 @@ mod file_capability {
     pub unsafe extern "C" fn rable_file_close(file: u64) -> i64 {
         // SAFETY: caller provides the shared runtime entry invariants.
         unsafe { with_files(|files| files.close(file)) }
+    }
+    // Separate opt-in writer. It cannot be used as a read capability and
+    // never accepts a source-supplied descriptor or pointer.
+    #[cfg(rable_buffer_path_pair)]
+    mod path_pair_writer {
+        use super::*;
+
+        const MAX_PAIR_PATH: u64 = 32;
+        const MAX_IMAGE: u64 = 312;
+        const WRITER_BIT: u64 = 1 << 62;
+        const WRITER_TAG: u64 = FILE_BIT | WRITER_BIT;
+        const OPEN_EXISTS: u64 = 5;
+        const OPEN_CREATED_REJECTED: u64 = 6;
+        const OPEN_CREATED_CLOSE_ERROR: u64 = 7;
+        const OPEN_PROTOCOL: u64 = 8;
+
+        fn bounded_path(buffer: &Buffer) -> bool {
+            buffer.len <= MAX_PAIR_PATH && buffer.path_valid() != 0
+        }
+
+        // The serialized runtime validates two complete initialized owners,
+        // with no mutation or host operation. The driver/observer must retain
+        // these exact prefixes and enforce the check before acquisition.
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn rable_path_pair_validate(input: u64, output: u64) -> i64 {
+            unsafe {
+                with_state(|state| {
+                    let Some(a) = state.find(input) else {
+                        return BAD_HANDLE;
+                    };
+                    if !bounded_path(a) {
+                        return 128;
+                    }
+                    let mut first = [0u8; MAX_PAIR_PATH as usize];
+                    let len = a.len;
+                    for i in 0..len as usize {
+                        // SAFETY: the live validated prefix is initialized.
+                        first
+                            .as_mut_ptr()
+                            .add(i)
+                            .write_volatile(a.data.add(i).read());
+                    }
+                    let Some(b) = state.find(output) else {
+                        return BAD_HANDLE;
+                    };
+                    if !bounded_path(b) {
+                        return 129;
+                    }
+                    if b.len != len {
+                        return 0;
+                    }
+                    for i in 0..len as usize {
+                        if b.data.add(i).read() != first.as_ptr().add(i).read_volatile() {
+                            return 0;
+                        }
+                    }
+                    130
+                })
+            }
+        }
+
+        // Only this function can acquire a writer descriptor. A new
+        // directory entry is exclusive and no existing destination is
+        // opened/truncated; caller chooses the parent namespace.
+        unsafe fn create_raw(path: *const u8) -> i64 {
+            const O_WRONLY: u64 = 1;
+            const O_CREAT: u64 = 0o100;
+            const O_EXCL: u64 = 0o200;
+            const MODE: u64 = 0o600;
+            let result: i64;
+            // SAFETY: the compiler-private path is validated, initialized,
+            // terminated and remains live through this fixed syscall.
+            unsafe {
+                asm!("syscall",
+                    inlateout("rax") 257_i64 => result,
+                    in("rdi") AT_FDCWD,
+                    in("rsi") path,
+                    in("rdx") O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC|O_NOCTTY,
+                    in("r10") MODE,
+                    lateout("rcx") _,lateout("r11") _,options(nostack),
+                );
+            }
+            result
+        }
+
+        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        struct WriteProgress {
+            source: u64,
+            len: u64,
+            offset: u64,
+            terminal: bool,
+        }
+        impl WriteProgress {
+            const NEW: Self = Self {
+                source: 0,
+                len: 0,
+                offset: 0,
+                terminal: false,
+            };
+            fn request(
+                &mut self,
+                source: u64,
+                len: u64,
+                start: u64,
+                requested: u64,
+            ) -> Result<(), i64> {
+                if self.terminal {
+                    return Err(IO_PROTOCOL);
+                }
+                if source == 0
+                    || len == 0
+                    || len > MAX_IMAGE
+                    || start != self.offset
+                    || start >= len
+                    || requested == 0
+                    || requested > len - start
+                    || requested > 8 - start % 8
+                {
+                    return Err(FULL);
+                }
+                if self.source != 0 && (self.source != source || self.len != len) {
+                    return Err(IO_PROTOCOL);
+                }
+                self.source = source;
+                self.len = len;
+                Ok(())
+            }
+            fn complete(&mut self, raw: i64, requested: u64) -> i64 {
+                // A zero-size reply to nonempty write is terminal, not EOF
+                // or a retry. EBADF and malformed replies are protocol.
+                let actual = file_read_result(raw, requested);
+                if actual > 0 {
+                    self.offset = self.offset.wrapping_add(actual as u64);
+                } else {
+                    self.terminal = true;
+                }
+                actual
+            }
+        }
+
+        struct Writer {
+            token: u64,
+            fd: OwnedFd,
+            progress: WriteProgress,
+        }
+        struct WriterTable {
+            next: u64,
+            live: Option<Writer>,
+        }
+        static mut WRITER: WriterTable = WriterTable {
+            next: 1,
+            live: None,
+        };
+        unsafe fn with_writer<R>(f: impl FnOnce(&mut WriterTable) -> R) -> R {
+            // SAFETY: same serialized runtime entry as FILES and STATE.
+            f(unsafe { &mut *(&raw mut WRITER) })
+        }
+        pub(super) fn live_writer() -> bool {
+            // Called by existing reader-open only in this opt-in mode,
+            // without a live borrow of WRITER.
+            unsafe { with_writer(|table| table.live.is_some()) }
+        }
+
+        impl WriterTable {
+            fn open(&mut self, path_buffer: &Buffer) -> u64 {
+                if !bounded_path(path_buffer) {
+                    return OPEN_BAD_PATH;
+                }
+                if self.live.is_some() || self.next >= WRITER_BIT {
+                    return OPEN_LIMIT;
+                }
+                let len = path_buffer.len as usize;
+                let mut terminated = MaybeUninit::<[u8; MAX_PAIR_PATH as usize + 1]>::uninit();
+                let path = terminated.as_mut_ptr().cast::<u8>();
+                for i in 0..len {
+                    // SAFETY: source initialized, destination private.
+                    unsafe {
+                        path.add(i).write_volatile(path_buffer.data.add(i).read());
+                    }
+                }
+                // SAFETY: room for terminator and initialized prefix.
+                unsafe {
+                    path.add(len).write_volatile(0);
+                }
+                let result = unsafe { create_raw(path) };
+                let fd = match result {
+                    -17 => return OPEN_EXISTS,  // EEXIST
+                    -9 => return OPEN_PROTOCOL, // AT_FDCWD, owned ABI: EBADF is inconsistent
+                    -4095..=-1 => return OPEN_HOST_ERROR,
+                    0..=2147483647 => OwnedFd(result),
+                    _ => return OPEN_PROTOCOL,
+                };
+                // On an ordinary post-create policy refusal, retire the
+                // new descriptor but do not delete the new empty entry.
+                if regular(&fd).is_none() || !supported_filesystem(&fd) {
+                    return match file_close_result(fd.close()) {
+                        0 => OPEN_CREATED_REJECTED,
+                        IO_ERROR => OPEN_CREATED_CLOSE_ERROR,
+                        _ => OPEN_PROTOCOL,
+                    };
+                }
+                let token = WRITER_TAG | self.next;
+                self.next = self.next.wrapping_add(1); // <= WRITER_BIT
+                self.live = Some(Writer {
+                    token,
+                    fd,
+                    progress: WriteProgress::NEW,
+                });
+                token
+            }
+        }
+
+        /// No source-supplied flags, mode, pointers or descriptors.
+        /// Requires completed reader acquisition/retirement in this mode.
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn rable_file_create_new(path: u64) -> u64 {
+            unsafe {
+                if with_files(|files| files.slots.iter().any(|slot| slot.token != 0)) {
+                    return OPEN_LIMIT;
+                }
+                with_state(|state| {
+                    let Some(path) = state.find(path) else {
+                        return OPEN_BAD_BUFFER;
+                    };
+                    with_writer(|writers| writers.open(path))
+                })
+            }
+        }
+
+        /// The stable initialized image owner must be retained immutable by
+        /// the sealed driver. This runtime checks identity, len, offset and
+        /// chunk residual, but cannot prove caller immutability itself.
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn rable_file_write_from(
+            writer: u64,
+            source: u64,
+            start: u64,
+            requested: u64,
+        ) -> i64 {
+            unsafe {
+                with_writer(|writers| {
+                    let Some(live) = writers.live.as_mut().filter(|w| w.token == writer) else {
+                        return BAD_HANDLE;
+                    };
+                    with_state(|state| {
+                        let Some(buffer) = state.find(source) else {
+                            return BAD_READ_BUFFER;
+                        };
+                        if let Err(error) =
+                            live.progress.request(source, buffer.len, start, requested)
+                        {
+                            return error;
+                        }
+                        let raw: i64;
+                        // SAFETY: exclusive writer descriptor and stable source
+                        // owner; positive range inside initialized bytes, at most
+                        // one chunk residual. No kernel write into source memory.
+                        asm!("syscall",inlateout("rax") 1_i64=>raw,
+                        in("rdi") live.fd.0,
+                        in("rsi") buffer.data.add(start as usize),
+                        in("rdx") requested,
+                        lateout("rcx") _,lateout("r11") _,options(nostack));
+                        live.progress.complete(raw, requested)
+                    })
+                })
+            }
+        }
+
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn rable_file_writer_close(writer: u64) -> i64 {
+            unsafe {
+                with_writer(|writers| {
+                    if !writers.live.as_ref().is_some_and(|w| w.token == writer) {
+                        return BAD_HANDLE;
+                    }
+                    let Some(live) = writers.live.take() else {
+                        return IO_PROTOCOL;
+                    };
+                    file_close_result(live.fd.close())
+                })
+            }
+        }
+
+        #[cfg(test)]
+        #[test]
+        fn writer_progress_only_exact_positive_residuals_and_terminal() {
+            for response in [-4096, -9, -5, 0, 1, 2, 8, 9] {
+                let mut s = WriteProgress::NEW;
+                assert_eq!(s.request(17, 312, 0, 8), Ok(()));
+                let actual = s.complete(response, 8);
+                if (1..=8).contains(&response) {
+                    assert_eq!(actual, response);
+                    assert_eq!(s.offset, response as u64);
+                    assert_eq!(s.request(17, 312, s.offset, 8 - s.offset % 8), Ok(()));
+                    assert_eq!(s.request(18, 312, s.offset, 1), Err(IO_PROTOCOL));
+                } else {
+                    assert_eq!(s.offset, 0);
+                    assert!(s.terminal);
+                    assert_eq!(s.request(17, 312, 0, 1), Err(IO_PROTOCOL));
+                }
+            }
+            let mut s = WriteProgress::NEW;
+            assert_eq!(s.request(1, 312, 0, 9), Err(FULL));
+            assert_eq!(s.request(1, 312, 0, 0), Err(FULL));
+            assert_eq!(s.request(1, 313, 0, 1), Err(FULL));
+            assert_eq!(s.request(1, 312, 1, 1), Err(FULL));
+            assert_eq!(s.source, 0);
+        }
     }
 }
 
