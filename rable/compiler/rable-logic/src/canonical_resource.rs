@@ -3,6 +3,7 @@
 //! interpreted; resource contracts are checked on actual reachable calls.
 //! This is not a universal proof of resource helpers on arbitrary arguments,
 //! an unbounded allocation theorem, or native admission.
+mod audit;
 use crate::canonical_pure::{CanonicalPureError, VerifiedCanonicalPure};
 use rable_mir::canonical_program::CanonicalProgram;
 use rable_mir::resource_program::MAX_WORK;
@@ -155,6 +156,7 @@ pub fn verify_canonical_resource<'proof, 'graph>(
         }
         match report.completion {
             Completion::Returned(_) => {
+                audit::check_history(graph, &responses, &observation)?;
                 if observation.missing_reserve.is_some() || !report.live.is_empty() {
                     return Err(CanonicalResourceError::Boundary);
                 }
@@ -162,6 +164,7 @@ pub fn verify_canonical_resource<'proof, 'graph>(
                 ordinary_complete |= !observation.ordinary_calls.is_empty();
             }
             Completion::Incomplete(Incomplete::MissingReserveResponse) => {
+                audit::check_history(graph, &responses, &observation)?;
                 let boundary = observation
                     .missing_reserve
                     .as_ref()
