@@ -39,6 +39,10 @@ pub(super) enum Word {
     ExclusiveLoan,
     OwnedResult,
     UnitResult,
+    // Private caller-owned aggregate result pointer and zero sentinel.
+    // These are not source integer lanes and cannot enter scalar envelopes.
+    HiddenResultSlot,
+    HiddenResultSentinel,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct Signature {
@@ -59,6 +63,19 @@ impl Signature {
                 .iter()
                 .chain([&self.result])
                 .all(|w| matches!(w, Word::U64 | Word::Bool))
+    }
+    fn checked_copy(&self) -> bool {
+        if self.result == Word::HiddenResultSentinel
+            && self.params.first() == Some(&Word::HiddenResultSlot)
+        {
+            let scalar = Self {
+                params: self.params[1..].to_vec(),
+                result: Word::U64,
+            };
+            scalar.scalar()
+        } else {
+            self.scalar()
+        }
     }
     fn scalar(&self) -> bool {
         self.params.iter().chain([&self.result]).all(|w| {
@@ -244,6 +261,13 @@ pub(super) enum Flavor {
         wrapper_id: usize,
         source_id: usize,
     },
+    /// Selected original report Copy closure. Only the private hidden result
+    /// transport differs from the checked scalar export; source nominal
+    /// shapes remain owned by the retained verified closure.
+    CheckedCopyClosure {
+        wrapper_id: usize,
+        source_id: usize,
+    },
     /// Original bounded line report: same fixed read framing, four ordered
     /// inspected fields, and at most sixteen single-byte writes.
     LineReportMain {
@@ -364,6 +388,21 @@ fn bounds(input: RelocText<'_>) -> Result<(), String> {
             return Err("O0 reloc object duplicate or ambiguous import identity".into());
         }
     }
+    if !matches!(input.flavor, Flavor::CheckedCopyClosure { .. })
+        && input
+            .definitions
+            .iter()
+            .map(|d| &d.signature)
+            .chain(input.imports.iter().map(|i| &i.signature))
+            .any(|s| {
+                s.params
+                    .iter()
+                    .chain([&s.result])
+                    .any(|w| matches!(w, Word::HiddenResultSlot | Word::HiddenResultSentinel))
+            })
+    {
+        return Err("O0 hidden result wire outside exact checked Copy closure".into());
+    }
     let exports = input
         .definitions
         .iter()
@@ -422,7 +461,12 @@ fn bounds(input: RelocText<'_>) -> Result<(), String> {
         Flavor::CheckedScalarClosure {
             wrapper_id,
             source_id,
+        }
+        | Flavor::CheckedCopyClosure {
+            wrapper_id,
+            source_id,
         } => {
+            let copy = matches!(input.flavor, Flavor::CheckedCopyClosure { .. });
             let root = defs
                 .get(&source_id)
                 .ok_or("O0 checked closure original selected source absent")?;
@@ -435,7 +479,23 @@ fn bounds(input: RelocText<'_>) -> Result<(), String> {
                 || input.definitions[0].id != wrapper_id
                 || input.definitions[1].id != source_id
                 || root.signature != exports[0].signature
-                || input.definitions.iter().any(|d| !d.signature.scalar())
+                || !root.signature.scalar()
+                || input.definitions.iter().any(|d| {
+                    if copy {
+                        d.signature.params.len() > 6 || !d.signature.checked_copy()
+                    } else {
+                        !d.signature.scalar()
+                    }
+                })
+                || copy
+                    && (root.signature
+                        != line_report_import(CHECKED_COMPANION_IMPORT)
+                            .expect("fixed report ABI")
+                            .1
+                        || !input
+                            .definitions
+                            .iter()
+                            .any(|d| d.signature.result == Word::HiddenResultSentinel))
                 || input.calls.iter().any(|c| c.callee == wrapper_id)
             {
                 return Err("O0 checked closure wrapper/source catalog differs".into());
@@ -658,7 +718,8 @@ fn bounds(input: RelocText<'_>) -> Result<(), String> {
 }
 
 fn name(id: usize, global: bool, flavor: Flavor) -> String {
-    if let Flavor::CheckedScalarClosure { wrapper_id, .. } = flavor
+    if let Flavor::CheckedScalarClosure { wrapper_id, .. }
+    | Flavor::CheckedCopyClosure { wrapper_id, .. } = flavor
         && id == wrapper_id
     {
         return "rable_entry_scalar".into();

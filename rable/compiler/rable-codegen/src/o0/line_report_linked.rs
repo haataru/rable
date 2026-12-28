@@ -1,11 +1,12 @@
 //! Original bounded LineReport own caller and complete source/model corpus.
-//! No linked companion is admitted here yet: selected aggregate callback
-//! binding is a distinct prerequisite. No launch, fallback or public route.
+//! Linked validation requires the distinct source-bound selected Copy
+//! companion raw-machine gate. No launch, fallback or public route.
 use super::{
     asm::{
         Assembler, Condition as C, FunctionId, IntegerWidth, Label, Register as G, ShiftDirection,
         Signedness,
     },
+    checked_copy_companion::Companion,
     io_abi::{LineProfile, SourceWord, checked_query, plan_line, report_byte},
     line_callback_plan::{Plan, Source, prepare},
     line_exit_linked::{framed_line, schedule},
@@ -442,10 +443,12 @@ pub(super) fn compare_linked_data(
         failures: 0,
         incomplete: 0,
     };
-    if model_linux_pure_line_report_elf(image, FUEL, &[], &[]).is_ok()
-        || model_linux_pure_line_report_elf(image, FUEL, &[Stdin::Byte(88)], &[]).is_ok()
-    {
-        return Err(err("incomplete original report read fabricated terminal"));
+    for reads in [&[][..], &[Stdin::Byte(88)][..]] {
+        match model_linux_pure_line_report_elf(image, FUEL, reads, &[]) {
+            Err(why) if why.contains("stream read schedule exhausted") => {}
+            Err(why) => return Err(format!("unexpected incomplete report read: {why}")),
+            Ok(_) => return Err(err("incomplete original report read fabricated terminal")),
+        }
     }
     for case in cases {
         let expected = plan.observe(&case.reads)?;
@@ -463,8 +466,10 @@ pub(super) fn compare_linked_data(
             .map_err(|_| err("original abstract report extent differs"))?;
         let actual = model_linux_pure_line_report_elf(image, FUEL, &reads, &case.writes);
         if observed.completion == Completion::Incomplete {
-            if actual.is_ok() {
-                return Err(err("incomplete report write fabricated normal terminal"));
+            match actual {
+                Err(why) if why.contains("report write schedule exhausted") => {}
+                Err(why) => return Err(format!("unexpected incomplete report write: {why}")),
+                Ok(_) => return Err(err("incomplete report write fabricated normal terminal")),
             }
             count.incomplete += 1;
             continue;
@@ -541,6 +546,23 @@ pub(super) fn compare_linked_data(
     }
     Ok(count)
 }
+/// Only the exact retained own companion may satisfy the combined report
+/// observation. Diagnostic comparison alone does not grant this binding.
+fn validate_combined(
+    proof: &LineReportStatusProof,
+    caller: &ReportCaller<'_>,
+    companion: &Companion<'_>,
+    image: &[u8],
+) -> R<Counts> {
+    caller.check(proof)?;
+    if caller.selected() != companion.selected() {
+        return Err(err(
+            "original report caller/companion selected identity differs",
+        ));
+    }
+    companion.audit_linked_image(proof, image)?;
+    compare_linked_data(proof, caller, image)
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -613,5 +635,50 @@ mod tests {
         // ET_REL caller data alone has no executable aggregate companion and
         // must never satisfy the linked model comparison.
         assert!(compare_linked_data(&p, &c, c.object()).is_err());
+    }
+    #[test]
+    fn original_raw_echo_report_own_copy_companion_actual_linked_model_no_host() {
+        let p = proof();
+        let c = ReportCaller::build(&p).unwrap();
+        let companion = Companion::build(&p).unwrap();
+        assert_eq!(companion.selected(), c.selected());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("report-model-data");
+        let runtime = crate::io_link::compile_runtime().unwrap();
+        crate::link_parts_with_helper(
+            c.object(),
+            None,
+            Some(&runtime),
+            Some(companion.object()),
+            &path,
+        )
+        .unwrap();
+        let image = std::fs::read(path).unwrap();
+        assert_eq!(
+            validate_combined(&p, &c, &companion, &image).unwrap(),
+            Counts {
+                complete: 1863,
+                failures: 272,
+                incomplete: 136
+            }
+        );
+        let f = ElfFile64::<cranelift_object::object::Endianness>::parse(&*image).unwrap();
+        let offset = |name| {
+            let symbol = f.symbols().find(|s| s.name() == Ok(name)).unwrap();
+            let section = f.section_by_index(symbol.section_index().unwrap()).unwrap();
+            let (off, _) = section.file_range().unwrap();
+            usize::try_from(off + symbol.address() - section.address()).unwrap()
+        };
+        let mut bad = image.clone();
+        bad[offset(MAIN) + c.projection.calls[0].opcode_offset + 1] ^= 1;
+        assert!(validate_combined(&p, &c, &companion, &bad).is_err());
+        let mut bad = image.clone();
+        bad[offset("rable_entry_scalar")] ^= 1;
+        assert!(validate_combined(&p, &c, &companion, &bad).is_err());
+        let mut bad = image.clone();
+        bad[offset(&format!("rable_fn_{}", companion.selected()))] ^= 1;
+        assert!(validate_combined(&p, &c, &companion, &bad).is_err());
+        assert!(validate_combined(&proof(), &c, &companion, &image).is_err());
+        assert!(validate_combined(&p, &c, &companion, companion.object()).is_err());
     }
 }
