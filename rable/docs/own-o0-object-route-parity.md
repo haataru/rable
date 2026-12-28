@@ -169,3 +169,29 @@ than using a fallback. Model tests cover sparse original IDs with repeated
 nested calls across all eight widths and Bool, signed division guard and
 actual metadata/byte tamper, exact opt-in sparse identity tests against the
 old model; no host or public/default switch. Candidate source uncompiled.
+
+## Explicit experimental selected direct transport routes
+
+The accepted private selected direct models `3c3fa0e3`, `69a237c9` and
+`c3303f2d` separately cover six, eight and thirty-two internal scalar words.
+This source candidate exposes exactly those original model-bound routes via
+`OwnO0ObjectRoute::{ClosedWideDirect, ClosedWideDirectStack8,
+ClosedWideDirectStack32}` under the existing non-default feature. No new
+external argument or checked-wrapper ABI is introduced: the selected original
+non-main root remains parameterless; all helpers have scalar-only canonical
+word signatures, original verified+total source and unchanged bounded acyclic
+closure. Every route independently models actual extracted original object
+text and compares the complete call/argument/full result/write chronology.
+
+Route identity is derived from the retained exact transport candidate, not
+inferred from a fallback or selected by the first successful compiler. A
+request rejected by the narrower route is returned as an error rather than
+retried using a wider transport. Original proof-instance identity, selected
+source ID/name and empty external word sample remain mandatory. The default
+six-word ordinary wide direct producer, legacy scalar direct and checked
+external object producer retain their existing restrictions. The narrow
+positive stack-load encoder is accessible only for exact original formal
+positions in the opt-in selected transport. Aggregate, borrow, ranked-loop
+and Unit body parity, arbitrary external callers and all production/default
+object routes remain open. No files/linker/host or generated execution. New
+normal feature integration checks are source-only until the guard passes.

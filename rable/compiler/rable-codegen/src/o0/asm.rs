@@ -560,7 +560,7 @@ impl Assembler {
 
     /// Internal scalar-only selected proof transport. No ordinary positive
     /// displacement API, no entry pointer, no stores outside local frames.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-experimental"))]
     pub(super) fn load_internal_wide_stack_word(
         &mut self,
         position: usize,

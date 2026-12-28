@@ -1,7 +1,7 @@
 //! Private closed wide scalar direct-call O0 emitter. Retains the exact
 //! original source function/check/site identities across independently linked
 //! frames; no default/public backend selection, fallback or host execution.
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-experimental"))]
 use super::wide_call_catalog::selected_ids;
 use super::{
     asm::{Condition, FunctionId, Register, RelocatableFunction, link_functions},
@@ -456,7 +456,7 @@ pub(super) struct RawWideEmission {
     pub(super) max_chain_bytes: usize,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-experimental"))]
 pub(super) fn emit_selected_wide(
     proof: &VerifiedProgram,
     entry: usize,
@@ -473,7 +473,7 @@ pub(super) fn emit_selected_wide(
     emit_raw(proof, &bodies, &abi, ScalarTransport::Register6)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-experimental"))]
 pub(super) fn emit_selected_wide_stack8(
     proof: &VerifiedProgram,
     entry: usize,
@@ -490,7 +490,7 @@ pub(super) fn emit_selected_wide_stack8(
     emit_raw(proof, &bodies, &abi, ScalarTransport::Stack8)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-experimental"))]
 pub(super) fn emit_selected_wide_stack32(
     proof: &VerifiedProgram,
     entry: usize,
@@ -553,11 +553,11 @@ fn emit_raw(
                 if i < 8 {
                     emit.a.load_external_stack_word(i).map_err(asm_err)?;
                 } else {
-                    #[cfg(test)]
+                    #[cfg(any(test, feature = "own-o0-experimental"))]
                     emit.a
                         .load_internal_wide_stack_word(i, frame.parameters().len())
                         .map_err(asm_err)?;
-                    #[cfg(not(test))]
+                    #[cfg(not(any(test, feature = "own-o0-experimental")))]
                     return Err(err("stack32 only private original proof route"));
                 }
                 Register::Rax

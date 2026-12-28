@@ -154,3 +154,99 @@ fn feature_selected_checked_sample_full_status_value_and_late_stack_rejection() 
         Err(OwnO0Error::RouteRejected(_))
     ));
 }
+
+#[test]
+fn feature_selected_wide_direct_explicit_six_eight_thirty_two_word_routes() {
+    use OwnO0ObjectRoute::*;
+    use rable_semantics::O0CallEvent;
+    for (arity, route) in [
+        (6, ClosedWideDirect),
+        (8, ClosedWideDirectStack8),
+        (32, ClosedWideDirectStack32),
+    ] {
+        let formals = (0..arity - 1)
+            .map(|i| format!("a{i}:u64"))
+            .chain(["last:i16".to_string()])
+            .collect::<Vec<_>>()
+            .join(",");
+        let args = |base: u64| {
+            (base..base + arity as u64 - 1)
+                .map(|v| v.to_string())
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        let source = format!(
+            "#[verified] #[total] fn unused()->u64 ensures{{result==0}}{{return 0;}}
+             #[verified] #[total] fn leaf({formals})->i16 ensures{{result==last}}{{return last;}}
+             #[verified] #[total] fn chosen()->i16 ensures{{result==-32768}}{{let x:i16=leaf({},-32768);return leaf({},x);}}",
+            args(1), args(101)
+        );
+        let p = proof(&source);
+        let c = compile_experimental_own_o0_object(&p, route, "chosen", &[]).unwrap();
+        rel(c.bytes());
+        assert_eq!(c.route(), route);
+        assert_eq!(c.selected_entry(), "chosen");
+        assert_eq!(c.selected_source_id(), 2);
+        let full = (-32768i64) as u64;
+        assert_eq!(c.closed_return_word(), Some(full));
+        assert!(c.modeled_words().is_empty());
+        assert!(c.checked_observation().is_none());
+        let observed = c.direct_observation().unwrap();
+        assert_eq!(observed.max_depth, 2);
+        assert_eq!(
+            observed
+                .events
+                .iter()
+                .filter_map(|e| if let O0CallEvent::Enter { function, args, .. } = e {
+                    Some((*function, args.clone()))
+                } else {
+                    None
+                })
+                .collect::<Vec<_>>(),
+            [
+                (2, vec![]),
+                (1, (1..arity as u64).chain([full]).collect()),
+                (1, (101..101 + arity as u64 - 1).chain([full]).collect()),
+            ]
+        );
+        assert_eq!(
+            observed
+                .events
+                .iter()
+                .filter(|e| matches!(e, O0CallEvent::Destination{value,..} if *value==full))
+                .count(),
+            2
+        );
+        c.check_binding(&p, route, "chosen", &[]).unwrap();
+        assert_eq!(
+            c.bytes(),
+            compile_experimental_own_o0_object(&p, route, "chosen", &[])
+                .unwrap()
+                .bytes()
+        );
+        assert!(
+            c.check_binding(&proof(&source), route, "chosen", &[])
+                .is_err()
+        );
+        assert!(c.check_binding(&p, route, "unused", &[]).is_err());
+        assert!(c.check_binding(&p, route, "chosen", &[0]).is_err());
+        assert!(compile_experimental_own_o0_object(&p, route, "chosen", &[0]).is_err());
+        for (limit, alternative) in [
+            (6, ClosedWideDirect),
+            (8, ClosedWideDirectStack8),
+            (32, ClosedWideDirectStack32),
+        ] {
+            if alternative != route {
+                assert!(c.check_binding(&p, alternative, "chosen", &[]).is_err());
+            }
+            if arity > limit {
+                assert!(matches!(
+                    compile_experimental_own_o0_object(&p, alternative, "chosen", &[]),
+                    Err(OwnO0Error::RouteRejected(_))
+                ));
+            }
+        }
+        assert!(compile_experimental_own_o0_object(&p, ClosedScalarDirect, "chosen", &[]).is_err());
+        assert!(compile_experimental_own_o0_object(&p, CheckedScalar, "chosen", &[]).is_err());
+    }
+}

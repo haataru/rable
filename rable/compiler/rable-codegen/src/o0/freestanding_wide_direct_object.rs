@@ -57,7 +57,7 @@ fn ranges(emission: &WideDirectEmission) -> Vec<object::FunctionRange> {
         .collect()
 }
 #[derive(Debug)]
-struct Candidate {
+pub(super) struct Candidate {
     original: Program,
     entry: String,
     selected: usize,
@@ -66,9 +66,19 @@ struct Candidate {
     bytes: Vec<u8>,
 }
 impl Candidate {
+    #[cfg(feature = "own-o0-experimental")]
+    pub(super) fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+    #[cfg(feature = "own-o0-experimental")]
+    pub(super) fn transport(&self) -> ScalarTransport {
+        self.transport
+    }
+    #[cfg(test)]
     fn build(proof: &VerifiedProgram, entry: &str) -> Result<Self, String> {
         Self::build_for_transport(proof, entry, false)
     }
+    #[cfg(test)]
     fn build_for_transport(
         proof: &VerifiedProgram,
         entry: &str,
@@ -84,7 +94,7 @@ impl Candidate {
             },
         )
     }
-    fn build_mode(
+    pub(super) fn build_mode(
         proof: &VerifiedProgram,
         entry: &str,
         transport: ScalarTransport,
@@ -110,7 +120,7 @@ impl Candidate {
         c.check_binding(proof, entry)?;
         Ok(c)
     }
-    fn check_binding(&self, proof: &VerifiedProgram, entry: &str) -> Result<(), String> {
+    pub(super) fn check_binding(&self, proof: &VerifiedProgram, entry: &str) -> Result<(), String> {
         if self.original != *proof.program()
             || self.entry != entry
             || self.selected != selected(proof, entry)?
@@ -131,7 +141,7 @@ impl Candidate {
             },
         )
     }
-    fn observe(
+    pub(super) fn observe(
         &self,
         proof: &VerifiedProgram,
         entry: &str,
@@ -152,6 +162,7 @@ impl Candidate {
         }
     }
 }
+#[cfg(test)]
 fn proof(source: &str) -> VerifiedProgram {
     let p = rable_mir::lower(&rable_syntax::parse(source).unwrap()).unwrap();
     let r = rable_logic::verify(&p);

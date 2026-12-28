@@ -71,7 +71,7 @@ fn visit(
 /// Exact original IDs from stored calls, including proof-dead sites.
 /// This only selects the closure; build still independently validates
 /// frame shape, source calls, guards, acyclicity and chain limits.
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-experimental"))]
 pub(super) fn selected_ids(
     proof: &VerifiedProgram,
     entry: usize,
@@ -144,7 +144,7 @@ impl<'p> WideCallCatalog<'p> {
         Self::build(proof, entry, &scratch, ScalarTransport::Register6)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-experimental"))]
     pub(super) fn from_selected_proof(
         proof: &'p VerifiedProgram,
         entry: usize,
@@ -156,7 +156,7 @@ impl<'p> WideCallCatalog<'p> {
         Self::build(proof, entry, scratch, ScalarTransport::Register6)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-experimental"))]
     pub(super) fn from_selected_stack8_proof(
         proof: &'p VerifiedProgram,
         entry: usize,
@@ -167,7 +167,7 @@ impl<'p> WideCallCatalog<'p> {
         }
         Self::build(proof, entry, scratch, ScalarTransport::Stack8)
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-experimental"))]
     pub(super) fn from_selected_stack32_proof(
         proof: &'p VerifiedProgram,
         entry: usize,

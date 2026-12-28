@@ -14,7 +14,7 @@ use rable_semantics::{
     WidthGuardRegion, compare_model_return, execute, execute_closed_o0_wide_calls,
     model_closed_o0_wide_calls_elf,
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-experimental"))]
 use rable_semantics::{
     execute_selected_o0_stack8_calls, execute_selected_o0_stack32_calls,
     execute_selected_o0_wide_calls, model_selected_o0_stack8_calls_elf,
@@ -330,7 +330,7 @@ pub(super) fn validate_emission(
 /// Selected original parameterless freestanding object data model. The own
 /// emitted object text has already been extracted and symbol-bound by the
 /// object gate; compare all original call/argument/result/store chronology.
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-experimental"))]
 pub(super) fn validate_selected_emission(
     proof: &VerifiedProgram,
     entry: &str,
@@ -339,7 +339,7 @@ pub(super) fn validate_selected_emission(
 ) -> Result<O0MachineObservation, String> {
     validate_selected_transport(proof, entry, bytes, candidate, ScalarTransport::Register6)
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-experimental"))]
 pub(super) fn validate_selected_stack8_emission(
     proof: &VerifiedProgram,
     entry: &str,
@@ -348,7 +348,7 @@ pub(super) fn validate_selected_stack8_emission(
 ) -> Result<O0MachineObservation, String> {
     validate_selected_transport(proof, entry, bytes, candidate, ScalarTransport::Stack8)
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-experimental"))]
 pub(super) fn validate_selected_stack32_emission(
     proof: &VerifiedProgram,
     entry: &str,
@@ -357,7 +357,7 @@ pub(super) fn validate_selected_stack32_emission(
 ) -> Result<O0MachineObservation, String> {
     validate_selected_transport(proof, entry, bytes, candidate, ScalarTransport::Stack32)
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-experimental"))]
 fn validate_selected_transport(
     proof: &VerifiedProgram,
     entry: &str,

@@ -33,7 +33,7 @@ pub(super) mod experimental_object;
 #[cfg(test)]
 mod fixed_smoke;
 mod freestanding_object;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-experimental"))]
 mod freestanding_wide_direct_object;
 mod loop_artifact;
 #[cfg(test)]

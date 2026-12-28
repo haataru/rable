@@ -15,18 +15,18 @@ fn err(reason: &str) -> String {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum ScalarTransport {
     Register6,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-experimental"))]
     Stack8,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-experimental"))]
     Stack32,
 }
 impl ScalarTransport {
     pub(super) const fn limit(self) -> usize {
         match self {
             Self::Register6 => 6,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "own-o0-experimental"))]
             Self::Stack8 => 8,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "own-o0-experimental"))]
             Self::Stack32 => 32,
         }
     }
