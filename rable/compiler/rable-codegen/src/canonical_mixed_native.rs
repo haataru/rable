@@ -291,6 +291,10 @@ impl<'a> ScalarCompanion<'a> {
         // with the same ABI can be substituted for the selected companion.
         let declaration = self.declaration(module)?;
         let callee = module.declare_func_in_func(declaration, b.func);
+        // The companion is a compiler-generated closed object in the same
+        // private static image, never an externally loaded symbol. Emit a
+        // direct PC-relative call for exact relocation/decoder binding.
+        b.func.dfg.ext_funcs[callee].colocated = true;
         let signature = &b.func.dfg.signatures[b.func.dfg.ext_funcs[callee].signature];
         if args.len() != self.abi.params.len() || *signature != self.abi.signature() {
             return Err("mixed scalar call signature mismatch".into());
@@ -390,6 +394,25 @@ mod tests {
         module
             .define_function(entry, &mut context)
             .map_err(|why| why.to_string())?;
+        let compiled = context
+            .compiled_code()
+            .ok_or("missing scalar bridge machine code")?;
+        let [relocation] = compiled.buffer.relocs() else {
+            return Err("scalar bridge requires exactly one actual call relocation".into());
+        };
+        let at = usize::try_from(
+            relocation
+                .offset
+                .checked_sub(1)
+                .ok_or("scalar bridge relocation lacks opcode")?,
+        )
+        .map_err(|_| "scalar bridge offset overflow")?;
+        if relocation.kind != cranelift_codegen::binemit::Reloc::X86CallPCRel4
+            || relocation.addend != -4
+            || compiled.code_buffer().get(at..at + 5) != Some(&[0xe8, 0, 0, 0, 0])
+        {
+            return Err("scalar bridge is not a direct PC-relative call".into());
+        }
         let bytes = module.finish().emit().map_err(|why| why.to_string())?;
         buffer_link::validate_object(&bytes, &[SYMBOL].into(), &["rable_main"].into())?;
         let file = ElfFile64::<cranelift_object::object::Endianness>::parse(&*bytes)
