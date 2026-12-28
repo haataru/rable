@@ -70,7 +70,7 @@ mod own_fold_copy;
 pub use own_fold_copy::{
     FoldCopyActivity, FoldCopyBlock, FoldCopyBranch, FoldCopyCall, FoldCopyEdge, FoldCopyEdgeKind,
     FoldCopyEvent, FoldCopyFrame, FoldCopyId, FoldCopyNamespace, FoldCopyOrigin, FoldCopyResult,
-    FoldCopyRoot, FoldCopyStats, OwnFoldCopyPlan,
+    FoldCopyRoot, FoldCopyStats, OwnFoldCopyPlan, decode_fold_copy_branches,
 };
 mod file_fold_report_ledger;
 mod file_fold_scratch;

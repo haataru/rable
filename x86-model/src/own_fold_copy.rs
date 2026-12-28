@@ -265,6 +265,53 @@ fn allowed(m: M) -> bool {
                 | M::Ret
         )
 }
+/// Independent decoding of exact unresolved own callback text for its
+/// branch map. Local E8 placeholders are not resolved here. The whole linked
+/// validator re-decodes actual ranges and targets again.
+#[doc(hidden)]
+pub fn decode_fold_copy_branches(bytes: &[u8]) -> Result<BTreeMap<usize, FoldCopyBranch>> {
+    use super::{Decoder, DecoderOptions};
+    if bytes.is_empty() || bytes.len() > 1024 * 1024 {
+        return err("own fold Copy raw branch decode extent");
+    }
+    let mut result = BTreeMap::new();
+    let mut offsets = BTreeSet::new();
+    let mut decoder = Decoder::with_ip(64, bytes, 0, DecoderOptions::NONE);
+    while decoder.can_decode() {
+        let i = decoder.decode();
+        let m = i.mnemonic();
+        let off = i.ip() as usize;
+        if i.is_invalid()
+            || !allowed(m)
+            || !offsets.insert(off)
+            || i.has_lock_prefix()
+            || i.has_rep_prefix()
+            || i.has_repne_prefix()
+            || i.segment_prefix() != R::None
+        {
+            return err("own fold Copy raw closed instruction decode differs");
+        }
+        if m == M::Jmp || branch_kind(m) {
+            let target = usize::try_from(Cpu::target(&i)?)
+                .map_err(|_| "own fold Copy raw branch target extent")?;
+            if target >= bytes.len() || branch_kind(m) && target as u64 == i.next_ip() {
+                return err("own fold Copy raw direct branch target outside body");
+            }
+            result.insert(
+                off,
+                FoldCopyBranch {
+                    target,
+                    conditional: branch_kind(m),
+                    source: None,
+                },
+            );
+        }
+    }
+    if result.values().any(|b| !offsets.contains(&b.target)) {
+        return err("own fold Copy raw branch target inside instruction");
+    }
+    Ok(result)
+}
 fn prologue_end(f: &FoldCopyFrame) -> usize {
     if f.frame_bytes == 0 { 4 } else { 11 }
 }
