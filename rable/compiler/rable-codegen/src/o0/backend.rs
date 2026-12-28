@@ -553,7 +553,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires explicit fixed no-launch own O0 resource link/model preflight"]
     fn fixed_resource_route_retains_exact_proof_image_and_history_set_no_launch() {
         use VerifiedResourceRoute::*;
         use rable_logic::{
