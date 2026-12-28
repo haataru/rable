@@ -10,6 +10,8 @@ use std::fmt;
 mod copy_stack;
 #[path = "asm/mixed.rs"]
 pub(super) mod mixed;
+#[path = "asm/nested_mixed.rs"]
+pub(super) mod nested_mixed;
 #[path = "asm/resource.rs"]
 pub(super) mod resource;
 pub(super) use copy_stack::{
