@@ -31,6 +31,13 @@ pub(super) enum Mode {
 }
 #[derive(Clone, Copy, Debug)]
 pub(super) enum SourceProof<'p> {
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "normal Map selects the explicit tiered emitter; original narrow Map retained for independent legacy tests"
+        )
+    )]
     Map(&'p VerifiedHeapMap),
     Set(&'p VerifiedHeapSet),
 }

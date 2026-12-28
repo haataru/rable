@@ -707,7 +707,9 @@ pub(super) enum Flavor {
     },
     /// Original packed mutation graph, separate typed exit sidecar and fixed
     /// write/truncate helper imports, never a Vector admission.
-    TypedMutationGraph { entry_id: usize },
+    TypedMutationGraph {
+        entry_id: usize,
+    },
     /// First exact nested mixed source: three resource function definitions,
     /// fixed runtime imports and two distinct checked pure roots.
     #[cfg_attr(
@@ -743,13 +745,6 @@ pub(super) enum Flavor {
     HeapIterator {
         entry_id: usize,
     },
-    #[cfg_attr(
-        not(test),
-        allow(
-            dead_code,
-            reason = "shared exact relocation validator retains test-only flavor constructors"
-        )
-    )]
     HeapAssociative {
         entry_id: usize,
         set: bool,
@@ -769,13 +764,6 @@ pub(super) enum Flavor {
         entry_id: usize,
     },
     /// Original tiered/typed Map only. Typed owner kinds remain in caller proof metadata; runtime imports use the unchanged full-word wire ABI.
-    #[cfg_attr(
-        not(test),
-        allow(
-            dead_code,
-            reason = "shared exact relocation validator retains test-only flavor constructors"
-        )
-    )]
     HeapWideMap {
         entry_id: usize,
         typed: bool,

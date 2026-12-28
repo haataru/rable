@@ -3,14 +3,14 @@
 //! instruction bytes, fixed frame addressing and intra-function relocations;
 //! source checking, machine validation and ELF packaging are separate.
 
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-effects-experimental"))]
 pub(super) mod heap_associative;
 #[cfg(test)]
 #[path = "heap_iterator.rs"]
 pub(super) mod heap_iterator;
 #[cfg(test)]
 pub(super) mod implicit_byte_owner;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-effects-experimental"))]
 pub(super) mod wide_map;
 
 use std::collections::{BTreeMap, BTreeSet};

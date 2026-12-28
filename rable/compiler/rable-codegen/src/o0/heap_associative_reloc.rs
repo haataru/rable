@@ -253,12 +253,14 @@ impl<'p> HeapAssociativeObject<'p> {
     /// Existing compiler-owned runtime object only. Its exact full catalog,
     /// initial state and collection-mode marker are checked by the unchanged
     /// validator. This checks shape, not authenticity of arbitrary runtime code.
+    #[cfg(test)]
     pub(super) fn validate_fixed_runtime(&self, runtime: &[u8]) -> R<()> {
         self.check(self.proof)?;
         crate::buffer_link::validate_narrow_heap_runtime(runtime, self.view.set())
     }
     /// Later binding of a retained linked image checks every caller byte and
     /// reloc target. It is not a linker, runtime proof or execution admission.
+    #[cfg(test)]
     pub(super) fn bind_linked_image(&self, image: &[u8]) -> R<&ObserverPlan> {
         self.check(self.proof)?;
         let marker = if self.view.set() {
@@ -273,10 +275,12 @@ impl<'p> HeapAssociativeObject<'p> {
 
 /// The exact original runtime mode marker expected by a sealed caller.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg(test)]
 pub(super) enum RuntimeMarker {
     Map(Option<u64>),
     Set,
 }
+#[cfg(test)]
 pub(super) fn bind_fixed_heap_caller(
     image: &[u8],
     text: &[u8],

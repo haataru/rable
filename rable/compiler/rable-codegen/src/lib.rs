@@ -30,6 +30,15 @@ pub use o0::experimental_effect::{
     compile_experimental_own_effect_object, compile_experimental_own_mutation_object,
 };
 #[cfg(all(
+    feature = "own-o0-effects-experimental",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::experimental_heap::{
+    OwnO0HeapDescriptor, OwnO0HeapObject, OwnO0HeapObjectRoute, OwnO0HeapProof,
+    compile_experimental_own_heap_object,
+};
+#[cfg(all(
     feature = "own-o0-experimental",
     target_os = "linux",
     target_arch = "x86_64"

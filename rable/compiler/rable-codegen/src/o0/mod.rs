@@ -40,6 +40,8 @@ mod elf;
 pub(super) mod experimental;
 #[cfg(feature = "own-o0-effects-experimental")]
 pub(super) mod experimental_effect;
+#[cfg(feature = "own-o0-effects-experimental")]
+pub(super) mod experimental_heap;
 #[cfg(feature = "own-o0-experimental")]
 pub(super) mod experimental_object;
 #[cfg(feature = "own-o0-effects-experimental")]
@@ -55,11 +57,11 @@ pub(crate) mod file_prefix_reloc;
 #[cfg(test)]
 mod fixed_smoke;
 mod freestanding_object;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-effects-experimental"))]
 mod heap_associative_emit;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-effects-experimental"))]
 mod heap_associative_lower;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-effects-experimental"))]
 mod heap_associative_reloc;
 #[cfg(test)]
 mod heap_associative_validate;
@@ -161,11 +163,11 @@ mod wide_call_catalog;
 mod wide_direct;
 #[cfg(test)]
 mod wide_direct_fixed_smoke;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-effects-experimental"))]
 mod wide_map_abi;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-effects-experimental"))]
 mod wide_map_emit;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-effects-experimental"))]
 mod wide_map_reloc;
 #[cfg(all(test, unix))]
 mod wide_map_validate;
