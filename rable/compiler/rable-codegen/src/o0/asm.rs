@@ -335,6 +335,11 @@ impl Assembler {
         }
     }
 
+    /// Raw text offset for private source-bound emission metadata.
+    pub(super) fn position(&self) -> usize {
+        self.text.len()
+    }
+
     fn emit(&mut self, bytes: &[u8]) -> Result<(), AsmError> {
         if bytes.len() > MAX_TEXT_BYTES - self.text.len() {
             return Err(AsmError::TextTooLarge);
