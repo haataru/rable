@@ -337,7 +337,10 @@ pub use rable_x86_model::{
 };
 
 #[doc(hidden)]
-pub use rable_x86_model::{CopyDynamicArm, CopyDynamicStage, model_closed_o0_dynamic_copy_elf};
+pub use rable_x86_model::{
+    CopyDynamicArm, CopyDynamicStage, CopySumGuard, model_closed_o0_dynamic_copy_elf,
+    model_closed_o0_sum_copy_elf,
+};
 
 /// Opt-in finite-width direct source trace; old scalar route stays narrow.
 #[doc(hidden)]
