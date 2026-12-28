@@ -3,7 +3,7 @@
 //! no native emitter, x86 model, host pathname or runtime token in this layer.
 use super::implicit_trace::{AllocationChoice, Flow, OwnerSnapshot, Snapshot as ByteSnapshot};
 use super::{
-    BufferFunction, CloseResponse, Exit, Frame, LocalType, Location, Op, OpenResponse, Operand,
+    BufferFunction, CloseResponse, Exit, Frame, LocalType, Location, Op, OpenResponse,
     ReadResponse, ReserveOutcome, State, Stop, Value, acyclic, byte_vec, file_cfg, file_reference,
 };
 use crate::memory_model::{Cell, Place};
