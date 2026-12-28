@@ -8,6 +8,8 @@ use std::fmt;
 
 #[path = "asm/copy_stack.rs"]
 mod copy_stack;
+#[path = "asm/mixed.rs"]
+pub(super) mod mixed;
 #[path = "asm/resource.rs"]
 pub(super) mod resource;
 pub(super) use copy_stack::{
