@@ -112,6 +112,9 @@ pub use rable_x86_model::{
     model_closed_heap_set_elf_checked,
 };
 pub use rable_x86_model::{
+    MiniCompilerObservation, MiniCompilerPlan, model_closed_mini_compiler_elf,
+};
+pub use rable_x86_model::{
     TextAppendAllocation, TextAppendCallSite, TextAppendLinkedSite, TextAppendObservation,
     TextAppendRoute, TextTypedAbi, TextTypedAppendDecodedObservation, TextTypedAppendFixturePlan,
     TextTypedBoundary, TextTypedConversion, TextTypedConversionSite, TextTypedEvent,

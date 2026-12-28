@@ -89,6 +89,10 @@ pub use closed_resource_fixture::{
 };
 mod byte_stdio;
 mod closed_stream_fixture;
+mod mini_compiler_fixture;
+pub use mini_compiler_fixture::{
+    MiniCompilerObservation, MiniCompilerPlan, model_closed_mini_compiler_elf,
+};
 mod repeated_stream_fixture;
 pub use closed_stream_fixture::{
     ClosedStreamFixtureFrame, ClosedStreamFixtureObservation, StreamFixtureStepObservation,

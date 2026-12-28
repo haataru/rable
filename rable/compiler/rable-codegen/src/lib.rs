@@ -4,6 +4,8 @@
 //! selected closed function. See the crate README for both ABI boundaries.
 mod freestanding;
 mod lower;
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+mod mini_compiler_fixture;
 mod scalar_entry;
 mod shared_ref;
 
