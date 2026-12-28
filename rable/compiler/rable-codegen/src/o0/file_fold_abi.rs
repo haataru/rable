@@ -386,10 +386,10 @@ fn plan<'a>(evidence: Evidence<'a>) -> R<FoldAbi<'a>> {
             .map(|(i, arg)| {
                 frame.stages.word(i)?;
                 let t = transport(i)?;
-                if let Transport::Stack { caller, .. } = t {
-                    if caller + 8 > frame.outgoing.active {
-                        return Err(err("outgoing stack arg outside reserved area"));
-                    }
+                if let Transport::Stack { caller, .. } = t
+                    && caller + 8 > frame.outgoing.active
+                {
+                    return Err(err("outgoing stack arg outside reserved area"));
                 }
                 Ok((arg, t))
             })
