@@ -135,17 +135,17 @@ impl<'p> BodyScope<'p> for Scope<'_, 'p> {
     }
 }
 #[derive(Debug)]
-pub(in super::super) struct Plan<'p> {
-    pub(in super::super) original: sc::Plan<'p>,
-    pub(in super::super) bodies: BTreeMap<usize, FoldBody<'p, sc::Identity>>,
-    pub(in super::super) abi: StreamCallAbi<'p>,
+pub(in super::super::super) struct Plan<'p> {
+    pub(in super::super::super) original: sc::Plan<'p>,
+    pub(in super::super::super) bodies: BTreeMap<usize, FoldBody<'p, sc::Identity>>,
+    pub(in super::super::super) abi: StreamCallAbi<'p>,
 }
 impl Plan<'_> {
-    pub(in super::super) fn require_own_companion(&self) -> R<()> {
+    pub(in super::super::super) fn require_own_companion(&self) -> R<()> {
         self.original.require_own_companion()
     }
 }
-pub(in super::super) fn prepare(proof: &VerifiedStreamTransition) -> R<Plan<'_>> {
+pub(in super::super::super) fn prepare(proof: &VerifiedStreamTransition) -> R<Plan<'_>> {
     let original = sc::prepare(proof)?;
     let scope = Scope { plan: &original };
     let mut bodies = BTreeMap::new();

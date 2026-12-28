@@ -515,6 +515,9 @@ struct Step{next:State,report:Report,status:u8,stop:bool}
             let proof = proof(source);
             let plan = prepare(&proof).unwrap();
             assert!(std::ptr::eq(plan.proof, &proof));
+            assert_eq!(plan.frame.report.start, plan.frame.stages.end());
+            assert_eq!(plan.frame.attempts.start, plan.frame.report.end());
+            assert!(plan.frame.attempts.end() <= plan.frame.layout.frame_bytes() as usize);
             assert!(std::ptr::eq(plan.state_type, plan.abi.entries().state_ty));
             assert!(std::ptr::eq(
                 plan.result_type,

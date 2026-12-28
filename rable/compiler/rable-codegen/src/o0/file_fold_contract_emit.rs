@@ -868,6 +868,8 @@ mod tests {
         let plan = fold::prepare(fc::Source::Fold(&proof)).unwrap();
         let roots = plan.original.fold_abi().roots();
         let step = plan.original.fold.frames[&roots.step].identity;
+        let emitter = super::super::width_emit::Emitter::for_scoped_fold(&plan, step).unwrap();
+        assert_eq!(emitter.position(), 0);
         observe(
             &plan,
             step,

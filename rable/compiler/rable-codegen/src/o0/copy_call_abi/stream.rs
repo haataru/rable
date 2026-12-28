@@ -165,7 +165,7 @@ fn root_packet<'p>(
             outgoing,
         });
     }
-    if f.layout.frame_bytes() % 16 != 0
+    if !f.layout.frame_bytes().is_multiple_of(16)
         || transfers
             .iter()
             .map(|l| l.incoming.ordinal)
@@ -492,6 +492,15 @@ struct Step{next:State,report:Report,status:u8,stop:bool}
             let root = &abi.roots[1];
             assert_eq!(root.wire_words, n + 5);
             assert_eq!(root.result_words.len(), n + 5);
+            assert_eq!(root.result_base, root.result_words[0]);
+            assert!(std::ptr::eq(
+                abi.ingress[&root.identity.source].source,
+                root.source
+            ));
+            assert_eq!(
+                abi.ingress[&root.identity.source].stack_ordinals,
+                root.stack_install
+            );
             assert_eq!(root.capture.len(), n + 5);
             assert_eq!(root.shape.ty(), plan.caller.result_type);
             assert!(std::ptr::eq(root.source, plan.caller.helpers[1].body));
