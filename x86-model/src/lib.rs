@@ -20,6 +20,13 @@ pub use closed_heap_map::{
 mod closed_text_append_observation;
 #[doc(hidden)]
 pub mod path_image_transport;
+mod path_image_cpu;
+mod path_image_cpu_driver;
+mod path_image_cpu_runtime;
+#[doc(hidden)]
+pub use path_image_cpu::{PathImageMachineObservation, model_closed_path_image_elf};
+#[doc(hidden)]
+pub use path_image_cpu_driver::{PathImageAllocationObservation, PathImageBufferRole};
 mod path_image_catalog;
 pub use path_image_catalog::{PathImageBufferStateRange,PathImageMachineOrigin,PathImageMachineRange,PathImageMachineCall,PathImageMachinePlan,PathImageMachineCatalog,PathImageSyscallSite,PathImageTailTransfer,PathRuntimeEffectRole,authenticate_path_image_machine_catalog};
 mod path_pair_start;
