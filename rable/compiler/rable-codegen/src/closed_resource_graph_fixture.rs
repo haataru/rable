@@ -558,7 +558,7 @@ fn own_o0_fixed_record_builder_acceptance(physical: bool) {
         candidate.bind_linked_image(&fixture.bytes).unwrap();
         image.check(&fixture.bytes).unwrap();
         image.change_mode(&fixture.bytes, 0o400, 0o500).unwrap();
-        let result = run_own_o0_fixed_record_original(&image, &fixture.bytes);
+        let result = run_fixed_own_o0_original(&image, &fixture.bytes);
         let restore = image.change_mode(&fixture.bytes, 0o500, 0o400);
         restore.unwrap();
         candidate.bind_linked_image(&fixture.bytes).unwrap();
@@ -575,7 +575,7 @@ fn own_o0_fixed_record_builder_acceptance(physical: bool) {
 /// environment, resource limit, or allocator controls. No host execution in
 /// the default test suite or the separately labelled no-launch test.
 #[cfg(test)]
-fn run_own_o0_fixed_record_original(
+pub(super) fn run_fixed_own_o0_original(
     image: &RetainedGraphImage,
     bytes: &[u8],
 ) -> Result<u8, String> {
