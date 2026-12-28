@@ -470,6 +470,97 @@ fn actions(
     register.ok_or_else(|| error("empty expression plan"))
 }
 
+// Rebind every admitted checked action to its retained source check again
+// at the plan boundary. This does not turn a proof-dead check into proof
+// evidence, and a checked action cannot borrow an earlier unrelated check
+// through a later source assignment.
+fn validate_guard_bindings(plan: &WidthPlan<'_>) -> Result<(), String> {
+    let [f] = plan.proof.program().functions.as_slice() else {
+        return Err(error("retained width source graph differs"));
+    };
+    if f.blocks.len() != plan.blocks.len()
+        || f.entry != plan.entry
+        || word(&f.ret)? != plan.result
+        || f.locals
+            .iter()
+            .map(|l| word(&l.ty))
+            .collect::<Result<Vec<_>, _>>()?
+            != plan.locals
+    {
+        return Err(error("retained width source shape differs"));
+    }
+    let check_actions = |ops: &[Action], adjacent: Option<GuardSite>| -> Result<(), String> {
+        let mut guarded = 0;
+        for op in ops {
+            let guard = match op {
+                Action::Arithmetic { guard, .. }
+                | Action::CheckedNeg { guard, .. }
+                | Action::CheckedCast { guard, .. } => Some(*guard),
+                Action::Finite { shift_guard, .. } => *shift_guard,
+                _ => None,
+            };
+            if let Some(guard) = guard {
+                guarded += 1;
+                if Some(guard) != adjacent || guarded > 1 {
+                    return Err(error(
+                        "planned checked action lost exact adjacent source site",
+                    ));
+                }
+            }
+        }
+        Ok(())
+    };
+    for (id, block) in plan.blocks.iter().enumerate() {
+        let source = &f.blocks[id];
+        if matches!(block.tail, Tail::Trap) {
+            if !block.steps.is_empty() || !plan.proof.block_unreachable(&f.name, id) {
+                return Err(error("unbound proof-dead trap"));
+            }
+            continue;
+        }
+        if block.steps.len() != source.statements.len() {
+            return Err(error(
+                "planned statements no longer match retained source positions",
+            ));
+        }
+        let mut adjacent = None;
+        for (index, (step, statement)) in block.steps.iter().zip(&source.statements).enumerate() {
+            match (step, statement) {
+                (
+                    Step::Checked(site),
+                    Statement::Check {
+                        id: check, kind, ..
+                    },
+                ) => {
+                    if *site
+                        != (GuardSite {
+                            block: id,
+                            statement: index,
+                            id: *check,
+                            kind: *kind,
+                        })
+                        || !plan.proof.check_proved(&f.name, *check)
+                    {
+                        return Err(error("retained check site no longer proved"));
+                    }
+                    adjacent = Some(*site);
+                }
+                (Step::Assign(ops), Statement::Assign { .. }) => {
+                    check_actions(ops, adjacent.take())?
+                }
+                _ => return Err(error("planned source statement kind differs")),
+            }
+        }
+        match &block.tail {
+            Tail::Return(ops) | Tail::Branch { condition: ops, .. } => {
+                check_actions(ops, adjacent.take())?
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 fn validate_flow(plan: &WidthPlan<'_>) -> Result<(), String> {
     let n = plan.blocks.len();
     let mut incoming = vec![0usize; n];
@@ -674,6 +765,7 @@ fn source_body<'p>(proof: &'p VerifiedProgram, f: &Function) -> Result<WidthPlan
         result,
         blocks,
     };
+    validate_guard_bindings(&plan)?;
     validate_flow(&plan)?;
     Ok(plan)
 }
@@ -920,5 +1012,29 @@ mod tests {
             assert!(plan_width(&new).is_err());
         }
         assert!(plan_width(&p).is_ok());
+    }
+    #[test]
+    fn exact_plan_guard_site_rebinding_rejects_changed_statement_identity() {
+        let proof =
+            verify("#[verified] #[total] fn main()->u8 ensures{result==3}{let a:u8=1;return a+2;}")
+                .unwrap();
+        let mut p = plan_width(&proof).unwrap();
+        assert!(validate_guard_bindings(&p).is_ok());
+        let guard = p
+            .blocks
+            .iter_mut()
+            .flat_map(|b| &mut b.steps)
+            .filter_map(|s| match s {
+                Step::Assign(a) => Some(a),
+                _ => None,
+            })
+            .flatten()
+            .find_map(|op| match op {
+                Action::Arithmetic { guard, .. } => Some(guard),
+                _ => None,
+            })
+            .unwrap();
+        guard.statement += 1;
+        assert!(validate_guard_bindings(&p).is_err());
     }
 }
