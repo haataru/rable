@@ -593,7 +593,7 @@ fn scoped_descriptor(
     ))
 }
 
-fn compare_complete(
+pub(crate) fn compare_complete(
     plan: &PreparedScopedLoanMachineLayout<'_>,
     descriptor: &ComposedTypedFixturePlan,
     report: &rable_logic::ComposedByteReport,
@@ -824,7 +824,7 @@ fn compare_reference(
 ) -> Result<(), String> {
     compare_reference_graph(plan.graph(), byte, reference)
 }
-pub(super) fn compare_reference_graph(
+pub(crate) fn compare_reference_graph(
     graph: &rable_logic::PreparedScopedLoanByteGraph<'_>,
     byte: &rable_logic::ComposedByteReport,
     reference: &rable_semantics::owned_sequence_reference::ModuleReport,
@@ -1106,7 +1106,7 @@ pub(super) fn compare_reference_graph(
     live(&reference.live, &byte.live)
 }
 #[cfg(test)]
-const SOURCE: &str = r#"
+pub(crate) const SOURCE: &str = r#"
 #[verified] fn fill(v:&mut Vec<i16>) effects [Alloc] ensures{true}
 {
  let ready:bool=vec_try_reserve(v,2);

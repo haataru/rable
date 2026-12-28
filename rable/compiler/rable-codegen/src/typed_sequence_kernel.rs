@@ -32,6 +32,11 @@ mod composed_text_fixture;
 pub use composed_text_fixture::{TextArtifactReport, build_text_elf};
 #[path = "composed_typed_fixture.rs"]
 mod composed_typed_fixture;
+#[cfg(test)]
+pub(crate) use composed_typed_fixture::{
+    SCOPED_MODEL_SOURCE, compare_scoped_complete, compare_scoped_pair, compare_scoped_pair_prefix,
+    compare_scoped_reference,
+};
 pub use composed_typed_fixture::{ScopedLoanArtifactReport, build_scoped_loan_elf};
 pub use composed_typed_fixture::{
     build_composed_mixed_mutation_elf, composed_mixed_mutation_profile,
