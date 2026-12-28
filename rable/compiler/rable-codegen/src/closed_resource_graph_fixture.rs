@@ -455,3 +455,265 @@ pub use build::{ClosedResourceArtifactReport, build_closed_resource_elf};
 #[cfg(test)]
 #[path = "closed_resource_graph_fixture_cases.rs"]
 mod cases;
+
+/// Private fixed-source own O0 link acceptance. The existing immutable
+/// graph comparator and original-file retention are used unchanged. This
+/// test invokes only the trusted compiler-owned runtime builder/assembler/
+/// linker, never a generated child, arbitrary path, or public build route.
+#[cfg(test)]
+#[test]
+#[ignore = "requires separate explicit approval for exact fixed own O0 resource link/model only"]
+fn own_o0_fixed_record_builder_link_and_model_no_launch() {
+    own_o0_fixed_record_builder_acceptance(false);
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires separate explicit approval for one fixed original own O0 resource normal Linux process"]
+fn own_o0_fixed_record_builder_original_linux_once() {
+    own_o0_fixed_record_builder_acceptance(true);
+}
+
+#[cfg(test)]
+fn own_o0_fixed_record_builder_acceptance(physical: bool) {
+    use rable_logic::{
+        prepare_bounded_resource_graph, prepare_closed_resource_plan, verify_resource_program,
+    };
+    use rable_mir::resource_program as rp;
+    use std::os::unix::fs::PermissionsExt;
+    let source = include_str!("../../../tests/spec/resource-record-builder/future-main.rb.txt");
+    let program = rp::lower_source(&rable_syntax::parse(source).unwrap()).unwrap();
+    let proof = verify_resource_program(&program).unwrap();
+    let prepared = prepare_closed_resource_plan(proof.execution_plan().unwrap()).unwrap();
+    let graph = prepare_bounded_resource_graph(&prepared).unwrap();
+    let candidate = crate::o0::resource_reloc::Candidate::build(&graph).unwrap();
+    candidate.check(&graph).unwrap();
+    let retained_object = candidate.object().to_vec();
+    // Same compiler-owned storage-only runtime as the existing graph gate.
+    let runtime = buffer_link::compile_buffer_runtime(false, false).unwrap();
+    candidate.validate_fixed_runtime(&runtime).unwrap();
+    let directory = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap();
+    let output = directory.path().join("fixed-own-o0-record-model-only");
+    assert!(!output.exists());
+    link_parts(candidate.object(), Some(&runtime), None, &output).unwrap();
+    let (image, bytes) = retain_graph_image(directory, &output).unwrap();
+    candidate.bind_linked_image(&bytes).unwrap();
+    let fixture = PreparedGraphFixture {
+        graph: &graph,
+        bytes,
+        entry: u16::try_from(graph.entry()).unwrap(),
+        frames: candidate.frames().to_vec(),
+    };
+    let width = graph.entry_bound().positive_reserve_sites;
+    assert!(width <= 3);
+    let count = 1usize << width;
+    let mut exits = BTreeSet::new();
+    let mut events = 0usize;
+    let mut consumed = 0usize;
+    let mut retired = 0usize;
+    let mut accepted = 0usize;
+    for mask in 0..count {
+        let schedule = (0..width)
+            .rev()
+            .map(|bit| {
+                if mask & (1usize << bit) == 0 {
+                    ResourceFixtureAllocation::Denied
+                } else {
+                    ResourceFixtureAllocation::Available
+                }
+            })
+            .collect::<Vec<_>>();
+        image.check(&fixture.bytes).unwrap();
+        candidate.bind_linked_image(&fixture.bytes).unwrap();
+        let history = check::check_history(&fixture, &schedule)
+            .unwrap_or_else(|why| panic!("own O0 fixed record history {mask}/{count}: {why}"));
+        image.check(&fixture.bytes).unwrap();
+        candidate.bind_linked_image(&fixture.bytes).unwrap();
+        exits.insert(history.result);
+        events += history.events.len();
+        consumed += history.consumed;
+        retired += history.retired.len();
+        accepted += history.accepted.len();
+        if mask + 1 == count {
+            assert_eq!(history.result, 42);
+        }
+    }
+    image.check(&fixture.bytes).unwrap();
+    assert_eq!(candidate.object(), retained_object);
+    assert_eq!(
+        (count, exits, events, consumed, retired, accepted),
+        (8, [20, 21, 22, 42].into(), 274, 14, 12, 14)
+    );
+    println!(
+        "own O0 exact fixed record ELF: {count} histories, {events} source/role/machine events, {consumed} allocations, {retired} retired owners, {accepted} returned acceptances, {} retained bytes; model preflight does not launch",
+        fixture.bytes.len()
+    );
+    if physical {
+        // Exactly the same retained image as all eight checked histories.
+        // Normal all-available expectation only; no physical allocator-denial
+        // injection or claim about the actual allocator's event chronology.
+        candidate.bind_linked_image(&fixture.bytes).unwrap();
+        image.check(&fixture.bytes).unwrap();
+        image.change_mode(&fixture.bytes, 0o400, 0o500).unwrap();
+        let result = run_own_o0_fixed_record_original(&image, &fixture.bytes);
+        let restore = image.change_mode(&fixture.bytes, 0o500, 0o400);
+        restore.unwrap();
+        candidate.bind_linked_image(&fixture.bytes).unwrap();
+        image.check(&fixture.bytes).unwrap();
+        assert_eq!(result.unwrap(), 42);
+        println!(
+            "own O0 fixed record original Linux normal exit 42, empty stdout/stderr, same inode and bytes restored to 0400"
+        );
+    }
+}
+
+/// Private fixed original runner. Called only after exact full model
+/// preflight above, no externally supplied filename, executable, arguments,
+/// environment, resource limit, or allocator controls. No host execution in
+/// the default test suite or the separately labelled no-launch test.
+#[cfg(test)]
+fn run_own_o0_fixed_record_original(
+    image: &RetainedGraphImage,
+    bytes: &[u8],
+) -> Result<u8, String> {
+    use std::{
+        io::Read,
+        os::{
+            fd::AsRawFd,
+            unix::{
+                fs::{MetadataExt, PermissionsExt},
+                process::CommandExt,
+            },
+        },
+        process::{Command, Stdio},
+        time::{Duration, Instant},
+    };
+    fn io(e: std::io::Error) -> String {
+        e.to_string()
+    }
+    image.check_mode(bytes, 0o500)?;
+    let (path, parent) = image.fixed_test_paths();
+    let directory = fs::File::open(parent).map_err(io)?;
+    let before = directory.metadata().map_err(io)?;
+    let directory_check = || -> Result<(), String> {
+        let live = fs::symlink_metadata(parent).map_err(io)?;
+        let held = directory.metadata().map_err(io)?;
+        let same = |m: &fs::Metadata| {
+            m.is_dir()
+                && m.dev() == before.dev()
+                && m.ino() == before.ino()
+                && m.uid() == before.uid()
+                && m.gid() == before.gid()
+                && m.nlink() == before.nlink()
+                && m.permissions().mode() & 0o7777 == 0o700
+        };
+        let inventory = fs::read_dir(parent)
+            .map_err(io)?
+            .map(|e| e.map(|e| e.file_name()))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(io)?;
+        if !same(&live)
+            || !same(&held)
+            || fs::canonicalize(parent).map_err(io)? != parent
+            || inventory.len() != 1
+            || inventory[0]
+                != path
+                    .file_name()
+                    .ok_or("fixed own O0 missing original file name")?
+        {
+            return Err("fixed own O0 resource private directory/inventory differs".into());
+        }
+        Ok(())
+    };
+    directory_check()?;
+    let fd = image.file.as_raw_fd();
+    let cwd = directory.as_raw_fd();
+    if fd < 3 || cwd < 3 || fd == cwd {
+        return Err("fixed own O0 resource retained descriptor geometry differs".into());
+    }
+    #[repr(C)]
+    struct Limit {
+        current: u64,
+        maximum: u64,
+    }
+    unsafe extern "C" {
+        fn setrlimit(resource: i32, limit: *const Limit) -> i32;
+        fn fcntl(fd: i32, cmd: i32, ...) -> i32;
+        fn fchdir(fd: i32) -> i32;
+        fn umask(mask: u32) -> u32;
+    }
+    let mut command = Command::new(format!("/proc/self/fd/{fd}"));
+    command
+        .env_clear()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    // SAFETY: Linux x86-64 child-only async-signal-safe calls. The held
+    // original read-only file and directory are bound to exact same-image
+    // model evidence; only the child clears CLOEXEC for this descriptor.
+    unsafe {
+        command.pre_exec(move || {
+            for (resource, bound) in [(0, 1), (1, 0), (4, 0), (9, 64 * 1024 * 1024)] {
+                let limit = Limit {
+                    current: bound,
+                    maximum: bound,
+                };
+                if setrlimit(resource, &limit) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+            }
+            umask(0o077);
+            if fchdir(cwd) != 0 || fcntl(fd, 2, 0i32) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut process = command.spawn().map_err(io)?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let status = loop {
+        if Instant::now() >= deadline {
+            let _ = process.kill();
+            process.wait().map_err(io)?;
+            return Err("fixed own O0 resource child deadline exceeded".into());
+        }
+        match process.try_wait() {
+            Ok(Some(status)) => {
+                break status
+                    .code()
+                    .and_then(|n| u8::try_from(n).ok())
+                    .ok_or("fixed own O0 resource child abnormal exit")?;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(5)),
+            Err(e) => {
+                let _ = process.kill();
+                process.wait().map_err(io)?;
+                return Err(io(e));
+            }
+        }
+    };
+    let mut byte = [0u8; 1];
+    if process
+        .stdout
+        .take()
+        .ok_or("fixed own O0 resource stdout absent")?
+        .read(&mut byte)
+        .map_err(io)?
+        != 0
+        || process
+            .stderr
+            .take()
+            .ok_or("fixed own O0 resource stderr absent")?
+            .read(&mut byte)
+            .map_err(io)?
+            != 0
+    {
+        return Err("fixed own O0 resource unexpected stdout/stderr".into());
+    }
+    directory_check()?;
+    image.check_mode(bytes, 0o500)?;
+    Ok(status)
+}

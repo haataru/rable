@@ -12,6 +12,8 @@ pub(super) use copy_stack::{
     CellWidth, DispatchArm, DispatchSite, FrameRegion, IndexSign, IndexedProjection, RawCell,
 };
 
+#[path = "asm/resource.rs"]
+pub(super) mod resource;
 #[path = "asm/widths.rs"]
 mod widths;
 pub(super) use widths::{DivisionResult, IntegerWidth, ShiftDirection, Signedness};

@@ -1,0 +1,1212 @@
+//! Private deterministic ET_REL call-relocation/import scaffold. It serializes
+//! only explicitly catalogued E8 rel32 call sites and scalar companion
+//! identities. It neither resolves external addresses nor grants source/ABI
+//! admission, general object linkage, publication, or executable permission.
+use std::collections::{BTreeMap, BTreeSet};
+
+const HEADER: usize = 64;
+const SHDR: usize = 64;
+const SYMBOL: usize = 24;
+const RELA: usize = 24;
+const SECTION_COUNT: usize = 7;
+const TEXT_LIMIT: usize = 1024 * 1024;
+const ID_LIMIT: usize = 64;
+const CALL_LIMIT: usize = 4096;
+const IDENT: [u8; 16] = [0x7f, b'E', b'L', b'F', 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+const SH_NAMES: &[u8] = b"\0.text\0.rela.text\0.symtab\0.strtab\0.shstrtab\0.note.GNU-stack\0";
+const R_X86_64_PC32: u64 = 2;
+const CALL_ADDEND: i64 = -4;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Word {
+    U8,
+    U16,
+    U32,
+    U64,
+    I8,
+    I16,
+    I32,
+    I64,
+    Bool,
+    // Runtime machine-wire roles; never a source Copy word or pointer.
+    BufferHandle,
+    HandleOrError,
+    StatusOrError,
+    ByteOrError,
+    CountOrError,
+    TakeOwner,
+    SharedLoan,
+    ExclusiveLoan,
+    OwnedResult,
+    UnitResult,
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct Signature {
+    pub(super) params: Vec<Word>,
+    pub(super) result: Word,
+}
+impl Signature {
+    fn check(&self) -> Result<(), String> {
+        if self.params.len() > 8 {
+            return Err("O0 reloc object scalar signature exceeds eight-word ABI".into());
+        }
+        Ok(())
+    }
+    fn legacy(&self) -> bool {
+        self.params.len() <= 6
+            && self
+                .params
+                .iter()
+                .chain([&self.result])
+                .all(|w| matches!(w, Word::U64 | Word::Bool))
+    }
+    fn scalar(&self) -> bool {
+        self.params.iter().chain([&self.result]).all(|w| {
+            matches!(
+                w,
+                Word::U8
+                    | Word::U16
+                    | Word::U32
+                    | Word::U64
+                    | Word::I8
+                    | Word::I16
+                    | Word::I32
+                    | Word::I64
+                    | Word::Bool
+            )
+        })
+    }
+}
+/// Exact unchanged compiler-owned base buffer runtime symbols. Reserved IDs
+/// are disjoint from source IDs in the first one-frame resource adapter.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub(super) enum RuntimeImport {
+    New,
+    Grow,
+    Push,
+    Read,
+    Write,
+    Len,
+    Cap,
+    Release,
+}
+impl RuntimeImport {
+    pub(super) const ALL: [Self; 8] = [
+        Self::New,
+        Self::Grow,
+        Self::Push,
+        Self::Read,
+        Self::Write,
+        Self::Len,
+        Self::Cap,
+        Self::Release,
+    ];
+    pub(super) fn id(self) -> usize {
+        48 + self as usize
+    }
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::New => "rable_buffer_new",
+            Self::Grow => "rable_buffer_grow",
+            Self::Push => "rable_buffer_push",
+            Self::Read => "rable_buffer_read",
+            Self::Write => "rable_buffer_write",
+            Self::Len => "rable_buffer_len",
+            Self::Cap => "rable_buffer_cap",
+            Self::Release => "rable_buffer_release",
+        }
+    }
+    pub(super) fn signature(self) -> Signature {
+        use Word::*;
+        let (params, result) = match self {
+            Self::New => (vec![U64], HandleOrError),
+            Self::Grow => (vec![BufferHandle, U64], StatusOrError),
+            Self::Push => (vec![BufferHandle, U8], StatusOrError),
+            Self::Read => (vec![BufferHandle, U64], ByteOrError),
+            Self::Write => (vec![BufferHandle, U64, U8], StatusOrError),
+            Self::Len | Self::Cap => (vec![BufferHandle], CountOrError),
+            Self::Release => (vec![BufferHandle], StatusOrError),
+        };
+        Signature { params, result }
+    }
+    fn from_id(id: usize) -> Option<Self> {
+        Self::ALL.into_iter().find(|r| r.id() == id)
+    }
+    pub(super) fn graph_id(self) -> usize {
+        64 + self as usize
+    }
+    fn from_graph_id(id: usize) -> Option<Self> {
+        Self::ALL.into_iter().find(|r| r.graph_id() == id)
+    }
+}
+pub(super) const CHECKED_COMPANION_IMPORT: usize = 56;
+
+/// The exact source declaration ID plus its bound machine extent. A producer
+/// must derive this from original verified MIR, not user-supplied names.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct Definition {
+    pub(super) id: usize,
+    pub(super) start: usize,
+    pub(super) end: usize,
+    pub(super) signature: Signature,
+    pub(super) export: bool,
+}
+/// A typed companion identity which the enclosing proof-owned catalog allows
+/// this object to call. It is not a resolved address. Every declared import
+/// must actually occur in a relocation and only these undefined records are
+/// permitted; final linking must separately match actual companion exports.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct Import {
+    pub(super) id: usize,
+    pub(super) signature: Signature,
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct CallSite {
+    pub(super) caller: usize,
+    pub(super) block: usize,
+    pub(super) statement: usize,
+    pub(super) callee: usize,
+    pub(super) opcode_offset: usize,
+    pub(super) next_offset: usize,
+    pub(super) signature: Signature,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Flavor {
+    /// Existing closed freestanding shape: one fixed `rable_entry` export,
+    /// no imports and only direct calls to defined local functions.
+    Closed { entry_id: usize },
+    /// Explicit internal companion part, no process entry. Exports/imports
+    /// use only canonical ID-derived companion names, not arbitrary strings.
+    Companion,
+    /// Original checked wrapper, status in RAX, declared scalar value in RDX;
+    /// local body has the same source signature with only RAX as result.
+    CheckedScalar {
+        wrapper_id: usize,
+        source_id: usize,
+        global_id: Option<usize>,
+    },
+    /// First source-bound resource caller, one rable_main, exact reserved
+    /// base-runtime or checked-companion imports. No arbitrary symbol names.
+    RuntimeMain { entry_id: usize },
+    /// Original bounded resource graph source IDs 0..64 and disjoint fixed
+    /// runtime import IDs 64..72. Only root exported, helpers local.
+    ResourceGraph { entry_id: usize },
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct RelocText<'a> {
+    pub(super) text: &'a [u8],
+    pub(super) definitions: &'a [Definition],
+    pub(super) imports: &'a [Import],
+    pub(super) calls: &'a [CallSite],
+    pub(super) flavor: Flavor,
+}
+
+/// ELF symbols do not encode source parameter/result types. Retain the
+/// exact typed input catalog alongside the bytes so a future proof-owned
+/// route can reject even a coherent metadata substitution that would
+/// otherwise serialize to the same ELF. This is data-only binding, not
+/// original source proof or executable authority.
+#[derive(Debug)]
+pub(super) struct RelocObject {
+    text: Vec<u8>,
+    definitions: Vec<Definition>,
+    imports: Vec<Import>,
+    calls: Vec<CallSite>,
+    flavor: Flavor,
+    bytes: Vec<u8>,
+}
+impl RelocObject {
+    pub(super) fn new(input: RelocText<'_>) -> Result<Self, String> {
+        let bytes = encode(input)?;
+        let candidate = Self {
+            text: input.text.to_vec(),
+            definitions: input.definitions.to_vec(),
+            imports: input.imports.to_vec(),
+            calls: input.calls.to_vec(),
+            flavor: input.flavor,
+            bytes,
+        };
+        candidate.check_binding(input)?;
+        Ok(candidate)
+    }
+    pub(super) fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+    pub(super) fn check_binding(&self, input: RelocText<'_>) -> Result<(), String> {
+        let original = RelocText {
+            text: &self.text,
+            definitions: &self.definitions,
+            imports: &self.imports,
+            calls: &self.calls,
+            flavor: self.flavor,
+        };
+        if original != input {
+            return Err("O0 reloc object exact original typed catalog differs".into());
+        }
+        validate(&self.bytes, original)
+    }
+}
+
+fn bounds(input: RelocText<'_>) -> Result<(), String> {
+    let catalog_limit = if matches!(input.flavor, Flavor::ResourceGraph { .. }) {
+        72
+    } else {
+        ID_LIMIT
+    };
+    if !(1..=TEXT_LIMIT).contains(&input.text.len())
+        || !(1..=ID_LIMIT).contains(&input.definitions.len())
+        || input
+            .definitions
+            .len()
+            .checked_add(input.imports.len())
+            .is_none_or(|n| n > catalog_limit)
+        || input.calls.len() > CALL_LIMIT
+    {
+        return Err("O0 reloc object text/declaration/call extent exceeds bound".into());
+    }
+    let mut defs = BTreeMap::new();
+    let mut offset = 0;
+    for d in input.definitions {
+        d.signature.check()?;
+        if d.id >= ID_LIMIT
+            || defs.insert(d.id, d).is_some()
+            || d.start != offset
+            || d.end <= d.start
+            || d.end > input.text.len()
+        {
+            return Err("O0 reloc object exact definition partition/identity differs".into());
+        }
+        offset = d.end;
+    }
+    if offset != input.text.len() {
+        return Err("O0 reloc object unowned text extent".into());
+    }
+    let mut imports = BTreeMap::new();
+    for i in input.imports {
+        i.signature.check()?;
+        if i.id >= catalog_limit || defs.contains_key(&i.id) || imports.insert(i.id, i).is_some() {
+            return Err("O0 reloc object duplicate or ambiguous import identity".into());
+        }
+    }
+    let exports = input
+        .definitions
+        .iter()
+        .filter(|d| d.export)
+        .collect::<Vec<_>>();
+    if matches!(input.flavor, Flavor::Closed { .. } | Flavor::Companion)
+        && input
+            .definitions
+            .iter()
+            .map(|d| &d.signature)
+            .chain(input.imports.iter().map(|i| &i.signature))
+            .any(|s| !s.legacy())
+    {
+        return Err("O0 legacy relocation signature outside u64/bool register ABI".into());
+    }
+    match input.flavor {
+        Flavor::ResourceGraph { entry_id } => {
+            if exports.len() != 1
+                || exports[0].id != entry_id
+                || !exports[0].signature.params.is_empty()
+                || exports[0].signature.result != Word::U8
+                || input.definitions[0].id != entry_id
+                || imports.is_empty()
+            {
+                return Err("O0 bounded resource graph entry/import catalog differs".into());
+            }
+            for d in input.definitions {
+                if d.signature.params.len() > 2
+                    || d.signature.params.iter().any(|w| {
+                        !matches!(
+                            w,
+                            Word::U8
+                                | Word::U64
+                                | Word::Bool
+                                | Word::TakeOwner
+                                | Word::SharedLoan
+                                | Word::ExclusiveLoan
+                        )
+                    })
+                    || !matches!(
+                        d.signature.result,
+                        Word::U8 | Word::U64 | Word::Bool | Word::OwnedResult | Word::UnitResult
+                    )
+                {
+                    return Err("O0 resource graph source role signature differs".into());
+                }
+            }
+            for i in input.imports {
+                let runtime = RuntimeImport::from_graph_id(i.id)
+                    .ok_or("O0 unknown resource graph runtime import")?;
+                if runtime == RuntimeImport::Write || i.signature != runtime.signature() {
+                    return Err("O0 resource graph fixed runtime role ABI differs".into());
+                }
+            }
+        }
+        Flavor::CheckedScalar {
+            wrapper_id,
+            source_id,
+            global_id,
+        } => {
+            if wrapper_id != 63
+                || source_id >= 63
+                || global_id.is_some_and(|id| id >= 64)
+                || !imports.is_empty()
+                || input.definitions.len() != 2
+                || exports.len() != 1
+                || exports[0].id != wrapper_id
+                || input.definitions[0].id != wrapper_id
+                || input.definitions[1].id != source_id
+                || !exports[0].signature.scalar()
+                || input.definitions[1].signature != exports[0].signature
+                || input.calls.len() != 1
+                || input.calls[0].caller != wrapper_id
+                || input.calls[0].callee != source_id
+                || input.calls[0].block != 0
+                || input.calls[0].statement != 0
+            {
+                return Err("O0 checked scalar wrapper/source relocation shape differs".into());
+            }
+        }
+        Flavor::RuntimeMain { entry_id } => {
+            if entry_id >= 48
+                || input.definitions.len() != 1
+                || exports.len() != 1
+                || exports[0].id != entry_id
+                || !exports[0].signature.params.is_empty()
+                || exports[0].signature.result != Word::U64
+                || imports.is_empty()
+            {
+                return Err("O0 resource caller entry/import shape differs".into());
+            }
+            for i in input.imports {
+                if let Some(runtime) = RuntimeImport::from_id(i.id) {
+                    if i.signature != runtime.signature() {
+                        return Err("O0 exact fixed runtime wire signature differs".into());
+                    }
+                } else if i.id != CHECKED_COMPANION_IMPORT || !i.signature.scalar() {
+                    return Err("O0 unknown private runtime/companion import".into());
+                }
+            }
+        }
+        Flavor::Closed { entry_id } => {
+            if !imports.is_empty()
+                || exports.len() != 1
+                || exports[0].id != entry_id
+                || !exports[0].signature.params.is_empty()
+            {
+                return Err("O0 reloc object closed entry/import ABI differs".into());
+            }
+        }
+        Flavor::Companion if !exports.is_empty() => {}
+        Flavor::Companion => return Err("O0 reloc object companion has no declared export".into()),
+    }
+    let mut logical = BTreeSet::new();
+    let mut intervals = BTreeSet::new();
+    let mut used_imports = BTreeSet::new();
+    for c in input.calls {
+        c.signature.check()?;
+        let caller = defs
+            .get(&c.caller)
+            .ok_or("O0 reloc object missing caller")?;
+        let target = if let Some(d) = defs.get(&c.callee) {
+            // Even local direct calls stay as relocations in this envelope;
+            // their current section-relative distance must fit the exact form.
+            let distance = i64::try_from(d.start)
+                .ok()
+                .zip(i64::try_from(c.next_offset).ok())
+                .and_then(|(start, next)| start.checked_sub(next))
+                .and_then(|n| i32::try_from(n).ok());
+            if distance.is_none() {
+                return Err("O0 reloc object local call exceeds rel32 extent".into());
+            }
+            &d.signature
+        } else if let Some(i) = imports.get(&c.callee) {
+            used_imports.insert(i.id);
+            &i.signature
+        } else {
+            return Err(
+                "O0 reloc object call target is neither defined nor explicitly imported".into(),
+            );
+        };
+        if target != &c.signature
+            || c.block >= 256
+            || c.statement >= 4096
+            || !logical.insert((
+                c.caller,
+                c.block,
+                c.statement,
+                if matches!(
+                    input.flavor,
+                    Flavor::RuntimeMain { .. } | Flavor::ResourceGraph { .. }
+                ) {
+                    c.callee
+                } else {
+                    usize::MAX
+                },
+            ))
+            || c.opcode_offset < caller.start
+            || c.opcode_offset.checked_add(5) != Some(c.next_offset)
+            || c.next_offset > caller.end
+            || input.text.get(c.opcode_offset..c.next_offset) != Some(&[0xe8, 0, 0, 0, 0])
+            || !intervals.insert((c.opcode_offset, c.next_offset))
+        {
+            return Err(
+                "O0 reloc object exact typed source call/opcode/placeholder differs".into(),
+            );
+        }
+    }
+    let mut end = 0;
+    for (start, next) in intervals {
+        if start < end {
+            return Err("O0 reloc object overlapping call relocation fields".into());
+        }
+        end = next;
+    }
+    if used_imports != imports.keys().copied().collect() {
+        return Err("O0 reloc object unused or unexpected imported identity".into());
+    }
+    Ok(())
+}
+
+fn name(id: usize, global: bool, flavor: Flavor) -> String {
+    if let Flavor::ResourceGraph { entry_id } = flavor {
+        if id == entry_id {
+            return "rable_main".into();
+        }
+        if let Some(runtime) = RuntimeImport::from_graph_id(id) {
+            return runtime.name().into();
+        }
+        return format!("rable_resource_fn_{id}");
+    }
+    if let Flavor::CheckedScalar {
+        wrapper_id,
+        global_id,
+        ..
+    } = flavor
+        && id == wrapper_id
+    {
+        return global_id.map_or_else(
+            || "rable_entry_scalar".into(),
+            |n| format!("rable_entry_scalar_{n}"),
+        );
+    }
+    if let Flavor::RuntimeMain { entry_id } = flavor {
+        if id == entry_id {
+            return "rable_main".into();
+        }
+        if id == CHECKED_COMPANION_IMPORT {
+            return "rable_entry_scalar".into();
+        }
+        if let Some(runtime) = RuntimeImport::from_id(id) {
+            return runtime.name().into();
+        }
+    }
+    if let Flavor::Closed { entry_id } = flavor
+        && id == entry_id
+    {
+        "rable_entry".into()
+    } else if global {
+        format!("rable_o0_fn_{id}")
+    } else {
+        format!("rable_fn_{id}")
+    }
+}
+fn align8(n: usize) -> Result<usize, String> {
+    n.checked_add(7)
+        .map(|v| v & !7)
+        .ok_or_else(|| "O0 reloc object alignment overflow".into())
+}
+fn put(bytes: &mut [u8], at: usize, value: &[u8]) {
+    bytes[at..at + value.len()].copy_from_slice(value);
+}
+fn get<const N: usize>(bytes: &[u8], at: usize) -> Result<[u8; N], String> {
+    let end = at.checked_add(N).ok_or("O0 reloc object field overflow")?;
+    bytes
+        .get(at..end)
+        .ok_or("O0 reloc object truncated field")?
+        .try_into()
+        .map_err(|_| "O0 reloc object field extent".into())
+}
+fn u16_at(b: &[u8], at: usize) -> Result<u16, String> {
+    Ok(u16::from_le_bytes(get(b, at)?))
+}
+fn u32_at(b: &[u8], at: usize) -> Result<u32, String> {
+    Ok(u32::from_le_bytes(get(b, at)?))
+}
+fn u64_at(b: &[u8], at: usize) -> Result<u64, String> {
+    Ok(u64::from_le_bytes(get(b, at)?))
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Section {
+    name: u32,
+    kind: u32,
+    flags: u64,
+    address: u64,
+    offset: u64,
+    size: u64,
+    link: u32,
+    info: u32,
+    align: u64,
+    stride: u64,
+}
+impl Section {
+    fn write(self, out: &mut [u8]) {
+        put(out, 0, &self.name.to_le_bytes());
+        put(out, 4, &self.kind.to_le_bytes());
+        put(out, 8, &self.flags.to_le_bytes());
+        put(out, 16, &self.address.to_le_bytes());
+        put(out, 24, &self.offset.to_le_bytes());
+        put(out, 32, &self.size.to_le_bytes());
+        put(out, 40, &self.link.to_le_bytes());
+        put(out, 44, &self.info.to_le_bytes());
+        put(out, 48, &self.align.to_le_bytes());
+        put(out, 56, &self.stride.to_le_bytes());
+    }
+    fn read(b: &[u8]) -> Result<Self, String> {
+        Ok(Self {
+            name: u32_at(b, 0)?,
+            kind: u32_at(b, 4)?,
+            flags: u64_at(b, 8)?,
+            address: u64_at(b, 16)?,
+            offset: u64_at(b, 24)?,
+            size: u64_at(b, 32)?,
+            link: u32_at(b, 40)?,
+            info: u32_at(b, 44)?,
+            align: u64_at(b, 48)?,
+            stride: u64_at(b, 56)?,
+        })
+    }
+}
+
+/// The object is only bytes plus explicitly unresolved typed companion
+/// imports. No external linker or arbitrary symbol string is accepted.
+pub(super) fn encode(input: RelocText<'_>) -> Result<Vec<u8>, String> {
+    bounds(input)?;
+    let mut entries: Vec<_> = input
+        .definitions
+        .iter()
+        .map(|d| (d.id, d.export, Some((d.start, d.end))))
+        .chain(input.imports.iter().map(|i| (i.id, true, None)))
+        .collect();
+    // ELF places locals first, then defined/undefined globals in canonical
+    // source-ID order. The fixed entry (closed flavor) is the sole global.
+    entries.sort_by_key(|&(id, global, _)| (global, id));
+    let mut strings = vec![0];
+    let mut symbols = vec![0; SYMBOL];
+    let mut symbol_index = BTreeMap::new();
+    for (i, (id, global, range)) in entries.iter().enumerate() {
+        symbol_index.insert(*id, (i + 1) as u64);
+        let offset = strings.len() as u32;
+        strings.extend(name(*id, *global, input.flavor).as_bytes());
+        strings.push(0);
+        let mut sym = [0; SYMBOL];
+        put(&mut sym, 0, &offset.to_le_bytes());
+        sym[4] = if *global { 0x12 } else { 0x02 };
+        if let Some((start, end)) = range {
+            put(&mut sym, 6, &1u16.to_le_bytes());
+            put(&mut sym, 8, &(*start as u64).to_le_bytes());
+            put(&mut sym, 16, &((end - start) as u64).to_le_bytes());
+        }
+        symbols.extend_from_slice(&sym);
+    }
+    let mut calls: Vec<_> = input.calls.iter().collect();
+    calls.sort_by_key(|c| c.opcode_offset);
+    let mut relocations = Vec::new();
+    for c in calls {
+        let sym = *symbol_index
+            .get(&c.callee)
+            .ok_or("O0 reloc object missing serialized callee")?;
+        relocations.extend_from_slice(&((c.opcode_offset + 1) as u64).to_le_bytes());
+        relocations.extend_from_slice(&((sym << 32) | R_X86_64_PC32).to_le_bytes());
+        relocations.extend_from_slice(&CALL_ADDEND.to_le_bytes());
+    }
+    let mut image = vec![0; HEADER];
+    image.extend_from_slice(input.text);
+    let rela_at = align8(image.len())?;
+    image.resize(rela_at, 0);
+    image.extend(&relocations);
+    let sym_at = image.len();
+    image.extend(&symbols);
+    let str_at = image.len();
+    image.extend(&strings);
+    let shstr_at = image.len();
+    image.extend(SH_NAMES);
+    let note_at = image.len();
+    let shoff = align8(note_at)?;
+    let extent = shoff
+        .checked_add(SHDR * SECTION_COUNT)
+        .ok_or("O0 reloc object section extent")?;
+    image.resize(extent, 0);
+    put(&mut image, 0, &IDENT);
+    put(&mut image, 16, &1u16.to_le_bytes());
+    put(&mut image, 18, &62u16.to_le_bytes());
+    put(&mut image, 20, &1u32.to_le_bytes());
+    put(&mut image, 40, &(shoff as u64).to_le_bytes());
+    put(&mut image, 52, &64u16.to_le_bytes());
+    put(&mut image, 58, &64u16.to_le_bytes());
+    put(&mut image, 60, &7u16.to_le_bytes());
+    put(&mut image, 62, &5u16.to_le_bytes());
+    let sections = [
+        Section::default(),
+        Section {
+            name: 1,
+            kind: 1,
+            flags: 6,
+            offset: 64,
+            size: input.text.len() as u64,
+            align: 16,
+            ..Section::default()
+        },
+        Section {
+            name: 7,
+            kind: 4,
+            flags: 0x40,
+            offset: rela_at as u64,
+            size: relocations.len() as u64,
+            link: 3,
+            info: 1,
+            align: 8,
+            stride: RELA as u64,
+            ..Section::default()
+        },
+        Section {
+            name: 18,
+            kind: 2,
+            offset: sym_at as u64,
+            size: symbols.len() as u64,
+            link: 4,
+            info: (1 + input.definitions.iter().filter(|d| !d.export).count()) as u32,
+            align: 8,
+            stride: SYMBOL as u64,
+            ..Section::default()
+        },
+        Section {
+            name: 26,
+            kind: 3,
+            offset: str_at as u64,
+            size: strings.len() as u64,
+            align: 1,
+            ..Section::default()
+        },
+        Section {
+            name: 34,
+            kind: 3,
+            offset: shstr_at as u64,
+            size: SH_NAMES.len() as u64,
+            align: 1,
+            ..Section::default()
+        },
+        Section {
+            name: 44,
+            kind: 1,
+            offset: note_at as u64,
+            align: 1,
+            ..Section::default()
+        },
+    ];
+    let (rows, tail) = image[shoff..].as_chunks_mut::<SHDR>();
+    if !tail.is_empty() || rows.len() != SECTION_COUNT {
+        return Err("O0 reloc object section table shape".into());
+    }
+    for (row, section) in rows.iter_mut().zip(sections) {
+        section.write(row);
+    }
+    validate(&image, input)?;
+    Ok(image)
+}
+
+/// Independent read-back of actual section metadata, symbol entries and
+/// ordered relocation records. Fields are checked against the exact typed
+/// catalog and original text, not an encode-equals-encode roundtrip.
+pub(super) fn validate(image: &[u8], input: RelocText<'_>) -> Result<(), String> {
+    bounds(input)?;
+    if image.get(..16) != Some(IDENT.as_slice())
+        || u16_at(image, 16)? != 1
+        || u16_at(image, 18)? != 62
+        || u32_at(image, 20)? != 1
+        || u64_at(image, 24)? != 0
+        || u64_at(image, 32)? != 0
+        || u32_at(image, 48)? != 0
+        || u16_at(image, 52)? != 64
+        || u16_at(image, 54)? != 0
+        || u16_at(image, 56)? != 0
+        || u16_at(image, 58)? != 64
+        || u16_at(image, 60)? != 7
+        || u16_at(image, 62)? != 5
+    {
+        return Err("O0 reloc object exact ET_REL header differs".into());
+    }
+    let shoff =
+        usize::try_from(u64_at(image, 40)?).map_err(|_| "O0 reloc section header offset")?;
+    if !shoff.is_multiple_of(8) || shoff < 64 || shoff.checked_add(7 * 64) != Some(image.len()) {
+        return Err("O0 reloc object section header extent".into());
+    }
+    let actual = image[shoff..]
+        .as_chunks::<64>()
+        .0
+        .iter()
+        .map(|b| Section::read(b))
+        .collect::<Result<Vec<_>, _>>()?;
+    let text_end = 64 + input.text.len();
+    let rela_at = align8(text_end)?;
+    let rela_size = 24 * input.calls.len();
+    let sym_at = rela_at + rela_size;
+    let sym_size = 24 * (1 + input.definitions.len() + input.imports.len());
+    let str_at = sym_at + sym_size;
+    let mut locals: Vec<_> = input.definitions.iter().filter(|d| !d.export).collect();
+    locals.sort_by_key(|d| d.id);
+    let local_count = 1 + locals.len();
+    let mut globals = BTreeMap::new();
+    for d in input.definitions.iter().filter(|d| d.export) {
+        globals.insert(d.id, Some(d));
+    }
+    for i in input.imports {
+        globals.insert(i.id, None);
+    }
+    let mut ordered: Vec<_> = locals.into_iter().map(|d| (d.id, false, Some(d))).collect();
+    ordered.extend(globals.into_iter().map(|(id, d)| (id, true, d)));
+    let mut strings = vec![0];
+    let mut names = vec![];
+    for (id, global, _) in &ordered {
+        names.push(strings.len());
+        strings.extend(name(*id, *global, input.flavor).as_bytes());
+        strings.push(0);
+    }
+    let shstr_at = str_at + strings.len();
+    let note_at = shstr_at + SH_NAMES.len();
+    if align8(note_at)? != shoff {
+        return Err("O0 reloc object canonical extent/order differs".into());
+    }
+    let expected = [
+        Section::default(),
+        Section {
+            name: 1,
+            kind: 1,
+            flags: 6,
+            offset: 64,
+            size: input.text.len() as u64,
+            align: 16,
+            ..Section::default()
+        },
+        Section {
+            name: 7,
+            kind: 4,
+            flags: 0x40,
+            offset: rela_at as u64,
+            size: rela_size as u64,
+            link: 3,
+            info: 1,
+            align: 8,
+            stride: 24,
+            ..Section::default()
+        },
+        Section {
+            name: 18,
+            kind: 2,
+            offset: sym_at as u64,
+            size: sym_size as u64,
+            link: 4,
+            info: local_count as u32,
+            align: 8,
+            stride: 24,
+            ..Section::default()
+        },
+        Section {
+            name: 26,
+            kind: 3,
+            offset: str_at as u64,
+            size: strings.len() as u64,
+            align: 1,
+            ..Section::default()
+        },
+        Section {
+            name: 34,
+            kind: 3,
+            offset: shstr_at as u64,
+            size: SH_NAMES.len() as u64,
+            align: 1,
+            ..Section::default()
+        },
+        Section {
+            name: 44,
+            kind: 1,
+            offset: note_at as u64,
+            align: 1,
+            ..Section::default()
+        },
+    ];
+    if actual != expected
+        || image.get(64..text_end) != Some(input.text)
+        || image.get(str_at..shstr_at) != Some(strings.as_slice())
+        || image.get(shstr_at..note_at) != Some(SH_NAMES)
+        || image
+            .get(text_end..rela_at)
+            .is_none_or(|b| b.iter().any(|&v| v != 0))
+        || image
+            .get(note_at..shoff)
+            .is_none_or(|b| b.iter().any(|&v| v != 0))
+    {
+        return Err("O0 reloc object exact sections/strings/text/padding differ".into());
+    }
+    let syms = &image[sym_at..str_at];
+    if syms[..24].iter().any(|&v| v != 0) {
+        return Err("O0 reloc object null symbol differs".into());
+    }
+    let mut ids_by_index = vec![None];
+    for (i, (id, global, d)) in ordered.into_iter().enumerate() {
+        let sym = &syms[(i + 1) * 24..(i + 2) * 24];
+        let (section, value, size) =
+            d.map_or((0, 0, 0), |d| (1, d.start as u64, (d.end - d.start) as u64));
+        if u32_at(sym, 0)? != names[i] as u32
+            || sym[4] != if global { 0x12 } else { 2 }
+            || sym[5] != 0
+            || u16_at(sym, 6)? != section
+            || u64_at(sym, 8)? != value
+            || u64_at(sym, 16)? != size
+        {
+            return Err("O0 reloc object exact typed symbol metadata differs".into());
+        }
+        ids_by_index.push(Some(id));
+    }
+    let mut calls: BTreeMap<_, _> = input
+        .calls
+        .iter()
+        .map(|c| (c.opcode_offset + 1, c))
+        .collect();
+    let mut prior = None;
+    for r in image[rela_at..sym_at].as_chunks::<24>().0 {
+        let at = usize::try_from(u64_at(r, 0)?).map_err(|_| "O0 reloc object offset bound")?;
+        let info = u64_at(r, 8)?;
+        let idx = usize::try_from(info >> 32).map_err(|_| "O0 reloc object symbol index bound")?;
+        let c = calls
+            .remove(&at)
+            .ok_or("O0 reloc object unexpected or repeated relocation")?;
+        if prior.is_some_and(|p| at <= p)
+            || info & 0xffff_ffff != 2
+            || u64_at(r, 16)? != (-4i64 as u64)
+            || ids_by_index.get(idx).copied().flatten() != Some(c.callee)
+        {
+            return Err("O0 reloc object call target/type/addend/order differs".into());
+        }
+        prior = Some(at);
+    }
+    if !calls.is_empty() {
+        return Err("O0 reloc object missing exact relocation".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn sig(params: &[Word], result: Word) -> Signature {
+        Signature {
+            params: params.to_vec(),
+            result,
+        }
+    }
+    fn fixture() -> (Vec<u8>, Vec<Definition>, Vec<Import>, Vec<CallSite>) {
+        let text = vec![0xe8, 0, 0, 0, 0, 0xe8, 0, 0, 0, 0, 0xc3, 0xc3];
+        let defs = vec![
+            Definition {
+                id: 4,
+                start: 0,
+                end: 11,
+                signature: sig(&[], Word::U64),
+                export: true,
+            },
+            Definition {
+                id: 2,
+                start: 11,
+                end: 12,
+                signature: sig(&[Word::Bool], Word::U64),
+                export: false,
+            },
+        ];
+        let imports = vec![Import {
+            id: 1,
+            signature: sig(&[Word::U64], Word::Bool),
+        }];
+        let calls = vec![
+            CallSite {
+                caller: 4,
+                block: 0,
+                statement: 0,
+                callee: 2,
+                opcode_offset: 0,
+                next_offset: 5,
+                signature: defs[1].signature.clone(),
+            },
+            CallSite {
+                caller: 4,
+                block: 0,
+                statement: 1,
+                callee: 1,
+                opcode_offset: 5,
+                next_offset: 10,
+                signature: imports[0].signature.clone(),
+            },
+        ];
+        (text, defs, imports, calls)
+    }
+    #[test]
+    fn reloc_object_exact_local_and_typed_import_relocations_no_link() {
+        let (text, defs, imports, calls) = fixture();
+        let input = RelocText {
+            text: &text,
+            definitions: &defs,
+            imports: &imports,
+            calls: &calls,
+            flavor: Flavor::Companion,
+        };
+        let bytes = encode(input).unwrap();
+        assert_eq!(bytes, encode(input).unwrap());
+        validate(&bytes, input).unwrap();
+        let shoff = u64_at(&bytes, 40).unwrap() as usize;
+        let rela = Section::read(&bytes[shoff + 2 * 64..shoff + 3 * 64]).unwrap();
+        assert_eq!(rela.size, 48);
+        let a = rela.offset as usize;
+        assert_eq!(u64_at(&bytes, a).unwrap(), 1);
+        assert_eq!(u64_at(&bytes, a + 8).unwrap(), (1 << 32) | 2);
+        assert_eq!(u64_at(&bytes, a + 16).unwrap(), -4i64 as u64);
+        assert_eq!(u64_at(&bytes, a + 24).unwrap(), 6);
+        assert_eq!(u64_at(&bytes, a + 32).unwrap(), (2 << 32) | 2);
+        let syms = Section::read(&bytes[shoff + 3 * 64..shoff + 4 * 64]).unwrap();
+        assert_eq!(syms.info, 2);
+        let import_symbol = syms.offset as usize + 2 * 24;
+        assert_eq!(bytes[import_symbol + 4], 0x12);
+        assert_eq!(u16_at(&bytes, import_symbol + 6).unwrap(), 0);
+        assert_eq!(u64_at(&bytes, import_symbol + 8).unwrap(), 0);
+        assert_eq!(u64_at(&bytes, import_symbol + 16).unwrap(), 0);
+        let strings = Section::read(&bytes[shoff + 4 * 64..shoff + 5 * 64]).unwrap();
+        assert_eq!(
+            &bytes[strings.offset as usize..(strings.offset + strings.size) as usize],
+            b"\0rable_fn_2\0rable_o0_fn_1\0rable_o0_fn_4\0"
+        );
+        let rev = vec![calls[1].clone(), calls[0].clone()];
+        assert_eq!(
+            bytes,
+            encode(RelocText {
+                calls: &rev,
+                ..input
+            })
+            .unwrap()
+        );
+        assert!(
+            encode(RelocText {
+                flavor: Flavor::Closed { entry_id: 4 },
+                ..input
+            })
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn reloc_object_retains_original_types_even_when_elf_bytes_match() {
+        let (text, defs, imports, calls) = fixture();
+        let input = RelocText {
+            text: &text,
+            definitions: &defs,
+            imports: &imports,
+            calls: &calls,
+            flavor: Flavor::Companion,
+        };
+        let candidate = RelocObject::new(input).unwrap();
+        candidate.check_binding(input).unwrap();
+        let mut substituted_imports = imports.clone();
+        let mut substituted_calls = calls.clone();
+        substituted_imports[0].signature.result = Word::U64;
+        substituted_calls[1].signature.result = Word::U64;
+        let substituted = RelocText {
+            imports: &substituted_imports,
+            calls: &substituted_calls,
+            ..input
+        };
+        // ELF alone cannot express this source signature difference.
+        assert_eq!(candidate.bytes(), encode(substituted).unwrap());
+        assert!(candidate.check_binding(substituted).is_err());
+    }
+    #[test]
+    fn reloc_object_rejects_all_single_byte_tamper_and_truncation() {
+        let (text, defs, imports, calls) = fixture();
+        let input = RelocText {
+            text: &text,
+            definitions: &defs,
+            imports: &imports,
+            calls: &calls,
+            flavor: Flavor::Companion,
+        };
+        let good = encode(input).unwrap();
+        for at in 0..good.len() {
+            let mut bad = good.clone();
+            bad[at] ^= 1;
+            assert!(validate(&bad, input).is_err(), "byte {at}");
+        }
+        for len in 0..good.len() {
+            assert!(validate(&good[..len], input).is_err());
+        }
+        let mut bad = good;
+        bad.push(0);
+        assert!(validate(&bad, input).is_err());
+    }
+    #[test]
+    fn reloc_object_rejects_unknown_duplicate_untyped_or_malformed_call_sites() {
+        let (text, defs, imports, calls) = fixture();
+        let input = RelocText {
+            text: &text,
+            definitions: &defs,
+            imports: &imports,
+            calls: &calls,
+            flavor: Flavor::Companion,
+        };
+        assert!(
+            encode(RelocText {
+                imports: &[],
+                ..input
+            })
+            .is_err()
+        );
+        assert!(
+            encode(RelocText {
+                calls: &calls[..1],
+                ..input
+            })
+            .is_err()
+        );
+        let duplicates = vec![imports[0].clone(), imports[0].clone()];
+        assert!(
+            encode(RelocText {
+                imports: &duplicates,
+                ..input
+            })
+            .is_err()
+        );
+        let collision = vec![Import {
+            id: 2,
+            signature: imports[0].signature.clone(),
+        }];
+        assert!(
+            encode(RelocText {
+                imports: &collision,
+                ..input
+            })
+            .is_err()
+        );
+        for change in [
+            CallSite {
+                callee: 9,
+                ..calls[0].clone()
+            },
+            CallSite {
+                signature: sig(&[], Word::U64),
+                ..calls[0].clone()
+            },
+            CallSite {
+                next_offset: 4,
+                ..calls[0].clone()
+            },
+            CallSite {
+                opcode_offset: usize::MAX,
+                ..calls[0].clone()
+            },
+            CallSite {
+                caller: 2,
+                ..calls[0].clone()
+            },
+            CallSite {
+                statement: 1,
+                ..calls[0].clone()
+            },
+        ] {
+            let bad = vec![change, calls[1].clone()];
+            assert!(
+                encode(RelocText {
+                    calls: &bad,
+                    ..input
+                })
+                .is_err()
+            );
+        }
+        let mut bad = text.clone();
+        bad[1] = 1;
+        assert!(
+            encode(RelocText {
+                text: &bad,
+                ..input
+            })
+            .is_err()
+        );
+        bad[1] = 0;
+        bad[0] = 0x90;
+        assert!(
+            encode(RelocText {
+                text: &bad,
+                ..input
+            })
+            .is_err()
+        );
+        let repeated = vec![
+            calls[0].clone(),
+            CallSite {
+                statement: 2,
+                ..calls[0].clone()
+            },
+            calls[1].clone(),
+        ];
+        assert!(
+            encode(RelocText {
+                calls: &repeated,
+                ..input
+            })
+            .is_err()
+        );
+    }
+    #[test]
+    fn reloc_object_closed_local_only_zero_external_records() {
+        let text = [0xe8, 0, 0, 0, 0, 0xc3, 0xc3];
+        let s = sig(&[], Word::U64);
+        let defs = [
+            Definition {
+                id: 2,
+                start: 0,
+                end: 6,
+                signature: s.clone(),
+                export: true,
+            },
+            Definition {
+                id: 0,
+                start: 6,
+                end: 7,
+                signature: s.clone(),
+                export: false,
+            },
+        ];
+        let calls = [CallSite {
+            caller: 2,
+            block: 0,
+            statement: 0,
+            callee: 0,
+            opcode_offset: 0,
+            next_offset: 5,
+            signature: s,
+        }];
+        let i = RelocText {
+            text: &text,
+            definitions: &defs,
+            imports: &[],
+            calls: &calls,
+            flavor: Flavor::Closed { entry_id: 2 },
+        };
+        let b = encode(i).unwrap();
+        validate(&b, i).unwrap();
+        assert!(
+            encode(RelocText {
+                flavor: Flavor::Closed { entry_id: 0 },
+                ..i
+            })
+            .is_err()
+        );
+    }
+}
