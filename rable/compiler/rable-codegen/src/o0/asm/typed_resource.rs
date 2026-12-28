@@ -947,19 +947,18 @@ mod tests {
                     lane,
                     ..
                 } = c.target
+                    && c.op.is_none()
                 {
-                    if c.op.is_none() {
-                        match primitive {
-                            P::Write => {
-                                assert!(ordinal >= 2 && lane.is_some());
-                                writes += 1;
-                            }
-                            P::TruncateTail => {
-                                assert!(ordinal >= 2 && lane.is_none());
-                                tails += 1;
-                            }
-                            _ => (),
+                    match primitive {
+                        P::Write => {
+                            assert!(ordinal >= 2 && lane.is_some());
+                            writes += 1;
                         }
+                        P::TruncateTail => {
+                            assert!(ordinal >= 2 && lane.is_none());
+                            tails += 1;
+                        }
+                        _ => (),
                     }
                 }
             }
