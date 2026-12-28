@@ -255,16 +255,24 @@ fn marker(
     });
     Ok(ir::SourceLoc::new(location))
 }
+struct NestedDeclarations<'a> {
+    roles: &'a [Option<RoleFrame<'a>>],
+    functions: &'a [Option<(u16, FuncId)>],
+    runtime_ids: &'a [Option<FuncId>; 7],
+}
 fn lower_nested_frame(
     module: &mut ObjectModule,
     ctx: &mut cranelift_codegen::Context,
     frame: &CanonicalFramePlan,
-    roles: &[Option<RoleFrame<'_>>],
     order: &[usize],
-    functions: &[Option<(u16, FuncId)>],
-    runtime_ids: &[Option<FuncId>; 7],
+    declarations: NestedDeclarations<'_>,
     companion: &BoundCanonicalCompanions<'_, '_>,
 ) -> Result<(Vec<SiteTag<u16>>, Vec<MarkedStore>), String> {
+    let NestedDeclarations {
+        roles,
+        functions,
+        runtime_ids,
+    } = declarations;
     let locals = functions
         .iter()
         .map(|f| f.map(|(_, id)| module.declare_func_in_func(id, &mut ctx.func)))
@@ -713,10 +721,12 @@ fn nested_object(
             &mut module,
             &mut ctx,
             frame,
-            &roles,
             &order,
-            &functions,
-            &runtime_ids,
+            NestedDeclarations {
+                roles: &roles,
+                functions: &functions,
+                runtime_ids: &runtime_ids,
+            },
             companion,
         )?;
         let before = ctx.func.clone();
