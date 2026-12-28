@@ -408,6 +408,32 @@ mod tests {
         Ok(bytes)
     }
 
+    fn model_caller(companion: &ScalarCompanion<'_>, args: &[u64]) -> u64 {
+        use std::{io::Read, os::unix::fs::PermissionsExt};
+        let caller = caller(companion, args).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("model-only-ordinary-bridge");
+        // Compiler-generated objects only, private temporary directory,
+        // no publication or launch. Pure wrapper test has no runtime.
+        link_parts_inner(&caller, None, None, Some(&companion.object), &path).unwrap();
+        let mut original = fs::File::open(&path).unwrap();
+        original
+            .set_permissions(fs::Permissions::from_mode(0o400))
+            .unwrap();
+        let mut bytes = Vec::new();
+        original.read_to_end(&mut bytes).unwrap();
+        // Validate that the exact independent helper symbol resolved into
+        // the retained static image, then decode that image, not a relink.
+        assert!(pure_byte_io::helper_entry(&bytes).is_ok());
+        let model = rable_semantics::model_linux_elf(&bytes, 100_000).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert_eq!(
+            original.metadata().unwrap().permissions().mode() & 0o7777,
+            0o400
+        );
+        model.exit_arg
+    }
+
     #[test]
     fn exact_verified_ordinary_companion_and_model_only_two_register_call() {
         let ordinary = parsed(SOURCE);
@@ -418,15 +444,7 @@ mod tests {
         assert_eq!(companion.abi.result, Word::U8);
         for (args, expected) in [([0, 0], 42), ([199, 1], 199), ([255, 1], 255)] {
             assert_eq!(companion.reference(&args).unwrap(), expected);
-            let caller = caller(&companion, &args).unwrap();
-            let temp = tempfile::tempdir().unwrap();
-            let path = temp.path().join("model-only-ordinary-bridge");
-            // Compiler-generated objects only, private temporary directory,
-            // no publication or launch. Pure wrapper test has no runtime.
-            link_parts_inner(&caller, None, None, Some(&companion.object), &path).unwrap();
-            let bytes = fs::read(&path).unwrap();
-            let model = rable_semantics::model_linux_elf(&bytes, 100_000).unwrap();
-            assert_eq!(model.exit_arg, expected);
+            assert_eq!(model_caller(&companion, &args), expected);
         }
         assert!(companion.reference(&[256, 1]).is_err());
         assert!(companion.reference(&[1, 2]).is_err());
@@ -485,6 +503,10 @@ mod tests {
         ));
         for (n, expected) in [(0, 0), (1, 73), (2, 0), (u64::MAX, 0)] {
             assert_eq!(bound.ordinary.reference(&[n]).unwrap(), expected);
+            // This exercises only the actual canonical ordinary closure and
+            // the transport, with supplied test words; it is not an owner
+            // history or proof of the resource entry that yields count.
+            assert_eq!(model_caller(&bound.ordinary, &[n]), expected);
         }
         // A modified pure body requires a new ordinary proof even though the
         // global call identity and scalar ABI still agree.
