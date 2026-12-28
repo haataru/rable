@@ -114,7 +114,12 @@ pub use rable_x86_model::{
 };
 pub use rable_x86_model::{
     FileFoldFrame, FileFoldObservation, FileFoldReportFrame, FileFoldReportObservation,
-    FileFoldStep, model_closed_file_fold_elf, model_closed_file_fold_report_elf,
+    FileFoldStep, FoldCopyActivity, FoldCopyBlock, FoldCopyBranch, FoldCopyCall, FoldCopyEdge,
+    FoldCopyEdgeKind, FoldCopyEvent, FoldCopyFrame, FoldCopyId, FoldCopyNamespace, FoldCopyOrigin,
+    FoldCopyResult, FoldCopyRoot, FoldCopyStats, OwnFoldCopyObservation, OwnFoldCopyPlan,
+    OwnFoldCopyReportObservation, decode_fold_copy_branches, model_closed_file_fold_elf,
+    model_closed_file_fold_report_elf, model_closed_own_fold_copy_elf,
+    model_closed_own_fold_copy_report_elf,
 };
 pub use rable_x86_model::{
     HeapMapEvent, HeapMapIteratorCursor, HeapMapIteratorMissingResponse, HeapMapIteratorModelRun,
