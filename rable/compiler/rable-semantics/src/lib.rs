@@ -23,6 +23,7 @@ pub mod map_iterator_footprint;
 pub mod memory_model;
 mod observation;
 pub mod owned_sequence_reference;
+pub mod path_file_report_reference;
 pub mod pure_byte_io;
 pub mod resource_descriptors;
 pub mod resource_plan_reference;

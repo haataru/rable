@@ -18,8 +18,23 @@ use rable_semantics::{
     file_validator_reference::Schedule,
 };
 
+mod path_buffer;
+mod path_image;
+mod path_report;
 mod private_abi;
 mod report;
+pub use path_buffer::{
+    PathBufferComputation, PathBufferEvaluationError, PathBufferObservation, VerifiedPathBuffer,
+    verify_path_buffer,
+};
+pub use path_image::{
+    ImageWordObservation, PathImageEvaluationError, PathImageObservation, VerifiedPathImage,
+    verify_path_image,
+};
+pub use path_report::{
+    PathReportComputation, PathReportError, PathReportEvaluationError, PathReportObservation,
+    PathReportProofError, PathReportTransition, VerifiedPathFileReport, verify_path_file_report,
+};
 pub use private_abi::{
     FileFoldBounds, FileFoldRootIndices, FileFoldScratch, MAX_FOLD_EXPLICIT_SLOT_BYTES,
     PrivateFileFoldAbi,

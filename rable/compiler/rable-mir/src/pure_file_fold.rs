@@ -14,7 +14,21 @@ const STEP: &str = "fold_step";
 const FINISH: &str = "fold_finish";
 const STEP_WRAPPER: &str = "__rable_file_fold_step";
 const FINISH_WRAPPER: &str = "__rable_file_fold_finish";
+mod path_buffer;
+mod path_image;
+mod path_report;
 mod report;
+pub use path_buffer::{
+    PATH_BUFFER_MAX_INPUT, PATH_BUFFER_MAX_OUTPUT, PathBuffer, lower_path_buffer_standalone,
+};
+pub use path_image::{
+    PATH_IMAGE_MAX_BYTES, PATH_IMAGE_WORDS, PathImage, PathImageEntries, PathImageModuleSource,
+    lower_path_image_project, lower_path_image_standalone,
+};
+pub use path_report::{
+    PATH_REPORT_MAX_INPUT, PATH_REPORT_MAX_OUTPUT, PATH_REPORT_MAX_PATH, PathFileReport,
+    lower_path_report_standalone,
+};
 pub use report::{PureFileFoldReport, lower_report_standalone};
 const MAX_CONTRACT_NODES: usize = 200_000;
 pub const MAX_CHUNK_BYTES: u64 = 16;
