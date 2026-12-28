@@ -126,7 +126,7 @@ fn slots(slots: &[StackSlot], bits: &[u64]) -> R<Vec<(i32, u64)>> {
         .map(|(s, &v)| (s.displacement(), v))
         .collect())
 }
-fn stage<'a>(b: &'a BodyEmission, site: StageSite) -> R<&'a StageCapture> {
+fn stage(b: &BodyEmission, site: StageSite) -> R<&StageCapture> {
     let mut list = b.stages.iter().filter(|s| s.site == site);
     let s = list.next().ok_or_else(|| err("source stage absent"))?;
     if list.next().is_some()
