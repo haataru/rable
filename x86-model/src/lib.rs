@@ -1139,7 +1139,24 @@ impl Cpu<'_> {
                     window.mapped(addr, &val, true)?;
                 }
                 if !self.memory.as_mut().unwrap().write(addr, &val) {
-                    return err("vector store outside modeled writable memory");
+                    if !self
+                        .memory
+                        .as_ref()
+                        .is_some_and(|m| m.is_path_image_fixture())
+                    {
+                        return err("vector store outside modeled writable memory");
+                    }
+                    // The fixed compiler zeroes its output staging area with
+                    // unaligned 128-bit stores. Check the entire stack window
+                    // before making the two observable little-endian writes.
+                    Self::stack_range(addr, 16)?;
+                    for (n, lane) in val.chunks_exact(8).enumerate() {
+                        self.setmem(
+                            addr + n as u64 * 8,
+                            8,
+                            u64::from_le_bytes(lane.try_into().unwrap()),
+                        )?;
+                    }
                 }
             }
             M::Neg | M::Not => {
