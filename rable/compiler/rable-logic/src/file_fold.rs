@@ -20,6 +20,9 @@ use rable_semantics::{
 
 mod path_buffer;
 mod path_image;
+mod path_image_transport_comparison;
+#[doc(hidden)]
+pub use path_image_transport_comparison::compare_path_image_transport;
 mod path_report;
 mod private_abi;
 mod report;

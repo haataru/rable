@@ -198,3 +198,207 @@ fn image_rejects_bad_pack_inconsistent_extent_and_unproved_output() {
     let plan = lower_path_image_standalone(&rable_syntax::parse(&false_source).unwrap()).unwrap();
     assert!(verify_path_image(&plan).is_err());
 }
+
+// Independent source replay compared to a separately driven synthetic raw
+// transcript. These are comparison-unit fixtures, not a decoded CPU run.
+#[test]
+fn path_image_source_comparison_accepts_exact_transcript_and_rejects_mutations() {
+    use rable_logic::file_fold::compare_path_image_transport;
+    use rable_semantics::{
+        FileClosePolicy, FileOpenPolicy, PathPairClassification, PathPairStartObservation,
+        path_image_transport as a,
+    };
+    const IN: &[u8] = b"unit.rb";
+    const OUT: &[u8] = b"image.bin";
+    const READER: u64 = 1 << 63 | 1;
+    const WRITER: u64 = 3 << 62 | 1;
+    const CWD: u64 = (-100i64) as u64;
+    const READ_FLAGS: u64 = 0o10000000 | 0o400000 | 0o2000000;
+    const CREATE_FLAGS: u64 = 1 | 0o100 | 0o200 | 0o400000 | 0o2000000 | 0o400;
+    let proof = make(SOURCE);
+    let reads = [
+        a::PathImageRead::Data(b"abc"),
+        a::PathImageRead::Eof,
+        a::PathImageRead::Data(b"unused"),
+    ];
+    let writes = [
+        a::PathImageWrite::Progress(3),
+        a::PathImageWrite::Zero,
+        a::PathImageWrite::Progress(1),
+    ];
+    let policy = a::PathImageTransportPolicy {
+        argc: 3,
+        input: IN,
+        output: OUT,
+        open: Some(FileOpenPolicy::Opened),
+        reads: &reads,
+        reader_close: Some(FileClosePolicy::Closed),
+        create: Some(a::PathWriterCreate::Created),
+        writes: &writes,
+        writer_close: Some(FileClosePolicy::Closed),
+    };
+    let snapshot = |p: &[u8]| {
+        let mut out = [0; 32];
+        out[..p.len()].copy_from_slice(p);
+        out
+    };
+    let start = PathPairStartObservation {
+        argc_ok: true,
+        input: snapshot(IN),
+        output: snapshot(OUT),
+        input_len: IN.len() as u64,
+        output_len: OUT.len() as u64,
+        reference_classification: PathPairClassification::Distinct,
+        instructions: 40,
+        input_examined: IN.len() + 1,
+        output_examined: OUT.len() + 1,
+    };
+    fn b(token: u64, cap: usize, bytes: &[u8]) -> a::PathImageBuffer<'_> {
+        a::PathImageBuffer {
+            token,
+            base: token * 4096,
+            capacity: cap,
+            initialized: bytes,
+        }
+    }
+    fn opened<'a>(
+        policy: a::PathImageTransportPolicy<'a>,
+        start: PathPairStartObservation,
+    ) -> a::PathImageTransportLedger<'a> {
+        let mut l = a::PathImageTransportLedger::new(policy, start).unwrap();
+        l.validate_paths(0, Some(b(1, 32, IN)), Some(b(2, 32, OUT)))
+            .unwrap();
+        l.reader_path(b(1, 32, IN)).unwrap();
+        l.openat(CWD, IN, READ_FLAGS, 0).unwrap();
+        l.statx(17, b"", 0x1100, 0x101).unwrap();
+        l.fstatfs(17).unwrap();
+        l.openat(CWD, b"/proc/self/fd", 0o10000000 | 0o200000 | 0o2000000, 0)
+            .unwrap();
+        l.fstatfs(31).unwrap();
+        l.openat(31, b"17", 0o2000000 | 0o4000 | 0o400, 0).unwrap();
+        l.statx(42, b"", 0x1100, 0x101).unwrap();
+        l.fstatfs(42).unwrap();
+        l.close_fd(31).unwrap();
+        l.close_fd(17).unwrap();
+        l.reader_open_return(READER).unwrap();
+        l
+    }
+    fn computed(l: &mut a::PathImageTransportLedger<'_>) -> Vec<u8> {
+        l.read_request(42, READER, b(3, 64, b""), 3 * 4096, 16)
+            .unwrap();
+        l.read_return(3, b(3, 64, b"abc")).unwrap();
+        l.read_request(42, READER, b(3, 64, b"abc"), 3 * 4096 + 3, 16)
+            .unwrap();
+        l.read_return(0, b(3, 64, b"abc")).unwrap();
+        l.close_fd(42).unwrap();
+        l.reader_close_return(0).unwrap();
+        // Direct literal source arithmetic, not proof replay used to form
+        // actual results. Fixed SOURCE packs sixteen known u16 values.
+        let words: [u16; 16] = [0x6261, 0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+        let packed: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        let code = std::array::from_fn(|i| {
+            u64::from_le_bytes(packed[8 * i..8 * i + 8].try_into().unwrap())
+        });
+        let p = a::PathImagePrepared {
+            code,
+            used: 4,
+            total: 200,
+            source_error: 0,
+            target_error: 0,
+        };
+        l.prepare([0x636261, 0, 0, 0, 0, 0, 0, 0], 3, p).unwrap();
+        for index in 0..39 {
+            l.word(
+                p,
+                a::PathImageWordRecord {
+                    index,
+                    bits: if index < 25 { code[index % 4] } else { 0 },
+                    total: 200,
+                    source_error: 0,
+                    target_error: 0,
+                },
+            )
+            .unwrap();
+        }
+        let bytes: Vec<u8> = packed.into_iter().cycle().take(200).collect();
+        assert_eq!(bytes, expected(b"abc"));
+        bytes
+    }
+    let mut l = opened(policy, start.clone());
+    let image = computed(&mut l);
+    l.writer_path(b(2, 32, OUT)).unwrap();
+    l.openat(CWD, OUT, CREATE_FLAGS, 0o600).unwrap();
+    l.statx(53, b"", 0x1100, 0x101).unwrap();
+    l.fstatfs(53).unwrap();
+    l.writer_create_return(WRITER).unwrap();
+    l.write_request(53, WRITER, b(5, 312, &image), 0, 5 * 4096, 8)
+        .unwrap();
+    l.write_return(3, b(5, 312, &image)).unwrap();
+    l.write_request(53, WRITER, b(5, 312, &image), 3, 5 * 4096 + 3, 5)
+        .unwrap();
+    l.write_return(0, b(5, 312, &image)).unwrap();
+    l.close_fd(53).unwrap();
+    l.writer_close_return(0).unwrap();
+    let observation = l.finish(Some(137)).unwrap();
+    compare_path_image_transport(&proof, policy, &observation).unwrap();
+    assert_eq!(observation.unused_reads, 1);
+    assert_eq!(observation.unused_writes, 1);
+    for mutated in [0, 1, 2, 3, 4, 5, 6] {
+        let mut o = observation.clone();
+        match mutated {
+            0 => o.prepare_input.as_mut().unwrap().words[0] ^= 1,
+            1 => o.prepared.as_mut().unwrap().code[0] ^= 1,
+            2 => o.words[38].bits = 1,
+            3 => o.writes[0].accepted[0] ^= 1,
+            4 => o.reader_descriptors.pop().map(|_| ()).unwrap(),
+            5 => o.unused_reads = 0,
+            6 => o.stop = a::PathImageTransportStop::Returned(0),
+            _ => unreachable!(),
+        }
+        assert!(
+            compare_path_image_transport(&proof, policy, &o).is_err(),
+            "mutated case {mutated}"
+        );
+    }
+
+    let rejected = a::PathImageTransportPolicy {
+        create: Some(a::PathWriterCreate::CreatedRejected(
+            a::PathWriterReject::Stat,
+        )),
+        writer_close: None,
+        ..policy
+    };
+    let mut l = opened(rejected, start);
+    computed(&mut l);
+    l.writer_path(b(2, 32, OUT)).unwrap();
+    l.openat(CWD, OUT, CREATE_FLAGS, 0o600).unwrap();
+    l.statx(53, b"", 0x1100, 0x101).unwrap();
+    assert_eq!(
+        l.close_fd(53).unwrap(),
+        a::PathImageReply::Missing(a::PathImageStage::WriterClose)
+    );
+    let mut o = l.finish(None).unwrap();
+    compare_path_image_transport(&proof, rejected, &o).unwrap();
+    assert_eq!(o.owner, a::PathImageOwner::WriterPrivate);
+    o.owner = a::PathImageOwner::Writer;
+    assert!(compare_path_image_transport(&proof, rejected, &o).is_err());
+
+    let arity = a::PathImageTransportPolicy { argc: 2, ..policy };
+    let start = PathPairStartObservation {
+        argc_ok: false,
+        input: [0; 32],
+        output: [0; 32],
+        input_len: 0,
+        output_len: 0,
+        reference_classification: PathPairClassification::WrongArity,
+        instructions: 15,
+        input_examined: 0,
+        output_examined: 0,
+    };
+    let mut l = a::PathImageTransportLedger::new(arity, start).unwrap();
+    l.validate_paths(141, None, None).unwrap();
+    let mut o = l.finish(Some(141)).unwrap();
+    compare_path_image_transport(&proof, arity, &o).unwrap();
+    o.created = true;
+    assert!(compare_path_image_transport(&proof, arity, &o).is_err());
+}
