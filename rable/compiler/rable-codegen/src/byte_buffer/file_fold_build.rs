@@ -232,7 +232,7 @@ fn descriptors(p: FileValidatorPolicy<'_>, actual: &[DescriptorEvent]) -> bool {
     }
     acquired == expected && live.is_empty()
 }
-pub(super) fn compare_fold_trace(
+pub(crate) fn compare_fold_trace(
     p: FileValidatorPolicy<'_>,
     reference: &FileFoldReport,
     actual: &FileFoldObservation,

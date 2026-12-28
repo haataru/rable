@@ -24,6 +24,7 @@ mod file_fold_callback_plan;
 mod file_fold_contract_emit;
 mod file_fold_emit;
 mod file_fold_link_plan;
+mod file_fold_linked;
 mod file_fold_observer_adapter;
 mod file_fold_source_trace;
 mod file_prefix_lower;
