@@ -409,6 +409,31 @@ pub(super) fn catalog(
     entry: u16,
     frames: &[ResourceGraphFrame],
 ) -> Result<GraphCatalog, String> {
+    catalog_for_root(bytes, entry, frames, ResourceFixtureRole::U8)
+}
+
+// The separately gated canonical mixed fixture has exactly one closed
+// ordinary u64 root. Its model observes the whole exit argument and checks
+// the private bounded status before exit. The legacy graph catalog above
+// cannot select this variant or any other scalar result.
+pub(super) fn catalog_mixed_u64(
+    bytes: &[u8],
+    frame: &ResourceGraphFrame,
+) -> Result<GraphCatalog, String> {
+    catalog_for_root(
+        bytes,
+        frame.function,
+        std::slice::from_ref(frame),
+        ResourceFixtureRole::U64,
+    )
+}
+
+fn catalog_for_root(
+    bytes: &[u8],
+    entry: u16,
+    frames: &[ResourceGraphFrame],
+    root_role: ResourceFixtureRole,
+) -> Result<GraphCatalog, String> {
     if frames.is_empty()
         || frames.len() > GRAPH_FUNCTION_LIMIT
         || usize::from(entry) >= GRAPH_FUNCTION_LIMIT
@@ -425,11 +450,15 @@ pub(super) fn catalog(
     }
     let root = by_id.get(&entry).ok_or("missing resource graph root")?;
     if !root.parameter_slots.is_empty()
-        || root.result != ResourceGraphResult::Scalar(ResourceFixtureRole::U8)
+        || root.result != ResourceGraphResult::Scalar(root_role)
         || root.return_owner.is_some()
         || root.return_origin.is_some()
     {
-        return err("resource graph root must be closed u8");
+        return err(if root_role == ResourceFixtureRole::U64 {
+            "mixed resource root must be closed u64"
+        } else {
+            "resource graph root must be closed u8"
+        });
     }
     let mut ids: Vec<_> = by_id.keys().copied().filter(|&id| id != entry).collect();
     let mut names: Vec<Vec<u8>> = ids

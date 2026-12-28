@@ -106,7 +106,8 @@ fn direct(i: &Instruction, target: u64) -> bool {
 }
 fn validate_closure(plan: &CanonicalMixedResourcePlan) -> Result<(), String> {
     let p = &plan.pure;
-    if plan.helpers.is_empty()
+    if plan.frame.result != ResourceGraphResult::Scalar(ResourceFixtureRole::U64)
+        || plan.helpers.is_empty()
         || plan.helpers.len() > MAX_PURE_FUNCTIONS
         || p.params.len() > 2
         || p.arguments.len() != p.params.len()
@@ -457,6 +458,9 @@ impl CanonicalMixedWatch {
             return Ok(());
         }
         self.base.before(cpu, i)?;
+        if i.mnemonic() == M::Syscall && cpu.reg(R::RAX)? == 60 && cpu.reg(R::RDI)? > 255 {
+            return err("mixed canonical u64 exit outside bounded status profile");
+        }
         if i.mnemonic() == M::Syscall {
             self.validate_missing(cpu)?;
         }
@@ -863,8 +867,7 @@ pub fn model_closed_canonical_resource_elf_checked(
     }
     validate_closure(plan)?;
     let entry = plan.frame.function;
-    let (frames, functions, primitives) =
-        graph::catalog(bytes, entry, std::slice::from_ref(&plan.frame))?;
+    let (frames, functions, primitives) = graph::catalog_mixed_u64(bytes, &plan.frame)?;
     let main = functions[&entry];
     if u64::from(plan.pure.offset) + 5 > main.1 - main.0
         || u64::from(plan.pure.result_store) >= main.1 - main.0
@@ -951,6 +954,8 @@ pub fn model_closed_canonical_resource_elf_checked(
         || watch.missing.is_some()
         || watch.runtime_frame.is_some()
         || watch.base.returned != Some(elf.exit_arg)
+        || elf.exit_arg > 255
+        || u64::from(elf.exit) != elf.exit_arg
         || !watch.base.stack.is_empty()
         || watch.base.runtime.is_some()
         || !watch.base.handles.is_empty()
@@ -1001,7 +1006,7 @@ mod tests {
                     owner_result: None,
                 }],
                 parameter_slots: vec![],
-                result: ResourceGraphResult::Scalar(ResourceFixtureRole::U8),
+                result: ResourceGraphResult::Scalar(ResourceFixtureRole::U64),
                 return_owner: None,
                 return_origin: None,
             },
@@ -1046,6 +1051,19 @@ mod tests {
     fn exact_mixed_catalog_rejects_owner_alias_nested_edges_and_missing_site() {
         let p = plan();
         validate_closure(&p).unwrap();
+        // Catalog selection fails before parsing an ELF. The same source
+        // result role is deliberately rejected by the legacy closed graph.
+        assert_eq!(
+            graph::catalog(&[], p.frame.function, std::slice::from_ref(&p.frame)).unwrap_err(),
+            "resource graph root must be closed u8"
+        );
+        let mut bad_root = p.clone();
+        bad_root.frame.result = ResourceGraphResult::Scalar(ResourceFixtureRole::U8);
+        assert!(validate_closure(&bad_root).is_err());
+        assert_eq!(
+            graph::catalog_mixed_u64(&[], &bad_root.frame).unwrap_err(),
+            "mixed resource root must be closed u64"
+        );
         let mut bad = p.clone();
         bad.pure.arguments[0] = ResourceFixtureArgument::ScalarSlot(0);
         assert!(validate_closure(&bad).is_err());
