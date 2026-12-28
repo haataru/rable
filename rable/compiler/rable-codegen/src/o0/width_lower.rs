@@ -493,10 +493,32 @@ fn validate_guard_bindings(plan: &WidthPlan<'_>) -> Result<(), String> {
         let mut guarded = 0;
         for op in ops {
             let guard = match op {
-                Action::Arithmetic { guard, .. }
-                | Action::CheckedNeg { guard, .. }
-                | Action::CheckedCast { guard, .. } => Some(*guard),
-                Action::Finite { shift_guard, .. } => *shift_guard,
+                Action::Arithmetic { op, guard, .. } => {
+                    let expected = match op {
+                        BinOp::Add | BinOp::Sub | BinOp::Mul => CheckKind::Overflow,
+                        BinOp::Div | BinOp::Rem => CheckKind::Division,
+                        _ => return Err(error("invalid checked arithmetic opcode")),
+                    };
+                    if guard.kind != expected {
+                        return Err(error("arithmetic guard kind differs"));
+                    }
+                    Some(*guard)
+                }
+                Action::CheckedNeg { guard, .. } | Action::CheckedCast { guard, .. } => {
+                    if guard.kind != CheckKind::Overflow {
+                        return Err(error("negation or cast guard kind differs"));
+                    }
+                    Some(*guard)
+                }
+                Action::Finite {
+                    op, shift_guard, ..
+                } => match (op, shift_guard) {
+                    (BinOp::Shl | BinOp::Shr, Some(guard)) if guard.kind == CheckKind::Shift => {
+                        Some(*guard)
+                    }
+                    (BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor, None) => None,
+                    _ => return Err(error("finite operation lost exact guard classification")),
+                },
                 _ => None,
             };
             if let Some(guard) = guard {
