@@ -6,6 +6,8 @@ mod elf;
 mod lower;
 mod reloc_object;
 #[cfg(test)]
+mod typed_mutation_emit;
+#[cfg(test)]
 mod typed_resource_abi;
 #[cfg(test)]
 mod typed_resource_lower;
