@@ -36,6 +36,7 @@ mod validate;
 mod verified_link;
 mod wide_call_catalog;
 mod wide_direct;
+mod wide_direct_fixed_smoke;
 mod wide_validate;
 mod width;
 mod width_abi;
