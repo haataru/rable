@@ -166,7 +166,47 @@ fn stdin(value: ReadOutcome) -> Stdin {
         ReadOutcome::Error => Stdin::Error,
     }
 }
-fn compare(row: &Row, actual: &Result<ElfStreamObservation, String>) -> R<()> {
+/// The unchanged observer decorates a syscall failure with exact decoded
+/// instruction PC. Bind the only allowed missing reason to the original
+/// retained fixed read helper, rather than accepting an arbitrary suffix.
+fn missing_error(image: &[u8]) -> R<String> {
+    use cranelift_object::object::{Object, ObjectSection, ObjectSymbol, read::elf::ElfFile64};
+    let file = ElfFile64::<cranelift_object::object::Endianness>::parse(image)
+        .map_err(|why| err(&why.to_string()))?;
+    let mut syms = file
+        .symbols()
+        .filter(|s| s.name() == Ok("rable_io_read_byte"));
+    let s = syms.next().ok_or_else(|| err("fixed read symbol absent"))?;
+    if syms.next().is_some() || !s.is_definition() || !s.is_global() {
+        return Err(err("fixed read symbol identity differs"));
+    }
+    let sec = file
+        .section_by_index(
+            s.section_index()
+                .ok_or_else(|| err("fixed read section absent"))?,
+        )
+        .map_err(|why| err(&why.to_string()))?;
+    let raw = sec
+        .data_range(s.address(), s.size())
+        .map_err(|why| err(&why.to_string()))?
+        .ok_or_else(|| err("fixed read bytes absent"))?;
+    let sites: Vec<_> = raw
+        .windows(2)
+        .enumerate()
+        .filter_map(|(i, b)| (b == [0x0f, 0x05]).then_some(i))
+        .collect();
+    let [offset] = sites.as_slice() else {
+        return Err(err("fixed read syscall inventory differs"));
+    };
+    let pc = s
+        .address()
+        .checked_add(*offset as u64)
+        .ok_or_else(|| err("fixed read syscall extent"))?;
+    Ok(format!(
+        "stream read schedule exhausted (inconclusive) at {pc:#x} (Syscall)"
+    ))
+}
+fn compare(row: &Row, actual: &Result<ElfStreamObservation, String>, missing: &str) -> R<()> {
     match (&row.report.completion, actual) {
         (Completion::Returned(_), Ok(observed)) => {
             let expected = row
@@ -188,9 +228,7 @@ fn compare(row: &Row, actual: &Result<ElfStreamObservation, String>) -> R<()> {
                 ));
             }
         }
-        (Completion::Incomplete(Incomplete::MissingReadResponse), Err(why))
-            if why == "stream read schedule exhausted (inconclusive)" =>
-        {
+        (Completion::Incomplete(Incomplete::MissingReadResponse), Err(why)) if why == missing => {
             // Old stream observer exposes no partial observation in this mode.
             // We establish typed missing-schedule rejection only, not a
             // partially observed owner snapshot/trace or a normal EOF.
@@ -217,6 +255,7 @@ fn actual_own_o0_original_scalar_stream_ranked_fixed_rows_no_launch() {
         let c = Candidate::build(&proof).unwrap();
         assert_eq!(c.emission().rank.limit, n);
         let retained = Retained::link(&c, &buffer, &io).unwrap();
+        let missing = missing_error(&retained.bytes).unwrap();
         let mut counts = (0, 0);
         for row in reference_rows(&proof).unwrap() {
             retained.check().unwrap();
@@ -234,23 +273,40 @@ fn actual_own_o0_original_scalar_stream_ranked_fixed_rows_no_launch() {
                     },
                 },
             );
-            compare(&row, &actual).unwrap();
+            compare(&row, &actual, &missing).unwrap_or_else(|why| {
+                panic!(
+                    "{why}; bound={n}, reserve={:?}, expected={:?}, actual={actual:?}",
+                    row.reserve, row.report.completion
+                )
+            });
             match actual {
                 Ok(observed) => {
                     counts.0 += 1;
                     let mut wrong = observed.clone();
                     wrong.elf.exit_arg ^= 1 << 32;
-                    assert!(compare(&row, &Ok(wrong)).is_err());
+                    assert!(compare(&row, &Ok(wrong), &missing).is_err());
                     let mut wrong = observed;
                     wrong.reads.push(Stdin::Eof);
-                    assert!(compare(&row, &Ok(wrong)).is_err());
+                    assert!(compare(&row, &Ok(wrong), &missing).is_err());
                 }
                 Err(_) => {
                     counts.1 += 1;
                     assert!(
                         compare(
                             &row,
-                            &Err("stream read bound exhausted (inconclusive)".into())
+                            &Err(
+                                "stream read schedule exhausted (inconclusive) at 0x0 (Syscall)"
+                                    .into()
+                            ),
+                            &missing
+                        )
+                        .is_err()
+                    );
+                    assert!(
+                        compare(
+                            &row,
+                            &Err("stream read bound exhausted (inconclusive)".into()),
+                            &missing
                         )
                         .is_err()
                     );
