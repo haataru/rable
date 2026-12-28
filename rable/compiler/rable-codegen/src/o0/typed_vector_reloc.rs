@@ -23,20 +23,20 @@ type R<T> = Result<T, String>;
 fn err(reason: &str) -> String {
     format!("private own O0 typed Vector object: {reason}")
 }
-fn small(n: usize) -> R<u16> {
+pub(super) fn small(n: usize) -> R<u16> {
     u16::try_from(n).map_err(|_| err("source ID/extent bound"))
 }
-fn offset(n: usize) -> R<u32> {
+pub(super) fn offset(n: usize) -> R<u32> {
     u32::try_from(n).map_err(|_| err("machine offset bound"))
 }
-fn name(entry: usize, id: usize) -> String {
+pub(super) fn name(entry: usize, id: usize) -> String {
     if entry == id {
         "rable_main".into()
     } else {
         format!("rable_resource_fn_{id}")
     }
 }
-fn runtime(p: P) -> R<(RuntimeImport, ResourceFixturePrimitive)> {
+pub(super) fn runtime(p: P) -> R<(RuntimeImport, ResourceFixturePrimitive)> {
     use ResourceFixturePrimitive as F;
     Ok(match p {
         P::New => (RuntimeImport::New, F::New),
@@ -49,7 +49,7 @@ fn runtime(p: P) -> R<(RuntimeImport, ResourceFixturePrimitive)> {
         _ => return Err(err("non-Vector primitive forbidden")),
     })
 }
-fn phase(p: Phase) -> R<ComposedTypedPhase> {
+pub(super) fn phase(p: Phase) -> R<ComposedTypedPhase> {
     use ComposedTypedPhase as C;
     Ok(match p {
         Phase::Enter => C::Enter,
@@ -60,7 +60,7 @@ fn phase(p: Phase) -> R<ComposedTypedPhase> {
         _ => return Err(err("non-Vector marker phase forbidden")),
     })
 }
-fn signature(abi: &TypedAbi) -> R<Signature> {
+pub(super) fn signature(abi: &TypedAbi) -> R<Signature> {
     Ok(match abi {
         TypedAbi::EntryU8 => Signature {
             params: vec![],
@@ -75,7 +75,7 @@ fn signature(abi: &TypedAbi) -> R<Signature> {
         _ => return Err(err("non-Vector helper signature forbidden")),
     })
 }
-fn observer_abi(abi: &TypedAbi) -> R<ComposedTypedAbi> {
+pub(super) fn observer_abi(abi: &TypedAbi) -> R<ComposedTypedAbi> {
     Ok(match abi {
         TypedAbi::EntryU8 => ComposedTypedAbi::EntryU8,
         TypedAbi::Owner {
@@ -100,18 +100,18 @@ fn observer_abi(abi: &TypedAbi) -> R<ComposedTypedAbi> {
 }
 
 #[derive(Debug, Eq, PartialEq)]
-struct View {
-    entry: usize,
-    text: Vec<u8>,
-    definitions: Vec<Definition>,
-    imports: Vec<Import>,
-    calls: Vec<CallSite>,
-    descriptor: ComposedTypedFixturePlan,
-    names: BTreeMap<usize, String>,
-    runtime_names: BTreeSet<&'static str>,
+pub(super) struct View {
+    pub(super) entry: usize,
+    pub(super) text: Vec<u8>,
+    pub(super) definitions: Vec<Definition>,
+    pub(super) imports: Vec<Import>,
+    pub(super) calls: Vec<CallSite>,
+    pub(super) descriptor: ComposedTypedFixturePlan,
+    pub(super) names: BTreeMap<usize, String>,
+    pub(super) runtime_names: BTreeSet<&'static str>,
 }
 impl View {
-    fn reloc(&self) -> RelocText<'_> {
+    pub(super) fn reloc(&self) -> RelocText<'_> {
         RelocText {
             text: &self.text,
             definitions: &self.definitions,
@@ -422,119 +422,134 @@ impl<'a, 'g> TypedVectorObject<'a, 'g> {
     /// actual relative CALL must reach its exact local helper/fixed runtime
     /// symbol. This is not a machine-model or executable admission.
     pub(super) fn bind_linked_image(&self, image: &[u8]) -> R<()> {
-        use cranelift_object::object::{
-            Architecture, Object, ObjectKind, ObjectSection, ObjectSymbol, SectionKind, SymbolKind,
-            read::elf::ElfFile64,
-        };
         self.check(self.abi())?;
-        let file = ElfFile64::<cranelift_object::object::Endianness>::parse(image)
-            .map_err(|why| err(&why.to_string()))?;
-        if file.kind() != ObjectKind::Executable
-            || file.architecture() != Architecture::X86_64
-            || !file.is_little_endian()
-            || file.dynamic_symbols().next().is_some()
+        bind_linked_view(&self.view, image, false)
+    }
+}
+
+/// Shared data-only linker binding; the original flavor-specific gate must
+/// already have authenticated its own exact stored source/relocation view.
+pub(super) fn bind_linked_view(view: &View, image: &[u8], typed_mutation: bool) -> R<()> {
+    use cranelift_object::object::{
+        Architecture, Object, ObjectKind, ObjectSection, ObjectSymbol, SectionKind, SymbolKind,
+        read::elf::ElfFile64,
+    };
+    let file = ElfFile64::<cranelift_object::object::Endianness>::parse(image)
+        .map_err(|why| err(&why.to_string()))?;
+    if file.kind() != ObjectKind::Executable
+        || file.architecture() != Architecture::X86_64
+        || !file.is_little_endian()
+        || file.dynamic_symbols().next().is_some()
+    {
+        return Err(err("linked static ELF container differs"));
+    }
+    let mut addresses = BTreeMap::new();
+    let mut bodies = BTreeMap::new();
+    for (&id, name) in &view.names {
+        let mut found = file.symbols().filter(|s| s.name() == Ok(name.as_str()));
+        let s = found
+            .next()
+            .ok_or_else(|| err("linked original function absent"))?;
+        if found.next().is_some()
+            || !s.is_definition()
+            || s.kind() != SymbolKind::Text
+            || s.is_global() != (id == view.entry)
         {
-            return Err(err("linked static ELF container differs"));
+            return Err(err("linked original function symbol binding differs"));
         }
-        let mut addresses = BTreeMap::new();
-        let mut bodies = BTreeMap::new();
-        for (&id, name) in &self.view.names {
-            let mut found = file.symbols().filter(|s| s.name() == Ok(name.as_str()));
-            let s = found
-                .next()
-                .ok_or_else(|| err("linked original function absent"))?;
-            if found.next().is_some()
-                || !s.is_definition()
-                || s.kind() != SymbolKind::Text
-                || s.is_global() != (id == self.view.entry)
-            {
-                return Err(err("linked original function symbol binding differs"));
-            }
-            let section = file
+        let section = file
+            .section_by_index(
+                s.section_index()
+                    .ok_or_else(|| err("linked function section absent"))?,
+            )
+            .map_err(|why| err(&why.to_string()))?;
+        if section.kind() != SectionKind::Text {
+            return Err(err("linked function outside text"));
+        }
+        let data = section
+            .data_range(s.address(), s.size())
+            .map_err(|why| err(&why.to_string()))?
+            .ok_or_else(|| err("linked function bytes absent"))?;
+        addresses.insert(id, s.address());
+        bodies.insert(id, data);
+    }
+    for s in file.symbols() {
+        if let Ok(name) = s.name()
+            && name.starts_with("rable_resource_fn_")
+            && !view.names.values().any(|known| known == name)
+        {
+            return Err(err("unexpected linked source helper"));
+        }
+    }
+    let mut runtime_symbols = RuntimeImport::ALL
+        .map(|r| (r.graph_id(), r.name()))
+        .to_vec();
+    if typed_mutation {
+        runtime_symbols.push((
+            super::reloc_object::TYPED_TRUNCATE_TAIL_IMPORT,
+            super::reloc_object::TYPED_TRUNCATE_TAIL_NAME,
+        ));
+    }
+    for (runtime_id, runtime_name) in runtime_symbols {
+        if !view.runtime_names.contains(runtime_name) {
+            continue;
+        }
+        let mut found = file.symbols().filter(|s| s.name() == Ok(runtime_name));
+        let s = found
+            .next()
+            .ok_or_else(|| err("linked fixed runtime absent"))?;
+        if found.next().is_some()
+            || !s.is_definition()
+            || !s.is_global()
+            || s.kind() != SymbolKind::Text
+            || s.size() == 0
+            || file
                 .section_by_index(
                     s.section_index()
-                        .ok_or_else(|| err("linked function section absent"))?,
+                        .ok_or_else(|| err("linked runtime section absent"))?,
                 )
-                .map_err(|why| err(&why.to_string()))?;
-            if section.kind() != SectionKind::Text {
-                return Err(err("linked function outside text"));
-            }
-            let data = section
-                .data_range(s.address(), s.size())
                 .map_err(|why| err(&why.to_string()))?
-                .ok_or_else(|| err("linked function bytes absent"))?;
-            addresses.insert(id, s.address());
-            bodies.insert(id, data);
+                .kind()
+                != SectionKind::Text
+        {
+            return Err(err("linked fixed runtime symbol binding differs"));
         }
-        for s in file.symbols() {
-            if let Ok(name) = s.name()
-                && name.starts_with("rable_resource_fn_")
-                && !self.view.names.values().any(|known| known == name)
-            {
-                return Err(err("unexpected linked source helper"));
-            }
-        }
-        for runtime in RuntimeImport::ALL {
-            if !self.view.runtime_names.contains(runtime.name()) {
-                continue;
-            }
-            let mut found = file.symbols().filter(|s| s.name() == Ok(runtime.name()));
-            let s = found
-                .next()
-                .ok_or_else(|| err("linked fixed runtime absent"))?;
-            if found.next().is_some()
-                || !s.is_definition()
-                || !s.is_global()
-                || s.kind() != SymbolKind::Text
-                || s.size() == 0
-                || file
-                    .section_by_index(
-                        s.section_index()
-                            .ok_or_else(|| err("linked runtime section absent"))?,
-                    )
-                    .map_err(|why| err(&why.to_string()))?
-                    .kind()
-                    != SectionKind::Text
-            {
-                return Err(err("linked fixed runtime symbol binding differs"));
-            }
-            addresses.insert(runtime.graph_id(), s.address());
-        }
-        for d in &self.view.definitions {
-            let actual = *bodies
-                .get(&d.id)
-                .ok_or_else(|| err("linked exact function absent"))?;
-            let mut expected = self.view.text[d.start..d.end].to_vec();
-            if actual.len() != expected.len() {
-                return Err(err("linked exact function extent differs"));
-            }
-            for c in self.view.calls.iter().filter(|c| c.caller == d.id) {
-                let a = c.opcode_offset - d.start;
-                let b = c.next_offset - d.start;
-                if actual.get(a) != Some(&0xe8) {
-                    return Err(err("linked typed E8 opcode differs"));
-                }
-                let disp = i32::from_le_bytes(
-                    actual
-                        .get(a + 1..b)
-                        .ok_or_else(|| err("linked E8 field absent"))?
-                        .try_into()
-                        .map_err(|_| err("linked E8 field extent"))?,
-                );
-                let next = addresses[&d.id]
-                    .checked_add(b as u64)
-                    .ok_or_else(|| err("linked return address overflow"))?;
-                if next.checked_add_signed(i64::from(disp)) != addresses.get(&c.callee).copied() {
-                    return Err(err("linked typed E8 destination differs"));
-                }
-                expected[a + 1..b].copy_from_slice(&disp.to_le_bytes());
-            }
-            if expected != actual {
-                return Err(err("linked typed bytes outside relocation fields differ"));
-            }
-        }
-        Ok(())
+        addresses.insert(runtime_id, s.address());
     }
+    for d in &view.definitions {
+        let actual = *bodies
+            .get(&d.id)
+            .ok_or_else(|| err("linked exact function absent"))?;
+        let mut expected = view.text[d.start..d.end].to_vec();
+        if actual.len() != expected.len() {
+            return Err(err("linked exact function extent differs"));
+        }
+        for c in view.calls.iter().filter(|c| c.caller == d.id) {
+            let a = c.opcode_offset - d.start;
+            let b = c.next_offset - d.start;
+            if actual.get(a) != Some(&0xe8) {
+                return Err(err("linked typed E8 opcode differs"));
+            }
+            let disp = i32::from_le_bytes(
+                actual
+                    .get(a + 1..b)
+                    .ok_or_else(|| err("linked E8 field absent"))?
+                    .try_into()
+                    .map_err(|_| err("linked E8 field extent"))?,
+            );
+            let next = addresses[&d.id]
+                .checked_add(b as u64)
+                .ok_or_else(|| err("linked return address overflow"))?;
+            if next.checked_add_signed(i64::from(disp)) != addresses.get(&c.callee).copied() {
+                return Err(err("linked typed E8 destination differs"));
+            }
+            expected[a + 1..b].copy_from_slice(&disp.to_le_bytes());
+        }
+        if expected != actual {
+            return Err(err("linked typed bytes outside relocation fields differ"));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

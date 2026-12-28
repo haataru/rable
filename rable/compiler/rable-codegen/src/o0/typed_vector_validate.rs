@@ -80,15 +80,15 @@ impl Fixture {
 /// inode, and permits only read-only comparison. There is no path getter or
 /// model-to-execution conversion. For every history, read the held inode and
 /// check the directory entry independently both before and after the model.
-struct Retained {
+pub(super) struct Retained {
     directory: tempfile::TempDir,
     directory_file: File,
     path: PathBuf,
     file: File,
-    bytes: Vec<u8>,
+    pub(super) bytes: Vec<u8>,
 }
 impl Retained {
-    fn link(object: &[u8], runtime: &[u8]) -> R<Self> {
+    pub(super) fn link(object: &[u8], runtime: &[u8]) -> R<Self> {
         let directory = tempfile::tempdir().map_err(|e| e.to_string())?;
         fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700))
             .map_err(|e| e.to_string())?;
@@ -119,7 +119,7 @@ impl Retained {
         this.check()?;
         Ok(this)
     }
-    fn check(&self) -> R<()> {
+    pub(super) fn check(&self) -> R<()> {
         let dir = self.directory_file.metadata().map_err(|e| e.to_string())?;
         let named_dir = fs::symlink_metadata(self.directory.path()).map_err(|e| e.to_string())?;
         let held = self.file.metadata().map_err(|e| e.to_string())?;

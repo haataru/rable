@@ -35,10 +35,10 @@ pub(super) enum Operand {
     ReadOffset(u64),
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct Template {
-    target: Target,
-    when: When,
-    operand: Operand,
+pub(super) struct Template {
+    pub(super) target: Target,
+    pub(super) when: When,
+    pub(super) operand: Operand,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Relocation {
@@ -93,7 +93,7 @@ impl<'a, 'g> TypedVectorEmission<'a, 'g> {
 /// Original proof-sized packed roles and marker bank are ascending physical
 /// byte addresses; stage banks are separate. Check every active byte and
 /// every reserved word, including full geometry of disjoint private areas.
-fn geometry(frame: &TypedFrame<'_>, source: &plan::Frame<'_>) -> R<()> {
+pub(super) fn geometry(frame: &TypedFrame<'_>, source: &plan::Frame<'_>) -> R<()> {
     if source.id != frame.id()
         || !std::ptr::eq(source.original, frame.source())
         || !std::ptr::eq(source.byte, frame.body())
@@ -208,7 +208,7 @@ fn original_role(frame: &TypedFrame<'_>, role: plan::Role) -> R<MachineRole> {
     Ok(machine)
 }
 
-fn templates(
+pub(super) fn templates(
     abi: &TypedResourceAbi<'_>,
     frame: &TypedFrame<'_>,
     instruction: &plan::Instruction<'_>,
@@ -389,7 +389,7 @@ fn templates(
     Ok(result)
 }
 
-fn marker_of(markers: &[Marker], phase: Phase) -> R<Marker> {
+pub(super) fn marker_of(markers: &[Marker], phase: Phase) -> R<Marker> {
     let mut matching = markers.iter().filter(|m| m.phase == phase);
     let first = *matching
         .next()
