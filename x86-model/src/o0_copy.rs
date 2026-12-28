@@ -201,7 +201,7 @@ fn catalog(
                         {
                             return err("Copy fill lane count/source extent");
                         }
-                        for (n, pair) in ins.chunks_exact(2).enumerate() {
+                        for (n, pair) in ins.as_chunks::<2>().0.iter().enumerate() {
                             load_store(&pair[0], false, from + n)?;
                             load_store(&pair[1], true, stagebase + fill.to + n)?;
                         }
@@ -253,7 +253,7 @@ fn catalog(
                 {
                     return err("Copy commit extent");
                 }
-                for (n, pair) in ins.chunks_exact(2).enumerate() {
+                for (n, pair) in ins.as_chunks::<2>().0.iter().enumerate() {
                     load_store(&pair[0], false, stagebase + n)?;
                     load_store(&pair[1], true, dst + n)?;
                 }
