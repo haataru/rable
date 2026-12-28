@@ -67,15 +67,15 @@ fn word_bytes(src:[u64;8],start:u64,end:u64)->[u8;6]
 
 #[verified]
 #[total]
-fn classify_word(b:[u8;6],len:u64)->u8
+fn classify_word(b:[u8;6],length:u64)->u8
     ensures { result==LET || result==RETURN || result==NAME || result==BAD }
-    ensures { (result==NAME)==(len==1 && b[0]>=97 && b[0]<=100) }
-    ensures { (result==LET)==(len==3 && b[0]==108 && b[1]==101 && b[2]==116) }
-    ensures { (result==RETURN)==(len==6 && b[0]==114 && b[1]==101 && b[2]==116 && b[3]==117 && b[4]==114 && b[5]==110) }
+    ensures { (result==NAME)==(length==1 && b[0]>=97 && b[0]<=100) }
+    ensures { (result==LET)==(length==3 && b[0]==108 && b[1]==101 && b[2]==116) }
+    ensures { (result==RETURN)==(length==6 && b[0]==114 && b[1]==101 && b[2]==116 && b[3]==117 && b[4]==114 && b[5]==110) }
 {
-    if len==1 && b[0]>=97 && b[0]<=100 {return NAME;}
-    if len==3 && b[0]==108 && b[1]==101 && b[2]==116 {return LET;}
-    if len==6 && b[0]==114 && b[1]==101 && b[2]==116 && b[3]==117 && b[4]==114 && b[5]==110 {return RETURN;}
+    if length==1 && b[0]>=97 && b[0]<=100 {return NAME;}
+    if length==3 && b[0]==108 && b[1]==101 && b[2]==116 {return LET;}
+    if length==6 && b[0]==114 && b[1]==101 && b[2]==116 && b[3]==117 && b[4]==114 && b[5]==110 {return RETURN;}
     return BAD;
 }
 
