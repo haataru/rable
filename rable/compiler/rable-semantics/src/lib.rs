@@ -235,3 +235,8 @@ pub fn execute_closed_o0_calls(
     machine::execute_closed_o0_calls(program, fuel)
         .map_err(|e| format!("O0 source trace incomplete: {e:?}"))
 }
+
+#[doc(hidden)]
+pub use rable_x86_model::{
+    WidthCompare, WidthGuardKind, WidthGuardPlan, WidthGuardRegion, check_closed_o0_width_guards,
+};
