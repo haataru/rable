@@ -59,6 +59,8 @@ pub(crate) mod nested_resource_actual;
 #[cfg(test)]
 mod object;
 #[cfg(test)]
+mod object_route_parity;
+#[cfg(test)]
 mod reloc_object;
 #[cfg(test)]
 mod resource_abi;
