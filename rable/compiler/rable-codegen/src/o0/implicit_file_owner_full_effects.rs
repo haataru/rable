@@ -750,7 +750,7 @@ fn file_snapshot(
             let offset = (r.prefix_after.len() as u64)
                 .checked_sub(count)
                 .ok_or_else(|| err("source File read prefix extent"))?;
-            Ok(FileReadObservation {
+            Ok::<_, String>(FileReadObservation {
                 response,
                 actual: count,
                 requested: r.requested,
@@ -1062,6 +1062,13 @@ impl Negatives {
         }
         if !self.byte
             && let Some((i, j)) = a.events.iter().enumerate().find_map(|(i, event)| {
+                if !event
+                    .calls
+                    .iter()
+                    .any(|c| c.runtime == m::Runtime::ReadInto)
+                {
+                    return None;
+                }
                 event
                     .storage
                     .iter()

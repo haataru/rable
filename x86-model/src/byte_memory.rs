@@ -767,6 +767,11 @@ impl Memory {
         bytes: &[u8],
     ) -> Result<(), String> {
         let count = usize::try_from(requested).map_err(|_| "invalid bulk requested range")?;
+        if self.implicit.as_ref().is_some_and(|s| s.file_transfer)
+            && (requested != 1 || bytes.len() != 1)
+        {
+            return Err("implicit File transfer is not exactly one observed data byte".into());
+        }
         if count == 0 || bytes.len() > count {
             return Err("invalid bulk transfer size".into());
         }
@@ -938,6 +943,35 @@ impl Memory {
 mod tests {
     use super::*;
 
+    #[test]
+    fn implicit_file_transfer_records_actual_byte_only_in_distinct_mode() {
+        use super::super::implicit_byte_owner::StorageEvent;
+        let mut old = Memory::new_implicit_owner(&[ResourceFixtureAllocation::Available]).unwrap();
+        old.implicit_begin().unwrap();
+        let base = old.map(args(2)).unwrap();
+        old.implicit_finish().unwrap();
+        old.implicit_begin().unwrap();
+        old.write_bulk_prefix(base + 1, 1, &[42]).unwrap();
+        assert!(old.implicit_finish().unwrap().is_empty());
+        let mut file =
+            Memory::new_implicit_file_owner(&[ResourceFixtureAllocation::Available]).unwrap();
+        file.implicit_begin().unwrap();
+        let base = file.map(args(2)).unwrap();
+        file.implicit_finish().unwrap();
+        file.implicit_begin().unwrap();
+        assert!(file.write_bulk_prefix(base, 2, &[99]).is_err());
+        assert!(file.write_bulk_prefix(base, 1, &[]).is_err());
+        file.write_bulk_prefix(base + 1, 1, &[42]).unwrap();
+        assert_eq!(
+            file.implicit_finish().unwrap(),
+            [StorageEvent::Write {
+                base,
+                offset: 1,
+                byte: 42
+            }]
+        );
+        assert_eq!(file.implicit_snapshot(base, 2, 2).unwrap(), [0, 42]);
+    }
     fn args(n: u64) -> [u64; 6] {
         [0, n, 3, 0x22, u64::MAX, 0]
     }
