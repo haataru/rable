@@ -7,6 +7,7 @@ pub(crate) mod byte_stdio_companion;
 mod byte_stdio_lower;
 mod byte_stdio_model;
 mod call_lower;
+mod conditional_copy_project;
 mod copy_abi;
 mod copy_artifact;
 mod copy_call_abi;
