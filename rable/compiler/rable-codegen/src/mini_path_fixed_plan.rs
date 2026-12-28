@@ -1,0 +1,569 @@
+//! Fixed private file-compiler acceptance catalog. No compiler or target child
+//! is launched here. Test-only independent expectation and file identity
+//! checks will be consumed by the sealed physical gate after actual model
+//! acceptance. A caller cannot supply a source string or a path.
+use rable_semantics::{ElfObservation, model_linux_elf};
+use std::fs::{self, File, OpenOptions};
+use std::io::Write;
+use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::Path;
+use tempfile::TempDir;
+
+const EXISTING: &[u8] = b"preexisting fixed fixture: do not replace\n";
+const O_NOFOLLOW: i32 = 0o400000;
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum FixedPathCase {
+    Literal,
+    Product,
+    Binding,
+    Wrap,
+    Malformed,
+    Existing,
+}
+#[derive(Clone, Copy)]
+pub(super) struct FixedPathSpec {
+    pub input: &'static str,
+    pub output: &'static str,
+    pub source: &'static [u8],
+    pub compiler_exit: u8,
+    /// Expected postfix for the independent target-byte oracle. Even the
+    /// existing-output case must compile, then refuse create-new.
+    pub bytecode: Option<&'static [(u8, u8)]>,
+    pub full_target_exit: Option<u64>,
+    pub existing: Option<&'static [u8]>,
+}
+impl FixedPathCase {
+    pub(super) const ALL: [Self; 6] = [
+        Self::Literal,
+        Self::Product,
+        Self::Binding,
+        Self::Wrap,
+        Self::Malformed,
+        Self::Existing,
+    ];
+    pub(super) fn spec(self) -> FixedPathSpec {
+        match self {
+            Self::Literal => FixedPathSpec {
+                input: "literal.src",
+                output: "literal.elf",
+                source: b"return 42;",
+                compiler_exit: 0,
+                bytecode: Some(&[(1, 42), (7, 0)]),
+                full_target_exit: Some(42),
+                existing: None,
+            },
+            Self::Product => FixedPathSpec {
+                input: "product.src",
+                output: "product.elf",
+                source: b"return 6*7;",
+                compiler_exit: 0,
+                bytecode: Some(&[(1, 6), (1, 7), (5, 0), (7, 0)]),
+                full_target_exit: Some(42),
+                existing: None,
+            },
+            Self::Binding => FixedPathSpec {
+                input: "binding.src",
+                output: "binding.elf",
+                source: b"let a=7;return a*6;",
+                compiler_exit: 0,
+                bytecode: Some(&[(1, 7), (6, 0), (2, 0), (1, 6), (5, 0), (7, 0)]),
+                full_target_exit: Some(42),
+                existing: None,
+            },
+            Self::Wrap => FixedPathSpec {
+                input: "wrap.src",
+                output: "wrap.elf",
+                source: b"return 0-1;",
+                compiler_exit: 0,
+                bytecode: Some(&[(1, 0), (1, 1), (4, 0), (7, 0)]),
+                full_target_exit: Some(u64::MAX),
+                existing: None,
+            },
+            Self::Malformed => FixedPathSpec {
+                input: "malformed.src",
+                output: "malformed.elf",
+                source: b"return a;",
+                compiler_exit: 2,
+                bytecode: None,
+                full_target_exit: None,
+                existing: None,
+            },
+            Self::Existing => FixedPathSpec {
+                input: "existing.src",
+                output: "existing.elf",
+                source: b"return 1+2*3;",
+                compiler_exit: 135,
+                bytecode: Some(&[(1, 1), (1, 2), (3, 0), (1, 3), (5, 0), (7, 0)]),
+                full_target_exit: Some(9),
+                existing: Some(EXISTING),
+            },
+        }
+    }
+}
+
+// Independent literal fixture oracle. It never writes a target file and is
+// never used as the compiler result. Every actual target byte must match
+// the result of the retained compiler and the independently modeled path.
+pub(super) fn expected_target(case: FixedPathCase) -> Option<Vec<u8>> {
+    let code = case.spec().bytecode?;
+    let extent = 184 + 8 * code.len();
+    let mut out = vec![0; extent];
+    fn put(dst: &mut [u8], at: usize, bytes: &[u8]) {
+        dst[at..at + bytes.len()].copy_from_slice(bytes);
+    }
+    put(&mut out, 0, b"\x7fELF\x02\x01\x01");
+    put(&mut out, 16, &2u16.to_le_bytes());
+    put(&mut out, 18, &62u16.to_le_bytes());
+    put(&mut out, 20, &1u32.to_le_bytes());
+    put(&mut out, 24, &0x4000b0u64.to_le_bytes());
+    put(&mut out, 32, &64u64.to_le_bytes());
+    put(&mut out, 52, &64u16.to_le_bytes());
+    put(&mut out, 54, &56u16.to_le_bytes());
+    put(&mut out, 56, &2u16.to_le_bytes());
+    put(&mut out, 64, &1u32.to_le_bytes());
+    put(&mut out, 68, &5u32.to_le_bytes());
+    put(&mut out, 80, &0x400000u64.to_le_bytes());
+    put(&mut out, 88, &0x400000u64.to_le_bytes());
+    put(&mut out, 96, &(extent as u64).to_le_bytes());
+    put(&mut out, 104, &(extent as u64).to_le_bytes());
+    put(&mut out, 112, &4096u64.to_le_bytes());
+    put(&mut out, 120, &0x6474e551u32.to_le_bytes());
+    put(&mut out, 124, &6u32.to_le_bytes());
+    put(&mut out, 168, &16u64.to_le_bytes());
+    put(
+        &mut out,
+        176,
+        &[0x48, 0x83, 0xec, 0x20, 0x48, 0x89, 0xe5, 0x90],
+    );
+    for (i, &(op, arg)) in code.iter().enumerate() {
+        let bytes = match op {
+            1 => [0x68, arg, 0, 0, 0, 0x90, 0x90, 0x90],
+            2 => [0xff, 0x75, arg * 8, 0x90, 0x90, 0x90, 0x90, 0x90],
+            3 => [0x59, 0x58, 0x48, 0x01, 0xc8, 0x50, 0x90, 0x90],
+            4 => [0x59, 0x58, 0x48, 0x29, 0xc8, 0x50, 0x90, 0x90],
+            5 => [0x59, 0x58, 0x48, 0x0f, 0xaf, 0xc1, 0x50, 0x90],
+            6 => [0x58, 0x48, 0x89, 0x45, arg * 8, 0x90, 0x90, 0x90],
+            7 => [0x5f, 0xb8, 0x3c, 0, 0, 0, 0x0f, 0x05],
+            _ => unreachable!("fixed literal oracle"),
+        };
+        put(&mut out, 184 + i * 8, &bytes);
+    }
+    Some(out)
+}
+
+/// A fixed target must match both the model of the actual compiler output
+/// (separately supplied by the path gate) and this independent oracle.
+/// Decode it as data, not a Linux process. Full RDI and low byte differ
+/// deliberately for the wrapping arithmetic fixture.
+pub(super) fn compare_target(
+    case: FixedPathCase,
+    actual: &[u8],
+    modeled: &[u8],
+) -> Result<ElfObservation, String> {
+    let spec = case.spec();
+    let want = expected_target(case).ok_or("no target for malformed fixed source")?;
+    if actual != modeled || actual != want {
+        return Err("fixed actual/model/oracle target bytes differ".into());
+    }
+    let observation = model_linux_elf(actual, 1024)?;
+    let full = spec.full_target_exit.ok_or("fixed target status absent")?;
+    if observation.exit_arg != full || observation.exit != full as u8 {
+        return Err("fixed decoded target result differs".into());
+    }
+    Ok(observation)
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Identity {
+    dev: u64,
+    ino: u64,
+    uid: u32,
+    mode: u32,
+    len: u64,
+    nlink: u64,
+}
+impl Identity {
+    fn from(m: &fs::Metadata) -> Self {
+        Self {
+            dev: m.dev(),
+            ino: m.ino(),
+            uid: m.uid(),
+            mode: m.mode(),
+            len: m.len(),
+            nlink: m.nlink(),
+        }
+    }
+}
+struct Held {
+    file: File,
+    identity: Identity,
+}
+impl Held {
+    fn open(path: &Path, expected_len: usize, mode: u32, uid: u32) -> Result<Self, String> {
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(O_NOFOLLOW)
+            .open(path)
+            .map_err(|why| why.to_string())?;
+        let meta = file.metadata().map_err(|why| why.to_string())?;
+        let identity = Identity::from(&meta);
+        if !meta.is_file()
+            || meta.nlink() != 1
+            || meta.uid() != uid
+            || meta.mode() & 0o7777 != mode
+            || meta.len() != expected_len as u64
+            || Identity::from(&fs::symlink_metadata(path).map_err(|why| why.to_string())?)
+                != identity
+        {
+            return Err("fixed file identity, mode, owner or extent differs".into());
+        }
+        Ok(Self { file, identity })
+    }
+    fn check(&self, path: &Path, expected: &[u8]) -> Result<(), String> {
+        let path_id = Identity::from(&fs::symlink_metadata(path).map_err(|why| why.to_string())?);
+        if path_id != self.identity
+            || Identity::from(&self.file.metadata().map_err(|why| why.to_string())?)
+                != self.identity
+            || self.identity.len != expected.len() as u64
+        {
+            return Err("fixed held/path identity differs".into());
+        }
+        let mut bytes = vec![0; expected.len()];
+        self.file
+            .read_exact_at(&mut bytes, 0)
+            .map_err(|why| why.to_string())?;
+        if bytes != expected {
+            return Err("fixed held file bytes differ".into());
+        }
+        if Identity::from(&self.file.metadata().map_err(|why| why.to_string())?) != self.identity
+            || Identity::from(&fs::symlink_metadata(path).map_err(|why| why.to_string())?)
+                != self.identity
+        {
+            return Err("fixed held/path changed while reading".into());
+        }
+        Ok(())
+    }
+}
+fn absent(path: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Err(why) if why.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Ok(_) => Err("fixed output must not exist".into()),
+        Err(why) => Err(why.to_string()),
+    }
+}
+fn create(path: &Path, bytes: &[u8], mode: u32, uid: u32) -> Result<Held, String> {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(O_NOFOLLOW)
+        .open(path)
+        .map_err(|why| why.to_string())?;
+    file.write_all(bytes).map_err(|why| why.to_string())?;
+    file.flush().map_err(|why| why.to_string())?;
+    file.set_permissions(fs::Permissions::from_mode(mode))
+        .map_err(|why| why.to_string())?;
+    // Reopen read-only, retaining identity of the originally created inode.
+    let original = Identity::from(&file.metadata().map_err(|why| why.to_string())?);
+    let held = Held::open(path, bytes.len(), mode, uid)?;
+    if held.identity != original {
+        return Err("fixed created file inode changed".into());
+    }
+    held.check(path, bytes)?;
+    Ok(held)
+}
+
+struct Staged {
+    case: FixedPathCase,
+    input: Held,
+    existing: Option<Held>,
+}
+
+/// A private fixed directory with immutable source files and one existing
+/// sentinel. There is no generic path getter or process launch API.
+pub(super) struct FixedBatch {
+    dir: TempDir,
+    uid: u32,
+    files: Vec<Staged>,
+}
+impl FixedBatch {
+    pub(super) fn stage() -> Result<Self, String> {
+        let dir = tempfile::Builder::new()
+            .prefix("rable-fixed-mini-")
+            .tempdir()
+            .map_err(|why| why.to_string())?;
+        let meta = fs::symlink_metadata(dir.path()).map_err(|why| why.to_string())?;
+        if !meta.is_dir() || meta.mode() & 0o7777 != 0o700 {
+            return Err("fixed fixture directory not private".into());
+        }
+        let uid = meta.uid();
+        let mut files = Vec::new();
+        for case in FixedPathCase::ALL {
+            let spec = case.spec();
+            let input = create(&dir.path().join(spec.input), spec.source, 0o400, uid)?;
+            let existing = spec
+                .existing
+                .map(|bytes| create(&dir.path().join(spec.output), bytes, 0o600, uid))
+                .transpose()?;
+            files.push(Staged {
+                case,
+                input,
+                existing,
+            });
+        }
+        let result = Self { dir, uid, files };
+        result.check_initial()?;
+        result.check_inventory(&[])?;
+        Ok(result)
+    }
+    /// The future runner must check the exact directory inventory after
+    /// each monotonically completed prefix of the closed case catalog.
+    /// No extra output, input replacement, or unrelated file is admitted.
+    pub(super) fn check_inventory(&self, completed: &[FixedPathCase]) -> Result<(), String> {
+        if completed.len() > FixedPathCase::ALL.len()
+            || completed != &FixedPathCase::ALL[..completed.len()]
+        {
+            return Err("fixed completed cases are not exact chronological prefix".into());
+        }
+        let mut wanted = std::collections::BTreeSet::new();
+        for entry in &self.files {
+            let spec = entry.case.spec();
+            wanted.insert(spec.input.to_owned());
+            entry
+                .input
+                .check(&self.dir.path().join(spec.input), spec.source)?;
+            if spec.existing.is_some()
+                || (spec.compiler_exit == 0 && completed.contains(&entry.case))
+            {
+                wanted.insert(spec.output.to_owned());
+            }
+            if let (Some(held), Some(bytes)) = (&entry.existing, spec.existing) {
+                held.check(&self.dir.path().join(spec.output), bytes)?;
+            }
+        }
+        let actual = fs::read_dir(self.dir.path())
+            .map_err(|why| why.to_string())?
+            .map(|entry| {
+                entry
+                    .map_err(|why| why.to_string())?
+                    .file_name()
+                    .into_string()
+                    .map_err(|_| "fixed directory entry not ASCII".to_owned())
+            })
+            .collect::<Result<std::collections::BTreeSet<_>, _>>()?;
+        if actual != wanted {
+            return Err("fixed directory inventory differs".into());
+        }
+        Ok(())
+    }
+    pub(super) fn check_initial(&self) -> Result<(), String> {
+        for entry in &self.files {
+            let spec = entry.case.spec();
+            entry
+                .input
+                .check(&self.dir.path().join(spec.input), spec.source)?;
+            let output = self.dir.path().join(spec.output);
+            match (&entry.existing, spec.existing) {
+                (Some(held), Some(bytes)) => held.check(&output, bytes)?,
+                (None, None) => absent(&output)?,
+                _ => return Err("fixed existing fixture state differs".into()),
+            }
+        }
+        Ok(())
+    }
+    /// Check only a particular fixed case's initial state, never resolve an
+    /// externally supplied path. All source inodes remain immutable.
+    pub(super) fn check_before_case(&self, case: FixedPathCase) -> Result<(), String> {
+        for entry in &self.files {
+            let spec = entry.case.spec();
+            entry
+                .input
+                .check(&self.dir.path().join(spec.input), spec.source)?;
+        }
+        let entry = self
+            .files
+            .iter()
+            .find(|f| f.case == case)
+            .ok_or("unknown fixed case")?;
+        let spec = case.spec();
+        let output = self.dir.path().join(spec.output);
+        match (&entry.existing, spec.existing) {
+            (Some(held), Some(bytes)) => held.check(&output, bytes),
+            (None, None) => absent(&output),
+            _ => Err("fixed existing fixture state differs".into()),
+        }
+    }
+
+    /// Data-only postcondition checker, not permission to run a process.
+    /// The future sealed path gate supplies actual child status and model
+    /// bytes; success returns a held, non-executable verified target.
+    pub(super) fn check_after_case(
+        &self,
+        case: FixedPathCase,
+        exit: u8,
+        modeled: &[u8],
+    ) -> Result<Option<FixedTarget<'_>>, String> {
+        let spec = case.spec();
+        if exit != spec.compiler_exit {
+            return Err("fixed compiler exit status differs".into());
+        }
+        for entry in &self.files {
+            let s = entry.case.spec();
+            entry
+                .input
+                .check(&self.dir.path().join(s.input), s.source)?;
+        }
+        let output = self.dir.path().join(spec.output);
+        if exit != 0 {
+            if let Some(old) = spec.existing {
+                let entry = self
+                    .files
+                    .iter()
+                    .find(|f| f.case == case)
+                    .ok_or("fixed case absent")?;
+                entry
+                    .existing
+                    .as_ref()
+                    .ok_or("fixed sentinel absent")?
+                    .check(&output, old)?;
+                // Existing output was not generated or authorized for launch.
+                if !modeled.is_empty() {
+                    return Err("existing case unexpectedly wrote bytes".into());
+                }
+            } else {
+                absent(&output)?;
+                if !modeled.is_empty() {
+                    return Err("malformed case unexpectedly wrote bytes".into());
+                }
+            }
+            return Ok(None);
+        }
+        let len = expected_target(case)
+            .ok_or("fixed successful target oracle absent")?
+            .len();
+        let mut held = Held::open(&output, len, 0o600, self.uid)?;
+        let mut bytes = vec![0; len];
+        held.file
+            .read_exact_at(&mut bytes, 0)
+            .map_err(|why| why.to_string())?;
+        held.check(&output, &bytes)?;
+        let observation = compare_target(case, &bytes, modeled)?;
+        // Freeze the exact original inode as read-only data. Future target
+        // execution is a different explicitly authorized sealed transition.
+        held.file
+            .set_permissions(fs::Permissions::from_mode(0o400))
+            .map_err(|why| why.to_string())?;
+        let current = Identity::from(&held.file.metadata().map_err(|why| why.to_string())?);
+        if current.dev != held.identity.dev
+            || current.ino != held.identity.ino
+            || current.uid != held.identity.uid
+            || current.len != held.identity.len
+            || current.nlink != 1
+            || current.mode & 0o7777 != 0o400
+        {
+            return Err("fixed target identity changed while freezing".into());
+        }
+        held.identity = current;
+        let target = FixedTarget {
+            batch: self,
+            case,
+            held,
+            bytes,
+            observation,
+        };
+        target.check_retained()?;
+        Ok(Some(target))
+    }
+}
+
+/// No executable permission, subprocess, arbitrary path or shared artifact
+/// capability is returned by this data-only token.
+pub(super) struct FixedTarget<'a> {
+    batch: &'a FixedBatch,
+    case: FixedPathCase,
+    held: Held,
+    bytes: Vec<u8>,
+    observation: ElfObservation,
+}
+impl FixedTarget<'_> {
+    pub(super) fn check_retained(&self) -> Result<(), String> {
+        let spec = self.case.spec();
+        self.held
+            .check(&self.batch.dir.path().join(spec.output), &self.bytes)?;
+        if self.held.identity.mode & 0o7777 != 0o400
+            || compare_target(self.case, &self.bytes, &self.bytes)? != self.observation
+        {
+            return Err("fixed retained target changed".into());
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn fixed_native_acceptance_catalog_and_target_oracles_without_launch() {
+    let mut paths = std::collections::BTreeSet::new();
+    for case in FixedPathCase::ALL {
+        let spec = case.spec();
+        for name in [spec.input, spec.output] {
+            assert!(
+                name.len() <= 32 && name.is_ascii() && !name.contains('/') && !name.contains('\\')
+            );
+            assert!(paths.insert(name));
+        }
+        assert!(spec.source.len() <= 64);
+        if let Some(bytes) = expected_target(case) {
+            // Pure independent fixture oracle test only: no compiler output
+            // claim, file creation, permissions change or process execution.
+            let observed = compare_target(case, &bytes, &bytes).unwrap();
+            assert_eq!(observed.exit_arg, spec.full_target_exit.unwrap());
+            let mut corrupted = bytes.clone();
+            corrupted[0] ^= 1;
+            assert!(compare_target(case, &corrupted, &bytes).is_err());
+        } else {
+            assert!(compare_target(case, &[], &[]).is_err());
+        }
+    }
+    assert_ne!(
+        expected_target(FixedPathCase::Literal),
+        expected_target(FixedPathCase::Product)
+    );
+    assert_ne!(
+        expected_target(FixedPathCase::Product),
+        expected_target(FixedPathCase::Binding)
+    );
+}
+
+#[test]
+fn fixed_file_stage_and_failure_checks_without_compiler_or_target_launch() {
+    let batch = FixedBatch::stage().unwrap();
+    batch.check_initial().unwrap();
+    batch.check_inventory(&[]).unwrap();
+    assert!(batch.check_inventory(&[FixedPathCase::Wrap]).is_err());
+    for case in FixedPathCase::ALL {
+        batch.check_before_case(case).unwrap();
+    }
+    // Synthetic failure postconditions exercise only the checker. A native
+    // acceptance later must obtain these statuses from the exact process.
+    assert!(
+        batch
+            .check_after_case(FixedPathCase::Malformed, 2, &[])
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        batch
+            .check_after_case(FixedPathCase::Existing, 135, &[])
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        batch
+            .check_after_case(FixedPathCase::Existing, 0, &[])
+            .is_err()
+    );
+    assert!(
+        batch
+            .check_after_case(FixedPathCase::Literal, 0, &[])
+            .is_err()
+    );
+}

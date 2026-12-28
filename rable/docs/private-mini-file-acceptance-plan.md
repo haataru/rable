@@ -1,0 +1,86 @@
+# Fixed private mini compiler file acceptance plan
+
+This is source-only acceptance preparation. No compiler image or emitted
+ELF is executed here. The actual joined path model must pass before an
+independent physical acceptance can be considered.
+
+The exact finite catalog is:
+
+| Case | Source file contents | Compiler status | Target full RDI / low byte |
+|---|---|---:|---|
+| literal | return 42; | 0 | 42 / 42 |
+| product | return 6*7; | 0 | 42 / 42 |
+| binding | let a=7;return a*6; | 0 | 42 / 42 |
+| wrap | return 0-1; | 0 | 18446744073709551615 / 255 |
+| malformed | return a; | 2 | no file |
+| existing | return 1+2*3; | 135 | existing sentinel unchanged |
+
+Every path is a fixed relative ASCII name below 32 bytes, drawn from a
+closed enum. The first three successful target programs have the same
+mathematical result but different machine instruction streams. The
+existing output contains a fixed non-ELF sentinel created before the
+compiler is allowed to create the output. It is never executed.
+
+## Required acceptance sequence
+
+1. Obtain the actual compiler image only from the sealed private path
+   linker. Hold its original read-only file descriptor, metadata (device,
+   inode, owner, mode, size, link count), and bytes. Use the same image
+   for all scenarios; no re-link or substitution. The image must remain
+   mode 0400 through model preflight.
+2. On these exact source and path bytes, invoke the joined machine model
+   with complete regular-file read schedules (at most 16 bytes, then EOF),
+   successful reader/owner cleanup, successful write schedules of eight
+   bytes with exact final close, or the modeled existing-output rejection.
+   Independently compare every operation and actual prepared/word callback
+   to the exact ProjectPathImage proof. Match exact full compiler status,
+   absence or presence of output, exact written bytes, and retirement.
+   The malformed path has no create; the existing path creates nothing
+   and writes nothing. No model failure, incomplete history, unsupported
+   instruction or inconsistent metadata is a physical admission.
+3. Independently compare every successful modeled target byte with the
+   fixed fixture oracle and decode its actual ELF in the existing bounded
+   target machine model. Compare full RDI and low status byte separately.
+   Also compare the generated snapshot in the existing-output case
+   before its create-new rejection, but that case has no target file.
+4. Only a separate, explicitly authorized physical gate may execute the
+   original compiler, after checking its retained inode and bytes again.
+   A closed token must be constructible only after steps 1–3, for the full
+   fixed catalog. The child invocation is fixed: same compiler image,
+   private cwd, exactly two relative names from the closed enum. No
+   arbitrary source, argument, path, environment, public build or fallback.
+   Use an owner-only private temp directory, no symlinks, create-new input
+   and sentinel files, immutable input mode 0400, sentinel mode 0600.
+   Retain each opened file and check identity/bytes before and after each
+   child. No unrelated files or output overwrite.
+5. The future child wrapper must enforce a short deadline (for example
+   five seconds), bounded CPU, address space and file size, no core dump,
+   null stdin and bounded or discarded stdout/stderr. Do not retry a
+   failed case by weakening the gate. On timeout kill and wait for that
+   child, then fail. Verify the compiler's original bytes, mode and inode
+   after each child; never execute a replacement. No arbitrary shell.
+6. A successful compiler run must create a regular, single-link,
+   non-executable mode-0600 file in the exact private directory. Open it
+   read-only with no-follow, compare device/inode/owner/mode/extent and
+   actual bytes to the model's fully written bytes and independent oracle.
+   Decode the actual file's target bytes again, then freeze the same
+   held inode to mode 0400. The output verifier returns only a data token,
+   without executable permission or a generic path. The malformed case
+   requires absence, and the existing case requires the original held
+   sentinel inode/bytes unchanged.
+7. Actual execution of any fixed successful target is a separate later
+   approval, never implied by the compiler acceptance. Immediately before
+   any such fixed launch, check the exact frozen held target and decoded
+   result again; permit only that inode via a private sealed method, and
+   use the same bounded child rules. Compare low Linux status, never claim
+   full u64 arithmetic through process exit. Do not execute malformed,
+   preexisting, partially written, mismatched or user-provided files.
+
+The current module implements the closed fixture data, independent
+expected bytes, target model comparison, private file staging and
+identity/byte postcondition checks only. Its tests synthesize oracle data
+for purely mathematical comparisons or simulate failure postconditions
+for the checker; those are not physical compiler acceptance claims.
+There is no child process launch API, no executable chmod and no
+unsealed linker path. The actual path model/comparator and the original
+linker-held image remain a distinct integration gate.
