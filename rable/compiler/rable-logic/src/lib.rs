@@ -200,6 +200,7 @@ pub use resource_execution::{
 mod resource_proof;
 mod term;
 pub use resource_proof::{ResourceProofError, VerifiedResourceProgram, verify_resource_program};
+pub mod canonical_resource;
 pub mod vec_contract;
 pub use portable::{check_portable, generate_portable};
 use rable_mir::{BlockId, CheckId, Program};
