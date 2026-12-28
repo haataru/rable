@@ -271,7 +271,7 @@ fn source_argument(p: &Projection<Identity>, arg: &Argument) -> Result<Word, Str
 }
 
 fn source_read(
-    program: &ResourceProgram,
+    f: &rp::ResourceFunction,
     p: &mut Projection<Identity>,
     read: &StorageReadEvent,
 ) -> Result<(), String> {
@@ -280,10 +280,7 @@ fn source_read(
         (active.activation, usize::from(active.function)),
         (read.site.activation, read.site.function)
     );
-    let f = program
-        .functions
-        .get(read.site.function)
-        .ok_or("source read function missing")?;
+
     let expected_kind = match read.role {
         StorageReadRole::Owned => rp::LocalKind::Owner,
         StorageReadRole::Shared => rp::LocalKind::Shared,
@@ -324,12 +321,28 @@ fn source_projection(
     program: &ResourceProgram,
     report: &source::DetailedReport,
 ) -> Result<Projection<Identity>, String> {
+    source_projection_with(|id| program.functions.get(id), report, |_, _| Ok(()))
+}
+
+// The legacy route supplies no boundary hook. Canonical composition can
+// project the same source events and storage-read chronology without
+// pretending ordinary functions have a resource body.
+fn source_projection_with<'f>(
+    resolve: impl Fn(usize) -> Option<&'f rp::ResourceFunction>,
+    report: &source::DetailedReport,
+    mut at: impl FnMut(usize, &Projection<Identity>) -> Result<(), String>,
+) -> Result<Projection<Identity>, String> {
     let mut p = Projection::new();
     let mut reads = report.reads.iter().peekable();
     for (index, event) in report.report.events.iter().enumerate() {
         while let Some(read) = reads.next_if(|r| r.legacy_events_before == index) {
-            source_read(program, &mut p, read)?;
+            source_read(
+                resolve(read.site.function).ok_or("source read function missing")?,
+                &mut p,
+                read,
+            )?;
         }
+        at(index, &p)?;
         match event {
             Event::Enter {
                 activation,
@@ -391,9 +404,14 @@ fn source_projection(
         }
     }
     while let Some(read) = reads.next_if(|r| r.legacy_events_before == report.report.events.len()) {
-        source_read(program, &mut p, read)?;
+        source_read(
+            resolve(read.site.function).ok_or("source read function missing")?,
+            &mut p,
+            read,
+        )?;
     }
     require!(reads.next().is_none());
+    at(report.report.events.len(), &p)?;
     Ok(p)
 }
 
@@ -744,3 +762,9 @@ pub(super) fn all_histories(
     }
     Ok(histories)
 }
+
+#[cfg(test)]
+#[path = "closed_resource_mixed_check.rs"]
+mod mixed;
+#[cfg(test)]
+pub(crate) use mixed::compare_canonical_mixed_history;

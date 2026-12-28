@@ -437,6 +437,8 @@ impl PreparedGraphFixture<'_, '_, '_> {
 
 #[path = "closed_resource_graph_check.rs"]
 mod check;
+#[cfg(test)]
+pub(super) use check::compare_canonical_mixed_history;
 
 #[path = "closed_resource_graph_build.rs"]
 mod build;
