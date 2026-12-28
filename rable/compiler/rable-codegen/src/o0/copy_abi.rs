@@ -4,6 +4,7 @@
 //! Every scalar leaf uses one full canonical 64-bit lane; declaration order
 //! corresponds to decreasing RBP displacements. Empty arrays have no lane.
 use super::asm::{FrameLayout, StackSlot};
+#[cfg(test)]
 use super::width_abi::TransportWord;
 use super::word_width::WordKind;
 use rable_logic::VerifiedProgram;
@@ -157,6 +158,7 @@ impl<'p> CopyShape<'p> {
             .ok_or_else(|| err("array offset overflow"))?;
         self.project(offset, element)
     }
+    #[cfg(test)]
     pub(super) fn observe(&self, raw: &[u64]) -> Result<Vec<TransportWord>, String> {
         if raw.len() != self.lanes.len() {
             return Err(err("observed word count differs"));
@@ -171,6 +173,7 @@ impl<'p> CopyShape<'p> {
     /// Full nominal MIR type identity (including empty array element type)
     /// is required. Validate source and destination; no padding or partial
     /// register repair, even on a narrow scalar leaf.
+    #[cfg(test)]
     pub(super) fn observe_copy_to(
         &self,
         destination: &CopyShape<'_>,

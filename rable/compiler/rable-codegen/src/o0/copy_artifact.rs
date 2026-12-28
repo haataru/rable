@@ -1,23 +1,32 @@
 //! Private immutable fixed Copy candidate. Preserve all original typed stage
 //! and lane metadata until the independent source/decoded comparison passes.
+#[cfg(test)]
+use super::copy_validate;
 use super::{
     Text,
     copy_emit::{CopyEmission, emit_copy},
-    copy_validate, elf, payload,
+    elf, payload,
     width::same_emission,
 };
 use rable_logic::VerifiedProgram;
 use rable_mir::Program;
+#[cfg(test)]
 use rable_semantics::ElfObservation;
 
 #[derive(Debug)]
-struct CopyCandidate {
+pub(super) struct CopyCandidate {
     original: Program,
     emission: CopyEmission,
     bytes: Vec<u8>,
 }
 impl CopyCandidate {
-    fn build(proof: &VerifiedProgram) -> Result<Self, String> {
+    pub(super) fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+    pub(super) fn emission(&self) -> &CopyEmission {
+        &self.emission
+    }
+    pub(super) fn build(proof: &VerifiedProgram) -> Result<Self, String> {
         let emission = emit_copy(proof)?;
         let bytes = super::image(&Text::new(emission.core.bytes.clone(), 0)?)?;
         let candidate = Self {
@@ -28,7 +37,7 @@ impl CopyCandidate {
         candidate.check_binding(proof)?;
         Ok(candidate)
     }
-    fn check_binding(&self, proof: &VerifiedProgram) -> Result<(), String> {
+    pub(super) fn check_binding(&self, proof: &VerifiedProgram) -> Result<(), String> {
         if self.original != *proof.program() {
             return Err("private Copy original proof differs".into());
         }
@@ -50,15 +59,17 @@ impl CopyCandidate {
 /// have matched for this exact deterministic candidate. No public admission,
 /// file creation or host execution authority is conferred by this evidence.
 #[derive(Debug)]
+#[cfg(test)]
 pub(super) struct CopyValidated {
     candidate: CopyCandidate,
     observation: ElfObservation,
 }
+#[cfg(test)]
 impl CopyValidated {
     pub(super) fn build(proof: &VerifiedProgram) -> Result<Self, String> {
         let candidate = CopyCandidate::build(proof)?;
         let observation =
-            copy_validate::validate_emission(proof, &candidate.bytes, &candidate.emission)?;
+            copy_validate::validate_emission(proof, candidate.bytes(), candidate.emission())?;
         candidate.check_binding(proof)?;
         Ok(Self {
             candidate,

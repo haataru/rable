@@ -167,3 +167,73 @@ fn normal_library_direct_and_ranked_routes_retain_actual_full_source_chronology(
         ));
     }
 }
+
+#[test]
+fn normal_library_copy_routes_retain_full_stage_and_selected_index_chronology() {
+    use OwnO0Route::*;
+    use rable_semantics::CopyMachineEvent;
+    let fixed = proof(
+        "#[verified] #[total] fn main()->u64 ensures{result==42}{let mut a:[u64;2]=[7,42];a=a;return a[1];}",
+    );
+    let fixed_image = compile_experimental_own_o0(&fixed, FixedCopy).unwrap();
+    assert_eq!(fixed_image.full_return_word(), 42);
+    assert_eq!(fixed_image.route(), FixedCopy);
+    assert_eq!(&fixed_image.bytes()[..4], b"\x7fELF");
+    assert!(
+        fixed_image
+            .copy_observation()
+            .unwrap()
+            .events
+            .iter()
+            .any(|e| matches!(e, CopyMachineEvent::Stage { rhs, .. } if rhs == &[7,42]))
+    );
+    assert!(
+        fixed_image
+            .copy_observation()
+            .unwrap()
+            .events
+            .iter()
+            .all(|e| !matches!(e, CopyMachineEvent::Selected { .. }))
+    );
+    assert!(fixed_image.check_binding(&fixed, FixedCopy).is_ok());
+    assert!(fixed_image.check_binding(&fixed, DynamicCopy).is_err());
+    assert!(fixed_image.direct_observation().is_none());
+    assert!(fixed_image.loop_observation().is_none());
+
+    let dynamic = proof(
+        "#[verified] #[total] fn main()->u16 ensures{result==42}{let mut a:[u16;3]=[7,9,42];let i:u64=1;let j:u64=2;a[i]=a[j];return a[i];}",
+    );
+    let dynamic_image = compile_experimental_own_o0(&dynamic, DynamicCopy).unwrap();
+    assert_eq!(dynamic_image.full_return_word(), 42);
+    assert_eq!(dynamic_image.route(), DynamicCopy);
+    let events = &dynamic_image.copy_observation().unwrap().events;
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, CopyMachineEvent::Selected { index: 2, .. }))
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, CopyMachineEvent::Selected { index: 1, .. }))
+    );
+    assert_ne!(dynamic_image.bytes(), fixed_image.bytes());
+    assert!(dynamic_image.check_binding(&dynamic, DynamicCopy).is_ok());
+    assert!(dynamic_image.check_binding(&fixed, DynamicCopy).is_err());
+    assert!(matches!(
+        compile_experimental_own_o0(&dynamic, FixedCopy),
+        Err(OwnO0Error::RouteRejected(_))
+    ));
+    for route in [
+        ClosedScalar,
+        ClosedWidth,
+        ClosedScalarDirect,
+        WideDirect,
+        RankedScalarLoop,
+    ] {
+        assert!(matches!(
+            compile_experimental_own_o0(&dynamic, route),
+            Err(OwnO0Error::RouteRejected(_))
+        ));
+    }
+}

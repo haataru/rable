@@ -12,17 +12,17 @@ mod byte_stdio_lower;
 #[cfg(test)]
 mod byte_stdio_model;
 mod call_lower;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-experimental"))]
 mod copy_abi;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-experimental"))]
 mod copy_artifact;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-experimental"))]
 mod copy_emit;
 #[cfg(test)]
 mod copy_fixed_smoke;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-experimental"))]
 mod copy_lower;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-experimental"))]
 mod copy_validate;
 mod direct;
 mod direct_abi;

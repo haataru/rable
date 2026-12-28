@@ -10,13 +10,13 @@ use super::{
 use rable_logic::VerifiedProgram;
 use rable_mir::{BinOp, CheckKind, Expr, ExprKind, Function, Place, Statement, Terminator, Ty};
 use rable_semantics::{
-    CopyMachineBlock, CopyMachineEvent, CopyMachineFill, CopyMachineFillKind, CopyMachinePlan,
-    CopyMachineStage, CopyMachineTail, model_closed_o0_copy_elf,
+    CopyMachineBlock, CopyMachineEvent, CopyMachineFill, CopyMachineFillKind,
+    CopyMachineObservation, CopyMachinePlan, CopyMachineStage, CopyMachineTail,
+    model_closed_o0_copy_elf,
 };
 use rable_semantics::{
-    CopySourceEvent, CopySourceSite, ElfObservation, Outcome, Value, WidthGuardKind,
-    WidthGuardPlan, WidthGuardRegion, compare_model_return, execute, execute_closed_o0_copy,
-    model_linux_elf,
+    CopySourceEvent, CopySourceSite, Outcome, Value, WidthGuardKind, WidthGuardPlan,
+    WidthGuardRegion, compare_model_return, execute, execute_closed_o0_copy, model_linux_elf,
 };
 use std::collections::BTreeMap;
 pub(super) mod dynamic;
@@ -616,11 +616,11 @@ fn flatten_frame(f: &Function, values: &[Option<Value>]) -> Result<Vec<Option<u6
     }
     Ok(out)
 }
-pub(super) fn validate_emission(
+pub(super) fn observe_emission(
     p: &VerifiedProgram,
     bytes: &[u8],
     e: &CopyEmission,
-) -> Result<ElfObservation, String> {
+) -> Result<CopyMachineObservation, String> {
     if bytes.get(193..) != Some(e.core.bytes.as_slice()) {
         return Err("Copy retained bytes differ".into());
     }
@@ -681,7 +681,16 @@ pub(super) fn validate_emission(
     {
         return Err("Copy full independent final word differs".into());
     }
-    Ok(actual.elf)
+    Ok(actual)
+}
+
+#[cfg(test)]
+pub(super) fn validate_emission(
+    p: &VerifiedProgram,
+    bytes: &[u8],
+    emission: &CopyEmission,
+) -> Result<rable_semantics::ElfObservation, String> {
+    Ok(observe_emission(p, bytes, emission)?.elf)
 }
 
 #[cfg(test)]

@@ -248,3 +248,18 @@ configurations, strict Clippy, and all three explicitly listed,
 nonignored integration cases. It is included in the final mandatory
 gate alongside the unchanged default and isolated bootstrap corpus
 checks. It is not a switch of the default backend.
+
+### Copy source and machine chronology
+
+The next explicit normal-library routes are FixedCopy and DynamicCopy.
+They retain the current original typed acyclic Copy MIR, bounded nominal
+records and arrays, and the same independent full stage/lane comparator.
+Dynamic selection uses only the existing finite arms with exact original
+bounds checks, canonical i64/u64 indices and no raw pointer/address path.
+The immutable artifact retains the complete matched machine observation,
+including full pre/RHS/post lane snapshots and each selected dynamic arm.
+An explicit route or original proof-token mismatch rejects; there is no
+implicit retry against another producer. This does not admit aggregate
+calls, loops over Copy, heap effects or general code generation. The
+normal-library integration test and mandatory experimental feature CI
+exercise both routes without installing or launching a generated image.

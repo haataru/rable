@@ -541,11 +541,11 @@ fn witness(
     ))
 }
 
-pub(in super::super) fn validate_emission(
+pub(in super::super) fn observe_emission(
     p: &VerifiedProgram,
     bytes: &[u8],
     e: &DynamicEmission,
-) -> Result<ElfObservation, String> {
+) -> Result<CopyMachineObservation, String> {
     if bytes.get(193..) != Some(e.core.bytes.as_slice()) {
         return Err("dynamic Copy retained bytes differ".into());
     }
@@ -642,7 +642,16 @@ pub(in super::super) fn validate_emission(
     {
         return Err("dynamic Copy full independent return differs".into());
     }
-    Ok(actual.elf)
+    Ok(actual)
+}
+
+#[cfg(test)]
+pub(in super::super) fn validate_emission(
+    p: &VerifiedProgram,
+    bytes: &[u8],
+    emission: &DynamicEmission,
+) -> Result<rable_semantics::ElfObservation, String> {
+    Ok(observe_emission(p, bytes, emission)?.elf)
 }
 
 #[cfg(test)]
