@@ -205,3 +205,46 @@ milestones. The current Rust-owned O0 does not itself establish self-hosting.
 O1/O2/O3 are optional subsequent semantics-preserving optimizations, not an
 excuse to skip complete O0 coverage or a prerequisite for the first
 self-hosted compiler.
+## 5. Subsequent exact accepted components (not a public cutover)
+
+The later integrated candidate 36eed6c6 retains the earlier required
+coverage and separates rable-logic proofs into its own mandatory CI
+shard with the original exact four associative exclusions. Its code
+parent c19b3ae5 passed the complete local no-launch gate (317 O0 tests,
+17 physical tests still ignored, normal library feature 4 + object 2
++ typed ownership ET_REL 1, all original reference/model/strict checks).
+The direct pinned object-reader edge at f82a8c56 and exact reader
+namespace migration are integrated; remaining metadata/runtime and
+legacy producer dependencies are still open.
+
+Two additional independently accepted branches enter the next source
+integration separately:
+
+- Full implicit byte-owner effects, 9edc925c: seven original retained
+  linked own caller images, 825 exact independent histories (544 complete,
+  281 missing-response). Per original case: 2+1, 16+15, 6+5, 3+2,
+  1+0, 2+1, 514+257. Complete role/frame/source chronology and actual
+  byte/owner/event order agree, including exact stop before missing
+  syscall; six altered observations reject. The existing threshold
+  smoke a6e609f3 separately completed seven fixed normal Linux results
+  [42,11,66,65,1,1,0] after 546 threshold rows. This is a fixed bounded
+  implicit profile (64-byte cap, at most four allocations, 256 steps,
+  1024 rows, at most one read and one write), not general repeated
+  stream, file or loop I/O admission.
+- Original bounded LineReport, cd0f979c and 3fc17b74: 353 independent
+  raw selected aggregate observations (76 hidden returns, 304 writes)
+  and 2271 linked actual model histories (1863 complete, 272 write
+  failures, 136 exact exhaustion). Exact source-bound caller/companion,
+  relocation/E8 and status/byte/prefix-order comparisons retain their
+  negative tests. The one authorized fixed normal Linux smoke checked
+  nine original cases including EOF/LF, suffix, NUL, ff, full/overflow
+  and read-only stdout initial EBADF; exact output/status/consumed
+  offset and retained object identity matched. This is bounded Model
+  and Physical evidence, not the general report API replacement.
+
+The added source integration itself has not yet passed its complete
+combined local/remote gate. Its physical harnesses remain explicitly
+ignored and were not repeated. The default compiler, all original
+23 public emission APIs and explicit/implicit dispatch obligations,
+own general runtime/linker and self-hosting milestones remain as
+specified above.
