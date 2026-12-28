@@ -286,7 +286,7 @@ pub fn model_closed_o0_loop_elf(
     let mut returned = None;
     for step in 0..fuel {
         let pc = cpu.ip;
-        if pc >= BASE && pc < BODY {
+        if (BASE..BODY).contains(&pc) {
             let i = cpu.image.instr(pc)?;
             if pc == BASE && step == 0 {
                 if cpu.step(&i)?.is_some()
@@ -326,10 +326,8 @@ pub fn model_closed_o0_loop_elf(
                 if pc < lo || pc >= hi {
                     return err("loop actual PC escaped active source block");
                 }
-                if let Some(expected_pc) = pending_false {
-                    if pc != expected_pc {
-                        return err("loop false branch continuation differs");
-                    }
+                if pending_false.is_some_and(|expected_pc| pc != expected_pc) {
+                    return err("loop false branch continuation differs");
                 }
                 if let Some(&edge) = cat.edges.get(&pc) {
                     if edge.from != id {
