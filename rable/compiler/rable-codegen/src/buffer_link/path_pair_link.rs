@@ -8,11 +8,12 @@ use rable_semantics::{
     PathImageMachineOrigin, PathImageMachinePlan, PathImageMachineRange,
     authenticate_path_image_machine_catalog,
 };
-use std::io::{Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::io::{Read, Write};
+use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 
 type Obj<'a> = ElfFile64<'a, Endianness>;
 const MAX_IMAGE: usize = 16 * 1024 * 1024;
+const O_NOFOLLOW: i32 = 0o400000;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct PathFunctionRange {
@@ -490,10 +491,40 @@ fn capture(
     Ok(meta)
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct HeldIdentity {
+    dev: u64,
+    ino: u64,
+    uid: u32,
+    mode: u32,
+    len: u64,
+    nlink: u64,
+}
+impl HeldIdentity {
+    fn from(meta: &fs::Metadata) -> Self {
+        Self {
+            dev: meta.dev(),
+            ino: meta.ino(),
+            uid: meta.uid(),
+            mode: meta.mode(),
+            len: meta.len(),
+            nlink: meta.nlink(),
+        }
+    }
+    fn with_permissions(self, mode: u32) -> Self {
+        Self {
+            mode: (self.mode & !0o7777) | mode,
+            ..self
+        }
+    }
+}
+
 pub(crate) struct PrivatePathLink {
     directory: tempfile::TempDir,
     canonical_directory: std::path::PathBuf,
+    directory_identity: HeldIdentity,
     original: fs::File,
+    original_identity: HeldIdentity,
     bytes: Vec<u8>,
     metadata: PathLinkMetadata,
     catalog: PathImageMachineCatalog,
@@ -511,42 +542,172 @@ impl PrivatePathLink {
     pub(crate) fn helper_proof(&self) -> &VerifiedProgram {
         self.helpers.proof()
     }
-    pub(crate) fn checked_image(&self) -> Result<(&[u8], &PathLinkMetadata), String> {
+    fn check_with_permissions(&self, mode: u32) -> Result<(), String> {
         let path = self.canonical_directory.join("candidate");
-        if fs::canonicalize(self.directory.path()).map_err(|e| e.to_string())?
-            != self.canonical_directory
-            || fs::canonicalize(&path).map_err(|e| e.to_string())? != path
-            || fs::metadata(self.directory.path())
-                .map_err(|e| e.to_string())?
-                .mode()
-                & 0o777
-                != 0o700
-        {
-            return Err("path image location not private exact".into());
-        }
-        let named = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
-        let held = self.original.metadata().map_err(|e| e.to_string())?;
-        if !named.is_file()
-            || held.dev() != named.dev()
-            || held.ino() != named.ino()
-            || held.nlink() != 1
-            || named.nlink() != 1
-            || held.mode() & 0o777 != 0o400
-            || named.mode() & 0o777 != 0o400
-            || held.len() != self.bytes.len() as u64
-        {
-            return Err("retained path image identity differs".into());
-        }
-        let mut read = self.original.try_clone().map_err(|e| e.to_string())?;
-        read.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
-        let mut current = vec![];
-        read.take(MAX_IMAGE as u64 + 1)
-            .read_to_end(&mut current)
+        let expected = self.original_identity.with_permissions(mode);
+        let location = || -> Result<(), String> {
+            let directory =
+                fs::symlink_metadata(self.directory.path()).map_err(|e| e.to_string())?;
+            if !directory.is_dir()
+                || HeldIdentity::from(&directory) != self.directory_identity
+                || fs::canonicalize(self.directory.path()).map_err(|e| e.to_string())?
+                    != self.canonical_directory
+                || fs::canonicalize(&path).map_err(|e| e.to_string())? != path
+                || HeldIdentity::from(&fs::symlink_metadata(&path).map_err(|e| e.to_string())?)
+                    != expected
+                || HeldIdentity::from(&self.original.metadata().map_err(|e| e.to_string())?)
+                    != expected
+            {
+                return Err("retained path image/directory baseline identity differs".into());
+            }
+            Ok(())
+        };
+        location()?;
+        let named = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(O_NOFOLLOW)
+            .open(&path)
             .map_err(|e| e.to_string())?;
-        if current != self.bytes || fs::read(&path).map_err(|e| e.to_string())? != self.bytes {
-            return Err("retained path image bytes differ".into());
+        let mut current = vec![0; self.bytes.len()];
+        for file in [&self.original, &named] {
+            if HeldIdentity::from(&file.metadata().map_err(|e| e.to_string())?) != expected {
+                return Err("retained path opened file baseline differs".into());
+            }
+            file.read_exact_at(&mut current, 0)
+                .map_err(|e| e.to_string())?;
+            if current != self.bytes
+                || HeldIdentity::from(&file.metadata().map_err(|e| e.to_string())?) != expected
+            {
+                return Err("retained path image bytes or identity differ".into());
+            }
         }
+        location()
+    }
+    pub(crate) fn checked_image(&self) -> Result<(&[u8], &PathLinkMetadata), String> {
+        self.check_with_permissions(0o400)?;
         Ok((&self.bytes, &self.metadata))
+    }
+
+    /// Only the private full-catalog preflight may authorize this exact
+    /// retained compiler. No generic executable path or target launch API.
+    pub(crate) fn run_fixed_case(
+        &self,
+        request: &crate::mini_path_fixed_plan::FixedCompilerLaunch<'_>,
+    ) -> Result<u8, String> {
+        let (cwd, args) = request.authorize(self)?;
+        self.checked_catalog()?;
+        // Even error/unwind restores the mode on the original descriptor,
+        // never chmods a new pathname. Check again after explicit restore.
+        struct Refreeze<'a>(&'a fs::File);
+        impl Drop for Refreeze<'_> {
+            fn drop(&mut self) {
+                let _ = self.0.set_permissions(fs::Permissions::from_mode(0o400));
+            }
+        }
+        let guard = Refreeze(&self.original);
+        self.original
+            .set_permissions(fs::Permissions::from_mode(0o500))
+            .map_err(|why| why.to_string())?;
+        let result = self
+            .check_with_permissions(0o500)
+            .and_then(|()| run_retained_child(&self.original, cwd, args))
+            .and_then(|exit| {
+                self.check_with_permissions(0o500)?;
+                Ok(exit)
+            });
+        self.original
+            .set_permissions(fs::Permissions::from_mode(0o400))
+            .map_err(|why| why.to_string())?;
+        drop(guard);
+        self.checked_catalog()?;
+        result
+    }
+}
+
+// Linux x86-64 only (this entire module is test-only). No shell/tools or
+// path re-resolution: the exec filename denotes the original inherited
+// read-only file descriptor. Limits and umask are changed only in the child.
+fn run_retained_child(
+    file: &fs::File,
+    cwd: &fs::File,
+    args: [&'static str; 2],
+) -> Result<u8, String> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::process::CommandExt;
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    #[repr(C)]
+    struct Limit {
+        current: u64,
+        maximum: u64,
+    }
+    unsafe extern "C" {
+        fn setrlimit(resource: i32, limits: *const Limit) -> i32;
+        fn fcntl(fd: i32, cmd: i32, ...) -> i32;
+        fn fchdir(fd: i32) -> i32;
+        fn umask(mask: u32) -> u32;
+    }
+    let fd = file.as_raw_fd();
+    let cwd_fd = cwd.as_raw_fd();
+    if fd < 3 || cwd_fd < 3 || fd == cwd_fd {
+        return Err("fixed compiler/directory fd overlaps standard IO or each other".into());
+    }
+    let mut process = Command::new(format!("/proc/self/fd/{fd}"));
+    process
+        .args(args)
+        .env_clear()
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    // SAFETY: Linux x86-64 rlimit/umask/fchdir/fcntl constants and ABI below;
+    // these calls are async-signal-safe and have no allocation/locks.
+    // F_SETFD=2 clears CLOEXEC only in the child for this retained fd.
+    unsafe {
+        process.pre_exec(move || {
+            for (resource, bound) in [
+                (0, 2),                 // RLIMIT_CPU, seconds
+                (1, 4096),              // RLIMIT_FSIZE, bytes
+                (4, 0),                 // RLIMIT_CORE
+                (9, 128 * 1024 * 1024), // RLIMIT_AS
+            ] {
+                let limit = Limit {
+                    current: bound,
+                    maximum: bound,
+                };
+                if setrlimit(resource, &limit) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+            }
+            umask(0o077);
+            if fchdir(cwd_fd) != 0 || fcntl(fd, 2, 0i32) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut child = process.spawn().map_err(|why| why.to_string())?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            child.wait().map_err(|why| why.to_string())?;
+            return Err("fixed compiler child deadline exceeded".into());
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                return status
+                    .code()
+                    .and_then(|code| u8::try_from(code).ok())
+                    .ok_or_else(|| "fixed compiler child did not exit normally".into());
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(5)),
+            Err(why) => {
+                let _ = child.kill();
+                child.wait().map_err(|e| e.to_string())?;
+                return Err(why.to_string());
+            }
+        }
     }
 }
 
@@ -592,7 +753,24 @@ pub(crate) fn link_private_path_image() -> Result<PrivatePathLink, String> {
         "ordinary.o",
     ]))?;
     let path = directory.path().join("candidate");
-    let original = fs::File::open(&path).map_err(|e| e.to_string())?;
+    let original = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NOFOLLOW)
+        .open(&path)
+        .map_err(|e| e.to_string())?;
+    let before_frozen = original.metadata().map_err(|e| e.to_string())?;
+    if !before_frozen.is_file()
+        || before_frozen.nlink() != 1
+        || before_frozen.len() > MAX_IMAGE as u64
+        || before_frozen.uid()
+            != fs::symlink_metadata(directory.path())
+                .map_err(|e| e.to_string())?
+                .uid()
+        || HeldIdentity::from(&before_frozen)
+            != HeldIdentity::from(&fs::symlink_metadata(&path).map_err(|e| e.to_string())?)
+    {
+        return Err("untrusted initial linked file identity".into());
+    }
     original
         .set_permissions(fs::Permissions::from_mode(0o400))
         .map_err(|e| e.to_string())?;
@@ -608,6 +786,22 @@ pub(crate) fn link_private_path_image() -> Result<PrivatePathLink, String> {
     }
     let metadata = capture(objects, &bytes, helpers.ordinary_functions())?;
     let canonical_directory = fs::canonicalize(directory.path()).map_err(|e| e.to_string())?;
+    let dir_meta = fs::symlink_metadata(directory.path()).map_err(|e| e.to_string())?;
+    let file_meta = original.metadata().map_err(|e| e.to_string())?;
+    let directory_identity = HeldIdentity::from(&dir_meta);
+    let original_identity = HeldIdentity::from(&file_meta);
+    if !dir_meta.is_dir()
+        || dir_meta.mode() & 0o7777 != 0o700
+        || !file_meta.is_file()
+        || file_meta.mode() & 0o7777 != 0o400
+        || file_meta.uid() != dir_meta.uid()
+        || file_meta.nlink() != 1
+        || file_meta.len() != bytes.len() as u64
+        || bytes.len() > MAX_IMAGE
+        || original_identity != HeldIdentity::from(&before_frozen).with_permissions(0o400)
+    {
+        return Err("retained path initial owner/identity/mode/extent differs".into());
+    }
     // Exercise negatives on a private memory clone; never alter the held
     // original or execute either image.
     reject_link_tamper(objects, &bytes, helpers.ordinary_functions(), &metadata)?;
@@ -616,7 +810,9 @@ pub(crate) fn link_private_path_image() -> Result<PrivatePathLink, String> {
     let result = PrivatePathLink {
         directory,
         canonical_directory,
+        directory_identity,
         original,
+        original_identity,
         bytes,
         metadata,
         catalog,
@@ -710,6 +906,15 @@ fn private_path_link_retained_exact_four_objects_no_launch() {
     let path = linked.directory.path().join("candidate");
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
     assert!(linked.checked_image().is_err());
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o4400)).unwrap();
+    assert!(linked.checked_image().is_err());
     fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
     linked.checked_image().unwrap();
+    let extra = linked.directory.path().join("duplicate-inode");
+    fs::hard_link(&path, &extra).unwrap();
+    assert!(linked.checked_image().is_err());
+    fs::remove_file(extra).unwrap();
+    // Removing the extra name restores the original inode; the temporary
+    // directory extent may legitimately remain changed, so do not weaken
+    // the baseline or resume using this candidate after the negative case.
 }

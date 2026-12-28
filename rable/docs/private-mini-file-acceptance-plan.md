@@ -97,3 +97,21 @@ as data, including the separately checked but never delivered existing-case
 snapshot. The token can be produced only by this constructor; it provides no
 path, executable permission or launch API. The following machine gate test is
 model-only: `private_fixed_mini_file_all_cases_same_image_preflight_no_launch`.
+
+The private physical harness is separately ignored and additionally requires
+explicit opt-in; it is not part of ordinary tests or CI. It has not been run
+by this source-only stage. All six cases must first succeed in the actual
+machine preflight on the same retained compiler. The original linked inode
+is checked against its baseline owner, device, inode, full mode, link count,
+extent and bytes, and reopening its private name uses no-follow. The temporary
+work directory is separately held by descriptor; its identity, all source
+inodes, the existing sentinel, completed target data tokens and exact
+inventory are checked before and after each child. Only the original compiler
+is temporarily mode 0500 on the retained descriptor, exec uses that descriptor
+rather than a fresh executable pathname, and child cwd uses the held directory
+fd. The child has null IO, empty environment, private umask, CPU/address
+space/file size/core limits and a five-second wait deadline. On failure it is
+not retried with weaker limits; its original mode is restored to 0400. No
+output is executable, and target process acceptance is not implemented here.
+The canonical model schedule and exact physical output/status postconditions
+must not be described as a measurement of the actual kernel transfer schedule.

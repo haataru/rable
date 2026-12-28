@@ -11,6 +11,7 @@ use tempfile::TempDir;
 
 const EXISTING: &[u8] = b"preexisting fixed fixture: do not replace\n";
 const O_NOFOLLOW: i32 = 0o400000;
+const O_DIRECTORY: i32 = 0o200000;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum FixedPathCase {
     Literal,
@@ -283,7 +284,10 @@ struct Staged {
 /// sentinel. There is no generic path getter or process launch API.
 pub(super) struct FixedBatch {
     dir: TempDir,
+    dir_handle: File,
     uid: u32,
+    dir_dev: u64,
+    dir_ino: u64,
     files: Vec<Staged>,
 }
 impl FixedBatch {
@@ -296,6 +300,11 @@ impl FixedBatch {
         if !meta.is_dir() || meta.mode() & 0o7777 != 0o700 {
             return Err("fixed fixture directory not private".into());
         }
+        let dir_handle = OpenOptions::new()
+            .read(true)
+            .custom_flags(O_NOFOLLOW | O_DIRECTORY)
+            .open(dir.path())
+            .map_err(|why| why.to_string())?;
         let uid = meta.uid();
         let mut files = Vec::new();
         for case in FixedPathCase::ALL {
@@ -311,7 +320,14 @@ impl FixedBatch {
                 existing,
             });
         }
-        let result = Self { dir, uid, files };
+        let result = Self {
+            dir,
+            dir_handle,
+            uid,
+            dir_dev: meta.dev(),
+            dir_ino: meta.ino(),
+            files,
+        };
         result.check_initial()?;
         result.check_inventory(&[])?;
         Ok(result)
@@ -320,6 +336,7 @@ impl FixedBatch {
     /// each monotonically completed prefix of the closed case catalog.
     /// No extra output, input replacement, or unrelated file is admitted.
     pub(super) fn check_inventory(&self, completed: &[FixedPathCase]) -> Result<(), String> {
+        self.check_directory()?;
         if completed.len() > FixedPathCase::ALL.len()
             || completed != &FixedPathCase::ALL[..completed.len()]
         {
@@ -354,9 +371,26 @@ impl FixedBatch {
         if actual != wanted {
             return Err("fixed directory inventory differs".into());
         }
+        self.check_directory()
+    }
+    fn check_directory(&self) -> Result<(), String> {
+        for meta in [
+            fs::symlink_metadata(self.dir.path()).map_err(|why| why.to_string())?,
+            self.dir_handle.metadata().map_err(|why| why.to_string())?,
+        ] {
+            if !meta.is_dir()
+                || meta.mode() & 0o7777 != 0o700
+                || meta.uid() != self.uid
+                || meta.dev() != self.dir_dev
+                || meta.ino() != self.dir_ino
+            {
+                return Err("fixed private directory baseline differs".into());
+            }
+        }
         Ok(())
     }
     pub(super) fn check_initial(&self) -> Result<(), String> {
+        self.check_directory()?;
         for entry in &self.files {
             let spec = entry.case.spec();
             entry
@@ -374,6 +408,7 @@ impl FixedBatch {
     /// Check only a particular fixed case's initial state, never resolve an
     /// externally supplied path. All source inodes remain immutable.
     pub(super) fn check_before_case(&self, case: FixedPathCase) -> Result<(), String> {
+        self.check_directory()?;
         for entry in &self.files {
             let spec = entry.case.spec();
             entry
@@ -403,6 +438,7 @@ impl FixedBatch {
         exit: u8,
         modeled: &[u8],
     ) -> Result<Option<FixedTarget<'_>>, String> {
+        self.check_directory()?;
         let spec = case.spec();
         if exit != spec.compiler_exit {
             return Err("fixed compiler exit status differs".into());
@@ -487,6 +523,7 @@ pub(super) struct FixedTarget<'a> {
 }
 impl FixedTarget<'_> {
     pub(super) fn check_retained(&self) -> Result<(), String> {
+        self.batch.check_directory()?;
         let spec = self.case.spec();
         self.held
             .check(&self.batch.dir.path().join(spec.output), &self.bytes)?;
@@ -594,9 +631,8 @@ impl FixedModelPreflight {
         use rable_semantics::{
             FileClosePolicy, FileOpenPolicy, model_closed_path_image_elf,
             path_image_transport::{
-                PathImageInputTerminal, PathImageOwner, PathImageRead,
-                PathImageTransportPolicy, PathImageTransportStop, PathImageWrite,
-                PathWriterCreate,
+                PathImageInputTerminal, PathImageOwner, PathImageRead, PathImageTransportPolicy,
+                PathImageTransportStop, PathImageWrite, PathWriterCreate,
             },
         };
         let compiler = link_private_path_image()?;
@@ -745,10 +781,87 @@ impl FixedModelPreflight {
         }
         Ok(())
     }
+
+    // Not run by normal test/CI. A separate explicit opt-in permits only the
+    // original compiler; generated targets remain non-executable data.
+    fn run_fixed_physical(&self) -> Result<(), String> {
+        self.check_retained()?;
+        let batch = FixedBatch::stage()?;
+        let mut completed = Vec::new();
+        let mut targets: Vec<FixedTarget<'_>> = Vec::new();
+        for evidence in &self.cases {
+            let case = evidence.case;
+            batch.check_inventory(&completed)?;
+            for target in &targets {
+                target.check_retained()?;
+            }
+            let request = FixedCompilerLaunch {
+                preflight: self,
+                batch: &batch,
+                prior: &completed,
+                case,
+            };
+            let exit = self.compiler.run_fixed_case(&request)?;
+            if let Some(target) = batch.check_after_case(case, exit, &evidence.delivered)? {
+                targets.push(target);
+            }
+            completed.push(case);
+            batch.check_inventory(&completed)?;
+            self.check_retained()?;
+            for target in &targets {
+                target.check_retained()?;
+            }
+        }
+        if completed != FixedPathCase::ALL || targets.len() != 4 {
+            return Err("fixed physical acceptance did not complete exact catalog".into());
+        }
+        Ok(())
+    }
+}
+
+/// A sealed, single-case authorization borrowed only from the complete
+/// preflight and its private directory. No caller-supplied path, data,
+/// executable or arguments can be injected through this interface.
+pub(crate) struct FixedCompilerLaunch<'a> {
+    preflight: &'a FixedModelPreflight,
+    batch: &'a FixedBatch,
+    prior: &'a [FixedPathCase],
+    case: FixedPathCase,
+}
+impl FixedCompilerLaunch<'_> {
+    pub(crate) fn authorize<'a>(
+        &'a self,
+        compiler: &crate::buffer_link::path_pair_link::PrivatePathLink,
+    ) -> Result<(&'a File, [&'static str; 2]), String> {
+        if !std::ptr::eq(&self.preflight.compiler, compiler)
+            || FixedPathCase::ALL.get(self.prior.len()) != Some(&self.case)
+        {
+            return Err("fixed launch authorization does not bind this image/case".into());
+        }
+        self.preflight.check_retained()?;
+        self.batch.check_inventory(self.prior)?;
+        self.batch.check_before_case(self.case)?;
+        let spec = self.case.spec();
+        Ok((&self.batch.dir_handle, [spec.input, spec.output]))
+    }
 }
 
 #[test]
 fn private_fixed_mini_file_all_cases_same_image_preflight_no_launch() {
     let preflight = FixedModelPreflight::prepare().expect("exact fixed path preflight");
     preflight.check_retained().unwrap();
+}
+
+#[test]
+#[ignore = "requires separate explicit approval for fixed compiler process; never launches targets"]
+fn private_fixed_mini_compiler_process_six_cases_only() {
+    assert_eq!(
+        std::env::var("RABLE_FIXED_MINI_COMPILER_ACCEPTANCE").as_deref(),
+        Ok("approved-fixed-six-cases"),
+        "physical compiler test requires separate explicit opt-in"
+    );
+    let preflight = FixedModelPreflight::prepare().expect("exact fixed path preflight");
+    preflight
+        .run_fixed_physical()
+        .expect("fixed physical compiler acceptance");
 }
