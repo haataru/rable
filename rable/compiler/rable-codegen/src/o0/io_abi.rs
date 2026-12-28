@@ -660,7 +660,7 @@ mod tests {
             (abi.read_stages, abi.write_stages, abi.calls.len()),
             (17, 16, 8)
         );
-        for (i, pair) in abi.calls.chunks_exact(2).enumerate() {
+        for (i, pair) in abi.calls.as_chunks::<2>().0.iter().enumerate() {
             assert_eq!(pair[0].args[4].origin, SourceWord::Literal(i as u64));
             assert_eq!(pair[0].args[5].register, Register::R9);
             assert!(checked_query(&pair[0], 0, 1).is_ok());
