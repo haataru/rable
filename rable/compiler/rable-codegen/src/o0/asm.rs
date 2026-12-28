@@ -6,6 +6,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+#[path = "asm/widths.rs"]
+mod widths;
+pub(super) use widths::{DivisionResult, IntegerWidth, ShiftDirection, Signedness};
+
 const MAX_STACK_SLOTS: usize = 256;
 const MAX_TEXT_BYTES: usize = 1024 * 1024;
 const MAX_LABELS: usize = 65_536;
@@ -72,7 +76,7 @@ impl Register {
     }
 }
 
-/// Unsigned / equality conditions for the first scalar subset.
+/// Equality and exact unsigned/signed scalar comparison conditions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Condition {
     Eq,
@@ -81,6 +85,10 @@ pub(super) enum Condition {
     BelowEq,
     Above,
     AboveEq,
+    Less,
+    LessEq,
+    Greater,
+    GreaterEq,
 }
 
 impl Condition {
@@ -92,6 +100,10 @@ impl Condition {
             Self::BelowEq => 6,
             Self::Above => 7,
             Self::AboveEq => 3,
+            Self::Less => 12,
+            Self::LessEq => 14,
+            Self::Greater => 15,
+            Self::GreaterEq => 13,
         }
     }
 }
