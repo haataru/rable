@@ -4,7 +4,7 @@
 use super::*;
 use rable_logic::canonical_resource::{CanonicalAllocationHistory, VerifiedCanonicalResource};
 use rable_mir::{
-    ExprKind, Statement, Terminator, Ty,
+    ExprKind, Place, Statement, Terminator, Ty,
     canonical_program::{BodyKind, CallKind, CanonicalProgram},
     resource_execution::{CanonicalFramePlan, CanonicalInstruction, PureCallPlan, lower_canonical},
 };
@@ -117,6 +117,44 @@ fn function_catalog(
     require!(leaf.calls.is_empty() && leaf.params == entry.params && leaf.result == entry.result);
     let wrapper = &graph.pure_program().functions[usize::from(outer)];
     let leaf_function = &graph.pure_program().functions[usize::from(*leaf_mir)];
+    // Track value provenance, not local names. Ordinary lowering
+    // materializes calls via fresh immutable scalar temporaries. Copies
+    // are admitted only when source is initialized and exact typed local;
+    // no mutation, arithmetic, literal substitution, or reinitialization.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Origin {
+        Parameter(usize),
+        LeafResult,
+    }
+    fn origin(
+        wrapper: &rable_mir::Function,
+        aliases: &BTreeMap<usize, Origin>,
+        value: &rable_mir::Expr,
+    ) -> Result<Origin, String> {
+        let ExprKind::Local(id) = value.kind else {
+            return Err("ordinary forwarding requires exact initialized local".into());
+        };
+        let local = wrapper
+            .locals
+            .get(id)
+            .ok_or("ordinary forwarding local absent")?;
+        require!(!local.mutable && local.ty == value.ty);
+        ordinary_role(&local.ty)?;
+        aliases
+            .get(&id)
+            .copied()
+            .ok_or("ordinary forwarding local uninitialized".into())
+    }
+    let mut aliases = BTreeMap::new();
+    for (index, &id) in wrapper.params.iter().enumerate() {
+        let l = wrapper
+            .locals
+            .get(id)
+            .ok_or("ordinary forwarding parameter absent")?;
+        require!(!l.mutable);
+        ordinary_role(&l.ty)?;
+        require!(aliases.insert(id, Origin::Parameter(index)).is_none());
+    }
     let mut block = wrapper.entry;
     let mut seen = std::collections::BTreeSet::new();
     let mut destination = None;
@@ -138,12 +176,41 @@ fn function_catalog(
                             && *function == leaf_function.name
                             && args.len() == wrapper.params.len()
                     );
+                    for (index, (arg, &formal)) in
+                        args.iter().zip(&leaf_function.params).enumerate()
+                    {
+                        let formal = leaf_function
+                            .locals
+                            .get(formal)
+                            .ok_or("ordinary leaf parameter absent")?;
+                        require!(!formal.mutable && arg.ty == formal.ty);
+                        require!(origin(wrapper, &aliases, arg)? == Origin::Parameter(index));
+                    }
+                    let local = wrapper
+                        .locals
+                        .get(*dest)
+                        .ok_or("ordinary forwarding call destination absent")?;
                     require!(
-                        args.iter()
-                            .zip(&wrapper.params)
-                            .all(|(arg, &parameter)| arg.kind == ExprKind::Local(parameter))
+                        !local.mutable
+                            && local.ty == leaf_function.ret
+                            && !aliases.contains_key(dest)
                     );
+                    ordinary_role(&local.ty)?;
+                    aliases.insert(*dest, Origin::LeafResult);
                     destination = Some(*dest);
+                }
+                Statement::Assign {
+                    place: Place::Local(dest),
+                    value,
+                } => {
+                    let local = wrapper
+                        .locals
+                        .get(*dest)
+                        .ok_or("ordinary forwarding copy destination absent")?;
+                    require!(!local.mutable && local.ty == value.ty && !aliases.contains_key(dest));
+                    ordinary_role(&local.ty)?;
+                    let copied = origin(wrapper, &aliases, value)?;
+                    aliases.insert(*dest, copied);
                 }
                 Statement::Check { .. } => (), // verified, no scalar write
                 _ => return Err("ordinary wrapper is not a direct scalar forwarding call".into()),
@@ -152,7 +219,11 @@ fn function_catalog(
         match &b.terminator {
             Terminator::Goto(next) => block = *next,
             Terminator::Return(value) => {
-                require!(destination.is_some_and(|dest| value.kind == ExprKind::Local(dest)));
+                require!(
+                    destination.is_some()
+                        && value.ty == wrapper.ret
+                        && origin(wrapper, &aliases, value)? == Origin::LeafResult
+                );
                 break;
             }
             _ => return Err("ordinary wrapper is not direct forwarding".into()),
@@ -1023,5 +1094,27 @@ mod tests {
         let mut bad_plan = plan.clone();
         bad_plan.reserves[0].success = 0;
         assert!(compare_canonical_mixed_history(&proof, &bad_plan, history, &exact).is_err());
+    }
+}
+
+#[test]
+fn forwarding_catalog_only_admits_initialized_exact_immutable_scalar_copies() {
+    let source = crate::canonical_mixed_native::MIXED_SOURCE;
+    let copied = source.replace(
+        "return rate(n);",
+        "let x:u64=n; let y:u64=x; return rate(y);",
+    );
+    assert_ne!(copied, source);
+    let graph = rable_mir::canonical_program::lower_source(&copied).unwrap();
+    function_catalog(&graph, 1).unwrap();
+    for changed in [
+        source.replace("return rate(n);", "return rate(0);"),
+        source.replace("return rate(n);", "return rate(n+1);"),
+        source.replace("return rate(n);", "return rate(n)+1;"),
+        source.replace("return rate(n);", "let mut x:u64=n; return rate(x);"),
+    ] {
+        assert_ne!(changed, source);
+        let graph = rable_mir::canonical_program::lower_source(&changed).unwrap();
+        assert!(function_catalog(&graph, 1).is_err());
     }
 }
