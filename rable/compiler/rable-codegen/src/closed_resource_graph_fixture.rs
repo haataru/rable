@@ -234,22 +234,33 @@ fn graph_frame(
         result,
         return_owner: captured.return_owner,
         return_origin,
-        calls: captured
-            .calls
-            .into_iter()
-            .map(|site| ResourceGraphSite {
-                offset: site.offset,
-                target: match site.target {
-                    SiteTarget::Function(id) => ResourceGraphTarget::Function(id),
-                    SiteTarget::Primitive(primitive) => ResourceGraphTarget::Primitive(primitive),
-                },
-                owner: site.owner,
-                block: site.block,
-                instruction: site.instruction,
-                arguments: site.arguments,
-                owner_result: site.owner_result,
-            })
-            .collect(),
+        calls:
+            captured
+                .calls
+                .into_iter()
+                .map(|site| {
+                    Ok(ResourceGraphSite {
+                        offset: site.offset,
+                        target: match site.target {
+                            SiteTarget::Function(id) => ResourceGraphTarget::Function(id),
+                            SiteTarget::Primitive(primitive) => {
+                                ResourceGraphTarget::Primitive(primitive)
+                            }
+                            #[cfg(test)]
+                            SiteTarget::Ordinary { .. } => {
+                                return Err(
+                                    "ordinary companion is outside legacy resource graph".into()
+                                );
+                            }
+                        },
+                        owner: site.owner,
+                        block: site.block,
+                        instruction: site.instruction,
+                        arguments: site.arguments,
+                        owner_result: site.owner_result,
+                    })
+                })
+                .collect::<Result<Vec<_>, String>>()?,
     })
 }
 
@@ -260,7 +271,7 @@ struct PreparedGraphFixture<'g, 'p, 'proof> {
     frames: Vec<ResourceGraphFrame>,
 }
 
-struct RetainedGraphImage {
+pub(super) struct RetainedGraphImage {
     directory: tempfile::TempDir,
     path: std::path::PathBuf,
     device: u64,
@@ -269,7 +280,7 @@ struct RetainedGraphImage {
 }
 
 impl RetainedGraphImage {
-    fn check(&self, bytes: &[u8]) -> Result<(), String> {
+    pub(super) fn check(&self, bytes: &[u8]) -> Result<(), String> {
         self.check_mode(bytes, 0o400)
     }
 
@@ -316,6 +327,31 @@ impl RetainedGraphImage {
         self.check_mode(bytes, to)
     }
 }
+
+/// Retain the same original compiler-produced image at mode 0400. Both
+/// graph consumers create their own private directory and output name; this
+/// helper has no publication, execution or caller-selected input authority.
+pub(super) fn retain_graph_image(
+    directory: tempfile::TempDir,
+    output: &Path,
+) -> Result<(RetainedGraphImage, Vec<u8>), String> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let file = fs::File::open(output).map_err(|e| e.to_string())?;
+    file.set_permissions(fs::Permissions::from_mode(0o400))
+        .map_err(|e| e.to_string())?;
+    let bytes = read_fixture_image(output)?;
+    let path = fs::canonicalize(output).map_err(|e| e.to_string())?;
+    let meta = file.metadata().map_err(|e| e.to_string())?;
+    let image = RetainedGraphImage {
+        directory,
+        path,
+        device: meta.dev(),
+        inode: meta.ino(),
+        file,
+    };
+    image.check(&bytes)?;
+    Ok((image, bytes))
+}
 #[cfg(test)]
 fn prepare_graph_fixture<'g, 'p, 'proof>(
     graph: &'g PreparedBoundedResourceGraph<'p, 'proof>,
@@ -342,16 +378,12 @@ fn link_graph_candidate_in<'g, 'p, 'proof>(
     graph: &'g PreparedBoundedResourceGraph<'p, 'proof>,
     directory: tempfile::TempDir,
 ) -> Result<(PreparedGraphFixture<'g, 'p, 'proof>, RetainedGraphImage), String> {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let (object, captured) = graph_object(graph)?;
     let plan = graph.prepared_plan().verified_plan().plan();
     let runtime = buffer_link::compile_buffer_runtime(false, false)?;
     let output = directory.path().join("model-only-resource-graph");
     link_parts(&object, Some(&runtime), None, &output)?;
-    let file = fs::File::open(&output).map_err(|e| e.to_string())?;
-    file.set_permissions(fs::Permissions::from_mode(0o400))
-        .map_err(|e| e.to_string())?;
-    let bytes = read_fixture_image(&output)?;
+    let (image, bytes) = retain_graph_image(directory, &output)?;
     for capture in &captured {
         capture.bind(&bytes, true)?;
     }
@@ -367,15 +399,6 @@ fn link_graph_candidate_in<'g, 'p, 'proof>(
         })
         .collect::<Result<Vec<_>, _>>()?;
     let entry = u16::try_from(plan.entry()).map_err(|_| "graph entry id overflow")?;
-    let path = fs::canonicalize(&output).map_err(|e| e.to_string())?;
-    let meta = file.metadata().map_err(|e| e.to_string())?;
-    let image = RetainedGraphImage {
-        directory,
-        path,
-        device: meta.dev(),
-        inode: meta.ino(),
-        file,
-    };
     image.check(&bytes)?;
     Ok((
         PreparedGraphFixture {

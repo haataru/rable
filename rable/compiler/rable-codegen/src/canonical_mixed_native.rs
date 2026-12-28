@@ -7,7 +7,7 @@ use cranelift_codegen::ir::{
 };
 use cranelift_module::FuncId;
 
-const SYMBOL: &str = "rable_entry_scalar";
+pub(super) const SYMBOL: &str = "rable_entry_scalar";
 const TRAP: TrapCode = TrapCode::unwrap_user(1);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -120,7 +120,7 @@ impl Word {
 // catalog. It deliberately does not choose a call by name or by comparing
 // signatures alone. This is the ordinary companion's authority only, not a
 // proof of the resource histories or permission to link a mixed executable.
-struct BoundCanonicalCompanion<'source, 'proof> {
+pub(super) struct BoundCanonicalCompanion<'source, 'proof> {
     source: &'source CanonicalProgram,
     verified: &'proof VerifiedCanonicalPure<'source>,
     site: CallSite,
@@ -130,7 +130,7 @@ struct BoundCanonicalCompanion<'source, 'proof> {
     ordinary: ScalarCompanion<'proof>,
 }
 impl<'source, 'proof> BoundCanonicalCompanion<'source, 'proof> {
-    fn prepare(
+    pub(super) fn prepare(
         verified: &'proof VerifiedCanonicalPure<'source>,
         plan: &CanonicalExecutionPlan<'source>,
     ) -> Result<Self, String> {
@@ -259,6 +259,27 @@ impl<'source, 'proof> BoundCanonicalCompanion<'source, 'proof> {
         })
     }
 
+    pub(super) fn object(&self) -> &[u8] {
+        &self.ordinary.object
+    }
+
+    /// Only the exact canonical role call approved with this companion can
+    /// select its immutable ordinary object. The caller still loads actual
+    /// runtime scalar words from those roles, never reference values.
+    pub(super) fn call_for_plan(
+        &self,
+        planned: &PureCallPlan,
+        module: &mut ObjectModule,
+        b: &mut FunctionBuilder<'_>,
+        args: &[Value],
+        location: ir::SourceLoc,
+    ) -> Result<(FuncId, Inst, Value), String> {
+        if planned != &self.planned {
+            return Err("mixed native call differs from exact bound scalar plan".into());
+        }
+        self.ordinary.call(module, b, args, location)
+    }
+
     fn reference(&self, args: &[u64]) -> Result<u64, String> {
         use rable_semantics::byte_vec::Value;
         if args.len() != self.ordinary.abi.params.len() {
@@ -375,7 +396,8 @@ impl<'a> ScalarCompanion<'a> {
         module: &mut ObjectModule,
         b: &mut FunctionBuilder<'_>,
         args: &[Value],
-    ) -> Result<(Inst, Value), String> {
+        location: ir::SourceLoc,
+    ) -> Result<(FuncId, Inst, Value), String> {
         // Derive the FuncRef in this exact caller. No outside table entry
         // with the same ABI can be substituted for the selected companion.
         let declaration = self.declaration(module)?;
@@ -394,7 +416,9 @@ impl<'a> ScalarCompanion<'a> {
             }
             ty.require(b, value);
         }
+        b.set_srcloc(location);
         let call = b.ins().call(callee, args);
+        b.set_srcloc(ir::SourceLoc::default());
         let [status, value] = b.inst_results(call) else {
             return Err("mixed scalar call returned wrong word count".into());
         };
@@ -402,27 +426,13 @@ impl<'a> ScalarCompanion<'a> {
         let ok = b.ins().icmp_imm(IntCC::Equal, status, 0);
         b.ins().trapz(ok, TRAP);
         self.abi.result.require(b, value);
-        Ok((call, value))
+        Ok((declaration, call, value))
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use cranelift_object::object::{
-        Object, ObjectSection, ObjectSymbol, RelocationTarget, read::elf::ElfFile64,
-    };
-
-    const SOURCE: &str = r#"
-        #[total] fn nested(x:u8)->u8 ensures{result==x} { return x; }
-        #[total] #[verified] fn selected(x:u8, gate:bool)->u8
-        ensures{(gate && result==x) || (!gate && result==42)}
-        { if gate { return nested(x); } else { return 42; } }
-    "#;
-
-    // Interleaved global IDs differ from ordinary MIR indices. The ordinary
-    // nested helper uses multiplication unavailable to the resource CFG.
-    const MIXED_SOURCE: &str = r#"
+// Interleaved global IDs differ from ordinary MIR indices. The ordinary
+// nested helper uses multiplication unavailable to the resource CFG.
+pub(super) const MIXED_SOURCE: &str = r#"
         #[verified] #[total] fn rate(n:u64)->u64 ensures {result==0||result==73}
         {if n==1{return n*73;}else{return 0;}}
         #[verified] fn main()->u64 effects [Alloc] ensures {result==0||result==73}
@@ -439,6 +449,20 @@ mod tests {
         }
         #[verified] #[total] fn score(n:u64)->u64 ensures {result==0||result==73}
         {return rate(n);}
+    "#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cranelift_object::object::{
+        Object, ObjectSection, ObjectSymbol, RelocationTarget, read::elf::ElfFile64,
+    };
+
+    const SOURCE: &str = r#"
+        #[total] fn nested(x:u8)->u8 ensures{result==x} { return x; }
+        #[total] #[verified] fn selected(x:u8, gate:bool)->u8
+        ensures{(gate && result==x) || (!gate && result==42)}
+        { if gate { return nested(x); } else { return 42; } }
     "#;
 
     fn parsed(source: &str) -> Program {
@@ -473,7 +497,7 @@ mod tests {
             .iter()
             .map(|&v| b.ins().iconst(I64, v as i64))
             .collect::<Vec<_>>();
-        let (_, value) = companion.call(&mut module, &mut b, &args)?;
+        let (_, _, value) = companion.call(&mut module, &mut b, &args, ir::SourceLoc::default())?;
         b.ins().return_(&[value]);
         b.seal_all_blocks();
         b.finalize();
