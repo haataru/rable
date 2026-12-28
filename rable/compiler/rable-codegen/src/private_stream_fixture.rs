@@ -449,6 +449,7 @@ fn fixture_object(
         proved,
         unreachable,
         Some(&mut observer),
+        None,
     )?;
     let capture = captured.ok_or("fixture caller metadata missing")?;
     // The observed emitter must produce exactly the ordinary emitter's

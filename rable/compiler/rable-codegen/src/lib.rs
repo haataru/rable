@@ -982,6 +982,8 @@ fn object_for_graph(
         unreachable,
         #[cfg(test)]
         None,
+        #[cfg(test)]
+        None,
     )
 }
 
@@ -995,9 +997,14 @@ fn object_for_graph_impl(
     proved: impl Fn(&str, u32) -> bool,
     unreachable: impl Fn(&str, usize) -> bool,
     #[cfg(test)] mut observer: Option<&mut FrameObserver<'_>>,
+    #[cfg(test)] scalar_companions: Option<&[(usize, String)]>,
 ) -> Result<Vec<u8>, String> {
     let flags = settings::Flags::new(settings::builder());
     let scalar_wrapper = matches!(target, NativeTarget::ScalarFreestanding);
+    #[cfg(test)]
+    if scalar_companions.is_some() && !scalar_wrapper {
+        return Err("private mixed scalar companion exports require the checked scalar ABI".into());
+    }
     if scalar_wrapper
         && (flags.enable_multi_ret_implicit_sret() || flags.enable_llvm_abi_extensions())
     {
@@ -1087,18 +1094,52 @@ fn object_for_graph_impl(
     if scalar_wrapper {
         // Keep the verified body local and admit external words only through
         // a distinct, independently typed two-register wrapper.
-        let (body, _) = &functions[&graph.entry];
-        let wrapper_frame = scalar_entry::emit(
-            &mut module,
-            *body,
-            &p.functions[graph.entry],
-            target.entry_symbol(),
-        )?;
-        wrapper_frame
-            .checked_add(256)
-            .and_then(|n| n.checked_add(stack_budget[graph.entry]))
-            .filter(|n| *n <= 2 * 1024 * 1024)
-            .ok_or("native scalar entry call chain exceeds backend stack budget (2 MiB)")?;
+        let mut emit_wrapper = |index: usize, symbol: &str| -> Result<(), String> {
+            let (body, _) = functions
+                .get(&index)
+                .ok_or("missing verified scalar wrapper body")?;
+            let wrapper_frame =
+                scalar_entry::emit(&mut module, *body, &p.functions[index], symbol)?;
+            wrapper_frame
+                .checked_add(256)
+                .and_then(|n| n.checked_add(stack_budget[index]))
+                .filter(|n| *n <= 2 * 1024 * 1024)
+                .ok_or("native scalar entry call chain exceeds backend stack budget (2 MiB)")?;
+            Ok(())
+        };
+        #[cfg(test)]
+        match scalar_companions {
+            None => emit_wrapper(graph.entry, target.entry_symbol())?,
+            Some(exports) => {
+                // Private opt-in only: bodies are emitted once for the
+                // union closure. Each ordinary root has its own fixed
+                // compiler-derived global wrapper and full ABI checks.
+                let mut ids = BTreeSet::new();
+                let mut names = BTreeSet::new();
+                if exports.is_empty() || exports.len() > 8 {
+                    return Err("private mixed scalar export catalog exceeds bound".into());
+                }
+                for (index, symbol) in exports {
+                    let global = symbol
+                        .strip_prefix("rable_entry_scalar_")
+                        .and_then(|n| n.parse::<u16>().ok())
+                        .ok_or("noncanonical private mixed scalar export name")?;
+                    if symbol != &format!("rable_entry_scalar_{global}")
+                        || global >= 64
+                        || !graph.reachable.contains(index)
+                        || !ids.insert(*index)
+                        || !names.insert(symbol.as_str())
+                    {
+                        return Err(
+                            "duplicate or noncanonical private mixed scalar export identity".into(),
+                        );
+                    }
+                    emit_wrapper(*index, symbol)?;
+                }
+            }
+        }
+        #[cfg(not(test))]
+        emit_wrapper(graph.entry, target.entry_symbol())?;
     }
     module
         .finish()

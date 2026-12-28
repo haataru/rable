@@ -4,6 +4,7 @@ use cranelift_object::object::{
     Architecture, Object, ObjectKind, ObjectSection, ObjectSymbol, RelocationTarget, SectionKind,
     SymbolKind, read::elf::ElfFile64,
 };
+use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::Path;
 
@@ -17,6 +18,20 @@ pub(super) fn validate_scalar(bytes: &[u8]) -> Result<(), String> {
     validate_expected(bytes, b"rable_entry_scalar")
 }
 fn validate_expected(bytes: &[u8], expected: &[u8]) -> Result<(), String> {
+    validate_catalog(bytes, &[expected])
+}
+
+#[cfg(test)]
+pub(super) fn validate_scalar_companions(bytes: &[u8], expected: &[String]) -> Result<(), String> {
+    let names = expected.iter().map(String::as_bytes).collect::<Vec<_>>();
+    validate_catalog(bytes, &names)
+}
+
+fn validate_catalog(bytes: &[u8], expected: &[&[u8]]) -> Result<(), String> {
+    let catalog = expected.iter().copied().collect::<BTreeSet<_>>();
+    if catalog.is_empty() || catalog.len() != expected.len() {
+        return Err("invalid exact freestanding export catalog".into());
+    }
     let file = ElfFile64::<cranelift_object::object::Endianness>::parse(bytes)
         .map_err(|e| format!("invalid freestanding ELF: {e}"))?;
     if file.kind() != ObjectKind::Relocatable
@@ -49,7 +64,7 @@ fn validate_expected(bytes: &[u8], expected: &[u8]) -> Result<(), String> {
             }
         }
     }
-    let mut entries = 0usize;
+    let mut entries = BTreeSet::new();
     for symbol in file.symbols() {
         let name = symbol
             .name_bytes()
@@ -64,7 +79,10 @@ fn validate_expected(bytes: &[u8], expected: &[u8]) -> Result<(), String> {
             return Err("weak freestanding symbols are not supported".into());
         }
         if symbol.is_global() {
-            if name != expected || !symbol.is_definition() || symbol.kind() != SymbolKind::Text {
+            if !catalog.contains(name)
+                || !symbol.is_definition()
+                || symbol.kind() != SymbolKind::Text
+            {
                 return Err(format!(
                     "unexpected freestanding export: {}",
                     String::from_utf8_lossy(name)
@@ -81,14 +99,21 @@ fn validate_expected(bytes: &[u8], expected: &[u8]) -> Result<(), String> {
             {
                 return Err("freestanding entry must be in a text section".into());
             }
-            entries += 1;
+            if !entries.insert(name) {
+                return Err("duplicate freestanding export".into());
+            }
         }
     }
-    if entries != 1 {
-        return Err(format!(
-            "freestanding object must export exactly one {} function",
-            String::from_utf8_lossy(expected)
-        ));
+    if entries != catalog {
+        if let [only] = expected {
+            return Err(format!(
+                "freestanding object must export exactly one {} function",
+                String::from_utf8_lossy(only)
+            ));
+        }
+        return Err(
+            "freestanding object does not export the exact private scalar wrapper catalog".into(),
+        );
     }
     Ok(())
 }

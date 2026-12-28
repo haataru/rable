@@ -85,6 +85,45 @@ impl ScalarAbi {
         signature.returns = vec![AbiParam::new(I64); 2];
         signature
     }
+
+    fn emit_call(
+        &self,
+        symbol: &str,
+        module: &mut ObjectModule,
+        b: &mut FunctionBuilder<'_>,
+        args: &[Value],
+        location: ir::SourceLoc,
+    ) -> Result<(FuncId, Inst, Value), String> {
+        // The fixed symbol is derived from the exact selected companion.
+        // No outside FuncRef with the same ABI can be substituted.
+        let declaration = module
+            .declare_function(symbol, Linkage::Import, &self.signature())
+            .map_err(|why| why.to_string())?;
+        let callee = module.declare_func_in_func(declaration, b.func);
+        // Compiler-generated closed object in the same static image.
+        b.func.dfg.ext_funcs[callee].colocated = true;
+        let signature = &b.func.dfg.signatures[b.func.dfg.ext_funcs[callee].signature];
+        if args.len() != self.params.len() || *signature != self.signature() {
+            return Err("mixed scalar call signature mismatch".into());
+        }
+        for (&ty, &value) in self.params.iter().zip(args) {
+            if b.func.dfg.value_type(value) != I64 {
+                return Err("mixed scalar call requires one full word per argument".into());
+            }
+            ty.require(b, value);
+        }
+        b.set_srcloc(location);
+        let call = b.ins().call(callee, args);
+        b.set_srcloc(ir::SourceLoc::default());
+        let [status, value] = b.inst_results(call) else {
+            return Err("mixed scalar call returned wrong word count".into());
+        };
+        let (status, value) = (*status, *value);
+        let ok = b.ins().icmp_imm(IntCC::Equal, status, 0);
+        b.ins().trapz(ok, TRAP);
+        self.result.require(b, value);
+        Ok((declaration, call, value))
+    }
 }
 
 // This private component alone has no authority over a resource graph. The
@@ -114,6 +153,127 @@ impl Word {
             rp::ScalarType::Bool => Self::Bool,
         }
     }
+}
+
+// Shared structural binding for a stored ordinary call. It does not emit
+// any code or establish a resource proof. The caller must bind the exact
+// immutable canonical graph and ordinary proof separately.
+struct ValidatedScalarSite {
+    ordinary_index: usize,
+    arguments: Vec<rp::Operand>,
+    destination: usize,
+    planned: PureCallPlan,
+    abi: ScalarAbi,
+}
+
+fn validate_scalar_site(
+    source: &CanonicalProgram,
+    plan: &CanonicalExecutionPlan<'_>,
+    site: CallSite,
+) -> Result<ValidatedScalarSite, String> {
+    if !std::ptr::eq(plan.source(), source)
+        || site.kind != CallKind::ResourceToPure
+        || !source.calls().contains(&site)
+    {
+        return Err("mixed scalar site is outside exact canonical source/role plan".into());
+    }
+    let function = source
+        .functions()
+        .get(site.callee)
+        .ok_or("mixed companion function absent")?;
+    let index = source
+        .pure_function_index(site.callee)
+        .ok_or("mixed companion is not ordinary MIR")?;
+    if function.id() != site.callee || function.body() != (BodyKind::Pure { mir_index: index }) {
+        return Err("mixed companion global source identity differs".into());
+    }
+    let caller = source
+        .resource_function(site.caller)
+        .ok_or("mixed scalar caller is not resource CFG")?;
+    let op = caller
+        .blocks
+        .get(site.block)
+        .and_then(|b| b.ops.get(site.operation));
+    let Some(rp::ResourceOp::Call {
+        callee,
+        args,
+        dest: rp::CallDest::Scalar(destination),
+    }) = op
+    else {
+        return Err("mixed scalar site does not bind exact scalar call".into());
+    };
+    if *callee != site.callee {
+        return Err("mixed scalar site resolved call identity differs".into());
+    }
+    let Some(CanonicalInstruction::PureCall(planned)) = plan
+        .frame(site.caller)
+        .and_then(|frame| frame.blocks.get(site.block))
+        .and_then(|block| block.instructions.get(site.operation))
+    else {
+        return Err("mixed scalar call missing exact planned role boundary".into());
+    };
+    if planned.site != site
+        || planned.dest.index() != *destination
+        || planned.args.len() != args.len()
+    {
+        return Err("mixed scalar call and planned boundary identity differ".into());
+    }
+    let word_of_local = |id: usize| match caller.locals.get(id).map(|local| local.kind) {
+        Some(rp::LocalKind::Scalar(ty)) => Ok(Word::from_resource(ty)),
+        _ => Err("mixed scalar boundary cannot carry owner or borrow"),
+    };
+    let mut arguments = Vec::new();
+    let mut words = Vec::new();
+    for (arg, planned_operand) in args.iter().zip(&planned.args) {
+        let rp::CallArg::Scalar(value) = *arg else {
+            return Err("mixed scalar call cannot carry an ownership binding".into());
+        };
+        words.push(match value {
+            rp::Operand::Local(id) => word_of_local(id)?,
+            rp::Operand::U8(_) => Word::U8,
+            rp::Operand::U64(_) => Word::U64,
+            rp::Operand::Bool(_) => Word::Bool,
+        });
+        if !match (value, planned_operand) {
+            (rp::Operand::Local(a), ScalarOperand::Slot(b)) => a == b.index(),
+            (rp::Operand::U8(a), ScalarOperand::U8(b)) => a == *b,
+            (rp::Operand::U64(a), ScalarOperand::U64(b)) => a == *b,
+            (rp::Operand::Bool(a), ScalarOperand::Bool(b)) => a == *b,
+            _ => false,
+        } {
+            return Err("mixed scalar planned operand differs from exact source operand".into());
+        }
+        arguments.push(value);
+    }
+    let selected = source
+        .pure_program()
+        .functions
+        .get(index)
+        .ok_or("mixed ordinary function absent")?;
+    let checked = rable_mir::freestanding_scalar_entry(source.pure_program(), function.name())?;
+    let abi = ScalarAbi::exact(selected)?;
+    if !std::ptr::eq(selected, checked)
+        || selected.name != function.name()
+        || abi.params != words
+        || abi.result != word_of_local(*destination)?
+        || planned
+            .params
+            .iter()
+            .copied()
+            .map(Word::from_resource)
+            .collect::<Vec<_>>()
+            != words
+        || Word::from_resource(planned.result) != abi.result
+    {
+        return Err("mixed companion call operand/result ABI differs".into());
+    }
+    Ok(ValidatedScalarSite {
+        ordinary_index: index,
+        arguments,
+        destination: *destination,
+        planned: planned.clone(),
+        abi,
+    })
 }
 
 // First private bridge admission binds one *stored* call in the same source
@@ -161,100 +321,22 @@ impl<'source, 'proof> BoundCanonicalCompanion<'source, 'proof> {
         if site.caller != source.entry_id() {
             return Err("first mixed scalar bridge requires direct resource entry caller".into());
         }
-        let function = source
-            .functions()
-            .get(site.callee)
-            .ok_or("mixed companion function absent")?;
-        let index = source
-            .pure_function_index(site.callee)
-            .ok_or("mixed companion is not ordinary MIR")?;
-        if function.id() != site.callee || function.body() != (BodyKind::Pure { mir_index: index })
-        {
-            return Err("mixed companion global source identity differs".into());
-        }
-        let caller = source
-            .resource_function(site.caller)
-            .ok_or("mixed scalar caller is not resource CFG")?;
-        let op = caller
-            .blocks
-            .get(site.block)
-            .and_then(|b| b.ops.get(site.operation));
-        let Some(rp::ResourceOp::Call {
-            callee,
-            args,
-            dest: rp::CallDest::Scalar(destination),
-        }) = op
-        else {
-            return Err("mixed scalar site does not bind exact scalar call".into());
-        };
-        if *callee != site.callee {
-            return Err("mixed scalar site resolved call identity differs".into());
-        }
-        let Some(CanonicalInstruction::PureCall(planned)) = plan
-            .frame(site.caller)
-            .and_then(|frame| frame.blocks.get(site.block))
-            .and_then(|block| block.instructions.get(site.operation))
-        else {
-            return Err("mixed scalar call missing exact planned role boundary".into());
-        };
-        if planned.site != site
-            || planned.dest.index() != *destination
-            || planned.args.len() != args.len()
-        {
-            return Err("mixed scalar call and planned boundary identity differ".into());
-        }
-        let word_of_local = |id: usize| match caller.locals.get(id).map(|local| local.kind) {
-            Some(rp::LocalKind::Scalar(ty)) => Ok(Word::from_resource(ty)),
-            _ => Err("mixed scalar boundary cannot carry owner or borrow"),
-        };
-        let mut arguments = Vec::new();
-        let mut words = Vec::new();
-        for (arg, planned_operand) in args.iter().zip(&planned.args) {
-            let rp::CallArg::Scalar(value) = *arg else {
-                return Err("mixed scalar call cannot carry an ownership binding".into());
-            };
-            words.push(match value {
-                rp::Operand::Local(id) => word_of_local(id)?,
-                rp::Operand::U8(_) => Word::U8,
-                rp::Operand::U64(_) => Word::U64,
-                rp::Operand::Bool(_) => Word::Bool,
-            });
-            if !match (value, planned_operand) {
-                (rp::Operand::Local(a), ScalarOperand::Slot(b)) => a == b.index(),
-                (rp::Operand::U8(a), ScalarOperand::U8(b)) => a == *b,
-                (rp::Operand::U64(a), ScalarOperand::U64(b)) => a == *b,
-                (rp::Operand::Bool(a), ScalarOperand::Bool(b)) => a == *b,
-                _ => false,
-            } {
-                return Err(
-                    "mixed scalar planned operand differs from exact source operand".into(),
-                );
-            }
-            arguments.push(value);
-        }
-        let ordinary =
-            ScalarCompanion::prepare(source.pure_program(), verified.ordinary_proof(), index)?;
-        if ordinary.function().name != function.name()
-            || ordinary.abi.params != words
-            || ordinary.abi.result != word_of_local(*destination)?
-            || planned
-                .params
-                .iter()
-                .copied()
-                .map(Word::from_resource)
-                .collect::<Vec<_>>()
-                != words
-            || Word::from_resource(planned.result) != ordinary.abi.result
-        {
-            return Err("mixed companion call operand/result ABI differs".into());
+        let binding = validate_scalar_site(source, plan, site)?;
+        let ordinary = ScalarCompanion::prepare(
+            source.pure_program(),
+            verified.ordinary_proof(),
+            binding.ordinary_index,
+        )?;
+        if ordinary.abi != binding.abi {
+            return Err("ordinary emitted ABI differs from canonical role binding".into());
         }
         Ok(Self {
             source,
             verified,
             site,
-            arguments,
-            destination: *destination,
-            planned: planned.clone(),
+            arguments: binding.arguments,
+            destination: binding.destination,
+            planned: binding.planned,
             ordinary,
         })
     }
@@ -359,12 +441,6 @@ impl<'a> ScalarCompanion<'a> {
         &self.proof.program().functions[self.index]
     }
 
-    fn declaration(&self, module: &mut ObjectModule) -> Result<FuncId, String> {
-        module
-            .declare_function(SYMBOL, Linkage::Import, &self.abi.signature())
-            .map_err(|why| why.to_string())
-    }
-
     fn reference(&self, args: &[u64]) -> Result<u64, String> {
         if args.len() != self.abi.params.len()
             || self
@@ -398,35 +474,7 @@ impl<'a> ScalarCompanion<'a> {
         args: &[Value],
         location: ir::SourceLoc,
     ) -> Result<(FuncId, Inst, Value), String> {
-        // Derive the FuncRef in this exact caller. No outside table entry
-        // with the same ABI can be substituted for the selected companion.
-        let declaration = self.declaration(module)?;
-        let callee = module.declare_func_in_func(declaration, b.func);
-        // The companion is a compiler-generated closed object in the same
-        // private static image, never an externally loaded symbol. Emit a
-        // direct PC-relative call for exact relocation/decoder binding.
-        b.func.dfg.ext_funcs[callee].colocated = true;
-        let signature = &b.func.dfg.signatures[b.func.dfg.ext_funcs[callee].signature];
-        if args.len() != self.abi.params.len() || *signature != self.abi.signature() {
-            return Err("mixed scalar call signature mismatch".into());
-        }
-        for (&ty, &value) in self.abi.params.iter().zip(args) {
-            if b.func.dfg.value_type(value) != I64 {
-                return Err("mixed scalar call requires one full word per argument".into());
-            }
-            ty.require(b, value);
-        }
-        b.set_srcloc(location);
-        let call = b.ins().call(callee, args);
-        b.set_srcloc(ir::SourceLoc::default());
-        let [status, value] = b.inst_results(call) else {
-            return Err("mixed scalar call returned wrong word count".into());
-        };
-        let (status, value) = (*status, *value);
-        let ok = b.ins().icmp_imm(IntCC::Equal, status, 0);
-        b.ins().trapz(ok, TRAP);
-        self.abi.result.require(b, value);
-        Ok((declaration, call, value))
+        self.abi.emit_call(SYMBOL, module, b, args, location)
     }
 }
 
