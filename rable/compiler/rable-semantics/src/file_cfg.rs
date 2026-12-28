@@ -153,6 +153,20 @@ impl State {
         self.frame.finish().map_err(buffer_stop)
     }
 
+    // Read-only observation seam for the distinct implicit File replay.
+    // FileRef stays opaque and never leaves this original reference state.
+    pub(super) fn observe_buffer(&self, place: Place) -> Option<Snapshot<'_>> {
+        self.frame.observe_buffer(place)
+    }
+    pub(super) fn buffer_kind(&self, place: Place) -> Option<crate::byte_vec::OwnerKind> {
+        self.frame.buffer_kind(place)
+    }
+    pub(super) fn observe_file(&self) -> Result<Option<file_reference::FileSnapshot<'_>>, Stop> {
+        self.handle
+            .as_ref()
+            .map(|h| self.frame.observe_file(h).map_err(Stop::File))
+            .transpose()
+    }
     fn snapshot_bytes(&self, place: Place) -> Result<Vec<u8>, Stop> {
         let Snapshot { initialized, .. } =
             self.frame
