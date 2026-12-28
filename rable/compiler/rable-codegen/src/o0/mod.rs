@@ -10,6 +10,7 @@ mod direct_validate;
 mod elf;
 mod fixed_smoke;
 mod freestanding_object;
+mod loop_flow;
 mod lower;
 mod object;
 mod validate;
