@@ -5,7 +5,8 @@ worktrees beyond that baseline are recorded separately below. This is a
 capability ledger, not a percent-complete estimate; the default compiler is
 still Cranelift. All 23 original native emission APIs remain obligations, not
 just the nine explicit `build --profile` choices. The two newer own-O0
-experimental library APIs do not reduce that inventory.
+experimental library APIs on 22dd and the separate accepted typed-object
+feature do not reduce that inventory.
 
 Evidence labels:
 
@@ -47,11 +48,11 @@ choices overall.
 | 6 | `emit_stream_loop_elf`: implicit scalar stream | Open. Ordinary RankedScalarLoop is not an effectful stream backend. | Original per-byte runtime loop, EOF/error/stop and state behavior, actual linked images and source effects. |
 | 7 | `emit_bulk_stream_loop_elf`: implicit bulk stream | Open. | Original chunk/read contract, initialized prefix and partial/error histories, runtime/source and machine chronology. |
 | 8 | `build_pure_byte_stdio_elf`: build-byte-stdio | Model + Physical 5ebf8afa: two distinct original own caller/callback images, 516 histories each (514 distinct), eight fixed inputs each physically observed (16 runs). Bound exact original scalar callback and existing runtime. | Generic sealed proof-to-own route, original admissible callback bodies/contract bounds, output API and publication. |
-| 9 | `build_line_stdio_elf`: build-line-stdio | Separate Model bd65122e: own caller and scalar callback, two original sources x 1,863 linked model observations. e9b3d0b8 callback model 9,216 queries; 81d0870e fixed preflight accepted, physical not yet claimed. | Normal fixed acceptance and generalized original line ABI/graph; retain read/overflow/EOF/result semantics. |
+| 9 | `build_line_stdio_elf`: build-line-stdio | Separate Model bd65122e: own caller and scalar callback, two original sources x 1,863 (3,726 total) linked model observations. e9b3d0b8 callback model 9,216 queries; Physical 81d0870e: 16 fixed normal Linux cases accepted after same-image preflight. | Generalized original line ABI/graph and publication; retain read/overflow/EOF/result semantics. |
 | 10 | `build_line_report_elf`: build-line-report | Components/source: 85d6eb70 I/O ABI, caller512d25a9, original aggregate callback plan and source emitter pending. | Actual ordinary callback and selected sret/field ABI, linked source/state/read/write chronology, partial/error cases and real output. |
 | 11 | `build_stream_report_elf`: build-stream-report | Components/source: multi-line StreamReport plan in progress. | 32 attempts, state transfer/rollback, exact callback packed ABI, read/write/EOF/error and bounded line report bytes; actual own callbacks/caller/linked gate. |
 | 12 | `build_closed_resource_elf`: resource | Model + Physical 7b1b5042: original byte-resource graph, eight complete histories and normal42. Private mixed b0e6a61f and nested560d6742 also own ordinary/resource boundaries and respectively three/seven histories, normal73/73. | Generic admitted bounded resource graphs and exact ownership/failure behavior for original API; private fixed evidence not normal public resource route. |
-| 13 | `build_typed_sequence_elf`: typed-sequence / Vector | Model 33994e2a, Physical 1400db7f: four exact composed vectors, 20 full +16 short histories, normal173/181/173/173. | Entire original admitted scalar/nominal shapes and composed ownership graphs. Generic normal feature ET_REL branch6e75d0ec separate, final guard pending; linked proof/model production artifact and publication still open. |
+| 13 | `build_typed_sequence_elf`: typed-sequence / Vector | Model 33994e2a, Physical 1400db7f: four exact composed vectors, 20 full +16 short histories, normal173/181/173/173. | Entire original admitted scalar/nominal shapes and composed ownership graphs. Separate Feature 6e75d0ec accepted one normal non-test typed Vector ET_REL integration (sealed original layout, independent exact original source binding, no linked image or runtime); linked proof/model production artifact and publication still open. |
 | 14 | `build_typed_mutation_elf`: typed-sequence / single mutation | Components accepted for whole typed mutation machinery and distinct wire/import handling; actual composed evidence below. | Exact distinct single-frame original policy, old-value return, callable source shape, full histories and separate no-fallback original route acceptance. Do not equate composed fixture with this complete API. |
 | 15 | `build_mixed_mutation_elf`: typed-sequence / mixed mutation | Components accepted; composed mutation linked evidence below is not full separate mixed route. | Original mixed same-frame pop/replace combinations, shape and allocation schedules; preserve classifier and old accepted/rejected corpus. |
 | 16 | `build_composed_mixed_mutation_elf`: typed-sequence / composed mutation | Model c6b7cc88, Physical e34e1450: two exact own graphs, 30 full/short histories (including adjacent element), normal41/41. | General bounded original admitted source modules and publication, not two fixed examples. |
@@ -68,7 +69,7 @@ choices overall.
 | Profile | Status at this checkpoint |
 |---|---|
 | resource | Fixed own modeled + normal physical; generic public proof route open. |
-| typed-sequence | Fixed Vector and composed mutation modeled + normal physical; separate one-frame mutation/mixed route coverage and full generic profile open. Generic Vector ET_REL library candidate not a linked artifact. |
+| typed-sequence | Fixed Vector and composed mutation modeled + normal physical; separate one-frame mutation/mixed route coverage and full generic profile open. Separate accepted generic Vector normal ET_REL feature, not a linked artifact. |
 | text | Fixed conversion/append model + normal physical; general proof/public route open. |
 | scoped-loan | Fixed single/pair model + normal physical; generic proof/public route open. |
 | heap-map | Fixed narrow/tiered/typed model + normal physical; general exact legacy tier/classifier coverage open. |
@@ -87,7 +88,13 @@ rejection behavior, not merely the explicit profile list.
 - **Feature:** the normal `own-o0-experimental` library on 22dd retains seven
   explicit immutable ELF routes and three distinct object routes from 394c.
   Old `emit_elf`, `emit_freestanding_object`, `build_scalar_object` and the
-  normal CLI have not switched. Independent models retain original source
+  normal CLI have not switched. The separate `own-o0-effects-experimental`
+  candidate 6e75d0ec passed one normal integration for the explicit TypedVector
+  `compile_experimental_own_o0_effect_object` seam, accepting sealed
+  PreparedComposedTypedMachineLayout and returning an immutable unlinked ET_REL
+  with independent original source descriptor and proof/route binding. It does
+  not include linked machine history validation, runtime, tool or host execution;
+  common integration remains separate. Independent models retain original source
   checks, full return/chronology, exact bytes and proof identity. No launcher.
 - **Object gaps:** source-only separate **1a7f008a** closed all-width scalar and
   empty Unit ET_REL, **3c3fa0e3** selected wide direct sparse original-ID
