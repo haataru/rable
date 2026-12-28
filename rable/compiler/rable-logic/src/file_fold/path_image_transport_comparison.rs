@@ -121,8 +121,8 @@ fn descriptors(open: Option<FileOpenOutcome>, closed: Option<FileClosePolicy>) -
     if failed == Some(DirectoryClose) {
         trace.extend([
             release(R::Directory, false),
-            release(R::Readable, true),
             release(R::Probe, true),
+            release(R::Readable, true),
         ]);
         return trace;
     }
