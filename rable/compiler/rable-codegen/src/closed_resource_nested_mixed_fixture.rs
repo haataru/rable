@@ -4,15 +4,15 @@
 //! publishes an executable or authorizes a host process.
 use super::*;
 use crate::canonical_mixed_native::{BoundCanonicalCompanions, NESTED_SOURCE, nested_wrapper};
-use rable_logic::canonical_resource::VerifiedCanonicalResource;
+use rable_logic::canonical_resource::{CanonicalAllocationHistory, VerifiedCanonicalResource};
 use rable_mir::resource_execution::{
     CanonicalExecutionPlan, CanonicalFramePlan, CanonicalInstruction, lower_canonical,
 };
 use rable_semantics::{
     CanonicalNestedPureSite, CanonicalNestedReserveSite, CanonicalNestedResourcePlan,
-    CanonicalNestedResourceReturnSite, MixedPureCallSite, MixedPureFunction, MixedReserveSite,
-    ResourceGraphFrame, ResourceGraphResult, ResourceGraphReturnOrigin, ResourceGraphSite,
-    ResourceGraphTarget,
+    CanonicalNestedResourceReturnSite, CanonicalNestedResourceRun, MixedPureCallSite,
+    MixedPureFunction, MixedReserveSite, ResourceGraphFrame, ResourceGraphResult,
+    ResourceGraphReturnOrigin, ResourceGraphSite, ResourceGraphTarget,
     byte_vec::Value as SourceValue,
     resource_reference::{Completion, Incomplete, ReserveResponse},
 };
@@ -850,6 +850,38 @@ impl PreparedNestedMixed<'_, '_, '_> {
         bind_nested_companion(&self.companion_object, &self.bytes, &self.plan)?;
         self.original.check(&self.bytes)
     }
+    fn observe(
+        &self,
+        history: &CanonicalAllocationHistory,
+    ) -> Result<CanonicalNestedResourceRun, String> {
+        if !self
+            .proof
+            .histories()
+            .iter()
+            .any(|known| std::ptr::eq(known, history))
+        {
+            return Err("nested decoder history is not retained by exact proof".into());
+        }
+        self.check()?;
+        let choices = history
+            .responses()
+            .iter()
+            .map(|response| match response {
+                ReserveResponse::Available => ResourceFixtureAllocation::Available,
+                ReserveResponse::Denied => ResourceFixtureAllocation::Denied,
+            })
+            .collect::<Vec<_>>();
+        let actual = rable_semantics::model_closed_canonical_nested_resource_elf_checked(
+            &self.bytes,
+            FUEL,
+            &self.plan,
+            &choices,
+        );
+        self.check()?;
+        let actual = actual?;
+        graph::compare_canonical_nested_history(self.proof, &self.plan, history, &actual)?;
+        Ok(actual)
+    }
 }
 fn prepare_nested<'resource, 'pure, 'source>(
     proof: &'resource VerifiedCanonicalResource<'pure, 'source>,
@@ -937,4 +969,150 @@ fn private_canonical_nested_resource_different_source_rejected_without_launch() 
     let pure = rable_logic::canonical_pure::verify_canonical_pure(&graph).unwrap();
     let proof = rable_logic::canonical_resource::verify_canonical_resource(&pure).unwrap();
     assert!(prepare_nested(&proof).is_err());
+}
+
+#[test]
+fn private_canonical_nested_resource_all_seven_actual_histories_without_launch() {
+    use ReserveResponse::{Available as A, Denied as D};
+    let graph = rable_mir::canonical_program::lower_source(NESTED_SOURCE).unwrap();
+    let pure = rable_logic::canonical_pure::verify_canonical_pure(&graph).unwrap();
+    let proof = rable_logic::canonical_resource::verify_canonical_resource(&pure).unwrap();
+    let artifact = prepare_nested(&proof).unwrap();
+    let (mut complete, mut shorter) = (0, 0);
+    for history in proof.histories() {
+        let actual = artifact
+            .observe(history)
+            .unwrap_or_else(|why| panic!("nested {:?}: {why}", history.responses()));
+        match (history.responses(), actual) {
+            ([D] | [A, D], CanonicalNestedResourceRun::Complete(actual)) => {
+                complete += 1;
+                assert_eq!(
+                    (actual.resource.elf.exit_arg, actual.resource.elf.exit),
+                    (0, 0)
+                );
+                assert!(actual.pure.is_empty() && actual.returns.is_empty());
+            }
+            ([A, A, A] | [A, A, D], CanonicalNestedResourceRun::Complete(actual)) => {
+                complete += 1;
+                assert_eq!(
+                    (actual.resource.elf.exit_arg, actual.resource.elf.exit),
+                    (73, 73)
+                );
+                assert_eq!(actual.returns.len(), 2);
+                assert_eq!(
+                    actual
+                        .pure
+                        .iter()
+                        .map(|p| (
+                            p.call.caller,
+                            p.call.callee_global,
+                            p.call.arguments.clone(),
+                            p.call.result
+                        ))
+                        .collect::<Vec<_>>(),
+                    [
+                        (1, 0, vec![1], 73),
+                        (
+                            1,
+                            2,
+                            vec![u64::from(history.responses()[2] == A)],
+                            u64::from(history.responses()[2] == D)
+                        ),
+                        (4, 0, vec![1], 73)
+                    ]
+                );
+                assert_eq!(actual.pure[0].roles_before, actual.pure[0].roles_after);
+                assert_eq!(actual.pure[0].call.before, actual.pure[0].call.after);
+                assert_eq!(actual.pure[0].call.before.len(), 2);
+            }
+            ([] | [A], CanonicalNestedResourceRun::MissingResponse(actual)) => {
+                shorter += 1;
+                assert_eq!(actual.target, 1);
+                assert!(actual.pure.is_empty() && actual.returns.is_empty());
+            }
+            ([A, A], CanonicalNestedResourceRun::MissingResponse(actual)) => {
+                shorter += 1;
+                assert_eq!(actual.target, 2);
+                assert_eq!(actual.function, 1);
+                assert_eq!(actual.pure.len(), 1);
+                assert!(actual.returns.is_empty());
+                assert_eq!(actual.pure[0].call.result, 73);
+            }
+            other => panic!("unexpected nested model {other:?}"),
+        }
+    }
+    assert_eq!((complete, shorter), (4, 3));
+    artifact.check().unwrap();
+}
+
+#[test]
+fn private_canonical_nested_resource_tampered_source_image_and_observation_rejected_without_launch()
+{
+    use ReserveResponse::Available as A;
+    let graph = rable_mir::canonical_program::lower_source(NESTED_SOURCE).unwrap();
+    let pure = rable_logic::canonical_pure::verify_canonical_pure(&graph).unwrap();
+    let proof = rable_logic::canonical_resource::verify_canonical_resource(&pure).unwrap();
+    let artifact = prepare_nested(&proof).unwrap();
+    let other = rable_mir::canonical_program::lower_source(NESTED_SOURCE).unwrap();
+    let other_pure = rable_logic::canonical_pure::verify_canonical_pure(&other).unwrap();
+    let other_proof =
+        rable_logic::canonical_resource::verify_canonical_resource(&other_pure).unwrap();
+    assert!(artifact.observe(&other_proof.histories()[0]).is_err());
+    let file = ElfFile64::<cranelift_object::object::Endianness>::parse(&*artifact.bytes).unwrap();
+    let offset = |name: &str| {
+        let symbol = file
+            .symbols()
+            .find(|symbol| symbol.name() == Ok(name))
+            .unwrap();
+        let section = file
+            .section_by_index(symbol.section_index().unwrap())
+            .unwrap();
+        let (start, _) = section.file_range().unwrap();
+        usize::try_from(start + symbol.address() - section.address()).unwrap()
+    };
+    let mut changed = artifact.bytes.clone();
+    changed[offset("rable_fn_0")] ^= 1;
+    assert!(bind_nested_companion(&artifact.companion_object, &changed, &artifact.plan).is_err());
+    let mut changed = artifact.bytes.clone();
+    changed[offset("rable_resource_fn_1") + artifact.plan.pure[0].site.offset as usize + 1] ^= 1;
+    assert!(bind_nested_companion(&artifact.companion_object, &changed, &artifact.plan).is_err());
+    let history = proof
+        .histories()
+        .iter()
+        .find(|h| h.responses() == [A, A, A])
+        .unwrap();
+    let actual = artifact.observe(history).unwrap();
+    let CanonicalNestedResourceRun::Complete(mut complete) = actual else {
+        panic!("complete expected")
+    };
+    complete.pure[0].call.result ^= 1;
+    assert!(
+        graph::compare_canonical_nested_history(
+            &proof,
+            &artifact.plan,
+            history,
+            &CanonicalNestedResourceRun::Complete(complete)
+        )
+        .is_err()
+    );
+    let history = proof
+        .histories()
+        .iter()
+        .find(|h| h.responses() == [A, A])
+        .unwrap();
+    let actual = artifact.observe(history).unwrap();
+    let CanonicalNestedResourceRun::MissingResponse(mut missing) = actual else {
+        panic!("missing expected")
+    };
+    missing.target ^= 1;
+    assert!(
+        graph::compare_canonical_nested_history(
+            &proof,
+            &artifact.plan,
+            history,
+            &CanonicalNestedResourceRun::MissingResponse(missing)
+        )
+        .is_err()
+    );
+    artifact.check().unwrap();
 }
