@@ -65,7 +65,7 @@ fn expected_guard(e: &Expr) -> Result<Option<(CheckKind, WidthGuardKind)>, Strin
     };
     Ok(Some((check, g)))
 }
-fn guard_witness(
+pub(super) fn guard_witness(
     proof: &VerifiedProgram,
     emission: &WidthEmission,
 ) -> Result<WidthGuardPlan, String> {

@@ -2800,11 +2800,12 @@ struct Invocation {
 }
 // Opt-in independent scalar trace. The normal interpreter passes None and
 // keeps its original semantics and fuel count. No machine metadata enters.
-use rable_x86_model::{O0CallEvent, O0CallSiteId};
+use rable_x86_model::{O0CallEvent, O0CallSiteId, O0LoopEdgeKind, O0LoopEvent};
 struct ScalarTrace<'p> {
     ids: BTreeMap<&'p str, usize>,
     next: usize,
     events: Vec<O0CallEvent>,
+    loop_events: Option<Vec<O0LoopEvent>>,
 }
 fn scalar_word(v: &Value) -> Result<u64> {
     match v {
@@ -2856,9 +2857,64 @@ pub(crate) fn execute_closed_o0_calls(
             .collect(),
         next: 0,
         events: vec![],
+        loop_events: None,
     });
     let value = invoke_traced(&names, f, &[], &mut fuel, 1, &mut trace, None)?.value;
     Ok((value, trace.unwrap().events))
+}
+// Separate opt-in root CFG trace. Uses the same interpreter and fuel, and
+// reports no trace for a trapped or incomplete invocation.
+fn loop_word(v: &Value) -> Result<u64> {
+    Ok(match v {
+        Value::I8(v) => *v as u64,
+        Value::I16(v) => *v as u64,
+        Value::I32(v) => *v as u64,
+        Value::I64(v) => *v as u64,
+        Value::U8(v) => u64::from(*v),
+        Value::U16(v) => u64::from(*v),
+        Value::U32(v) => u64::from(*v),
+        Value::U64(v) => *v,
+        Value::Bool(v) => u64::from(*v),
+        _ => return trap("O0 loop non-scalar return"),
+    })
+}
+fn loop_event(trace: &mut Option<ScalarTrace<'_>>, e: O0LoopEvent) -> Result<()> {
+    if let Some(events) = trace.as_mut().and_then(|t| t.loop_events.as_mut()) {
+        if events.len() >= 200_000 {
+            return Err(Stop::Limit);
+        }
+        events.push(e);
+    }
+    Ok(())
+}
+pub(crate) fn execute_closed_o0_loop(
+    program: &Program,
+    mut fuel: u64,
+) -> Result<(Value, Vec<O0LoopEvent>)> {
+    let [f] = program.functions.as_slice() else {
+        return trap("O0 loop single main required");
+    };
+    if fuel > 1_000_000 {
+        return Err(Stop::Limit);
+    }
+    if f.name != "main"
+        || !f.params.is_empty()
+        || f.locals
+            .iter()
+            .any(|l| !l.ty.is_integer() && l.ty != Ty::Bool)
+        || !f.ret.is_integer() && f.ret != Ty::Bool
+    {
+        return trap("O0 loop scalar source profile differs");
+    }
+    let names = call_graph(program)?;
+    let mut trace = Some(ScalarTrace {
+        ids: BTreeMap::new(),
+        next: 0,
+        events: vec![],
+        loop_events: Some(vec![]),
+    });
+    let value = invoke_traced(&names, f, &[], &mut fuel, 1, &mut trace, None)?.value;
+    Ok((value, trace.and_then(|t| t.loop_events).ok_or(Stop::Limit)?))
 }
 fn invoke(
     names: &Functions<'_>,
@@ -2904,7 +2960,7 @@ fn invoke_traced(
     for e in &f.requires {
         frame.check(e, "precondition false")?;
     }
-    let activation = if let Some(trace) = trace.as_mut() {
+    let activation = if let Some(trace) = trace.as_mut().filter(|t| t.loop_events.is_none()) {
         if depth > 8 {
             return Err(Stop::Limit);
         }
@@ -2932,6 +2988,7 @@ fn invoke_traced(
         for e in &block.invariants {
             frame.check(e, "loop invariant false")?;
         }
+        loop_event(trace, O0LoopEvent::Enter { block: pc })?;
         for (stmt_index, s) in block.statements.iter().enumerate() {
             frame.tick()?;
             match s {
@@ -2940,6 +2997,9 @@ fn invoke_traced(
                     function,
                     args,
                 } => {
+                    if trace.as_ref().is_some_and(|t| t.loop_events.is_some()) {
+                        return trap("O0 loop trace cannot call");
+                    }
                     let Some(&callee) = names.get(function.as_str()) else {
                         return trap("unknown callee");
                     };
@@ -3028,17 +3088,29 @@ fn invoke_traced(
             }
         }
         match &block.terminator {
-            Terminator::Goto(next) => pc = *next,
+            Terminator::Goto(next) => {
+                loop_event(
+                    trace,
+                    O0LoopEvent::Edge {
+                        from: pc,
+                        to: *next,
+                        kind: O0LoopEdgeKind::Jump,
+                    },
+                )?;
+                pc = *next;
+            }
             Terminator::Branch {
                 condition,
                 then_block,
                 else_block,
             } => {
-                pc = if frame.eval(condition, Mode::Machine)?.boolean()? {
-                    *then_block
+                let (to, kind) = if frame.eval(condition, Mode::Machine)?.boolean()? {
+                    (*then_block, O0LoopEdgeKind::BranchTrue)
                 } else {
-                    *else_block
+                    (*else_block, O0LoopEdgeKind::BranchFalse)
                 };
+                loop_event(trace, O0LoopEvent::Edge { from: pc, to, kind })?;
+                pc = to;
             }
             Terminator::Return(expr) => {
                 if expr.ty != f.ret {
@@ -3078,7 +3150,16 @@ fn invoke_traced(
                     }
                 }
                 let value = value.export(&f.ret)?;
-                if let Some(trace) = trace.as_mut() {
+                if trace.as_ref().is_some_and(|t| t.loop_events.is_some()) {
+                    loop_event(
+                        trace,
+                        O0LoopEvent::Return {
+                            block: pc,
+                            word: loop_word(&value)?,
+                        },
+                    )?;
+                }
+                if let Some(trace) = trace.as_mut().filter(|t| t.loop_events.is_none()) {
                     trace.emit(O0CallEvent::Return {
                         activation: activation.ok_or(Stop::Limit)?,
                         value: scalar_word(&value)?,
