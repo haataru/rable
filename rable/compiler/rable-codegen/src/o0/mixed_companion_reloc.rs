@@ -276,6 +276,9 @@ impl<'v, 'g> Candidate<'v, 'g> {
         self.object.check_binding(self.projection.input())?;
         crate::freestanding::validate_scalar(self.object.bytes())
     }
+    pub(super) fn emission(&self) -> &CompanionEmission<'v, 'g> {
+        &self.emission
+    }
     pub(crate) fn object(&self) -> &[u8] {
         self.object.bytes()
     }
