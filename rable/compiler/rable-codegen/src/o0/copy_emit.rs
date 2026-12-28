@@ -165,10 +165,10 @@ fn scalar_guard(ops: &[Action]) -> Result<Option<GuardSite>, String> {
             }
             _ => None,
         };
-        if let Some(site) = site {
-            if guard.replace(site).is_some() {
-                return Err(error("multiple source guards in one scalar fill"));
-            }
+        if let Some(site) = site
+            && guard.replace(site).is_some()
+        {
+            return Err(error("multiple source guards in one scalar fill"));
         }
     }
     Ok(guard)
