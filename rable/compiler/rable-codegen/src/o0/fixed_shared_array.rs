@@ -87,6 +87,8 @@ fn leaf_index(proof: &VerifiedProgram, f: &Function) -> Result<(usize, usize, us
         || !no_precondition(f)
         || f.blocks.len() != 1
         || f.entry != 0
+        || f.locals.len() > 256
+        || f.blocks[0].statements.len() > 4096
         || proof.block_unreachable(&f.name, 0)
     {
         return Err(err("leaf closed straight shape"));
@@ -100,10 +102,8 @@ fn leaf_index(proof: &VerifiedProgram, f: &Function) -> Result<(usize, usize, us
         return Err(err("shared fixed scalar nonempty leaf required"));
     }
     for (i, l) in f.locals.iter().enumerate() {
-        if i != *formal {
-            if &l.ty != elem {
-                return Err(err("leaf payload aliases must retain exact element type"));
-            }
+        if i != *formal && &l.ty != elem {
+            return Err(err("leaf payload aliases must retain exact element type"));
         }
     }
     let mut origin = BTreeSet::new();
@@ -508,7 +508,8 @@ fn source_value(e: &Expr, locals: &[Option<Value>]) -> Result<Value, String> {
         (_, ExprKind::Local(id)) => {
             return locals
                 .get(*id)
-                .and_then(|v| v.clone())
+                .cloned()
+                .flatten()
                 .ok_or_else(|| err("source uninitialized local"));
         }
         (Ty::I8, ExprKind::Int(n)) => Value::I8(i8::try_from(*n).map_err(|_| err("source i8"))?),
@@ -752,4 +753,35 @@ fn exact_twenty_cell_copy_owner_bool_and_narrow_capability_bounds() {
     assert!(owner.cell(4).is_err());
     assert!(SharedArrayCell::new(3, 3).is_err());
     assert!(SharedArrayCell::new(0, 0).is_err());
+}
+
+#[test]
+fn existing_reference_policy_does_not_authorize_other_leaf_or_source_identity() {
+    fn proof(src: &str) -> VerifiedProgram {
+        let p = rable_mir::lower(&rable_syntax::parse(src).unwrap()).unwrap();
+        let r = rable_logic::verify(&p);
+        r.verified.unwrap_or_else(|| panic!("{:?}", r.findings))
+    }
+    let shared = proof("#[total] fn read(a:&[i16;2])->i16 ensures{result==(*a)[1]}{return (*a)[1];}
+      #[verified] #[total] fn main()->i16 ensures{result==73}{let a:[i16;2]=[4,73];return read(&a);}");
+    let (mut actual, bytes) = candidate(&shared).unwrap();
+    let site = actual
+        .model
+        .ops
+        .iter_mut()
+        .find(|op| matches!(op, FixedSharedArrayOp::Borrow { .. }))
+        .unwrap();
+    let FixedSharedArrayOp::Borrow { owner, .. } = site else {
+        unreachable!()
+    };
+    *owner = owner.checked_add(1).unwrap();
+    assert!(observe(&shared, &actual, &bytes).is_err());
+    let exclusive = proof("#[total] fn read(a:&mut [i16;2])->i16 ensures{result==(*a)[1]}{return (*a)[1];}
+      #[verified] #[total] fn main()->i16 ensures{result==73}{let mut a:[i16;2]=[4,73];return read(&mut a);}");
+    assert!(crate::shared_ref::validate(exclusive.program()).is_ok());
+    assert!(candidate(&exclusive).is_err());
+    let dynamic = proof("#[total] fn read(a:&[i16;2],idx:u64)->i16 requires{idx==1} ensures{result==(*a)[idx]}{return (*a)[idx];}
+      #[verified] #[total] fn main()->i16 ensures{result==73}{let a:[i16;2]=[4,73];return read(&a,1);}");
+    assert!(crate::shared_ref::validate(dynamic.program()).is_ok());
+    assert!(candidate(&dynamic).is_err());
 }

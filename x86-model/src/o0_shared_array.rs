@@ -183,8 +183,18 @@ pub fn model_closed_o0_fixed_shared_array(
         steps: 0,
     };
     w.cpu.setreg(R::RSP, STACK_TOP)?;
-    for reg in [R::RBP, R::RBX, R::R12, R::R13, R::R14, R::R15] {
-        w.cpu.setreg(reg, 0)?;
+    w.cpu.setreg(R::RBP, 0)?;
+    // Distinct nonzero preserved-register values catch accidental clearing,
+    // register interchange or source-specific equal-value shortcuts.
+    let preserved = [
+        (R::RBX, 0x1234_5678_9abc_def0),
+        (R::R12, 0x0fed_cba9_8765_4321),
+        (R::R13, 0x1357_9bdf_2468_ace0),
+        (R::R14, 0xface_b00c_dead_beef),
+        (R::R15, 0x0123_4567_7654_3210),
+    ];
+    for (reg, word) in preserved {
+        w.cpu.setreg(reg, word)?;
     }
     w.one(&[0xe8, 12, 0, 0, 0])?;
     if w.cpu.ip != BODY || w.cpu.reg(R::RSP)? != STACK_TOP - 8 {
@@ -298,8 +308,8 @@ pub fn model_closed_o0_fixed_shared_array(
                 {
                     return err("fixed shared callee changed caller/owner");
                 }
-                for reg in [R::RBX, R::R12, R::R13, R::R14, R::R15] {
-                    if w.cpu.reg(reg)? != 0 {
+                for (reg, word) in preserved {
+                    if w.cpu.reg(reg)? != word {
                         return err("fixed shared preserved register differs");
                     }
                 }
@@ -336,6 +346,11 @@ pub fn model_closed_o0_fixed_shared_array(
         || w.cpu.reg(R::RAX)? != expected
     {
         return err("fixed shared root return differs");
+    }
+    for (reg, word) in preserved {
+        if w.cpu.reg(reg)? != word {
+            return err("fixed shared root preserved register differs");
+        }
     }
     w.one(&[0x48, 0x89, 0xc7])?;
     w.one(&[0xb8, 60, 0, 0, 0])?;
