@@ -216,6 +216,15 @@ pub(super) enum Tail {
         code: Operand,
     },
 }
+impl Tail {
+    pub(super) fn imports(self) -> &'static [Runtime] {
+        match self {
+            Self::Open { .. } => &[Runtime::Capacity, Runtime::Length, Runtime::OpenReadonly],
+            Self::Ready(_) => &[Runtime::Callback],
+            _ => &[],
+        }
+    }
+}
 #[derive(Debug)]
 pub(super) struct PrefixInstruction<'p> {
     pub(super) ordinal: usize,
@@ -865,6 +874,14 @@ mod tests {
             assert!(p.closure().contains(&p.callback().wrapper_index()));
             for (i, b) in p.blocks().iter().enumerate() {
                 assert_eq!(b.id, i);
+                assert_eq!(
+                    b.tail.imports().contains(&Runtime::OpenReadonly),
+                    matches!(b.tail, Tail::Open { .. })
+                );
+                assert_eq!(
+                    b.tail.imports().contains(&Runtime::Callback),
+                    matches!(b.tail, Tail::Ready(_))
+                );
                 assert!(std::ptr::eq(b.source, &p.source().blocks[i]));
                 for (j, op) in b.instructions.iter().enumerate() {
                     assert_eq!(op.ordinal, j);
@@ -896,7 +913,7 @@ mod tests {
         assert_eq!(decode_read((-10i64) as u64, 3).unwrap(), (0, 2));
         assert!(decode_read(4, 3).is_err());
         assert!(decode_read(0, 0).is_err());
-        assert_eq!(decode_close((-10i64) as u64).unwrap(), false);
+        assert!(!decode_close((-10i64) as u64).unwrap());
         assert!(decode_close(1).is_err());
         assert_eq!(decode_application(0, 127).unwrap(), 127);
         assert!(decode_application(0, 128).is_err());
