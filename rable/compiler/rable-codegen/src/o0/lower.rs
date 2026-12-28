@@ -10,13 +10,13 @@ use rable_logic::VerifiedProgram;
 use rable_mir::{BinOp, BlockId, Expr, ExprKind, Function, Place, Statement, Terminator, Ty, UnOp};
 use std::collections::{BTreeSet, VecDeque};
 
-const MAX_BLOCKS: usize = 256;
-const MAX_LOCALS: usize = 256;
+pub(super) const MAX_BLOCKS: usize = 256;
+pub(super) const MAX_LOCALS: usize = 256;
 const MAX_DEPTH: usize = 64;
-const MAX_ACTIONS: usize = 16_384;
+pub(super) const MAX_ACTIONS: usize = 16_384;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Binary {
+pub(super) enum Binary {
     Add,
     Sub,
     Mul,
@@ -32,7 +32,7 @@ enum Binary {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Action {
+pub(super) enum Action {
     Imm(u64),
     Load(usize),
     Store(usize),
@@ -47,7 +47,7 @@ enum StatementPlan {
     Assign(Vec<Action>),
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
-enum Tail {
+pub(super) enum Tail {
     Jump(BlockId),
     Branch {
         condition: Vec<Action>,
@@ -74,20 +74,20 @@ struct Plan<'p> {
 fn error(why: &str) -> String {
     format!("private scalar O0: {why}")
 }
-fn scalar(t: &Ty) -> bool {
+pub(super) fn scalar(t: &Ty) -> bool {
     matches!(t, Ty::U64 | Ty::Bool)
 }
 fn unsigned(t: &Ty) -> bool {
     *t == Ty::U64
 }
 
-struct Planner<'a> {
-    function: &'a Function,
-    slots: usize,
-    actions: usize,
+pub(super) struct Planner<'a> {
+    pub(super) function: &'a Function,
+    pub(super) slots: usize,
+    pub(super) actions: usize,
 }
 impl Planner<'_> {
-    fn append(&mut self, to: &mut Vec<Action>, op: Action) -> Result<(), String> {
+    pub(super) fn append(&mut self, to: &mut Vec<Action>, op: Action) -> Result<(), String> {
         self.actions = self
             .actions
             .checked_add(1)
@@ -99,7 +99,7 @@ impl Planner<'_> {
         Ok(())
     }
 
-    fn local(&self, id: usize, ty: &Ty) -> Result<(), String> {
+    pub(super) fn local(&self, id: usize, ty: &Ty) -> Result<(), String> {
         if self.function.locals.get(id).is_none_or(|l| &l.ty != ty) {
             return Err(error("local identity/type mismatch"));
         }
@@ -178,14 +178,14 @@ impl Planner<'_> {
         }
     }
 
-    fn value(&mut self, expr: &Expr) -> Result<Vec<Action>, String> {
+    pub(super) fn value(&mut self, expr: &Expr) -> Result<Vec<Action>, String> {
         let mut out = vec![];
         self.expression(expr, 0, self.function.locals.len(), &mut out)?;
         Ok(out)
     }
 }
 
-fn edges(tail: &Tail) -> Vec<BlockId> {
+pub(super) fn edges(tail: &Tail) -> Vec<BlockId> {
     match tail {
         Tail::Jump(to) => vec![*to],
         Tail::Branch { yes, no, .. } if yes == no => vec![*yes],
@@ -194,7 +194,7 @@ fn edges(tail: &Tail) -> Vec<BlockId> {
     }
 }
 
-fn read_write(
+pub(super) fn read_write(
     actions: &[Action],
     initialized: &mut BTreeSet<usize>,
     locals: usize,
@@ -394,7 +394,7 @@ fn plan(proof: &VerifiedProgram) -> Result<Plan<'_>, String> {
     Ok(plan)
 }
 
-fn asm_error(e: super::asm::AsmError) -> String {
+pub(super) fn asm_error(e: super::asm::AsmError) -> String {
     format!("private scalar O0 assembler: {e:?}")
 }
 fn slot(frame: &ClosedFrame, id: usize) -> Result<StackSlot, String> {
@@ -405,18 +405,26 @@ fn slot(frame: &ClosedFrame, id: usize) -> Result<StackSlot, String> {
     }
 }
 fn emit_actions(a: &mut Assembler, frame: &ClosedFrame, actions: &[Action]) -> Result<(), String> {
+    emit_actions_with(a, actions, |id| slot(frame, id))
+}
+
+pub(super) fn emit_actions_with(
+    a: &mut Assembler,
+    actions: &[Action],
+    role: impl Fn(usize) -> Result<StackSlot, String>,
+) -> Result<(), String> {
     use Register::{Rax, Rcx};
     for &op in actions {
         match op {
             Action::Imm(n) => a.mov_imm(Rax, n).map_err(asm_error)?,
-            Action::Load(i) => a.load(Rax, slot(frame, i)?).map_err(asm_error)?,
-            Action::Store(i) => a.store(slot(frame, i)?, Rax).map_err(asm_error)?,
+            Action::Load(i) => a.load(Rax, role(i)?).map_err(asm_error)?,
+            Action::Store(i) => a.store(role(i)?, Rax).map_err(asm_error)?,
             Action::Complement(mask) => {
                 a.mov_imm(Rcx, mask).map_err(asm_error)?;
                 a.xor(Rax, Rcx).map_err(asm_error)?;
             }
             Action::Binary { op, lhs } => {
-                a.load(Rcx, slot(frame, lhs)?).map_err(asm_error)?;
+                a.load(Rcx, role(lhs)?).map_err(asm_error)?;
                 match op {
                     Binary::Add => a.add(Rcx, Rax).map_err(asm_error)?,
                     Binary::Sub => a.sub(Rcx, Rax).map_err(asm_error)?,
