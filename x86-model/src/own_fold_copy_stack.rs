@@ -135,10 +135,12 @@ impl<'p> Catalog<'p> {
                 return err("stacked Copy ingress inventory");
             }
             let mut end = super::prologue_end(f);
+            let mut homes = BTreeSet::new();
             for (index, i) in ingress.into_iter().enumerate() {
                 if i.ordinal != index + 6
                     || i.incoming_offset != 16 + 8 * index
                     || !local_home(f, i.home)
+                    || !homes.insert(i.home)
                     || f.local_writes.get(&i.store) != Some(&i.home)
                     || i.end > f.entry_jump
                     || i.load < end
@@ -211,11 +213,14 @@ impl<'p> Catalog<'p> {
         if c.calls.len() != plan.calls.len() {
             return err("stacked Copy extra call capture");
         }
-        for (&site, q) in &c.calls {
-            let owned = &c.outgoing[&site.0];
-            let s = sites[&site];
+        for (&site, s) in sites {
+            let Some(owned) = c.outgoing.get(&site.0) else {
+                continue;
+            };
             let callee = frames[&s.callee];
-            if q.installs.iter().any(|i| owned.contains(&i.stage))
+            if c.calls
+                .get(&site)
+                .is_some_and(|q| q.installs.iter().any(|i| owned.contains(&i.stage)))
                 || s.hidden_base.is_some_and(|base| {
                     (0..callee.hidden_words.unwrap_or(0))
                         .any(|lane| owned.contains(&(base + lane as i32 * 8)))

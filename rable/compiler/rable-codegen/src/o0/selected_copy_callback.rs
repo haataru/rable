@@ -34,7 +34,7 @@ pub(super) struct Candidate<'p> {
     calls: Vec<LinkedCallSite>,
     model: CopyCallModelPlan,
 }
-fn flat(ty: &Ty, v: &Value) -> R<Vec<u64>> {
+pub(super) fn flat(ty: &Ty, v: &Value) -> R<Vec<u64>> {
     let one = match (ty, v) {
         (Ty::U8, Value::U8(v)) => u64::from(*v),
         (Ty::U16, Value::U16(v)) => u64::from(*v),
@@ -70,7 +70,7 @@ fn flat(ty: &Ty, v: &Value) -> R<Vec<u64>> {
     };
     Ok(vec![one])
 }
-fn words(t: &Ty) -> R<usize> {
+pub(super) fn words(t: &Ty) -> R<usize> {
     let n = match t {
         Ty::Record { fields, .. } => fields.iter().try_fold(0usize, |n, (_, t)| {
             n.checked_add(words(t)?)
@@ -87,7 +87,7 @@ fn words(t: &Ty) -> R<usize> {
     }
     Ok(n)
 }
-fn snapshot(frame: &CopyCallFrame<'_>, values: &[Option<Value>]) -> R<Vec<(i32, u64)>> {
+pub(super) fn snapshot(frame: &CopyCallFrame<'_>, values: &[Option<Value>]) -> R<Vec<(i32, u64)>> {
     if values.len() != frame.source().locals.len() {
         return Err(err("source snapshot extent"));
     }
@@ -116,7 +116,7 @@ fn snapshot(frame: &CopyCallFrame<'_>, values: &[Option<Value>]) -> R<Vec<(i32, 
     }
     Ok(result)
 }
-fn slots(slots: &[StackSlot], bits: &[u64]) -> R<Vec<(i32, u64)>> {
+pub(super) fn slots(slots: &[StackSlot], bits: &[u64]) -> R<Vec<(i32, u64)>> {
     if slots.len() != bits.len() {
         return Err(err("actual stage/source word count"));
     }
@@ -138,7 +138,7 @@ fn stage(b: &BodyEmission, site: StageSite) -> R<&StageCapture> {
     }
     Ok(s)
 }
-fn stage_words(s: &StageCapture, bits: &[u64]) -> R<Vec<(i32, u64)>> {
+pub(super) fn stage_words(s: &StageCapture, bits: &[u64]) -> R<Vec<(i32, u64)>> {
     if s.words != bits.len() {
         return Err(err("source RHS width"));
     }
