@@ -31,7 +31,9 @@ fn owner_slots(
     }
     Ok(raw
         .bytes
-        .chunks_exact(24)
+        .as_chunks::<24>()
+        .0
+        .iter()
         .map(|s| {
             std::array::from_fn(|i| u64::from_le_bytes(s[8 * i..8 * (i + 1)].try_into().unwrap()))
         })
