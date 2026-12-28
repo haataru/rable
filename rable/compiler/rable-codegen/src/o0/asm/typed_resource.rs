@@ -1,4 +1,4 @@
-//! Private instruction emission for the selected composed typed vector plan.
+//! Private instruction emission for selected composed typed vector/mutation plans.
 //! Outputs a source-tagged relocatable fragment only; no native gate, linking,
 //! new runtime, public route, or observer changes.
 use super::super::{
@@ -360,6 +360,16 @@ impl Emit<'_, '_> {
                 self.role(*dest)?;
                 if bytes.end - bytes.start != dest.shape.stride || bytes.end > source.shape.stride {
                     return Err(err("projection byte range differs"));
+                }
+                // Match existing complete source operand canonicality even
+                // if the selected field does not include those Bool lanes.
+                let nominal = self
+                    .abi
+                    .shape(source.shape.id)
+                    .ok_or_else(|| err("projection source shape absent"))?;
+                for &lane in &nominal.observer().bool_lanes {
+                    self.load_byte(source.machine.byte(lane as usize)?)?;
+                    self.upper(1)?;
                 }
                 for (n, index) in bytes.clone().enumerate() {
                     self.load_byte(source.machine.byte(index as usize)?)?;
