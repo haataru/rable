@@ -713,3 +713,6 @@ fn private_path_link_retained_exact_four_objects_no_launch() {
     fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
     linked.checked_image().unwrap();
 }
+
+#[path = "path_pair_model_tests.rs"]
+mod path_pair_model_tests;
