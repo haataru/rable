@@ -6,3 +6,5 @@
 *.smt2 text eol=lf
 *.lean text eol=lf
 *.rs text eol=lf
+# Capture prefix is compared byte-for-byte with the fixed assembler fixture.
+rable/compiler/rable-runtime/native/linux-path-image-start.S text eol=lf
