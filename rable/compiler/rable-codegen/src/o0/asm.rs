@@ -12,7 +12,7 @@ pub(super) use copy_stack::{CellWidth, FrameRegion, RawCell};
 
 #[cfg(test)]
 #[path = "asm/typed_resource.rs"]
-mod typed_resource;
+pub(super) mod typed_resource;
 #[path = "asm/widths.rs"]
 mod widths;
 pub(super) use widths::{DivisionResult, IntegerWidth, ShiftDirection, Signedness};
