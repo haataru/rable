@@ -43,6 +43,11 @@ pub use rable_x86_model::{
     model_repeated_stream_fixture_elf, model_repeated_stream_fixture_elf_checked,
 };
 pub use rable_x86_model::{
+    CanonicalMixedMissingResponse, CanonicalMixedResourceObservation, CanonicalMixedResourcePlan,
+    CanonicalMixedResourceRun, MixedPureCallObservation, MixedPureCallSite, MixedPureFunction,
+    MixedPureNestedObservation, MixedReserveSite, model_closed_canonical_resource_elf_checked,
+};
+pub use rable_x86_model::{
     ComposedMutationBoundary, ComposedMutationFixtureFrame, ComposedMutationFixturePlan,
     ComposedMutationObservation, ResourceFixtureAllocation, ResourceFixtureArgument,
     ResourceFixtureEvent, ResourceFixtureFrame, ResourceFixtureFunction,
