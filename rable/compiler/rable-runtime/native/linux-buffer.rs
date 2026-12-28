@@ -169,7 +169,10 @@ struct State {
 }
 
 #[cfg_attr(rable_buffer_heap_map, unsafe(export_name = "rable_map_state"))]
-#[cfg_attr(rable_buffer_path_pair, unsafe(export_name = "rable_path_buffer_state"))]
+#[cfg_attr(
+    rable_buffer_path_pair,
+    unsafe(export_name = "rable_path_buffer_state")
+)]
 static mut STATE: State = State {
     buffers: [const { Buffer::EMPTY }; LIVE_MAX],
     next_handle: 1,

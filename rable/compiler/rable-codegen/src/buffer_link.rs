@@ -1,9 +1,9 @@
 //! Experimental compiler-private buffer linkage.
 //! Only the closed byte-buffer admission path and fixed test fixtures can reach this module.
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+pub(super) mod path_pair_link;
 #[cfg(test)]
 mod path_pair_preparation;
-#[cfg(all(test,target_os="linux",target_arch="x86_64"))]
-pub(super) mod path_pair_link;
 use super::*;
 #[cfg(test)]
 use cranelift_codegen::ir::{InstBuilder, condcodes::IntCC};
@@ -58,9 +58,9 @@ fn validate_object_mode(
     mode: ObjectMode,
 ) -> Result<(), String> {
     #[cfg(test)]
-    let path_state=matches!(&mode,ObjectMode::PathPair);
+    let path_state = matches!(&mode, ObjectMode::PathPair);
     #[cfg(not(test))]
-    let path_state=false;
+    let path_state = false;
     let (map_state, iter_state, expected_marker) = match mode {
         ObjectMode::MapOrBuffer(map_tier) => {
             let admitted = matches!(map_tier, None | Some(8 | 16 | 64 | 256 | 4096));
@@ -75,7 +75,7 @@ fn validate_object_mode(
         }
         ObjectMode::Set => (true, false, Some(("rable_set_mode", 1u64))),
         #[cfg(test)]
-        ObjectMode::PathPair => (false,false,None),
+        ObjectMode::PathPair => (false, false, None),
         #[cfg(test)]
         ObjectMode::Iterator => (true, true, Some(("rable_map_iter_mode", 1u64))),
     };
@@ -99,7 +99,7 @@ fn validate_object_mode(
     let mut actual_imports = BTreeSet::new();
     let mut actual_exports = BTreeSet::new();
     let mut actual_map_state = false;
-    let mut actual_path_state=false;
+    let mut actual_path_state = false;
     let mut actual_iter_state = false;
     let mut actual_marker = None;
     for symbol in file.symbols() {
@@ -136,16 +136,31 @@ fn validate_object_mode(
             }
             continue;
         }
-        if name=="rable_path_buffer_state" {
-            let section=symbol.section_index().and_then(|i|file.section_by_index(i).ok()).ok_or("path buffer state section absent")?;
-            let data=section.data_range(symbol.address(),symbol.size()).map_err(|e|e.to_string())?.ok_or("path buffer state outside data")?;
-            if !path_state || actual_path_state || !symbol.is_global() || !symbol.is_definition()
-                || symbol.kind()!=SymbolKind::Data || section.kind()!=SectionKind::Data
-                || section.align()<8 || !symbol.address().is_multiple_of(8) || symbol.size()!=520
-                || data.len()!=520 || data[..512].iter().any(|b|*b!=0) || data[512..]!=1u64.to_le_bytes() {
+        if name == "rable_path_buffer_state" {
+            let section = symbol
+                .section_index()
+                .and_then(|i| file.section_by_index(i).ok())
+                .ok_or("path buffer state section absent")?;
+            let data = section
+                .data_range(symbol.address(), symbol.size())
+                .map_err(|e| e.to_string())?
+                .ok_or("path buffer state outside data")?;
+            if !path_state
+                || actual_path_state
+                || !symbol.is_global()
+                || !symbol.is_definition()
+                || symbol.kind() != SymbolKind::Data
+                || section.kind() != SectionKind::Data
+                || section.align() < 8
+                || !symbol.address().is_multiple_of(8)
+                || symbol.size() != 520
+                || data.len() != 520
+                || data[..512].iter().any(|b| *b != 0)
+                || data[512..] != 1u64.to_le_bytes()
+            {
                 return Err("path buffer state ABI differs".into());
             }
-            actual_path_state=true;
+            actual_path_state = true;
             continue;
         }
         if name == "rable_map_iter_state" {
