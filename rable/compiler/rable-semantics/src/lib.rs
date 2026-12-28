@@ -346,3 +346,9 @@ pub use rable_x86_model::{
     FixedSharedArrayObservation, FixedSharedArrayOp, FixedSharedArrayPlan, FixedSharedRead,
     model_closed_o0_fixed_shared_array,
 };
+
+#[doc(hidden)]
+pub use rable_x86_model::{
+    SharedSliceLeaf, SharedSliceObservation, SharedSliceOp, SharedSlicePlan, SharedSliceRead,
+    model_closed_o0_shared_slice_elf,
+};

@@ -93,6 +93,8 @@ mod scalar_wide_object;
 #[cfg(test)]
 mod selected_companion;
 #[cfg(test)]
+mod shared_slice;
+#[cfg(test)]
 mod typed_mutation_emit;
 #[cfg(test)]
 mod typed_mutation_reloc;

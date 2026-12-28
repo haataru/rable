@@ -84,3 +84,29 @@ impl Assembler {
         self.emit(&[0x48, 0x8b, 0x87, d[0], d[1], d[2], d[3]])
     }
 }
+
+impl Assembler {
+    /// A separate dynamic-view read capability: the actual incoming RSI
+    /// length, not a backing array's fixed extent, guards the RDI cell.
+    /// Only the first private shared-slice leaf's constant source index.
+    pub(in super::super) fn shared_slice_guarded_cell(
+        &mut self,
+        index: usize,
+        trap: super::Label,
+    ) -> Result<(), AsmError> {
+        self.frame.ok_or(AsmError::MissingFrame)?;
+        if index >= 64 {
+            return Err(AsmError::InvalidProjection {
+                offset: index,
+                words: 1,
+                extent: 64,
+            });
+        }
+        self.mov_reg(super::Register::Rcx, super::Register::Rsi)?;
+        self.mov_imm(super::Register::Rax, index as u64)?;
+        self.cmp(super::Register::Rax, super::Register::Rcx)?;
+        self.jcc(super::Condition::AboveEq, trap)?;
+        let d = ((index * 8) as i32).to_le_bytes();
+        self.emit(&[0x48, 0x8b, 0x87, d[0], d[1], d[2], d[3]])
+    }
+}
