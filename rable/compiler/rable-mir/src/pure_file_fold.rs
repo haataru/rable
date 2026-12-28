@@ -15,6 +15,8 @@ const FINISH: &str = "fold_finish";
 const STEP_WRAPPER: &str = "__rable_file_fold_step";
 const FINISH_WRAPPER: &str = "__rable_file_fold_finish";
 mod report;
+mod path_report;
+pub use path_report::{PATH_REPORT_MAX_INPUT, PATH_REPORT_MAX_OUTPUT, PATH_REPORT_MAX_PATH, PathFileReport, lower_path_report_standalone};
 pub use report::{PureFileFoldReport, lower_report_standalone};
 const MAX_CONTRACT_NODES: usize = 200_000;
 pub const MAX_CHUNK_BYTES: u64 = 16;

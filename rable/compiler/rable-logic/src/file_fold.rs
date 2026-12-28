@@ -20,6 +20,8 @@ use rable_semantics::{
 
 mod private_abi;
 mod report;
+mod path_report;
+pub use path_report::{PathReportComputation, PathReportError, PathReportEvaluationError, PathReportObservation, PathReportProofError, PathReportTransition, VerifiedPathFileReport, verify_path_file_report};
 pub use private_abi::{
     FileFoldBounds, FileFoldRootIndices, FileFoldScratch, MAX_FOLD_EXPLICIT_SLOT_BYTES,
     PrivateFileFoldAbi,
