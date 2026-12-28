@@ -93,7 +93,20 @@ pub(super) struct WordStep {
     word: u64,
     addr: u64,
 }
+pub(super) enum StoreKind {
+    Ingress,
+    Outgoing,
+}
 impl WordStep {
+    pub(super) fn completed_store(self) -> Option<StoreKind> {
+        if !self.store {
+            return None;
+        }
+        Some(match self.lane {
+            Lane::Incoming(_) => StoreKind::Ingress,
+            Lane::Outgoing { .. } => StoreKind::Outgoing,
+        })
+    }
     pub(super) fn positive_read(self) -> bool {
         matches!(self.lane, Lane::Incoming(_)) && !self.store
     }

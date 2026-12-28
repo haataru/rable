@@ -150,6 +150,10 @@ pub struct FoldCopyStats {
     pub backedges: usize,
     pub hidden_words: usize,
     pub hidden_bytes: usize,
+    /// Complete positive incoming moves observed after their actual stores.
+    pub stack_ingress_words: usize,
+    /// Complete nested outgoing moves observed after their actual stores.
+    pub stack_outgoing_words: usize,
 }
 #[derive(Clone, Copy)]
 pub(super) struct RootBinding {
@@ -1234,6 +1238,11 @@ impl<'p> Watch<'p> {
                     .ok_or("stacked Copy word activation absent")?
                     .stack
                     .after(cpu, step)?;
+                match step.completed_store() {
+                    Some(stack::StoreKind::Ingress) => self.stats.stack_ingress_words += 1,
+                    Some(stack::StoreKind::Outgoing) => self.stats.stack_outgoing_words += 1,
+                    None => {}
+                }
             }
             After::Plain => {
                 if cpu.ip != i.next_ip() {

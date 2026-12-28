@@ -548,6 +548,8 @@ mod tests {
                 .ok_or_else(|| err("aggregate budget"))?
                 .min(FUEL);
             let a = c.run(p, writes, fuel)?;
+            assert_eq!(a.closure.stack_ingress_words, 0);
+            assert_eq!(a.closure.stack_outgoing_words, 0);
             total += 1;
             instructions += a.instructions;
             backedges += a.closure.backedges;
