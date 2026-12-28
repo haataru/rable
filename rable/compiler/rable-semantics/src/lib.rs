@@ -222,5 +222,21 @@ pub use rable_x86_model::capture_canonical_mixed_result_store;
 
 #[doc(hidden)]
 pub use rable_x86_model::{
+    O0CallEvent, O0CallSiteId, O0MachineCall, O0MachineFunction, O0MachineObservation,
+    O0MachinePlan, O0WordKind, model_closed_o0_calls_elf,
+};
+/// Concrete trace of the exact existing ordinary interpreter. Success only
+/// after all invocations, source checks and destination writes complete.
+#[doc(hidden)]
+pub fn execute_closed_o0_calls(
+    program: &Program,
+    fuel: u64,
+) -> Result<(Value, Vec<O0CallEvent>), String> {
+    machine::execute_closed_o0_calls(program, fuel)
+        .map_err(|e| format!("O0 source trace incomplete: {e:?}"))
+}
+
+#[doc(hidden)]
+pub use rable_x86_model::{
     WidthCompare, WidthGuardKind, WidthGuardPlan, WidthGuardRegion, check_closed_o0_width_guards,
 };

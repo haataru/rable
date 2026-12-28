@@ -2,9 +2,19 @@
 //! all existing public profiles remain unchanged. No file/host launch API.
 mod abi;
 mod asm;
+mod call_lower;
+mod direct;
+mod direct_abi;
+mod direct_smoke;
+mod direct_validate;
 mod elf;
+mod fixed_smoke;
+mod freestanding_object;
+mod loop_flow;
 mod lower;
+mod object;
 mod validate;
+mod width;
 mod width_emit;
 mod width_lower;
 mod width_validate;

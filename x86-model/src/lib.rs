@@ -5,6 +5,12 @@
 use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic as M, OpKind as K, Register as R};
 use std::collections::BTreeMap;
 mod bulk_stdio;
+mod o0_calls;
+#[doc(hidden)]
+pub use o0_calls::{
+    O0CallEvent, O0CallSiteId, O0MachineCall, O0MachineFunction, O0MachineObservation,
+    O0MachinePlan, O0WordKind, model_closed_o0_calls_elf,
+};
 mod o0_width;
 #[doc(hidden)]
 pub use o0_width::{

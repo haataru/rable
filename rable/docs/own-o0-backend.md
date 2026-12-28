@@ -110,3 +110,61 @@ and pass actual local/CI verification before reporting functionality.
 No third-party compiler source is consulted. Existing Rable IR, semantics,
 formal proof and codegen may be used for compatibility and differential
 comparison, with this own native emission path implemented from scratch.
+
+## Full replacement is a parity gate, not the private scalar experiment
+
+**Current local evidence:** O0-A's first acyclic `u64`/`bool` checkpoint at
+`3dadc571` passed 19 targeted tests and strict formatting/Clippy. Actual
+own-emitted instructions matched the original verified MIR and the existing
+backend for eight fixed scalar sources, including full 298 versus low status
+42, `u64::MAX`, and distinct equal-result programs. The separate fixed native smoke at `7f1ebc4d` also passed its original
+same-image preflight and exactly eight controlled Linux runs, normal exit
+bytes `[42, 42, 255, 42, 42, 42, 1, 0]`. All original inode/byte checks and
+mode restoration passed; no baseline image ran. The full values remain
+model evidence, not wider physical process observations. This is a private
+bounded foundation, not complete O0, a replacement for the default, or a
+public CLI. No additional host execution is implied by integrating the smoke.
+
+The completion criterion for replacing Cranelift is **every currently admitted
+native Rable source and every existing public native route has an own O0
+implementation** that preserves the route's exact verified scope. An old
+rejection is not an excuse to widen admission, and an old accepted program
+must not become unsupported simply to claim parity. Inventory the actual
+public entry points and all private runtime/object builders feeding those
+routes; update this inventory whenever a new route lands before cutover.
+The detailed implementation inventory and parity matrix is maintained in
+[own-o0-cranelift-parity.md](own-o0-cranelift-parity.md).
+
+| Required parity area | Existing behavior that must remain available |
+| --- | --- |
+| Ordinary `build`, `build-linear`, `build-portable`, `run`, `validate` | Existing typed MIR contracts, all accepted scalar widths/signedness, checks/traps, arithmetic and finite words, short circuit, branches, verified loops, calls and return ABI, modules/nominal identity and Copy aggregate/ref/slice layouts. Preserve proof-bound entry and artifact validation. |
+| `build-object` closed and scalar external ABI | Relocatable ELF64 objects, exact exports/imports/relocations, ordinary aggregate and scalar transport, parameter/result canonicalization, rejected inputs and status/value pair; freestanding entry without Linux process wrapper. Preserve no-clobber publication and independent object validation. |
+| `build --profile resource`, `typed-sequence`, `text`, `scoped-loan` | Resource CFG and ownership, nominal typed element layouts, exact allocation/denial histories, moves/call returns/loans/drop, independent peers, UTF-8 conversion and append, pop/replace and composed operations, cleanup. Existing proof-gated variants have no hidden profile substitution. |
+| `build --profile heap-map`, `heap-set` | Dynamic heap table storage, every admitted type/tier and shape, exact collisions/rehash/delete/replace/duplicate behavior, ownership/denial and any admitted scoped cursors. Keep the existing per-tier bounds and independent memory traces. |
+| Hosted stdin/stream and file routes | `build-byte-stdio`, line stdio/report, stream report, byte-buffer and stream/bulk-loop APIs; file-prefix/fold/report and file-buffer paths. Preserve separate verified I/O admission, source-bound calls, partial read/write, EOF, overflow, no-clobber and exact descriptor/backing ownership/cleanup. Do not silently use a generic unverified host I/O layer. |
+| Common emission, linking and runtime artifacts | Own instruction emitter for every Rable-generated body and wrapper, exact fixed startup, all existing relocatable/direct-call/static-link formats, runtime imports and ABI, no new memory or arbitrary syscall authority. Maintain native file permissions, atomic/no-clobber behavior, CLI status/report/JSON compatibility and the proven freestanding/runtime package demonstrations. |
+
+Before switching any public route, maintain a reviewable row for the old and
+new source/proof/ABI coverage, including tests deliberately rejected by the
+original. Run deterministic source/MIR and independent decoded-machine
+comparisons against each route's original, not just status-code equality.
+For resource/effect routes compare the complete bounded histories, typed
+values, actual decoded calls and result stores, ownership and raw I/O effects.
+For portable/freestanding routes also compare artifact format, symbol and
+relocation semantics. When controlled actual execution is separately accepted,
+retain exactly modeled inputs/images and compare the concrete observations.
+Keep full proofs, all existing tests and release/package checks as part of the
+cutover, not just the new private subset tests.
+
+A development-only differential environment may build both backends during
+this work, but the eventual own backend path must have **no fallback** to
+Cranelift, whether explicit or automatic. Only after every row is accepted
+can we switch the default and remove the old emitter, all `cranelift-*` direct
+and transitive Cargo dependencies/features/build paths and remaining native
+callers of the old code. Confirm the full clean locked/offline workspace and
+package builds without those dependencies, repeat the complete CI/regression,
+independent model and release smoke corpus, and check reproducibility and all
+existing target/ABI routes. Reject unsupported input honestly. Separately
+track any still externally built runtime/object support on the path to a
+fully self-hosted toolchain; eliminating Cranelift for Rable emission does
+not alone establish a self-hosted runtime or proof checker.

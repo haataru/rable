@@ -6,6 +6,7 @@ use super::asm::{
     Assembler, Condition, DivisionResult, FrameLayout, IntegerWidth, Label, Register,
     ShiftDirection, Signedness as MachineSign, StackSlot,
 };
+use super::loop_flow::plan_loop_width;
 use super::width_lower::{Action, GuardSite, Step, Tail, WidthPlan, plan_width};
 use super::word_width::{MathValue, Signedness, Width, WordKind};
 use rable_logic::VerifiedProgram;
@@ -39,6 +40,40 @@ pub(super) struct WidthEmission {
     pub(super) guards: Vec<GuardEmission>,
     pub(super) trap_offset: Option<usize>,
     pub(super) result: WordKind,
+}
+
+/// The exact source CFG edge emitted by the shared scalar lowering. A
+/// logical natural backedge need not have a negative machine displacement:
+/// source dominance, not layout order, determines its ranking cutpoint.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum LoopEdgeKind {
+    Jump,
+    BranchTrue,
+    BranchFalse,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct LoopEdge {
+    pub(super) from: usize,
+    pub(super) to: usize,
+    pub(super) offset: usize,
+    pub(super) kind: LoopEdgeKind,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub(super) struct LoopHeader {
+    pub(super) block: usize,
+    pub(super) dead: bool,
+    pub(super) backedges: Vec<usize>,
+}
+
+/// Private raw text, not an accepted image. Ranking/invariants remain in
+/// the original sealed proof, not a machine trip-count or executable guard.
+#[derive(Debug)]
+pub(super) struct LoopEmission {
+    pub(super) width: WidthEmission,
+    pub(super) edges: Vec<LoopEdge>,
+    pub(super) headers: Vec<LoopHeader>,
 }
 
 fn error(why: &str) -> String {
@@ -397,6 +432,62 @@ impl Emitter<'_, '_> {
 /// execution, ELF packaging, public admission or fallback is done here.
 pub(super) fn emit_width(proof: &VerifiedProgram) -> Result<WidthEmission, String> {
     let plan = plan_width(proof)?;
+    // Existing route still obtains only the same acyclic WidthPlan.
+    let (width, _) = emit_plan(proof, &plan)?;
+    Ok(width)
+}
+
+/// Obtain the exact original ranked natural-loop and fixed-point plan.
+/// No caller can furnish a detached plan, altered actions or backedge list.
+/// This separate entry intentionally does not alter width/public admission.
+pub(super) fn emit_loop_width(proof: &VerifiedProgram) -> Result<LoopEmission, String> {
+    let loop_plan = plan_loop_width(proof)?;
+    let (width, edges) = emit_plan(proof, loop_plan.width())?;
+    if loop_plan.initialized_on_entry.len() != width.block_offsets.len() {
+        return Err(error(
+            "loop dataflow extent differs from emitted source labels",
+        ));
+    }
+    let mut headers = Vec::new();
+    for header in loop_plan.headers {
+        let source = &proof.program().functions[0].blocks[header.block];
+        if !std::ptr::eq(header.invariants, source.invariants.as_slice())
+            || !source
+                .decreases
+                .as_ref()
+                .is_some_and(|rank| std::ptr::eq(rank, header.measure))
+            || header.dead != proof.block_unreachable("main", header.block)
+            || header.dead != loop_plan.initialized_on_entry[header.block].is_none()
+            || header.backedges.iter().any(|from| {
+                !edges
+                    .iter()
+                    .any(|edge| edge.from == *from && edge.to == header.block)
+            })
+        {
+            return Err(error(
+                "emitted loop ranking identity differs from exact source",
+            ));
+        }
+        headers.push(LoopHeader {
+            block: header.block,
+            dead: header.dead,
+            backedges: header.backedges,
+        });
+    }
+    Ok(LoopEmission {
+        width,
+        edges,
+        headers,
+    })
+}
+
+// Internal implementation only. The two sealed-proof entry points above
+// obtain their own fully validated plans; no arbitrary action list can be
+// supplied by another module.
+fn emit_plan(
+    proof: &VerifiedProgram,
+    plan: &WidthPlan<'_>,
+) -> Result<(WidthEmission, Vec<LoopEdge>), String> {
     if !std::ptr::eq(proof, plan.proof) {
         return Err(error("plan no longer retains exact verification token"));
     }
@@ -409,7 +500,7 @@ pub(super) fn emit_width(proof: &VerifiedProgram) -> Result<WidthEmission, Strin
     let mut emitter = Emitter {
         a: Assembler::new(),
         frame,
-        plan: &plan,
+        plan,
         trap: None,
         check_sites: Vec::new(),
         guards: Vec::new(),
@@ -427,6 +518,7 @@ pub(super) fn emit_width(proof: &VerifiedProgram) -> Result<WidthEmission, Strin
     emitter.a.prologue(frame).map_err(asm_error)?;
     emitter.a.jmp(label(plan.entry)?).map_err(asm_error)?;
     let mut block_offsets = Vec::new();
+    let mut edges = Vec::new();
     for (block_id, block) in plan.blocks.iter().enumerate() {
         emitter.a.bind(label(block_id)?).map_err(asm_error)?;
         block_offsets.push(emitter.a.position());
@@ -456,14 +548,34 @@ pub(super) fn emit_width(proof: &VerifiedProgram) -> Result<WidthEmission, Strin
                 emitter.actions(ops, adjacent.take())?;
                 emitter.a.epilogue().map_err(asm_error)?;
             }
-            Tail::Jump(to) => emitter.a.jmp(label(*to)?).map_err(asm_error)?,
+            Tail::Jump(to) => {
+                edges.push(LoopEdge {
+                    from: block_id,
+                    to: *to,
+                    offset: emitter.a.position(),
+                    kind: LoopEdgeKind::Jump,
+                });
+                emitter.a.jmp(label(*to)?).map_err(asm_error)?;
+            }
             Tail::Branch { condition, yes, no } => {
                 emitter.actions(condition, adjacent.take())?;
                 emitter.a.test(Rax, Rax).map_err(asm_error)?;
+                edges.push(LoopEdge {
+                    from: block_id,
+                    to: *yes,
+                    offset: emitter.a.position(),
+                    kind: LoopEdgeKind::BranchTrue,
+                });
                 emitter
                     .a
                     .jcc(Condition::Ne, label(*yes)?)
                     .map_err(asm_error)?;
+                edges.push(LoopEdge {
+                    from: block_id,
+                    to: *no,
+                    offset: emitter.a.position(),
+                    kind: LoopEdgeKind::BranchFalse,
+                });
                 emitter.a.jmp(label(*no)?).map_err(asm_error)?;
             }
             Tail::Trap => {
@@ -482,15 +594,18 @@ pub(super) fn emit_width(proof: &VerifiedProgram) -> Result<WidthEmission, Strin
     } else {
         None
     };
-    Ok(WidthEmission {
-        bytes: emitter.a.finish().map_err(asm_error)?,
-        frame_bytes: frame.frame_bytes(),
-        block_offsets,
-        check_sites: emitter.check_sites,
-        guards: emitter.guards,
-        trap_offset,
-        result: plan.result,
-    })
+    Ok((
+        WidthEmission {
+            bytes: emitter.a.finish().map_err(asm_error)?,
+            frame_bytes: frame.frame_bytes(),
+            block_offsets,
+            check_sites: emitter.check_sites,
+            guards: emitter.guards,
+            trap_offset,
+            result: plan.result,
+        },
+        edges,
+    ))
 }
 
 #[cfg(test)]
@@ -765,6 +880,108 @@ mod tests {
         if let Some(reverified) = rable_logic::verify(&mir).verified {
             assert!(emit_width(&reverified).is_err());
         }
+        assert!(emit_width(&proof).is_ok());
+    }
+
+    fn assert_loop_edges(proof: &VerifiedProgram, code: &LoopEmission) {
+        use rable_mir::Terminator;
+        let source = &proof.program().functions[0];
+        let mut expected = Vec::new();
+        for (from, block) in source.blocks.iter().enumerate() {
+            if proof.block_unreachable("main", from) {
+                let offset = code.width.block_offsets[from];
+                assert_eq!(&code.width.bytes[offset..offset + 2], &[0x0f, 0x0b]);
+                continue;
+            }
+            match &block.terminator {
+                Terminator::Goto(to) => expected.push((from, *to, LoopEdgeKind::Jump)),
+                Terminator::Branch {
+                    then_block,
+                    else_block,
+                    ..
+                } => {
+                    expected.push((from, *then_block, LoopEdgeKind::BranchTrue));
+                    expected.push((from, *else_block, LoopEdgeKind::BranchFalse));
+                }
+                Terminator::Return(_) => {}
+                other => panic!("unsupported live source terminator: {other:?}"),
+            }
+        }
+        assert_eq!(
+            code.edges
+                .iter()
+                .map(|edge| (edge.from, edge.to, edge.kind))
+                .collect::<Vec<_>>(),
+            expected
+        );
+        for edge in &code.edges {
+            let op = match edge.kind {
+                LoopEdgeKind::BranchTrue => &[0x0f, 0x85][..],
+                LoopEdgeKind::Jump | LoopEdgeKind::BranchFalse => &[0xe9][..],
+            };
+            let start = edge.offset;
+            let displacement = start + op.len();
+            let end = displacement + 4;
+            assert_eq!(&code.width.bytes[start..displacement], op);
+            let delta = i32::from_le_bytes(code.width.bytes[displacement..end].try_into().unwrap());
+            let target = end.checked_add_signed(delta as isize).unwrap();
+            assert_eq!(target, code.width.block_offsets[edge.to]);
+            assert!(start >= code.width.block_offsets[edge.from]);
+            if edge.from + 1 < source.blocks.len() {
+                assert!(end <= code.width.block_offsets[edge.from + 1]);
+            }
+        }
+        for header in &code.headers {
+            assert!(source.blocks[header.block].decreases.is_some());
+            assert_eq!(header.dead, proof.block_unreachable("main", header.block));
+            for from in &header.backedges {
+                assert!(!header.dead);
+                assert!(
+                    code.edges
+                        .iter()
+                        .any(|edge| { edge.from == *from && edge.to == header.block })
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ranked_loop_text_preserves_original_edges_and_closed_width_gate() {
+        let fixtures = [
+            "#[verified] #[total] fn main()->u64 ensures{result==3}{let mut x:u64=0;while x<3 invariant{x<=3} decreases{3-x}{x=x+1;}return x;}",
+            "#[verified] #[total] fn main()->i8 ensures{result==42}{for i:i8 in -2..2 {if i==0 {continue;} if i==1 {break;} let k:i8=i;}return 42;}",
+        ];
+        for source in fixtures {
+            let proof = verify(source).unwrap();
+            assert!(emit_width(&proof).is_err());
+            let code = emit_loop_width(&proof).unwrap();
+            assert_loop_edges(&proof, &code);
+            assert_eq!(code.headers.len(), 1);
+            assert!(!code.headers[0].backedges.is_empty());
+            assert!(!code.width.check_sites.is_empty());
+            let again = emit_loop_width(&proof).unwrap();
+            assert_eq!(code.width.bytes, again.width.bytes);
+            assert_eq!(code.edges, again.edges);
+            assert_eq!(code.headers, again.headers);
+        }
+    }
+
+    #[test]
+    fn zero_or_reversed_loop_does_not_invent_live_backedges() {
+        let fixtures = [
+            "#[verified] #[total] fn main()->u64 ensures{result==42}{for i:i8 in 2..-2 {let k:i8=i;}return 42;}",
+            "#[verified] #[total] fn main()->u64 ensures{result==42}{while false invariant{true} decreases{0} {let k:u64=1;}return 42;}",
+        ];
+        for source in fixtures {
+            let proof = verify(source).unwrap();
+            let code = emit_loop_width(&proof).unwrap();
+            assert_loop_edges(&proof, &code);
+            assert_eq!(code.headers.len(), 1);
+            assert!(code.headers[0].backedges.is_empty());
+        }
+        let proof =
+            verify("#[verified] #[total] fn main()->u64 ensures{result==42}{return 42;}").unwrap();
+        assert!(emit_loop_width(&proof).is_err());
         assert!(emit_width(&proof).is_ok());
     }
 }
