@@ -18,6 +18,7 @@ mod heap_associative_validate;
 mod implicit_byte_owner;
 mod implicit_byte_owner_reloc;
 mod implicit_byte_owner_threshold;
+mod implicit_byte_owner_threshold_link;
 mod lower;
 mod object;
 mod reloc_object;
