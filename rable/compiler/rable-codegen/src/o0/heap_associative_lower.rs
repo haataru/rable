@@ -232,14 +232,13 @@ fn task<'p>(ordinal: usize, source: SourceSite<'p>, owner: usize, action: Action
     if let Action::Runtime {
         primitive, args, ..
     } = &action
+        && (args.len() != primitive.signature().1
+            || (!matches!(primitive, Primitive::Create)
+                && args.first() != Some(&Arg::Owner(owner))))
     {
-        if args.len() != primitive.signature().1
-            || (!matches!(primitive, Primitive::Create) && args.first() != Some(&Arg::Owner(owner)))
-        {
-            return Err(err(
-                "runtime argument geometry differs from original source role",
-            ));
-        }
+        return Err(err(
+            "runtime argument geometry differs from original source role",
+        ));
     }
     let marker = u16::try_from(ordinal + 1).map_err(|_| err("marker overflow"))?;
     Ok(Packet {
@@ -1020,7 +1019,7 @@ fn check_packets(plan: &AssociativePlan<'_>, source: &str, results: usize) -> R<
         if let Some((status, value)) = result {
             if status < owners
                 || status >= plan.marker_slot()
-                || (status - owners) % 2 != 0
+                || !(status - owners).is_multiple_of(2)
                 || !writes.insert(status)
             {
                 return Err(err("result role duplicate or outside original frame"));
@@ -1034,7 +1033,11 @@ fn check_packets(plan: &AssociativePlan<'_>, source: &str, results: usize) -> R<
     }
     if !live.is_empty()
         || seen.len() != owners
-        || writes.iter().filter(|s| (**s - owners) % 2 == 0).count() != results
+        || writes
+            .iter()
+            .filter(|s| (**s - owners).is_multiple_of(2))
+            .count()
+            != results
     {
         return Err(err("incomplete exact ownership/result schedule"));
     }
