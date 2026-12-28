@@ -8,7 +8,7 @@ use crate::outcome::Option;
 use crate::mini_ast::Arena;
 use crate::mini_ast::Added;
 use crate::mini_ast::AstNode;
-use crate::mini_ast::decode_node;
+
 use crate::mini_ast::SymbolTable;
 use crate::mini_ast::SymbolId;
 use crate::mini_ast::empty;
@@ -48,9 +48,9 @@ pub const STORE:u8=6;
 pub const HALT:u8=7;
 
 pub struct Program { words:[u16;16], used:u64, error:u8 }
-pub struct Parsed { arena:Arena<const 16>, stores:[u8;4], stored:u64, error:u8 }
+pub struct Parsed { arena:Arena<const 8>, stores:[u8;4], stored:u64, error:u8 }
 struct Atom {tag:u8,arg:u8,next:u64,error:u8}
-struct Expression { arena:Arena<const 16>, root:u8,next:u64,error:u8 }
+struct Expression { arena:Arena<const 8>, root:u8,next:u64,error:u8 }
 
 #[verified]
 #[total]
@@ -83,54 +83,54 @@ fn append_error(e:u8)->u8
 
 #[verified]
 #[total]
-fn expression(src:[u64;8],used:u64,start:u64,backing:Arena<const 16>,symbols:SymbolTable)->Expression
-    requires { start<=used && used<=64 && backing.used<=16 }
-    ensures { start<=result.next && result.next<=used && result.arena.used<=16 && result.error<=INTERNAL }
+fn expression(src:&[u64;8],used:u64,start:u64,backing:Arena<const 8>,symbols:SymbolTable)->Expression
+    requires { start<=used && used<=64 && backing.used<=8 }
+    ensures { start<=result.next && result.next<=used && result.arena.used<=8 && result.error<=INTERNAL }
     ensures { result.error!=TOO_LONG }
     ensures { result.error!=0 || (result.next>start && cast::<u64>(result.root)<result.arena.used) }
 {
-    let first= parse_atom(src,used,start,symbols);
+    let first= parse_atom(*src,used,start,symbols);
     if first.error!=0 {return new Expression{arena:backing,root:0,next:first.next,error:first.error};}
     let mut arena=backing;
     let mut root:u8=0;
-    match append::<const 16>(arena,first.tag,first.arg,0) {
-        Result::<Added<const 16>,u8>::Ok(a)=>{
+    match append::<const 8>(arena,first.tag,first.arg,0) {
+        Result::<Added<const 8>,u8>::Ok(a)=>{
             arena=a.arena;root=a.id.index;
         },
-        Result::<Added<const 16>,u8>::Err(e)=>{
+        Result::<Added<const 8>,u8>::Err(e)=>{
             return new Expression{arena,root,next:first.next,error:append_error(e)};
         },
     }
-    if arena.used>16 || cast::<u64>(root)>=arena.used {
+    if arena.used>8 || cast::<u64>(root)>=arena.used {
         return new Expression{arena:backing,root:0,next:first.next,error:INTERNAL};
     }
     let mut at:u64=first.next;
     while at<used
-        invariant { start<at && at<=used && arena.used<=16 && cast::<u64>(root)<arena.used }
+        invariant { start<at && at<=used && arena.used<=8 && cast::<u64>(root)<arena.used }
         decreases { used-at }
     {
-        let op=lex(src,used,at);
+        let op=lex(*src,used,at);
         if op.kind==BAD {return new Expression{arena,root,next:op.next,error:LEXICAL};}
         let mut tag:u8=0;
         if op.kind==PLUS {tag=ADD;}
         if op.kind==MINUS {tag=SUB;}
         if op.kind==STAR {tag=MUL;}
         if tag==0 {break;}
-        let atom=parse_atom(src,used,op.next,symbols);
+        let atom=parse_atom(*src,used,op.next,symbols);
         if atom.error!=0 {return new Expression{arena,root,next:atom.next,error:atom.error};}
         let mut rhs:u8=0;
-        match append::<const 16>(arena,atom.tag,atom.arg,0) {
-            Result::<Added<const 16>,u8>::Ok(a)=>{arena=a.arena;rhs=a.id.index;},
-            Result::<Added<const 16>,u8>::Err(e)=>{return new Expression{arena,root,next:atom.next,error:append_error(e)};},
+        match append::<const 8>(arena,atom.tag,atom.arg,0) {
+            Result::<Added<const 8>,u8>::Ok(a)=>{arena=a.arena;rhs=a.id.index;},
+            Result::<Added<const 8>,u8>::Err(e)=>{return new Expression{arena,root,next:atom.next,error:append_error(e)};},
         }
-        if arena.used>16 || cast::<u64>(rhs)>=arena.used || cast::<u64>(root)>=arena.used {
+        if arena.used>8 || cast::<u64>(rhs)>=arena.used || cast::<u64>(root)>=arena.used {
             return new Expression{arena:backing,root:0,next:atom.next,error:INTERNAL};
         }
-        match append::<const 16>(arena,tag,root,rhs) {
-            Result::<Added<const 16>,u8>::Ok(a)=>{arena=a.arena;root=a.id.index;},
-            Result::<Added<const 16>,u8>::Err(e)=>{return new Expression{arena,root,next:atom.next,error:append_error(e)};},
+        match append::<const 8>(arena,tag,root,rhs) {
+            Result::<Added<const 8>,u8>::Ok(a)=>{arena=a.arena;root=a.id.index;},
+            Result::<Added<const 8>,u8>::Err(e)=>{return new Expression{arena,root,next:atom.next,error:append_error(e)};},
         }
-        if arena.used>16 || cast::<u64>(root)>=arena.used {
+        if arena.used>8 || cast::<u64>(root)>=arena.used {
             return new Expression{arena:backing,root:0,next:atom.next,error:INTERNAL};
         }
         at=atom.next;
@@ -140,9 +140,9 @@ fn expression(src:[u64;8],used:u64,start:u64,backing:Arena<const 16>,symbols:Sym
 
 #[verified]
 #[total]
-fn parsed_error(arena:Arena<const 16>,stores:[u8;4],stored:u64,error:u8)->Parsed
-    requires { arena.used<=16 && stored<=4 && error>0 && error<=INTERNAL }
-    ensures { result.arena.used<=16 && result.stored==stored && result.error==error }
+fn parsed_error(arena:Arena<const 8>,stores:[u8;4],stored:u64,error:u8)->Parsed
+    requires { arena.used<=8 && stored<=4 && error>0 && error<=INTERNAL }
+    ensures { result.arena.used<=8 && result.stored==stored && result.error==error }
 { return new Parsed{arena,stores,stored,error}; }
 
 // Each store marker is root*8+(slot+1), in source order.
@@ -150,18 +150,19 @@ fn parsed_error(arena:Arena<const 16>,stores:[u8;4],stored:u64,error:u8)->Parsed
 #[verified]
 #[total]
 pub fn parse_source(src:[u64;8],used:u64)->Parsed
-    ensures { result.arena.used<=16 && result.stored<=4 && result.error<=INTERNAL }
+    ensures { result.arena.used<=8 && result.stored<=4 && result.error<=INTERNAL }
     ensures { (result.error==TOO_LONG)==(used>64) }
     ensures { result.error!=0 || result.arena.used>0 }
 {
-    let mut arena=empty::<const 16>([0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]);
+    let z:AstNode=new AstNode{tag:0,a:0,b:0};
+    let mut arena=empty::<const 8>([z,z,z,z,z,z,z,z]);
     let mut stores:[u8;4]=[0,0,0,0];
     let mut stored:u64=0;
     if used>64 {return parsed_error(arena,stores,stored,TOO_LONG);}
     let mut symbols=symbols_empty();
     let mut at:u64=0;
     while at<used
-        invariant { at<=used && arena.used<=16 && stored<=4 }
+        invariant { at<=used && arena.used<=8 && stored<=4 }
         decreases { used-at }
     {
         let initial=lex(src,used,at);
@@ -186,13 +187,13 @@ pub fn parse_source(src:[u64;8],used:u64)->Parsed
             }
             start=equal.next;
         }
-        let expr=expression(src,used,start,arena,symbols);
+        let expr=expression(&src,used,start,arena,symbols);
         if expr.error!=0 {return parsed_error(expr.arena,stores,stored,expr.error);}
         let semi=lex(src,used,expr.next);
         if semi.kind==BAD {return parsed_error(expr.arena,stores,stored,LEXICAL);}
         if semi.kind!=SEMICOLON {return parsed_error(expr.arena,stores,stored,SYNTAX);}
         arena=expr.arena;
-        if cast::<u64>(expr.root)>=16 || arena.used==0 {return parsed_error(arena,stores,stored,INTERNAL);}
+        if cast::<u64>(expr.root)>=8 || arena.used==0 {return parsed_error(arena,stores,stored,INTERNAL);}
         if returning {
             let end=lex(src,used,semi.next);
             if end.kind==BAD {return parsed_error(arena,stores,stored,LEXICAL);}
@@ -227,16 +228,16 @@ fn failed(error:u8)->Program
 pub fn emit(p:Parsed)->Program
     ensures { p.error==0 || p.error>INTERNAL || result.error==p.error }
     ensures { p.error!=0 || result.error!=TOO_LONG }
-    ensures { result.error<=INTERNAL && result.used<=32 && result.used%2==0 }
-    ensures { result.error!=0 || (result.used>=4 && result.words[result.used/2-1]==cast::<u16>(HALT)) }
+    ensures { result.error<=INTERNAL && result.used<=32 && (result.used&1)==0 }
+    ensures { result.error!=0 || (result.used>=4 && result.words[(result.used>>1)-1]==cast::<u16>(HALT)) }
     ensures { result.error==0 || result.used==0 }
-    ensures { forall k:u64 in 0..16 { k<result.used/2 || result.words[k]==0 } }
+    ensures { forall k:u64 in 0..16 { k<(result.used>>1) || result.words[k]==0 } }
 {
     if p.error!=0 {
         if p.error>INTERNAL {return failed(INTERNAL);}
         return failed(p.error);
     }
-    if p.arena.used==0 || p.arena.used>16 || p.stored>4 {return failed(INTERNAL);}
+    if p.arena.used==0 || p.arena.used>8 || p.stored>4 {return failed(INTERNAL);}
     let mut out:[u16;16]=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];
     let mut stack:[u8;16]=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];
     let mut locals:[bool;4]=[false,false,false,false];
@@ -245,14 +246,12 @@ pub fn emit(p:Parsed)->Program
     let mut i:u64=0;
     let mut st:u64=0;
     while i<p.arena.used
-        invariant { i<=p.arena.used && p.arena.used<=16 && depth<=16 && n<=16 && st<=p.stored && p.stored<=4 }
+        invariant { i<=p.arena.used && p.arena.used<=8 && depth<=16 && n<=16 && st<=p.stored && p.stored<=4 }
         invariant { forall k:u64 in 0..16 { k<n || out[k]==0 } }
         decreases { p.arena.used-i }
     {
         if n==16 {return failed(CAPACITY);}
-        // Reject noncanonical upper bits even in a forged Parsed aggregate.
-        if p.arena.nodes[i]>16777215 {return failed(INTERNAL);}
-        let node:AstNode=decode_node(p.arena.nodes[i]);
+        let node:AstNode=p.arena.nodes[i];
         let tag:u8=node.tag;
         let a:u8=node.a;
         let b:u8=node.b;
@@ -302,10 +301,10 @@ pub fn emit(p:Parsed)->Program
 #[total]
 pub fn compile(src:[u64;8],used:u64)->Program
     ensures { (result.error==TOO_LONG)==(used>64) }
-    ensures { result.error<=INTERNAL && result.used<=32 && result.used%2==0 }
-    ensures { result.error!=0 || (result.used>=4 && result.words[result.used/2-1]==cast::<u16>(HALT)) }
+    ensures { result.error<=INTERNAL && result.used<=32 && (result.used&1)==0 }
+    ensures { result.error!=0 || (result.used>=4 && result.words[(result.used>>1)-1]==cast::<u16>(HALT)) }
     ensures { result.error==0 || result.used==0 }
-    ensures { forall k:u64 in 0..16 { k<result.used/2 || result.words[k]==0 } }
+    ensures { forall k:u64 in 0..16 { k<(result.used>>1) || result.words[k]==0 } }
 { return emit(parse_source(src,used)); }
 
 // Output transport observes a byte, never interprets the program.
@@ -313,11 +312,11 @@ pub fn compile(src:[u64;8],used:u64)->Program
 #[total]
 pub fn byte_at(p:Program,k:u64)->u8
     requires { p.used<=32 }
-    ensures { k>=p.used || k%2!=0 || result==cast::<u8>(p.words[k/2]%256) }
-    ensures { k>=p.used || k%2!=1 || result==cast::<u8>(p.words[k/2]/256) }
+    ensures { k>=p.used || (k&1)!=0 || result==cast::<u8>(p.words[k>>1]&255) }
+    ensures { k>=p.used || (k&1)!=1 || result==cast::<u8>(p.words[k>>1]>>8) }
     ensures { k<p.used || result==0 }
 {
     if k>=p.used {return 0;}
-    if k%2==0 {return cast::<u8>(p.words[k/2]%256);}
-    return cast::<u8>(p.words[k/2]/256);
+    if k%2==0 {return cast::<u8>(p.words[k>>1]&255);}
+    return cast::<u8>(p.words[k>>1]>>8);
 }

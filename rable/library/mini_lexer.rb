@@ -41,8 +41,8 @@ fn word_byte(b:u8)->bool
 #[total]
 fn octet(src:[u64;8],i:u64)->u8
     requires { i<64 }
-    ensures { result==cast::<u8>((src[i/8] >> ((i%8)*8))%256) }
-{ return cast::<u8>((src[i/8] >> ((i%8)*8))%256); }
+    ensures { result==cast::<u8>((src[i>>3] >> ((i&7)<<3))&255) }
+{ return cast::<u8>((src[i>>3] >> ((i&7)<<3))&255); }
 #[verified]
 #[total]
 fn recognized_word(src:[u64;8], start:u64, end:u64)->Token
@@ -51,9 +51,9 @@ fn recognized_word(src:[u64;8], start:u64, end:u64)->Token
     ensures { result.kind==LET || result.kind==RETURN || result.kind==NAME || result.kind==BAD }
     ensures { result.kind!=NAME || (result.value>=97 && result.value<=100) }
     ensures { result.kind==NAME || result.value==0 }
-    ensures { (result.kind==NAME) == (end-start==1 && cast::<u8>((src[(start)/8] >> (((start)%8)*8))%256)>=97 && cast::<u8>((src[(start)/8] >> (((start)%8)*8))%256)<=100) }
-    ensures { (result.kind==LET) == (end-start==3 && cast::<u8>((src[(start)/8] >> (((start)%8)*8))%256)==108 && cast::<u8>((src[(start+1)/8] >> (((start+1)%8)*8))%256)==101 && cast::<u8>((src[(start+2)/8] >> (((start+2)%8)*8))%256)==116) }
-    ensures { (result.kind==RETURN) == (end-start==6 && cast::<u8>((src[(start)/8] >> (((start)%8)*8))%256)==114 && cast::<u8>((src[(start+1)/8] >> (((start+1)%8)*8))%256)==101 && cast::<u8>((src[(start+2)/8] >> (((start+2)%8)*8))%256)==116 && cast::<u8>((src[(start+3)/8] >> (((start+3)%8)*8))%256)==117 && cast::<u8>((src[(start+4)/8] >> (((start+4)%8)*8))%256)==114 && cast::<u8>((src[(start+5)/8] >> (((start+5)%8)*8))%256)==110) }
+    ensures { (result.kind==NAME) == (end-start==1 && cast::<u8>((src[(start)>>3] >> (((start)&7)<<3))&255)>=97 && cast::<u8>((src[(start)>>3] >> (((start)&7)<<3))&255)<=100) }
+    ensures { (result.kind==LET) == (end-start==3 && cast::<u8>((src[(start)>>3] >> (((start)&7)<<3))&255)==108 && cast::<u8>((src[(start+1)>>3] >> (((start+1)&7)<<3))&255)==101 && cast::<u8>((src[(start+2)>>3] >> (((start+2)&7)<<3))&255)==116) }
+    ensures { (result.kind==RETURN) == (end-start==6 && cast::<u8>((src[(start)>>3] >> (((start)&7)<<3))&255)==114 && cast::<u8>((src[(start+1)>>3] >> (((start+1)&7)<<3))&255)==101 && cast::<u8>((src[(start+2)>>3] >> (((start+2)&7)<<3))&255)==116 && cast::<u8>((src[(start+3)>>3] >> (((start+3)&7)<<3))&255)==117 && cast::<u8>((src[(start+4)>>3] >> (((start+4)&7)<<3))&255)==114 && cast::<u8>((src[(start+5)>>3] >> (((start+5)&7)<<3))&255)==110) }
 {
     if end-start==1 && octet(src,start)>=97 && octet(src,start)<=100 {
         return new Token {kind:NAME,value:octet(src,start),start,next:end};
@@ -76,12 +76,12 @@ pub fn lex(src:[u64;8],used:u64,cursor:u64)->Token
     ensures { (result.kind==EOF) == (result.start==used) }
     ensures { result.kind!=NAME || (result.value>=97 && result.value<=100) }
     ensures { result.kind==NAME || result.kind==NUMBER || result.value==0 }
-    ensures { forall k:u64 in 0..64 { k<cursor || k>=result.start || cast::<u8>((src[(k)/8] >> (((k)%8)*8))%256)==32 || cast::<u8>((src[(k)/8] >> (((k)%8)*8))%256)==9 || cast::<u8>((src[(k)/8] >> (((k)%8)*8))%256)==10 || cast::<u8>((src[(k)/8] >> (((k)%8)*8))%256)==13 } }
+    ensures { forall k:u64 in 0..64 { k<cursor || k>=result.start || cast::<u8>((src[(k)>>3] >> (((k)&7)<<3))&255)==32 || cast::<u8>((src[(k)>>3] >> (((k)&7)<<3))&255)==9 || cast::<u8>((src[(k)>>3] >> (((k)&7)<<3))&255)==10 || cast::<u8>((src[(k)>>3] >> (((k)&7)<<3))&255)==13 } }
 {
     let mut at:u64=cursor;
     while at<used
         invariant { cursor<=at && at<=used }
-        invariant { forall k:u64 in 0..64 { k<cursor || k>=at || cast::<u8>((src[k/8] >> ((k%8)*8))%256)==32 || cast::<u8>((src[k/8] >> ((k%8)*8))%256)==9 || cast::<u8>((src[k/8] >> ((k%8)*8))%256)==10 || cast::<u8>((src[k/8] >> ((k%8)*8))%256)==13 } }
+        invariant { forall k:u64 in 0..64 { k<cursor || k>=at || cast::<u8>((src[k>>3] >> ((k&7)<<3))&255)==32 || cast::<u8>((src[k>>3] >> ((k&7)<<3))&255)==9 || cast::<u8>((src[k>>3] >> ((k&7)<<3))&255)==10 || cast::<u8>((src[k>>3] >> ((k&7)<<3))&255)==13 } }
         decreases { used-at }
     {
         if !space(octet(src,at)) { break; }

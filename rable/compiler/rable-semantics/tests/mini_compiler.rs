@@ -182,7 +182,7 @@ impl<'a> Oracle<'a> {
     fn instruction(&mut self, op: u8, arg: u8, node: bool) -> Result<(), u8> {
         if node {
             self.nodes += 1;
-            if self.nodes > 16 {
+            if self.nodes > 8 {
                 return Err(4);
             }
         }

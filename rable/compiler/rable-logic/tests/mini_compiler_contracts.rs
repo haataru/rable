@@ -10,10 +10,10 @@ mod outcome; mod mini_ast; mod mini_lexer; mod mini_compile;
 use crate::mini_compile::Program;
 use crate::mini_compile::compile;
 #[verified] #[total] fn run(src:[u64;8],used:u64)->Program
-    ensures { result.used<=32 && result.used%2==0 }
+    ensures { result.used<=32 && (result.used&1)==0 }
     ensures { (result.error==6)==(used>64) }
     ensures { result.error==0 || result.used==0 }
-    ensures { forall k:u64 in 0..16 { k<result.used/2 || result.words[k]==0 } }
+    ensures { forall k:u64 in 0..16 { k<(result.used>>1) || result.words[k]==0 } }
 {return compile(src,used);}
 "#;
     let files = [
