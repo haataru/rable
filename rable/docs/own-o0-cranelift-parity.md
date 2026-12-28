@@ -281,3 +281,26 @@ the two original images, 3 and 15 model histories (18 total), and observed
 the normal statuses 73 and 1. The original source/proof/owner/event
 comparison and exact retained image checks are prerequisites to that
 one fixed smoke. It remains ignored; this integration never repeats it.
+
+### Isolated linked file and line evidence; normal unlinked effect feature
+
+The exact retained file-prefix caller/conditional companion and
+LineExit checked scalar callback linked-model and fixed native gates
+(fd64d2a1 and 81d0870e) remain private and explicitly ignored for native
+execution. Their original model/no-launch tests remain mandatory. The
+selected aggregate caller and checked ingress/hidden-result emitter
+2dc25672 is an unlinked source-bound emission/relocation candidate only;
+no aggregate linked report, actual machine history or physical acceptance
+is inferred. No other source route or default is selected automatically.
+
+A separate actual normal-library own-o0-effects-experimental feature
+retains a generic sealed typed Vector proof as an unlinked ET_REL data
+artifact with exact source-bound descriptor, not linked machine history
+acceptance. Its mandatory integration test enables the feature in the
+normal library without cfg(test), compares two distinct original proof
+tokens (including a changed nominal input), and never writes an image or
+invokes a generated process. The direct read-only object-reader dependency
+is pinned at existing object v0.36.7; the independently reviewed own
+linked metadata binder namespaces no longer rely on a Cranelift reexport.
+Legacy runtime/linker and shared existing object validation remain until
+their own separately verified migration.

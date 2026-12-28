@@ -763,6 +763,19 @@ jobs:
             cargo +1.100.1 test --locked -p rable-codegen --no-default-features --features own-o0-experimental --test own_o0_experimental_object -- "$case" --exact --test-threads=1
           done
 
+      - name: Require actual experimental typed effect object without launch
+        run: |
+          set -euo pipefail
+          cargo +1.100.1 check --locked -p rable-codegen --lib --no-default-features --features own-o0-effects-experimental
+          cargo +1.100.1 check --locked --release -p rable-codegen --lib --no-default-features --features own-o0-effects-experimental
+          cargo +1.100.1 clippy --locked -p rable-codegen --lib --test own_o0_effect_object --no-default-features --features own-o0-effects-experimental -- -D warnings
+          case='normal_library_emits_exact_unlinked_typed_graph_without_fixture_whitelist'
+          listed=$(cargo +1.100.1 test --locked -p rable-codegen --no-default-features --features own-o0-effects-experimental --test own_o0_effect_object -- --list)
+          ignored=$(cargo +1.100.1 test --locked -p rable-codegen --no-default-features --features own-o0-effects-experimental --test own_o0_effect_object -- --list --ignored)
+          [[ $(grep -Fxc "$case: test" <<< "$listed") == 1 ]]
+          [[ $(grep -Fxc "$case: test" <<< "$ignored" || true) == 0 ]]
+          cargo +1.100.1 test --locked -p rable-codegen --no-default-features --features own-o0-effects-experimental --test own_o0_effect_object -- "$case" --exact --test-threads=1
+
   compiler_codegen_stream_corpus:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
