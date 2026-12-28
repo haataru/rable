@@ -77,24 +77,44 @@ impl<'p> HeapAssociativeEmission<'p> {
 /// Read exact x86 instruction boundaries from the immutable bytes. The local
 /// guard branch must skip just the two-byte UD2, never a later operation. No
 /// encoder, fixup API, byte search or arbitrary branch target is used here.
-struct Reader<'a, 'p> {
-    bytes: &'a [u8],
-    plan: &'a AssociativePlan<'p>,
-    at: usize,
+pub(super) trait FrameRoles {
+    fn layout(&self) -> super::asm::FrameLayout;
+    fn marker_slot(&self) -> usize;
+    fn role_offset(&self) -> R<u32>;
+    fn role(&self, id: usize) -> R<super::asm::StackSlot>;
+}
+impl FrameRoles for AssociativePlan<'_> {
+    fn layout(&self) -> super::asm::FrameLayout {
+        self.layout()
+    }
+    fn marker_slot(&self) -> usize {
+        self.marker_slot()
+    }
+    fn role_offset(&self) -> R<u32> {
+        self.role_offset()
+    }
+    fn role(&self, id: usize) -> R<super::asm::StackSlot> {
+        self.role(id)
+    }
+}
+pub(super) struct Reader<'a, P: FrameRoles> {
+    pub(super) bytes: &'a [u8],
+    pub(super) plan: &'a P,
+    pub(super) at: usize,
 }
 #[derive(Clone, Copy)]
-enum Reg {
+pub(super) enum Reg {
     A,
     D,
 }
 #[derive(Clone, Copy)]
-enum Guard {
+pub(super) enum Guard {
     Equal,
     UnsignedAtMost,
     SignedPositive,
 }
-impl Reader<'_, '_> {
-    fn take(&mut self, exact: &[u8]) -> R<()> {
+impl<P: FrameRoles> Reader<'_, P> {
+    pub(super) fn take(&mut self, exact: &[u8]) -> R<()> {
         let end = self
             .at
             .checked_add(exact.len())
@@ -122,16 +142,16 @@ impl Reader<'_, '_> {
         }
         Ok(disp.to_le_bytes())
     }
-    fn imm(&mut self, word: u64) -> R<()> {
+    pub(super) fn imm(&mut self, word: u64) -> R<()> {
         self.take(&[0x48, 0xb8])?;
         self.take(&word.to_le_bytes())
     }
-    fn load(&mut self, role: usize) -> R<()> {
+    pub(super) fn load(&mut self, role: usize) -> R<()> {
         let disp = self.physical(role)?;
         self.take(&[0x48, 0x8b, 0x85])?;
         self.take(&disp)
     }
-    fn store(&mut self, role: usize, reg: Reg) -> R<()> {
+    pub(super) fn store(&mut self, role: usize, reg: Reg) -> R<()> {
         let disp = self.physical(role)?;
         let modrm = match reg {
             Reg::A => 0x85,
@@ -140,7 +160,7 @@ impl Reader<'_, '_> {
         self.take(&[0x48, 0x89, modrm])?;
         self.take(&disp)
     }
-    fn guard(&mut self, word: u64, kind: Guard) -> R<()> {
+    pub(super) fn guard(&mut self, word: u64, kind: Guard) -> R<()> {
         self.take(&[0x48, 0xb9])?;
         self.take(&word.to_le_bytes())?;
         self.take(&[0x48, 0x39, 0xc8])?;
@@ -151,15 +171,15 @@ impl Reader<'_, '_> {
         };
         self.take(&[0x0f, cc, 2, 0, 0, 0, 0x0f, 0x0b])
     }
-    fn live(&mut self, role: usize) -> R<()> {
+    pub(super) fn live(&mut self, role: usize) -> R<()> {
         self.load(role)?;
         self.guard(0, Guard::SignedPositive)
     }
-    fn vacant(&mut self, role: usize) -> R<()> {
+    pub(super) fn vacant(&mut self, role: usize) -> R<()> {
         self.load(role)?;
         self.guard(0, Guard::Equal)
     }
-    fn canonical(&mut self, kind: ScalarKind) -> R<()> {
+    pub(super) fn canonical(&mut self, kind: ScalarKind) -> R<()> {
         match kind {
             ScalarKind::Bool => self.guard(1, Guard::UnsignedAtMost),
             ScalarKind::U8 => self.guard(255, Guard::UnsignedAtMost),
@@ -167,7 +187,7 @@ impl Reader<'_, '_> {
             ScalarKind::U64 => Ok(()),
         }
     }
-    fn initialize(&mut self) -> R<()> {
+    pub(super) fn initialize(&mut self) -> R<()> {
         self.take(&[0x55, 0x48, 0x89, 0xe5, 0x48, 0x81, 0xec])?;
         self.take(&self.plan.layout().frame_bytes().to_le_bytes())?;
         self.imm(0)?;
@@ -176,6 +196,8 @@ impl Reader<'_, '_> {
         }
         Ok(())
     }
+}
+impl Reader<'_, AssociativePlan<'_>> {
     fn argument(&mut self, arg: Arg, position: usize) -> R<()> {
         match arg {
             Arg::Owner(role) => self.live(role)?,

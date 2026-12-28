@@ -284,6 +284,12 @@ pub(super) enum Flavor {
         entry_id: usize,
         set: bool,
     },
+    /// Original tiered/typed Map only. Typed owner kinds remain in caller proof metadata; runtime imports use the unchanged full-word wire ABI.
+    HeapWideMap {
+        entry_id: usize,
+        typed: bool,
+        slots: u64,
+    },
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct RelocText<'a> {
@@ -341,7 +347,10 @@ impl RelocObject {
 }
 
 fn bounds(input: RelocText<'_>) -> Result<(), String> {
-    let catalog_limit = if matches!(input.flavor, Flavor::HeapAssociative { .. }) {
+    let catalog_limit = if matches!(
+        input.flavor,
+        Flavor::HeapAssociative { .. } | Flavor::HeapWideMap { .. }
+    ) {
         87
     } else if matches!(
         input.flavor,
@@ -446,6 +455,48 @@ fn bounds(input: RelocText<'_>) -> Result<(), String> {
                 if runtime == RuntimeImport::Write || i.signature != runtime.signature() {
                     return Err("O0 resource graph fixed runtime role ABI differs".into());
                 }
+            }
+        }
+        Flavor::HeapWideMap {
+            entry_id,
+            typed,
+            slots,
+        } => {
+            let sites = if slots == 4096 { 16 } else { 64 };
+            if entry_id != 0
+                || !matches!(slots, 8 | 16 | 64 | 256 | 4096)
+                || typed && slots != 8
+                || input.definitions.len() != 1
+                || exports.len() != 1
+                || exports[0].id != entry_id
+                || !exports[0].signature.params.is_empty()
+                || !(exports[0].signature.result == Word::U64
+                    || typed
+                        && matches!(
+                            exports[0].signature.result,
+                            Word::Bool | Word::U8 | Word::I16
+                        ))
+                || imports.is_empty()
+                || input.calls.len() > sites
+            {
+                return Err("O0 fixed tiered/typed Map entry/import extent differs".into());
+            }
+            for i in input.imports {
+                let runtime = HeapRuntimeImport::from_id(i.id)
+                    .ok_or("O0 unknown tiered Map runtime import")?;
+                if runtime.signature(false).as_ref() != Some(&i.signature) {
+                    return Err("O0 tiered Map exact wire signature differs".into());
+                }
+            }
+            if input.calls.iter().any(|c| {
+                c.caller != entry_id
+                    || c.block != 0
+                    || c.statement >= sites
+                    || !imports.contains_key(&c.callee)
+            }) {
+                return Err(
+                    "O0 tiered Map caller must use exact linear source runtime sites".into(),
+                );
             }
         }
         Flavor::HeapAssociative { entry_id, set } => {
@@ -647,7 +698,8 @@ fn bounds(input: RelocText<'_>) -> Result<(), String> {
 }
 
 fn name(id: usize, global: bool, flavor: Flavor) -> String {
-    if let Flavor::HeapAssociative { entry_id, .. } = flavor {
+    if let Flavor::HeapAssociative { entry_id, .. } | Flavor::HeapWideMap { entry_id, .. } = flavor
+    {
         if id == entry_id {
             return "rable_main".into();
         }

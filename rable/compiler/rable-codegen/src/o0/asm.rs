@@ -4,6 +4,7 @@
 //! source checking, machine validation and ELF packaging are separate.
 
 pub(super) mod heap_associative;
+pub(super) mod wide_map;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;

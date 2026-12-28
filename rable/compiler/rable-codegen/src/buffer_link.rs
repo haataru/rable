@@ -248,6 +248,16 @@ pub(super) fn validate_narrow_heap_runtime(bytes: &[u8], set: bool) -> Result<()
     }
 }
 
+/// Reuse the exact original fixed-tier validator; there is no new runtime
+/// implementation or user-selected marker. Call only with a sealed source tier.
+#[cfg(test)]
+pub(super) fn validate_tier_heap_runtime(
+    bytes: &[u8],
+    tier: HeapMapRuntimeTier,
+) -> Result<(), String> {
+    validate_object_kind(bytes, &BTreeSet::new(), &map_exports(), Some(tier.slots()))
+}
+
 pub(super) fn compile_heap_map_runtime() -> Result<Vec<u8>, String> {
     compile_heap_map_runtime_tier(HeapMapRuntimeTier::Slots8)
 }
