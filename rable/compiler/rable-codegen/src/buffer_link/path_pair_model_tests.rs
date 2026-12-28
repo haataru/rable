@@ -23,7 +23,7 @@ fn same_retained_compiler_decodes_runtime_file_sources_without_launch() {
     let source = source_project::modules();
     let plan = lower_path_image_project(&source).expect("fixed original project");
     assert_eq!(plan.project_modules(), Some(source.as_slice()));
-    let verified = verify_path_image(&plan).expect("exact source contracts");
+    let proof = std::sync::OnceLock::new();
     let (bytes, catalog) = compiler.checked_catalog().unwrap();
     let mut generated = Vec::new();
     for (input, diag, create) in [
@@ -55,7 +55,9 @@ fn same_retained_compiler_decodes_runtime_file_sources_without_launch() {
         };
         let observed = model_closed_path_image_elf(bytes, 5_000_000, catalog.plan(), policy)
             .unwrap_or_else(|e| panic!("fixed {input:?} {create:?}: {e}"));
-        compare_path_image_transport(&verified, policy, &observed.transport).unwrap();
+        let verified =
+            proof.get_or_init(|| verify_path_image(&plan).expect("exact source contracts"));
+        compare_path_image_transport(verified, policy, &observed.transport).unwrap();
         assert_eq!(observed.exit_arg, Some(diag));
         assert!(observed.live_buffers.is_empty());
         if diag == 0 {
