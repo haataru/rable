@@ -96,6 +96,121 @@ struct ScalarCompanion<'a> {
     abi: ScalarAbi,
     object: Vec<u8>,
 }
+
+use rable_mir::{
+    canonical_program::{BodyKind, CallKind, CallSite, CanonicalProgram},
+    resource_program as rp,
+};
+
+impl Word {
+    fn from_resource(ty: rp::ScalarType) -> Self {
+        match ty {
+            rp::ScalarType::U8 => Self::U8,
+            rp::ScalarType::U64 => Self::U64,
+            rp::ScalarType::Bool => Self::Bool,
+        }
+    }
+}
+
+// First private bridge admission binds one *stored* call in the same source
+// catalog. It deliberately does not choose a call by name or by comparing
+// signatures alone. This is the ordinary companion's authority only, not a
+// proof of the resource histories or permission to link a mixed executable.
+struct BoundCanonicalCompanion<'source, 'proof> {
+    source: &'source CanonicalProgram,
+    site: CallSite,
+    arguments: Vec<rp::Operand>,
+    destination: usize,
+    ordinary: ScalarCompanion<'proof>,
+}
+impl<'source, 'proof> BoundCanonicalCompanion<'source, 'proof> {
+    fn prepare(
+        source: &'source CanonicalProgram,
+        proof: &'proof VerifiedProgram,
+    ) -> Result<Self, String> {
+        source
+            .check_reconstruction()
+            .map_err(|why| format!("exact mixed source reconstruction: {why:?}"))?;
+        let sites = source
+            .calls()
+            .iter()
+            .filter(|site| site.kind == CallKind::ResourceToPure)
+            .copied()
+            .collect::<Vec<_>>();
+        let [site] = sites.as_slice() else {
+            return Err(
+                "first mixed native bridge requires exactly one stored cross-domain call".into(),
+            );
+        };
+        let site = *site;
+        // The first caller is the resource entry. No assumptions about other
+        // resource frames or reachability grant native authority here.
+        if site.caller != source.entry_id() {
+            return Err("first mixed scalar bridge requires direct resource entry caller".into());
+        }
+        let function = source
+            .functions()
+            .get(site.callee)
+            .ok_or("mixed companion function absent")?;
+        let index = source
+            .pure_function_index(site.callee)
+            .ok_or("mixed companion is not ordinary MIR")?;
+        if function.id() != site.callee || function.body() != (BodyKind::Pure { mir_index: index })
+        {
+            return Err("mixed companion global source identity differs".into());
+        }
+        let caller = source
+            .resource_function(site.caller)
+            .ok_or("mixed scalar caller is not resource CFG")?;
+        let op = caller
+            .blocks
+            .get(site.block)
+            .and_then(|b| b.ops.get(site.operation));
+        let Some(rp::ResourceOp::Call {
+            callee,
+            args,
+            dest: rp::CallDest::Scalar(destination),
+        }) = op
+        else {
+            return Err("mixed scalar site does not bind exact scalar call".into());
+        };
+        if *callee != site.callee {
+            return Err("mixed scalar site resolved call identity differs".into());
+        }
+        let word_of_local = |id: usize| match caller.locals.get(id).map(|local| local.kind) {
+            Some(rp::LocalKind::Scalar(ty)) => Ok(Word::from_resource(ty)),
+            _ => Err("mixed scalar boundary cannot carry owner or borrow"),
+        };
+        let mut arguments = Vec::new();
+        let mut words = Vec::new();
+        for arg in args {
+            let rp::CallArg::Scalar(value) = *arg else {
+                return Err("mixed scalar call cannot carry an ownership binding".into());
+            };
+            words.push(match value {
+                rp::Operand::Local(id) => word_of_local(id)?,
+                rp::Operand::U8(_) => Word::U8,
+                rp::Operand::U64(_) => Word::U64,
+                rp::Operand::Bool(_) => Word::Bool,
+            });
+            arguments.push(value);
+        }
+        let ordinary = ScalarCompanion::prepare(source.pure_program(), proof, index)?;
+        if ordinary.function().name != function.name()
+            || ordinary.abi.params != words
+            || ordinary.abi.result != word_of_local(*destination)?
+        {
+            return Err("mixed companion call operand/result ABI differs".into());
+        }
+        Ok(Self {
+            source,
+            site,
+            arguments,
+            destination: *destination,
+            ordinary,
+        })
+    }
+}
 impl<'a> ScalarCompanion<'a> {
     fn prepare(
         ordinary: &Program,
@@ -212,6 +327,27 @@ mod tests {
         { if gate { return nested(x); } else { return 42; } }
     "#;
 
+    // Interleaved global IDs differ from ordinary MIR indices. The ordinary
+    // nested helper uses multiplication unavailable to the resource CFG.
+    const MIXED_SOURCE: &str = r#"
+        #[verified] #[total] fn rate(n:u64)->u64 ensures {result==0||result==73}
+        {if n==1{return n*73;}else{return 0;}}
+        #[verified] fn main()->u64 effects [Alloc] ensures {result==0||result==73}
+        {
+            let mut v:Vec<u8>=vec_empty::<u8>();
+            let ok:bool=vec_try_reserve(&mut v,1);
+            if ok {} else {vec_drop(v);return 0;}
+            let pushed:bool=vec_try_push(&mut v,42);
+            if pushed {} else {vec_drop(v);return 0;}
+            let count:u64=vec_len(&v);
+            let code:u64=score(count);
+            vec_drop(v);
+            return code;
+        }
+        #[verified] #[total] fn score(n:u64)->u64 ensures {result==0||result==73}
+        {return rate(n);}
+    "#;
+
     fn parsed(source: &str) -> Program {
         rable_mir::lower(&rable_syntax::parse(source).unwrap()).unwrap()
     }
@@ -316,5 +452,52 @@ mod tests {
             let proof = rable_logic::verify(&p).verified.unwrap();
             assert!(ScalarCompanion::prepare(&p, &proof, 0).is_err(), "{source}");
         }
+    }
+
+    #[test]
+    fn canonical_companion_binds_exact_global_source_site_and_scalar_operands() {
+        use rable_mir::canonical_program::lower_source;
+        let graph = lower_source(MIXED_SOURCE).unwrap();
+        let proof = rable_logic::verify(graph.pure_program()).verified.unwrap();
+        let bound = BoundCanonicalCompanion::prepare(&graph, &proof).unwrap();
+        assert!(std::ptr::eq(bound.source, &graph));
+        assert_eq!(bound.source.source(), MIXED_SOURCE);
+        assert_eq!(bound.site.caller, 1);
+        assert_eq!(bound.site.callee, 2);
+        assert_eq!(bound.ordinary.index, 1);
+        assert_eq!(bound.ordinary.function().name, "score");
+        assert_eq!(bound.ordinary.abi.params, [Word::U64]);
+        assert_eq!(bound.ordinary.abi.result, Word::U64);
+        let body = graph.resource_function(1).unwrap();
+        let rp::ResourceOp::Call {
+            callee: 2,
+            args,
+            dest: rp::CallDest::Scalar(dest),
+        } = &body.blocks[bound.site.block].ops[bound.site.operation]
+        else {
+            panic!("expected actual stored canonical scalar call")
+        };
+        assert_eq!(*dest, bound.destination);
+        assert_eq!(args, &[rp::CallArg::Scalar(bound.arguments[0])]);
+        assert!(matches!(
+            bound.arguments.as_slice(),
+            [rp::Operand::Local(_)]
+        ));
+        for (n, expected) in [(0, 0), (1, 73), (2, 0), (u64::MAX, 0)] {
+            assert_eq!(bound.ordinary.reference(&[n]).unwrap(), expected);
+        }
+        // A modified pure body requires a new ordinary proof even though the
+        // global call identity and scalar ABI still agree.
+        let changed = lower_source(&MIXED_SOURCE.replace("73", "74")).unwrap();
+        assert!(BoundCanonicalCompanion::prepare(&changed, &proof).is_err());
+        // Multiple stored cross-domain sites are outside this first bridge;
+        // no guessing a preferred call and no fallback to another route.
+        let duplicated = MIXED_SOURCE.replace(
+            "let code:u64=score(count);",
+            "let unused:u64=score(count); let code:u64=score(count);",
+        );
+        let graph = lower_source(&duplicated).unwrap();
+        let proof = rable_logic::verify(graph.pure_program()).verified.unwrap();
+        assert!(BoundCanonicalCompanion::prepare(&graph, &proof).is_err());
     }
 }
