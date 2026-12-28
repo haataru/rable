@@ -5,6 +5,7 @@ mod asm;
 mod call_lower;
 mod copy_abi;
 mod copy_emit;
+mod copy_fixed_smoke;
 mod copy_lower;
 mod copy_validate;
 mod direct;
