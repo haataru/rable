@@ -350,7 +350,10 @@ pub use rable_x86_model::{
 };
 
 #[doc(hidden)]
-pub use rable_x86_model::{CopyDynamicArm, CopyDynamicStage, model_closed_o0_dynamic_copy_elf};
+pub use rable_x86_model::{
+    CopyDynamicArm, CopyDynamicStage, CopySumGuard, model_closed_o0_dynamic_copy_elf,
+    model_closed_o0_sum_copy_elf,
+};
 
 /// Opt-in finite-width direct source trace; old scalar route stays narrow.
 #[doc(hidden)]
@@ -413,3 +416,15 @@ pub use rable_x86_model::implicit_byte_owner as implicit_machine;
 pub use rable_x86_model::implicit_file_owner as implicit_file_machine;
 #[doc(hidden)]
 pub use rable_x86_model::stream_owner_cutpoints as stream_machine;
+
+#[doc(hidden)]
+pub use rable_x86_model::{
+    FixedSharedArrayObservation, FixedSharedArrayOp, FixedSharedArrayPlan, FixedSharedRead,
+    model_closed_o0_fixed_shared_array,
+};
+
+#[doc(hidden)]
+pub use rable_x86_model::{
+    SharedSliceLeaf, SharedSliceObservation, SharedSliceOp, SharedSlicePlan, SharedSliceRead,
+    model_closed_o0_shared_slice_elf,
+};

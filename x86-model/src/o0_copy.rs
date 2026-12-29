@@ -29,6 +29,16 @@ pub struct CopyMachineStage {
     pub dest: Option<usize>,
     pub fills: Vec<CopyMachineFill>,
 }
+/// Exact local nominal sum payload access witness. The source verifier
+/// independently binds the tag, variant and payload slot.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CopySumGuard {
+    pub stage: usize,
+    pub start: usize,
+    pub tag_slot: usize,
+    pub variant: u64,
+    pub payload_slot: usize,
+}
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CopyDynamicArm {
     pub index: usize,
@@ -342,6 +352,7 @@ fn catalog(
     image: &Image<'_>,
     plan: &CopyMachinePlan,
     dynamic: &[CopyDynamicStage],
+    sum: &[CopySumGuard],
 ) -> Result<BTreeMap<usize, Instruction>, String> {
     if bytes.len() < 194 || bytes.len() > 1024 * 1024 {
         return err("Copy image extent");
@@ -394,6 +405,25 @@ fn catalog(
     let mut ids = BTreeSet::new();
     let mut used_dispatch = BTreeSet::new();
     let mut trap_branches = vec![];
+    let mut used_sum = BTreeSet::new();
+    // Bound the opt-in witness by the same source node/guard budget and
+    // index it once. A large unrelated guard list must not be rescanned
+    // for every scalar fill, and repeated source PCs cannot be authority.
+    if sum.len() > 16_384 {
+        return err("Copy nominal sum guard budget");
+    }
+    let mut sum_by_stage = BTreeMap::<usize, BTreeMap<usize, &CopySumGuard>>::new();
+    for g in sum {
+        if g.start >= total
+            || sum_by_stage
+                .entry(g.stage)
+                .or_default()
+                .insert(g.start, g)
+                .is_some()
+        {
+            return err("Copy nominal sum guard identity/extent");
+        }
+    }
     let target = |n: usize| {
         plan.width
             .block_offsets
@@ -471,6 +501,51 @@ fn catalog(
                     CopyMachineFillKind::Scalar { reads } => {
                         if fill.words != 1 {
                             return err("Copy scalar fill extent");
+                        }
+                        // This opt-in extension accepts exactly one decoded
+                        // tag check and immediately guarded payload read per
+                        // witness, within its original scalar fill.
+                        for g in sum_by_stage
+                            .get(&stage.id)
+                            .into_iter()
+                            .flat_map(|by_start| {
+                                by_start.range(fill.start..fill.end).map(|(_, g)| *g)
+                            })
+                        {
+                            let end = g.start.checked_add(33).ok_or("sum guard extent")?;
+                            if end > fill.end
+                                || g.tag_slot >= plan.local_words
+                                || g.payload_slot >= plan.local_words
+                                || g.tag_slot >= g.payload_slot
+                                || g.variant > 15
+                                || !used_sum.insert(g.start)
+                            {
+                                return err("sum guard local role or extent");
+                            }
+                            let a = region(&code, g.start, end)?;
+                            if a.len() != 5 {
+                                return err("sum guard instruction count");
+                            }
+                            load_store(&a[0], false, g.tag_slot)?;
+                            if a[1].mnemonic() != M::Mov
+                                || a[1].len() != 10
+                                || a[1].op0_register() != R::RCX
+                                || a[1].op1_kind() != K::Immediate64
+                                || a[1].immediate64() != g.variant
+                                || a[2].mnemonic() != M::Cmp
+                                || a[2].len() != 3
+                                || a[2].op0_register() != R::RAX
+                                || a[2].op1_register() != R::RCX
+                                || a[3].mnemonic() != M::Jne
+                                || a[3].len() != 6
+                                || Cpu::target(&a[3])?
+                                    != BODY
+                                        + plan.width.trap_offset.ok_or("sum trap absent")? as u64
+                            {
+                                return err("sum actual active tag guard differs");
+                            }
+                            load_store(&a[4], false, g.payload_slot)?;
+                            trap_branches.push((a[3].ip() - BODY) as usize);
                         }
                         let (last, body) = ins.split_last().ok_or("Copy scalar fill empty")?;
                         load_store(last, true, stagebase + fill.to)?;
@@ -559,6 +634,9 @@ fn catalog(
     if used_dispatch.len() != dynamic.len() {
         return err("Copy extra dynamic dispatch metadata");
     }
+    if used_sum.len() != sum.len() {
+        return err("Copy extra nominal sum guard metadata");
+    }
     check_width_with_dispatch_traps(bytes, &plan.width, &trap_branches)?;
     Ok(code)
 }
@@ -586,7 +664,7 @@ pub fn model_closed_o0_copy_elf(
     fuel: u64,
     plan: &CopyMachinePlan,
 ) -> Result<CopyMachineObservation, String> {
-    model_copy(bytes, fuel, plan, &[])
+    model_copy(bytes, fuel, plan, &[], &[])
 }
 #[doc(hidden)]
 pub fn model_closed_o0_dynamic_copy_elf(
@@ -598,19 +676,29 @@ pub fn model_closed_o0_dynamic_copy_elf(
     if dynamic.is_empty() {
         return err("dynamic Copy requires at least one source dispatch");
     }
-    model_copy(bytes, fuel, plan, dynamic)
+    model_copy(bytes, fuel, plan, dynamic, &[])
+}
+#[doc(hidden)]
+pub fn model_closed_o0_sum_copy_elf(
+    bytes: &[u8],
+    fuel: u64,
+    plan: &CopyMachinePlan,
+    sum: &[CopySumGuard],
+) -> Result<CopyMachineObservation, String> {
+    model_copy(bytes, fuel, plan, &[], sum)
 }
 fn model_copy(
     bytes: &[u8],
     fuel: u64,
     plan: &CopyMachinePlan,
     dynamic: &[CopyDynamicStage],
+    sum: &[CopySumGuard],
 ) -> Result<CopyMachineObservation, String> {
     if fuel > 100_000 {
         return err("Copy bounded fuel");
     }
     let image = Image::new(bytes, None)?;
-    let code = catalog(bytes, &image, plan, dynamic)?;
+    let code = catalog(bytes, &image, plan, dynamic, sum)?;
     let mut cpu = Cpu {
         r: [Reg::default(); 16],
         stack: BTreeMap::new(),

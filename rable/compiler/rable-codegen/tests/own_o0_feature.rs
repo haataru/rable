@@ -237,3 +237,102 @@ fn normal_library_copy_routes_retain_full_stage_and_selected_index_chronology() 
         ));
     }
 }
+
+#[test]
+fn normal_library_sum_and_fixed_shared_array_routes_retain_exact_source_observations() {
+    use OwnO0Route::*;
+    use rable_semantics::CopyMachineEvent;
+    let source="enum Reply { Empty, Fail(u8), Ok(i16,bool) }
+      #[verified] #[total] fn main()->i16 ensures{result==301}{
+        let mut r:Reply=Reply::Ok(301,true);let b:Reply=r;r=Reply::Fail(7);
+        match b {Reply::Empty=>{return 0;},Reply::Fail(code)=>{return 1;},Reply::Ok(value,ready)=>{if ready{return value;}return 2;}}
+      }";
+    let sum = proof(source);
+    let image = compile_experimental_own_o0(&sum, NominalSumCopy).unwrap();
+    assert_eq!(image.route(), NominalSumCopy);
+    assert_eq!(image.full_return_word(), 301);
+    assert_eq!(image.modeled_exit_status(), 45);
+    assert_eq!(&image.bytes()[..4], b"\x7fELF");
+    assert_eq!(
+        image.bytes(),
+        compile_experimental_own_o0(&sum, NominalSumCopy)
+            .unwrap()
+            .bytes()
+    );
+    let events = &image.copy_observation().unwrap().events;
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e,CopyMachineEvent::Stage{rhs,..} if rhs==&[2,0,301,1]))
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e,CopyMachineEvent::Stage{rhs,..} if rhs==&[1,7,0,0]))
+    );
+    assert!(image.direct_observation().is_none());
+    assert!(image.loop_observation().is_none());
+    assert!(image.shared_array_observation().is_none());
+    image.check_binding(&sum, NominalSumCopy).unwrap();
+    assert!(image.check_binding(&proof(source), NominalSumCopy).is_err());
+    assert!(image.check_binding(&sum, FixedCopy).is_err());
+    for route in [ClosedWidth, FixedCopy, DynamicCopy, FixedSharedArray] {
+        assert!(matches!(
+            compile_experimental_own_o0(&sum, route),
+            Err(OwnO0Error::RouteRejected(_))
+        ));
+    }
+
+    let source="#[total] fn read(a:&[u64;3])->u64 ensures{result==(*a)[1]}{return (*a)[1];}
+      #[verified] #[total] fn main()->u64 ensures{result==18446744073709551615}{
+        let a:[u64;3]=[1,73,3];let b:[u64;3]=[4,18446744073709551615,6];let x:u64=read(&a);let y:u64=read(&b);return read(&b);
+      }";
+    let shared = proof(source);
+    let image = compile_experimental_own_o0(&shared, FixedSharedArray).unwrap();
+    assert_eq!(image.route(), FixedSharedArray);
+    assert_eq!(image.full_return_word(), u64::MAX);
+    assert_eq!(image.modeled_exit_status(), 255);
+    assert_eq!(&image.bytes()[..4], b"\x7fELF");
+    assert_eq!(
+        image.bytes(),
+        compile_experimental_own_o0(&shared, FixedSharedArray)
+            .unwrap()
+            .bytes()
+    );
+    let reads = &image.shared_array_observation().unwrap().reads;
+    assert_eq!(
+        reads
+            .iter()
+            .map(|r| (r.words.clone(), r.index, r.result))
+            .collect::<Vec<_>>(),
+        [
+            (vec![1, 73, 3], 1, 73),
+            (vec![4, u64::MAX, 6], 1, u64::MAX),
+            (vec![4, u64::MAX, 6], 1, u64::MAX)
+        ]
+    );
+    assert_ne!(reads[0].owner, reads[1].owner);
+    assert_eq!(reads[1].owner, reads[2].owner);
+    assert!(image.direct_observation().is_none());
+    assert!(image.loop_observation().is_none());
+    assert!(image.copy_observation().is_none());
+    image.check_binding(&shared, FixedSharedArray).unwrap();
+    assert!(
+        image
+            .check_binding(&proof(source), FixedSharedArray)
+            .is_err()
+    );
+    assert!(image.check_binding(&shared, NominalSumCopy).is_err());
+    for route in [ClosedScalarDirect, WideDirect, FixedCopy, NominalSumCopy] {
+        assert!(matches!(
+            compile_experimental_own_o0(&shared, route),
+            Err(OwnO0Error::RouteRejected(_))
+        ));
+    }
+    let dynamic=proof("#[total] fn measure(s:&[u8])->u64 ensures{result==(*s).len()}{return (*s).len();}
+      #[verified] #[total] fn main()->u64 ensures{result==2}{let a:[u8;2]=[1,2];return measure(&a[0..2]);}");
+    assert!(matches!(
+        compile_experimental_own_o0(&dynamic, FixedSharedArray),
+        Err(OwnO0Error::RouteRejected(_))
+    ));
+}

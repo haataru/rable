@@ -19,6 +19,11 @@ use std::fmt;
 #[cfg(any(test, feature = "own-o0-experimental"))]
 #[path = "asm/copy_stack.rs"]
 mod copy_stack;
+#[cfg(any(test, feature = "own-o0-experimental"))]
+#[path = "asm/shared_array.rs"]
+mod shared_array;
+#[cfg(any(test, feature = "own-o0-experimental"))]
+pub(super) use shared_array::{AscendingArray, SharedArrayCell};
 #[cfg(test)]
 #[path = "asm/fold_frame.rs"]
 pub(super) mod fold_frame;
