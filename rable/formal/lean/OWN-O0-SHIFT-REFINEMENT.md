@@ -42,13 +42,46 @@ and RCX values and the failure/fallthrough PC, not an exit byte.
 - No proof of the Rust compiler or Rust x86 decoder implementation, real
   CPU implementation, surrounding programs, flags after the shift,
   other instructions, or arbitrary memory is claimed.
-- The literal accepted packet and rejected mutated packets are
-  diagnostic bytes, not actual output from a compiled executable. A
-  future second acceptance gate should supply retained real emitted
-  bytes and exact proof-derived source binding to the Lean checker
-  directly, through a bounded data-only representation. Merely adding
-  the theorem does not prove that the current Rust lowering always emits
-  the accepted packet.
+- The literal diagnostics in the theorem file are separate from the
+  actual retained-image bridge described below. Neither proves that
+  every accepted Rust lowering always emits an admitted packet.
+
+## Retained actual-byte bridge
+
+The exact test
+`o0::width_validate::tests::exact_original_u8_shift_packet_data_for_lean_no_launch`
+verifies one original closed source, with an adjacent checked u8 left
+shift of two locals (u8, u64). It retains an actual emitted ELF in memory,
+validates that same image through the independent decoded model and the
+original MIR interpreter, and selects the unique original source-bound
+guard region. It independently derives the expected private scratch
+offset from the original dense-local count and checks the actual three
+adjacent operand staging instructions, the declared failure destination,
+and the actual UD2 bytes there.
+
+The test exports a single versioned line of bounded decimal data:
+absolute packet/failure addresses, frame extent, original local count,
+two operand local identities, original guard block/statement/check
+identities, and the 36 retained bytes. It does not construct an ELF packet
+for the checker, generate Lean source, or execute the ELF. The Lean binary
+parser independently extracts the signed displacements from that packet,
+derives the scratch location from the supplied source local count, and
+requires exact admission. Lean's universal theorem
+`accepted_record_refines` ties successful record admission to the local
+source/machine refinement. Rust's proof binding itself is still trusted
+to supply the correct source identities and surrounding frame.
+
+The bridge script requires the single exact Rust test to pass, then
+invokes the independent Lean data checker with the retained record and
+eight altered records: guard opcode, full count bound, branch displacement,
+scratch displacement, shift opcode, missing normalization, trap binding,
+and local-count binding. Each alteration must return the explicit
+rejection marker. The original source- and machine-level checks remain.
+This is one real source-bound packet, not all emitted images or widths.
+
+Run `bash formal/lean/check-own-o0-shift-bridge.sh` from the rable
+workspace (pinned Rust 1.100.1 and Lean 4.19.0). Both proof and bridge
+checks are required in the Lean CI job.
 
 Run `bash formal/lean/check-own-o0-shift-refinement.sh` from the rable
 workspace (pinned Lean 4.19.0). It is Lean-only, uses the existing
