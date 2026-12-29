@@ -2,7 +2,9 @@
 //! ordinary callback closure. No synthetic graph, old gate expansion, machine
 //! emission, or I/O admission. Preserve real requires and aggregate blockers.
 use super::word_width::{MathValue, WordKind};
-use rable_logic::{LineAbiObservation, LineExitProof, LineReportStatusProof, VerifiedProgram};
+#[cfg(test)]
+use rable_logic::LineReportStatusProof;
+use rable_logic::{LineAbiObservation, LineExitProof, VerifiedProgram};
 use rable_mir::{BinOp, Expr, ExprKind, Function, Statement, Terminator, Ty, UnOp};
 use rable_semantics::bounded_line_reference::{LineObservation, ReadOutcome, observe};
 use std::collections::{BTreeMap, BTreeSet};
@@ -17,17 +19,20 @@ fn word(ty: &Ty) -> R<WordKind> {
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Source<'p> {
     Exit(&'p LineExitProof),
+    #[cfg(test)]
     Report(&'p LineReportStatusProof),
 }
 impl<'p> Source<'p> {
     fn ordinary(self) -> R<&'p VerifiedProgram> {
         match self {
             Self::Exit(p) => p.checked_ordinary(),
+            #[cfg(test)]
             Self::Report(p) => p.checked_ordinary(),
         }
     }
     fn formals(self) -> Vec<Ty> {
         let mut params = vec![Ty::U64, Ty::U64, Ty::U64, Ty::U8];
+        #[cfg(test)]
         if matches!(self, Self::Report(_)) {
             params.push(Ty::U8);
         }
@@ -286,10 +291,15 @@ pub(super) fn prepare(source: Source<'_>) -> R<Plan<'_>> {
         .iter()
         .position(|f| std::ptr::eq(f, fixed))
         .ok_or_else(|| err("exact normalized main absent"))?;
-    if let Source::Exit(p) = source
-        && (p.abi().plan().entry_index() != selected || p.abi().plan().checked_entry()? != fixed)
-    {
-        return Err(err("exact original line exit entry differs"));
+    match source {
+        Source::Exit(p) => {
+            if p.abi().plan().entry_index() != selected || p.abi().plan().checked_entry()? != fixed
+            {
+                return Err(err("exact original line exit entry differs"));
+            }
+        }
+        #[cfg(test)]
+        Source::Report(_) => {}
     }
     if fixed.ret != Ty::U64
         || !fixed.total
@@ -516,6 +526,7 @@ pub(super) struct Observation<'a> {
     pub(super) input: LineObservation<'a>,
     pub(super) fields: Vec<u64>,
     pub(super) calls: Vec<(Vec<u64>, u64)>,
+    #[cfg(test)]
     pub(super) target: Vec<u8>,
 }
 impl Plan<'_> {
@@ -544,6 +555,7 @@ impl Plan<'_> {
                 }
                 vec![r.result]
             }
+            #[cfg(test)]
             Source::Report(p) => {
                 let r = p
                     .source()
@@ -592,6 +604,7 @@ impl Plan<'_> {
                 calls.push((args, want));
             }
         }
+        #[cfg(test)]
         let target = if fields.len() == 4 {
             let mut b = fields[0].to_le_bytes().to_vec();
             b.extend(fields[1].to_le_bytes());
@@ -604,6 +617,7 @@ impl Plan<'_> {
             input,
             fields,
             calls,
+            #[cfg(test)]
             target,
         })
     }

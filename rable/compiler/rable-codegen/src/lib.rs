@@ -55,6 +55,12 @@ pub use o0::experimental_scoped::{
     OwnO0ScopedObject, OwnO0ScopedObjectRoute, OwnO0ScopedProof,
     compile_experimental_own_scoped_object,
 };
+#[cfg(all(
+    feature = "own-o0-line-model",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::line_exit_linked::{OwnO0LineStdioModelReport, validate_experimental_own_line_stdio};
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod path_pair_start_fixture;
 mod scalar_entry;

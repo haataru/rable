@@ -3,12 +3,12 @@
 //! must be implemented independently before it can enter this route.
 use super::{
     asm::{FunctionId, FunctionRange, link_functions},
+    checked_scalar_wrapper::{IngressGuard, line_scalar_wrapper},
     line_callback_plan::{ScalarLine, Source},
     line_contract_emit::{ContractEmission, GuardKind},
     object::SCALAR_WRAPPER_ID,
+    reloc_object::word,
     reloc_object::{CallSite as ObjectCall, Definition, Flavor, RelocObject, RelocText, Signature},
-    selected_companion::{IngressGuard, line_scalar_wrapper},
-    verified_link::word,
     wide_direct::{RawWideEmission, WideFunction, WideLinkedSite, emit_line_scalar},
     word_width::{Signedness, Width, WordKind},
 };
@@ -208,6 +208,7 @@ impl<'p> Candidate<'p> {
         candidate.check_layout()?;
         Ok(candidate)
     }
+    #[cfg(test)]
     pub(super) fn bytes(&self) -> &[u8] {
         &self.bytes
     }
@@ -246,9 +247,11 @@ impl<'p> Candidate<'p> {
     pub(super) fn selected(&self) -> usize {
         self.line.plan().selected
     }
+    #[cfg(test)]
     pub(super) fn contracts(&self) -> &BTreeMap<usize, ContractEmission> {
         &self.contracts
     }
+    #[cfg(test)]
     pub(super) fn ranges(&self) -> &[FunctionRange] {
         &self.ranges
     }

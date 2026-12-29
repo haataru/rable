@@ -14,6 +14,8 @@ mod byte_stdio_model;
 mod call_lower;
 #[cfg(test)]
 mod checked_copy_companion;
+#[cfg(any(test, feature = "own-o0-line-model"))]
+mod checked_scalar_wrapper;
 #[cfg(test)]
 mod conditional_copy_project;
 #[cfg(any(test, feature = "own-o0-experimental"))]
@@ -107,14 +109,14 @@ mod implicit_file_owner_threshold;
 mod implicit_file_owner_threshold_link;
 #[cfg(test)]
 mod io_abi;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-line-model"))]
 mod line_callback_plan;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-line-model"))]
 mod line_callback_scalar;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-line-model"))]
 mod line_contract_emit;
-#[cfg(test)]
-mod line_exit_linked;
+#[cfg(any(test, feature = "own-o0-line-model"))]
+pub(super) mod line_exit_linked;
 #[cfg(test)]
 mod line_report_linked;
 mod loop_artifact;

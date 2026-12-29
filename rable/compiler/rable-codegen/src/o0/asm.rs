@@ -186,7 +186,7 @@ pub(super) struct RelocatableFunction {
     frame: FrameLayout,
     calls: Vec<CallSite>,
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-line-model"))]
 impl RelocatableFunction {
     pub(super) fn identity(&self) -> FunctionId {
         self.identity

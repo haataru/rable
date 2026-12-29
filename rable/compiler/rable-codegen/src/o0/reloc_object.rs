@@ -2,7 +2,49 @@
 //! only explicitly catalogued E8 rel32 call sites and scalar companion
 //! identities. It neither resolves external addresses nor grants source/ABI
 //! admission, general object linkage, publication, or executable permission.
+#[cfg(any(test, feature = "own-o0-line-model"))]
+use super::word_width::{Signedness, Width, WordKind};
 use std::collections::{BTreeMap, BTreeSet};
+#[cfg(any(test, feature = "own-o0-line-model"))]
+pub(super) fn word(kind: WordKind) -> Word {
+    use Signedness::*;
+    use Width::*;
+    match kind {
+        WordKind::Bool => Word::Bool,
+        WordKind::Integer {
+            width: W8,
+            sign: Unsigned,
+        } => Word::U8,
+        WordKind::Integer {
+            width: W16,
+            sign: Unsigned,
+        } => Word::U16,
+        WordKind::Integer {
+            width: W32,
+            sign: Unsigned,
+        } => Word::U32,
+        WordKind::Integer {
+            width: W64,
+            sign: Unsigned,
+        } => Word::U64,
+        WordKind::Integer {
+            width: W8,
+            sign: Signed,
+        } => Word::I8,
+        WordKind::Integer {
+            width: W16,
+            sign: Signed,
+        } => Word::I16,
+        WordKind::Integer {
+            width: W32,
+            sign: Signed,
+        } => Word::I32,
+        WordKind::Integer {
+            width: W64,
+            sign: Signed,
+        } => Word::I64,
+    }
+}
 
 const HEADER: usize = 64;
 const SHDR: usize = 64;
