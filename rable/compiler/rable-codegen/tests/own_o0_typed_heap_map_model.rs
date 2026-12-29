@@ -4,7 +4,8 @@
     target_arch = "x86_64"
 ))]
 use rable_codegen::{
-    OwnO0Error, OwnO0HeapObjectRoute as Route, validate_experimental_own_typed_heap_map,
+    OwnO0Error, OwnO0HeapObjectRoute as Route, compile_experimental_own_typed_heap_map_linked,
+    validate_experimental_own_typed_heap_map,
 };
 use rable_logic::heap_map_proof::verify_typed;
 use rable_mir::heap_map_graph::HeapMapTier;
@@ -136,4 +137,51 @@ fn normal_typed_map_explicit_route_and_source_return_fail_closed() {
         validate_experimental_own_typed_heap_map(&p, Route::TypedMap),
         Err(OwnO0Error::RouteRejected(_))
     ));
+}
+
+#[test]
+fn normal_typed_map_retains_distinct_linked_images_and_replays_short_histories() {
+    // Both sealed sources return the same admitted status for each schedule
+    // but produce different real machine code and signed map payloads.
+    let p = verify_typed(REPEAT_RESERVE).unwrap();
+    let q = verify_typed(&REPEAT_RESERVE.replace("cast::<i16>(-17)", "cast::<i16>(-29)")).unwrap();
+    let detached = verify_typed(REPEAT_RESERVE).unwrap();
+    let a = compile_experimental_own_typed_heap_map_linked(&p, Route::TypedMap).unwrap();
+    let b = compile_experimental_own_typed_heap_map_linked(&q, Route::TypedMap).unwrap();
+    a.check_binding(&p, Route::TypedMap).unwrap();
+    b.check_binding(&q, Route::TypedMap).unwrap();
+    assert!(matches!(
+        a.check_binding(&detached, Route::TypedMap),
+        Err(OwnO0Error::BindingRejected(_))
+    ));
+    assert!(matches!(
+        a.check_binding(&q, Route::TypedMap),
+        Err(OwnO0Error::BindingRejected(_))
+    ));
+    assert_eq!(a.bytes().get(..4), Some(b"\x7fELF".as_slice()));
+    assert_eq!(b.bytes().get(..4), Some(b"\x7fELF".as_slice()));
+    assert_ne!(a.bytes(), b.bytes());
+    for r in [a.report(), b.report()] {
+        assert_eq!(r.history_counts(), (4, 1, 2));
+        assert_eq!(r.runtime_correspondence_counts(), (6, 98, 96, 520, 6));
+        assert_eq!(r.normal_status(), 1);
+    }
+    for (a, b) in a.report().histories().iter().zip(b.report().histories()) {
+        assert_eq!(a.schedule(), b.schedule());
+        match (a.outcome(), b.outcome()) {
+            (HeapMapModelRun::Complete(a), HeapMapModelRun::Complete(b)) => {
+                assert_eq!(a.elf.exit_arg, b.elf.exit_arg);
+                if a.elf.exit_arg == 1 {
+                    assert_eq!(a.operations[5].result, [1, 65519]);
+                    assert_eq!(b.operations[5].result, [1, 65507]);
+                }
+            }
+            (HeapMapModelRun::MissingResponse(a), HeapMapModelRun::MissingResponse(b)) => {
+                assert_eq!(a.site, b.site);
+                assert_eq!(a.requested_bytes, b.requested_bytes);
+                assert_eq!(a.allocations_consumed, b.allocations_consumed);
+            }
+            _ => panic!("source/decoded history classes differ"),
+        }
+    }
 }
