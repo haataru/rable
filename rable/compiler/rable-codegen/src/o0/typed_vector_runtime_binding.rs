@@ -1,6 +1,7 @@
 //! Exact relocation correspondence for the single compiler-owned plain ByteVec
 //! runtime supporting typed Vector and scalar StreamLoop. Scalar StreamLoop
 //! additionally binds the distinct fixed byte-I/O object.
+//! The explicit typed-tail mutation mode adds only the measured ninth export.
 //! This is not a verifier of arbitrary objects or the Rust compiler. The
 //! original ET_REL is retained from the existing fixed compile mode, and
 //! no linked byte is authorized by its eventual result alone.
@@ -54,7 +55,56 @@ struct Runtime<'a> {
     text: BTreeMap<&'a str, Text<'a>>,
     unwind_relocations: usize,
 }
+#[derive(Clone, Copy)]
+enum BufferRuntimeMode {
+    Plain,
+    #[cfg(feature = "own-o0-typed-mutation-model")]
+    TypedTail,
+}
+
+impl BufferRuntimeMode {
+    fn tail_name(self) -> Option<&'static str> {
+        match self {
+            Self::Plain => None,
+            #[cfg(feature = "own-o0-typed-mutation-model")]
+            Self::TypedTail => Some(super::reloc_object::TYPED_TRUNCATE_TAIL_NAME),
+        }
+    }
+}
+
+// Measured ONLY in the compiler-owned typed-tail runtime object (39c1
+// metadata diagnostic): same 16 STATE slot handle tests and four signed
+// fields. The new 4c 8b 81 context is permitted only at its exact tail site;
+// it cannot widen the already admitted plain Vector/scalar contexts.
+fn typed_tail_field(
+    offset: usize,
+    kind: u32,
+    addend: i64,
+    preceding: Option<&[u8]>,
+) -> Option<i64> {
+    const RELATIVE_OFFSETS: [usize; 16] = [
+        0x13, 0x28, 0x3a, 0x4c, 0x5e, 0x70, 0x82, 0x90, 0x9e, 0xac, 0xba, 0xc8, 0xd6, 0xe4, 0xf2,
+        0x100,
+    ];
+    match (kind, offset, addend, preceding) {
+        (PC32, _, _, Some([0x48, 0x39, 0x3d])) => {
+            let slot = RELATIVE_OFFSETS.iter().position(|&at| at == offset)? as i64;
+            let position = slot * 32;
+            (addend == position - 4).then_some(position)
+        }
+        (ABS32S, 0x109, 16, Some([0x4c, 0x8b, 0x81]))
+        | (ABS32S, 0x145, 24, Some([0x48, 0x8b, 0x91]))
+        | (ABS32S, 0x156, 8, Some([0x48, 0x8b, 0x91]))
+        | (ABS32S, 0x17f, 24, Some([0x48, 0x89, 0xb9])) => Some(addend),
+        _ => None,
+    }
+}
+
 fn runtime_object(bytes: &[u8]) -> R<Runtime<'_>> {
+    runtime_object_mode(bytes, BufferRuntimeMode::Plain)
+}
+
+fn runtime_object_mode(bytes: &[u8], mode: BufferRuntimeMode) -> R<Runtime<'_>> {
     let file = Elf::parse(bytes).map_err(|why| why.to_string())?;
     if file.kind() != ObjectKind::Relocatable
         || file.architecture() != Architecture::X86_64
@@ -104,7 +154,13 @@ fn runtime_object(bytes: &[u8]) -> R<Runtime<'_>> {
     }
     let anchor = section_anchor(&file, state_index)?;
     let mut text = BTreeMap::new();
-    for (name, _) in crate::buffer_link::FUNCTIONS {
+    let tail_name = mode.tail_name();
+    for name in crate::buffer_link::FUNCTIONS
+        .map(|(name, _)| name)
+        .into_iter()
+        .chain(tail_name)
+    {
+        let typed_tail = tail_name == Some(name);
         let mut found = defs.iter().filter(|s| s.name() == Ok(name));
         let s = found.next().ok_or_else(|| err("runtime function absent"))?;
         if found.next().is_some()
@@ -114,6 +170,7 @@ fn runtime_object(bytes: &[u8]) -> R<Runtime<'_>> {
             || s.address() != 0
             || s.size() == 0
             || s.size() > 4096
+            || (typed_tail && s.size() != 390)
         {
             return Err(err("runtime function identity differs"));
         }
@@ -149,27 +206,31 @@ fn runtime_object(bytes: &[u8]) -> R<Runtime<'_>> {
             // slots plus next_handle. PC32 may precede an immediate; account
             // for that extra byte, not just a generic -4 assumption.
             let preceding = offset.checked_sub(3).and_then(|n| original.get(n..offset));
-            let field = match (r_type, preceding) {
-                (PC32, Some([0x48, 0x83, 0x3d])) if original.get(end) == Some(&0) => a
-                    .checked_add(5)
-                    .filter(|v| (0..=480).contains(v) && v.rem_euclid(32) == 0),
-                (PC32, Some([0x48, 0x39, 0x3d])) => a
-                    .checked_add(4)
-                    .filter(|v| (0..=480).contains(v) && v.rem_euclid(32) == 0),
-                (PC32, Some([0x48, 0x8b, 0x05 | 0x15] | [0x48, 0xff, 0x05])) => {
-                    a.checked_add(4).filter(|v| *v == STATE_NEXT as i64)
+            let field = if typed_tail {
+                typed_tail_field(offset, r_type, a, preceding)
+            } else {
+                match (r_type, preceding) {
+                    (PC32, Some([0x48, 0x83, 0x3d])) if original.get(end) == Some(&0) => a
+                        .checked_add(5)
+                        .filter(|v| (0..=480).contains(v) && v.rem_euclid(32) == 0),
+                    (PC32, Some([0x48, 0x39, 0x3d])) => a
+                        .checked_add(4)
+                        .filter(|v| (0..=480).contains(v) && v.rem_euclid(32) == 0),
+                    (PC32, Some([0x48, 0x8b, 0x05 | 0x15] | [0x48, 0xff, 0x05])) => {
+                        a.checked_add(4).filter(|v| *v == STATE_NEXT as i64)
+                    }
+                    (ABS32, _)
+                        if offset.checked_sub(1).and_then(|n| original.get(n)) == Some(&0xbb) =>
+                    {
+                        Some(a).filter(|v| (0..=480).contains(v) && v.rem_euclid(32) == 0)
+                    }
+                    (ABS32S, Some([0x48 | 0x49, 0x8b | 0x89 | 0x3b | 0x8d, modrm]))
+                        if modrm & 0xc0 == 0x80 && modrm & 7 != 4 =>
+                    {
+                        Some(a).filter(|v| matches!(*v, 0 | 8 | 16 | 24))
+                    }
+                    _ => None,
                 }
-                (ABS32, _)
-                    if offset.checked_sub(1).and_then(|n| original.get(n)) == Some(&0xbb) =>
-                {
-                    Some(a).filter(|v| (0..=480).contains(v) && v.rem_euclid(32) == 0)
-                }
-                (ABS32S, Some([0x48 | 0x49, 0x8b | 0x89 | 0x3b | 0x8d, modrm]))
-                    if modrm & 0xc0 == 0x80 && modrm & 7 != 4 =>
-                {
-                    Some(a).filter(|v| matches!(*v, 0 | 8 | 16 | 24))
-                }
-                _ => None,
             };
             if r.target() != RelocationTarget::Symbol(anchor)
                 || r.has_implicit_addend()
@@ -189,6 +250,13 @@ fn runtime_object(bytes: &[u8]) -> R<Runtime<'_>> {
                 addend: a,
             });
         }
+        if typed_tail
+            && (relocs.len() != 20
+                || relocs.iter().filter(|r| r.kind == PC32).count() != 16
+                || relocs.iter().filter(|r| r.kind == ABS32S).count() != 4)
+        {
+            return Err(err("actual typed-tail relocation inventory differs"));
+        }
         if relocs.is_empty()
             || text
                 .insert(
@@ -206,6 +274,19 @@ fn runtime_object(bytes: &[u8]) -> R<Runtime<'_>> {
     }
     if defs.len() != text.len() + 1 {
         return Err(err("unexpected original code or data definition"));
+    }
+    if tail_name.is_some() {
+        let counts = |kind| {
+            text.values()
+                .flat_map(|t| &t.relocs)
+                .filter(|r| r.kind == kind)
+                .count()
+        };
+        if text.len() != 9 || (counts(PC32), counts(ABS32), counts(ABS32S)) != (147, 16, 22) {
+            return Err(err(
+                "actual compiler-owned typed-tail whole text inventory differs",
+            ));
+        }
     }
     validate_unwind_and_inventory(
         &file,
@@ -310,6 +391,32 @@ fn relocate(r: Reloc, state: u64, text: u64) -> R<[u8; 4]> {
 #[cfg(feature = "own-o0-typed-vector-model")]
 pub(super) fn bind_fixed_runtime(runtime: &[u8], image: &[u8]) -> R<RuntimeCorrespondence> {
     bind_runtime(runtime_object(runtime)?, false, image)
+}
+
+/// Exact compiler-owned typed-tail mode from compile_mutation_runtime(Mixed).
+/// The separate mode is selected explicitly; no plain/byte-IO/File runtime
+/// object can enter it. All linked code, original fields and loader-visible
+/// STATE must correspond, with the original unwind references accounted for.
+#[cfg(feature = "own-o0-typed-mutation-model")]
+pub(super) fn bind_typed_tail_runtime(runtime: &[u8], image: &[u8]) -> R<RuntimeCorrespondence> {
+    let facts = bind_runtime(
+        runtime_object_mode(runtime, BufferRuntimeMode::TypedTail)?,
+        false,
+        image,
+    )?;
+    if facts
+        != (RuntimeCorrespondence {
+            functions: 9,
+            relative: 147,
+            absolute: 16,
+            signed_absolute: 22,
+            state_bytes: STATE_LEN,
+            unwind_relocations: 9,
+        })
+    {
+        return Err(err("linked typed-tail relocation/STATE inventory differs"));
+    }
+    Ok(facts)
 }
 
 /// Only called on exact plain support compiled by the same embedded
@@ -633,6 +740,141 @@ mod tests {
         let addend = i64::from_le_bytes(changed[at + 16..at + 24].try_into().unwrap());
         changed[at + 16..at + 24].copy_from_slice(&(addend + 32).to_le_bytes());
         assert!(bind_fixed_runtime(&changed, &retained.bytes).is_err());
+        retained.check().unwrap();
+    }
+    #[cfg(feature = "own-o0-typed-mutation-model")]
+    #[test]
+    fn exact_typed_tail_runtime_binding_rejects_tail_relocation_state_and_mode_changes_no_launch() {
+        use crate::o0::typed_mutation_reloc::TypedMutationObject;
+        use rable_logic::{
+            TypedMutationProfile, prepare_composed_mutation_graph,
+            prepare_composed_mutation_machine_layout,
+        };
+        let source = include_str!("../../../../examples/closed-typed-sequence/composed-mixed.rb");
+        let source = owned_sequence::lower_module(&rable_syntax::parse(source).unwrap()).unwrap();
+        let original = verify_sequence_module(&source).unwrap();
+        let graph = prepare_composed_mutation_graph(&original).unwrap();
+        let plan = prepare_composed_mutation_machine_layout(&graph).unwrap();
+        let abi = TypedResourceAbi::new(TypedProfile::Mutation(&plan)).unwrap();
+        let candidate = TypedMutationObject::build(&abi).unwrap();
+        let runtime =
+            crate::typed_mutation_fixture::compile_mutation_runtime(TypedMutationProfile::Mixed)
+                .unwrap();
+        candidate.validate_fixed_runtime(&runtime).unwrap();
+        let retained = Retained::link(candidate.object(), &runtime).unwrap();
+        candidate.bind_linked_image(&retained.bytes).unwrap();
+        bind_startup(&retained.bytes).unwrap();
+        let facts = bind_typed_tail_runtime(&runtime, &retained.bytes).unwrap();
+        assert_eq!(
+            facts,
+            RuntimeCorrespondence {
+                functions: 9,
+                relative: 147,
+                absolute: 16,
+                signed_absolute: 22,
+                state_bytes: 520,
+                unwind_relocations: 9,
+            }
+        );
+        let plain = crate::buffer_link::compile_buffer_runtime(false, false).unwrap();
+        assert!(bind_typed_tail_runtime(&plain, &retained.bytes).is_err());
+        assert!(bind_fixed_runtime(&runtime, &retained.bytes).is_err());
+
+        let obj = runtime_object_mode(&runtime, BufferRuntimeMode::TypedTail).unwrap();
+        let tail = obj.text.get("rable_buffer_truncate_tail").unwrap();
+        assert_eq!(tail.original.len(), 390);
+        assert_eq!(tail.relocs.len(), 20);
+        let file = Elf::parse(&*retained.bytes).unwrap();
+        let original = Elf::parse(&*runtime).unwrap();
+        let linked_offset = |name: &str| {
+            let sym = file.symbols().find(|s| s.name() == Ok(name)).unwrap();
+            let sec = file.section_by_index(sym.section_index().unwrap()).unwrap();
+            usize::try_from(sec.file_range().unwrap().0 + sym.address() - sec.address()).unwrap()
+        };
+        let original_tail = original
+            .section_by_name(".text.rable_buffer_truncate_tail")
+            .unwrap()
+            .file_range()
+            .unwrap()
+            .0 as usize;
+        let original_state = original
+            .symbols()
+            .find(|s| s.name() == Ok(obj.state_name))
+            .unwrap()
+            .section_index()
+            .unwrap();
+        let original_state = original
+            .section_by_index(original_state)
+            .unwrap()
+            .file_range()
+            .unwrap()
+            .0 as usize;
+        let linked_tail = linked_offset("rable_buffer_truncate_tail");
+        let linked_state = linked_offset(obj.state_name);
+
+        for at in [0, 0x13, 0x109, 0x145, 0x156, 0x17f] {
+            let mut changed = retained.bytes.clone();
+            changed[linked_tail + at] ^= 1;
+            assert!(bind_typed_tail_runtime(&runtime, &changed).is_err());
+        }
+        let mut changed = retained.bytes.clone();
+        changed[linked_state + STATE_NEXT] = 2;
+        assert!(bind_typed_tail_runtime(&runtime, &changed).is_err());
+        let mut changed_runtime = runtime.clone();
+        changed_runtime[original_state + STATE_NEXT] = 2;
+        assert!(bind_typed_tail_runtime(&changed_runtime, &retained.bytes).is_err());
+        assert!(bind_typed_tail_runtime(&changed_runtime, &changed).is_err());
+
+        // The extra REX.W|R context is allowed only at the measured exact
+        // typed-tail site, not a generic alternative when both objects agree.
+        let mut changed_runtime = runtime.clone();
+        let mut changed = retained.bytes.clone();
+        assert_eq!(changed_runtime[original_tail + 0x106], 0x4c);
+        changed_runtime[original_tail + 0x106] = 0x48;
+        changed[linked_tail + 0x106] = 0x48;
+        assert!(bind_typed_tail_runtime(&changed_runtime, &changed).is_err());
+
+        let rela = original
+            .section_by_name(".rela.text.rable_buffer_truncate_tail")
+            .unwrap();
+        let (base, size) = rela.file_range().unwrap();
+        let mut records = (0..size / 24).map(|i| base + i * 24);
+        let at = records
+            .find(|&at| scalar(&runtime, at, 8).unwrap() == 0x109)
+            .unwrap() as usize;
+        for (off, value) in [(0usize, 0x13u64), (8, 1u64), (16, 8u64)] {
+            let mut changed_runtime = runtime.clone();
+            changed_runtime[at + off..at + off + 8].copy_from_slice(&value.to_le_bytes());
+            assert!(bind_typed_tail_runtime(&changed_runtime, &retained.bytes).is_err());
+        }
+        let mut changed_runtime = runtime.clone();
+        changed_runtime[at + 12..at + 16].copy_from_slice(&0u32.to_le_bytes());
+        assert!(bind_typed_tail_runtime(&changed_runtime, &retained.bytes).is_err());
+
+        // Exact loader data/permissions and source/startup remain independent
+        // of otherwise identical runtime text/section metadata.
+        let start = scalar(&retained.bytes, 32, 8).unwrap() as usize;
+        let count = scalar(&retained.bytes, 56, 2).unwrap() as usize;
+        let data_header = (0..count)
+            .map(|i| start + i * 56)
+            .find(|&at| {
+                scalar(&retained.bytes, at as u64, 4).unwrap() == 1
+                    && scalar(&retained.bytes, at as u64 + 4, 4).unwrap() == 6
+            })
+            .unwrap();
+        let mut changed = retained.bytes.clone();
+        changed[data_header + 4] = 7;
+        assert!(bind_typed_tail_runtime(&runtime, &changed).is_err());
+        let mut changed = retained.bytes.clone();
+        let old_mem = scalar(&changed, data_header as u64 + 40, 8).unwrap();
+        changed[data_header + 40..data_header + 48].copy_from_slice(&(old_mem + 8).to_le_bytes());
+        assert!(bind_typed_tail_runtime(&runtime, &changed).is_err());
+        let mut changed = retained.bytes.clone();
+        changed[linked_offset("_start") + 1] ^= 1;
+        assert!(bind_startup(&changed).is_err());
+        let mut changed = retained.bytes.clone();
+        changed[linked_offset("rable_main")] ^= 1;
+        assert!(candidate.bind_linked_image(&changed).is_err());
         retained.check().unwrap();
     }
 }

@@ -68,6 +68,10 @@ fn normal_library_models_nonfixture_typed_mutation_nominal_peer_and_full_histori
     let report = validate_experimental_own_typed_mutation_model(&plan, TypedMutation).unwrap();
     assert_eq!(report.route(), TypedMutation);
     assert_eq!(report.history_counts(), (8, 7));
+    assert_eq!(
+        report.runtime_correspondence_counts(),
+        (9, 147, 16, 22, 520, 9)
+    );
     assert_eq!(report.histories().len(), 15);
     assert_eq!(report.checked_statuses(), &BTreeSet::from([17, 19, 49]));
     report.check_binding(&plan, TypedMutation).unwrap();
@@ -162,6 +166,10 @@ fn normal_library_models_nonfixture_mutation_adjacent_element_and_precise_tail_e
     let plan = prepare_composed_mutation_machine_layout(&graph).unwrap();
     let report = validate_experimental_own_typed_mutation_model(&plan, TypedMutation).unwrap();
     assert_eq!(report.history_counts(), (8, 7));
+    assert_eq!(
+        report.runtime_correspondence_counts(),
+        (9, 147, 16, 22, 520, 9)
+    );
     assert_eq!(report.checked_statuses(), &BTreeSet::from([17, 19, 57]));
     report.check_binding(&plan, TypedMutation).unwrap();
     for schedule in [[A::Available; 3], [A::Available, A::Available, A::Denied]] {
