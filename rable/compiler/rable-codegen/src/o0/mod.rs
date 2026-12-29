@@ -136,6 +136,8 @@ mod selected_companion;
 mod selected_copy_callback;
 #[cfg(test)]
 mod selected_copy_emit;
+#[cfg(test)]
+mod shared_slice;
 #[cfg(any(test, feature = "own-o0-experimental"))]
 mod sum_copy;
 #[cfg(any(test, feature = "own-o0-effects-experimental"))]

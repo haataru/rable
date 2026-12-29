@@ -50,13 +50,13 @@ fn check_bound(predicate: &Expr, index: &Expr, len: usize) -> bool {
         )
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct Region {
-    first: usize,
-    len: usize,
-    array: bool,
+pub(super) struct Region {
+    pub(super) first: usize,
+    pub(super) len: usize,
+    pub(super) array: bool,
 }
 impl Region {
-    fn slot(self, i: usize) -> Result<usize, String> {
+    pub(super) fn slot(self, i: usize) -> Result<usize, String> {
         if i >= self.len {
             return Err(err("logical array lane out of extent"));
         }
@@ -182,7 +182,7 @@ fn leaf_index(proof: &VerifiedProgram, f: &Function) -> Result<(usize, usize, us
     };
     Ok((*formal, len, index))
 }
-fn literal(e: &Expr) -> Result<u64, String> {
+pub(super) fn literal(e: &Expr) -> Result<u64, String> {
     let k = word(&e.ty)?;
     match e.kind {
         ExprKind::Int(n) => k.encode(MathValue::Integer(n)),
@@ -191,7 +191,7 @@ fn literal(e: &Expr) -> Result<u64, String> {
     }
     .map_err(|why| err(&format!("literal {why:?}")))
 }
-fn scalar_stage(
+pub(super) fn scalar_stage(
     e: &Expr,
     root: &Function,
     regions: &[Region],
@@ -503,7 +503,7 @@ fn emit(p: &SourcePlan<'_>) -> Result<Emission, String> {
 // Independent narrow root trace in source Values (no physical frame layout,
 // emitter or machine plan). Use the existing original MIR interpretation for
 // each actual helper call and the full root result.
-fn source_value(e: &Expr, locals: &[Option<Value>]) -> Result<Value, String> {
+pub(super) fn source_value(e: &Expr, locals: &[Option<Value>]) -> Result<Value, String> {
     let v = match (&e.ty, &e.kind) {
         (_, ExprKind::Local(id)) => {
             return locals
@@ -542,7 +542,7 @@ fn source_value(e: &Expr, locals: &[Option<Value>]) -> Result<Value, String> {
     };
     Ok(v)
 }
-fn wire(v: &Value) -> Result<u64, String> {
+pub(super) fn wire(v: &Value) -> Result<u64, String> {
     Ok(match *v {
         Value::I8(n) => n as u64,
         Value::I16(n) => n as u64,

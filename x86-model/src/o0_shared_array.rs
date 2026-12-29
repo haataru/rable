@@ -47,33 +47,33 @@ pub struct FixedSharedArrayObservation {
     pub elf: ElfObservation,
     pub reads: Vec<FixedSharedRead>,
 }
-fn disp(slot: usize, n: usize) -> Result<[u8; 4], String> {
+pub(super) fn disp(slot: usize, n: usize) -> Result<[u8; 4], String> {
     if slot >= n {
         return err("fixed shared frame slot outside extent");
     }
     Ok((-((slot as i32 + 1) * 8)).to_le_bytes())
 }
-fn snapshot(cpu: &Cpu<'_>, lo: u64, hi: u64) -> Result<Vec<Option<u8>>, String> {
+pub(super) fn snapshot(cpu: &Cpu<'_>, lo: u64, hi: u64) -> Result<Vec<Option<u8>>, String> {
     if lo > hi || hi > STACK_TOP || hi - lo > 4096 {
         return err("fixed shared snapshot extent");
     }
     Ok((lo..hi).map(|p| cpu.stack.get(&p).copied()).collect())
 }
-fn slot_addr(base: u64, slot: usize) -> Result<u64, String> {
+pub(super) fn slot_addr(base: u64, slot: usize) -> Result<u64, String> {
     base.checked_sub(8 * (slot as u64 + 1))
         .ok_or_else(|| "fixed shared slot underflow".into())
 }
-fn frame_word(cpu: &Cpu<'_>, base: u64, slot: usize) -> Result<u64, String> {
+pub(super) fn frame_word(cpu: &Cpu<'_>, base: u64, slot: usize) -> Result<u64, String> {
     cpu.mem(slot_addr(base, slot)?, 8)
 }
-struct Watch<'a> {
-    cpu: Cpu<'a>,
-    bytes: &'a [u8],
-    fuel: u64,
-    steps: u64,
+pub(super) struct Watch<'a> {
+    pub(super) cpu: Cpu<'a>,
+    pub(super) bytes: &'a [u8],
+    pub(super) fuel: u64,
+    pub(super) steps: u64,
 }
 impl Watch<'_> {
-    fn exact(&mut self, expected: &[u8]) -> Result<Option<u64>, String> {
+    pub(super) fn exact(&mut self, expected: &[u8]) -> Result<Option<u64>, String> {
         if self.steps >= self.fuel {
             return err("fixed shared model fuel");
         }
@@ -86,23 +86,23 @@ impl Watch<'_> {
         self.steps += 1;
         self.cpu.step(&i)
     }
-    fn one(&mut self, expected: &[u8]) -> Result<(), String> {
+    pub(super) fn one(&mut self, expected: &[u8]) -> Result<(), String> {
         if self.exact(expected)?.is_some() {
             return err("fixed shared early exit");
         }
         Ok(())
     }
-    fn load(&mut self, slot: usize, n: usize) -> Result<(), String> {
+    pub(super) fn load(&mut self, slot: usize, n: usize) -> Result<(), String> {
         let mut b = [0x48, 0x8b, 0x85, 0, 0, 0, 0];
         b[3..].copy_from_slice(&disp(slot, n)?);
         self.one(&b)
     }
-    fn store(&mut self, slot: usize, n: usize) -> Result<(), String> {
+    pub(super) fn store(&mut self, slot: usize, n: usize) -> Result<(), String> {
         let mut b = [0x48, 0x89, 0x85, 0, 0, 0, 0];
         b[3..].copy_from_slice(&disp(slot, n)?);
         self.one(&b)
     }
-    fn epilogue(&mut self) -> Result<(), String> {
+    pub(super) fn epilogue(&mut self) -> Result<(), String> {
         self.one(&[0x48, 0x89, 0xec])?;
         self.one(&[0x5d])?;
         self.one(&[0xc3])
