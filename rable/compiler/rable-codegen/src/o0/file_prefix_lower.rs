@@ -3,11 +3,13 @@
 //! into VerifiedProgram or a fabricated effect graph. No native object,
 //! new runtime, file path parameter, host access or publication.
 use super::asm::{FrameLayout, StackSlot};
+#[cfg(test)]
+use rable_logic::file_prefix_rule::Reason;
 use rable_logic::{
     file_prefix_composite::{
         CompositeCase, CompositeReturn, PrivatePrefixAbi, VerifiedFilePrefixComposite,
     },
-    file_prefix_rule::{self as rule, CloseOutcome, ExitRule, Reason, Terminal, TransportFailure},
+    file_prefix_rule::{self as rule, CloseOutcome, ExitRule, Terminal, TransportFailure},
     pure_prefix_continuation::TransportStatus,
 };
 use rable_mir::{
