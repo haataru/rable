@@ -1471,12 +1471,34 @@ pub use byte_buffer::{
     FileFoldArtifactReport, FileFoldReportArtifact, FilePrefixArtifactReport, build_file_fold_elf,
     build_file_prefix_elf, build_file_report_elf,
 };
+// The normal own Prefix producer does not live under legacy byte-buffer
+// lowering. Unit tests use the same source file, once, at its original
+// namespace so the exact model and opt-in physical test gates stay stable.
 #[cfg(all(
+    not(test),
+    feature = "own-o0-prefix-model",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+#[path = "byte_buffer/file_prefix_own_model.rs"]
+mod file_prefix_own_model;
+#[cfg(all(
+    test,
     feature = "own-o0-prefix-model",
     target_os = "linux",
     target_arch = "x86_64"
 ))]
 pub use byte_buffer::{
+    OwnO0FilePrefixLinkedArtifact, OwnO0FilePrefixModelReport,
+    compile_experimental_own_file_prefix_linked, verify_experimental_own_file_prefix_model,
+};
+#[cfg(all(
+    not(test),
+    feature = "own-o0-prefix-model",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use file_prefix_own_model::{
     OwnO0FilePrefixLinkedArtifact, OwnO0FilePrefixModelReport,
     compile_experimental_own_file_prefix_linked, verify_experimental_own_file_prefix_model,
 };

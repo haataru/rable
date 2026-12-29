@@ -13,7 +13,7 @@ mod stream_lower;
 mod file_acquisition_lower;
 mod file_prefix_composite_fixture;
 pub use file_prefix_composite_fixture::{FilePrefixArtifactReport, build_file_prefix_elf};
-#[cfg(feature = "own-o0-prefix-model")]
+#[cfg(all(test, feature = "own-o0-prefix-model"))]
 pub use file_prefix_composite_fixture::{
     OwnO0FilePrefixLinkedArtifact, OwnO0FilePrefixModelReport,
     compile_experimental_own_file_prefix_linked, verify_experimental_own_file_prefix_model,
