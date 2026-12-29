@@ -207,7 +207,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
             feature = "own-o0-prefix-model",
             feature = "own-o0-scalar-stream-model",
             feature = "own-o0-file-buffer-model",
-            feature = "own-o0-typed-vector-model"
+            feature = "own-o0-typed-vector-model",
+            feature = "own-o0-typed-heap-map-model"
         )
     )
 ))]
@@ -234,7 +235,8 @@ use native_link::link_file_prefix_parts;
             feature = "own-o0-scalar-stream-model",
             feature = "own-o0-stream-report-model",
             feature = "own-o0-file-buffer-model",
-            feature = "own-o0-typed-vector-model"
+            feature = "own-o0-typed-vector-model",
+            feature = "own-o0-typed-heap-map-model"
         ),
         target_os = "linux",
         target_arch = "x86_64"

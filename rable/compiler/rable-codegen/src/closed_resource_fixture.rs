@@ -15,15 +15,13 @@ use rable_logic::ClosedResourcePrimitive;
 #[cfg(test)]
 use rable_logic::PreparedClosedResourcePlan;
 use rable_mir::{BinOp, resource_execution as ex, resource_program as rp};
-use rable_semantics::{
-    ResourceFixtureAllocation, ResourceFixtureArgument, ResourceFixturePrimitive,
-    ResourceFixtureRole,
-};
 #[cfg(test)]
 use rable_semantics::{
-    ResourceFixtureFrame, ResourceFixtureFunction, ResourceFixtureObservation, ResourceFixtureSite,
-    ResourceFixtureTarget, model_closed_resource_fixture_elf,
+    ResourceFixtureAllocation, ResourceFixtureFrame, ResourceFixtureFunction,
+    ResourceFixtureObservation, ResourceFixtureSite, ResourceFixtureTarget,
+    model_closed_resource_fixture_elf,
 };
+use rable_semantics::{ResourceFixtureArgument, ResourceFixturePrimitive, ResourceFixtureRole};
 
 #[cfg(test)]
 #[path = "closed_resource_fixture_cases.rs"]

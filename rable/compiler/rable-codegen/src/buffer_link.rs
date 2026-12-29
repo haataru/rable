@@ -13,7 +13,8 @@ use super::*;
     feature = "own-o0-prefix-model",
     feature = "own-o0-scalar-stream-model",
     feature = "own-o0-file-buffer-model",
-    feature = "own-o0-typed-vector-model"
+    feature = "own-o0-typed-vector-model",
+    feature = "own-o0-typed-heap-map-model"
 ))]
 use crate::native_link::run;
 #[cfg(test)]
@@ -30,7 +31,8 @@ use std::collections::BTreeSet;
     feature = "own-o0-prefix-model",
     feature = "own-o0-scalar-stream-model",
     feature = "own-o0-file-buffer-model",
-    feature = "own-o0-typed-vector-model"
+    feature = "own-o0-typed-vector-model",
+    feature = "own-o0-typed-heap-map-model"
 ))]
 use std::{fs, process::Command};
 
@@ -40,7 +42,8 @@ use std::{fs, process::Command};
     feature = "own-o0-prefix-model",
     feature = "own-o0-scalar-stream-model",
     feature = "own-o0-file-buffer-model",
-    feature = "own-o0-typed-vector-model"
+    feature = "own-o0-typed-vector-model",
+    feature = "own-o0-typed-heap-map-model"
 ))]
 const RUNTIME_SOURCE: &str = include_str!("../../rable-runtime/native/linux-buffer.rs");
 
@@ -290,7 +293,11 @@ pub(super) enum HeapMapRuntimeTier {
     Slots256,
     Slots4096,
 }
-#[cfg(any(test, feature = "legacy-cranelift"))]
+#[cfg(any(
+    test,
+    feature = "legacy-cranelift",
+    feature = "own-o0-typed-heap-map-model"
+))]
 impl HeapMapRuntimeTier {
     fn slots(self) -> u64 {
         match self {
@@ -336,13 +343,21 @@ pub(super) fn validate_tier_heap_runtime(
 pub(super) fn compile_heap_map_runtime() -> Result<Vec<u8>, String> {
     compile_heap_map_runtime_tier(HeapMapRuntimeTier::Slots8)
 }
-#[cfg(any(test, feature = "legacy-cranelift"))]
+#[cfg(any(
+    test,
+    feature = "legacy-cranelift",
+    feature = "own-o0-typed-heap-map-model"
+))]
 pub(super) fn compile_heap_map_runtime_tier(tier: HeapMapRuntimeTier) -> Result<Vec<u8>, String> {
     let bytes = compile_collection_runtime_object(tier.cfg(), tier.cfg().is_some())?;
     validate_object_kind(&bytes, &BTreeSet::new(), &map_exports(), Some(tier.slots()))?;
     Ok(bytes)
 }
-#[cfg(any(test, feature = "legacy-cranelift"))]
+#[cfg(any(
+    test,
+    feature = "legacy-cranelift",
+    feature = "own-o0-typed-heap-map-model"
+))]
 fn compile_collection_runtime_object(
     optional_cfg: Option<&str>,
     direct_control: bool,
@@ -381,7 +396,11 @@ fn compile_collection_runtime_object(
     run(command.args(["runtime.rs", "-o", "runtime.o"]))?;
     fs::read(tmp.path().join("runtime.o")).map_err(|e| e.to_string())
 }
-#[cfg(any(test, feature = "legacy-cranelift"))]
+#[cfg(any(
+    test,
+    feature = "legacy-cranelift",
+    feature = "own-o0-typed-heap-map-model"
+))]
 fn map_exports() -> BTreeSet<&'static str> {
     [
         "rable_map_create",

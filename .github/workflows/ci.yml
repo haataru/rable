@@ -922,13 +922,15 @@ jobs:
             'normal_library_path_valid_file_linked_artifact_preserves_exact_source_and_typed_pending' \
             'normal_library_standalone_utf8_file_exact_owner_and_finite_histories' \
             'normal_library_standalone_utf8_file_valid_multibyte_and_truncated_prefix' \
-            'normal_library_standalone_utf8_file_typed_pending_refusal_and_mode_separation'
+            'normal_library_standalone_utf8_file_typed_pending_refusal_and_mode_separation' \
+            'normal_library_standalone_utf8_file_linked_artifact_preserves_exact_source_and_typed_pending'
           run_cases own-o0-file-buffer-model lib \
             'o0::implicit_file_owner_threshold_link::full_effects::normal::exact_raw_file_buffer_runtime_correspondence_rejects_mutations_no_launch' \
             'o0::implicit_file_owner_threshold_link::full_effects::normal::exact_raw_file_linked_artifact_rejects_detached_and_changed_evidence_no_launch' \
             'o0::implicit_file_owner_threshold_link::full_effects::normal::exact_path_valid_file_runtime_correspondence_rejects_table_and_relocation_mutations_no_launch' \
             'o0::implicit_file_owner_threshold_link::full_effects::normal::exact_path_valid_file_linked_artifact_rejects_detached_and_changed_evidence_no_launch' \
-            'o0::implicit_file_owner_threshold_link::full_effects::normal::exact_standalone_utf8_file_runtime_and_source_call_mutations_no_launch'
+            'o0::implicit_file_owner_threshold_link::full_effects::normal::exact_standalone_utf8_file_runtime_and_source_call_mutations_no_launch' \
+            'o0::implicit_file_owner_threshold_link::full_effects::normal::exact_standalone_utf8_file_linked_artifact_rejects_detached_and_changed_evidence_no_launch'
 
           run_cases own-o0-stream-report-model own_o0_stream_report_model \
             'normal_library_models_distinct_eight_state_ranked_stream_report_without_launch' \
@@ -942,7 +944,8 @@ jobs:
           run_cases own-o0-typed-mutation-model own_o0_typed_mutation_model \
             'normal_library_models_nonfixture_typed_mutation_nominal_peer_and_full_histories' \
             'normal_library_models_nonfixture_mutation_adjacent_element_and_precise_tail_extent' \
-            'normal_library_linked_mutation_artifacts_bind_same_result_different_exact_image_and_proof'
+            'normal_library_linked_mutation_artifacts_bind_same_result_different_exact_image_and_proof' \
+            'normal_library_own_mutation_publication_binds_exact_graph_route_and_preserves_no_clobber'
           run_cases own-o0-typed-mutation-model lib \
             'o0::typed_mutation_validate::actual_own_typed_mutation_all_full_and_short_histories_no_launch' \
             'o0::typed_mutation_validate::actual_own_typed_mutation_preserves_adjacent_element_no_launch' \
@@ -950,6 +953,19 @@ jobs:
             'o0::typed_vector_validate::exact_own_typed_vector_paths_compare_original_machine_and_all_allocation_histories' \
             'o0::typed_vector_runtime_binding::tests::exact_typed_tail_runtime_binding_rejects_tail_relocation_state_and_mode_changes_no_launch' \
             'o0::typed_mutation_model::artifact_tests::exact_typed_mutation_linked_artifact_rejects_detached_and_changed_evidence_no_launch'
+
+          run_cases own-o0-resource-model own_o0_resource_model \
+            'normal_nonfixture_byte_resource_graph_matches_every_complete_and_short_history' \
+            'normal_zero_reserve_uses_only_original_one_full_history'
+          run_cases own-o0-resource-model lib \
+            'o0::resource_reloc::tests::actual_resource_emission_retains_all_original_functions_and_exact_roles' \
+            'o0::resource_reloc::tests::actual_resource_literal_zero_reserve_uses_no_grow_import'
+          run_cases own-o0-typed-heap-map-model own_o0_typed_heap_map_model \
+            'normal_typed_map_original_short_complete_and_incomplete_histories_without_launch' \
+            'normal_typed_map_zero_response_and_distinct_source_values' \
+            'normal_typed_map_explicit_route_and_source_return_fail_closed'
+          run_cases own-o0-typed-heap-map-model lib \
+            'o0::typed_heap_map_runtime_binding::tests::exact_typed_map_slots8_runtime_correspondence_rejects_pair_and_mapping_mutations_no_launch'
 
   compiler_own_o0_linked_models_joint:
     runs-on: ubuntu-24.04
@@ -963,7 +979,7 @@ jobs:
       - name: Require aggregate LineReport and all linked model feature interactions without launch
         run: |
           set -euo pipefail
-          features=own-o0-line-model,own-o0-prefix-model,own-o0-line-report-model,own-o0-scalar-stream-model,own-o0-file-buffer-model,own-o0-typed-vector-model,own-o0-stream-report-model,own-o0-typed-mutation-model
+          features=own-o0-line-model,own-o0-prefix-model,own-o0-line-report-model,own-o0-scalar-stream-model,own-o0-file-buffer-model,own-o0-typed-vector-model,own-o0-stream-report-model,own-o0-typed-mutation-model,own-o0-resource-model,own-o0-typed-heap-map-model
           cargo +1.100.1 check --locked --release -p rable-codegen --lib --no-default-features --features "$features"
           cargo +1.100.1 clippy --locked -p rable-codegen --all-targets --no-default-features --features "$features" -- -D warnings
           run_exact() {
@@ -1009,7 +1025,8 @@ jobs:
             'normal_library_path_valid_file_linked_artifact_preserves_exact_source_and_typed_pending' \
             'normal_library_standalone_utf8_file_exact_owner_and_finite_histories' \
             'normal_library_standalone_utf8_file_valid_multibyte_and_truncated_prefix' \
-            'normal_library_standalone_utf8_file_typed_pending_refusal_and_mode_separation'
+            'normal_library_standalone_utf8_file_typed_pending_refusal_and_mode_separation' \
+            'normal_library_standalone_utf8_file_linked_artifact_preserves_exact_source_and_typed_pending'
           run_exact own_o0_stream_report_model \
             'normal_library_models_distinct_eight_state_ranked_stream_report_without_launch' \
             'normal_library_refuses_proved_smaller_stream_shape_without_fallback' \
@@ -1017,7 +1034,8 @@ jobs:
           run_exact own_o0_typed_mutation_model \
             'normal_library_models_nonfixture_typed_mutation_nominal_peer_and_full_histories' \
             'normal_library_models_nonfixture_mutation_adjacent_element_and_precise_tail_extent' \
-            'normal_library_linked_mutation_artifacts_bind_same_result_different_exact_image_and_proof'
+            'normal_library_linked_mutation_artifacts_bind_same_result_different_exact_image_and_proof' \
+            'normal_library_own_mutation_publication_binds_exact_graph_route_and_preserves_no_clobber'
           run_exact lib \
             'o0::line_exit_linked::tests::linked_line_artifact_rechecks_exact_proof_image_and_report_binding' \
             'byte_buffer::file_prefix_composite_fixture::own_model::tests::exact_linked_artifact_rejects_internal_changed_bytes_even_with_same_report' \
@@ -1043,6 +1061,7 @@ jobs:
             'o0::implicit_file_owner_threshold_link::full_effects::normal::exact_path_valid_file_runtime_correspondence_rejects_table_and_relocation_mutations_no_launch' \
             'o0::implicit_file_owner_threshold_link::full_effects::normal::exact_path_valid_file_linked_artifact_rejects_detached_and_changed_evidence_no_launch' \
             'o0::implicit_file_owner_threshold_link::full_effects::normal::exact_standalone_utf8_file_runtime_and_source_call_mutations_no_launch' \
+            'o0::implicit_file_owner_threshold_link::full_effects::normal::exact_standalone_utf8_file_linked_artifact_rejects_detached_and_changed_evidence_no_launch' \
             'o0::stream_model_link::tests::exact_original_repeated_stream13_linked_full_corpus' \
             'o0::stream_model_link::tests::exact_fixed_startup_direct_relocation_arithmetic_rejects_mutations' \
             'o0::stream_model_link::tests::same_held_private_scratch_file_mode_and_bytes_fail_closed' \
@@ -1053,6 +1072,17 @@ jobs:
             'o0::typed_vector_validate::exact_own_typed_vector_paths_compare_original_machine_and_all_allocation_histories' \
             'o0::typed_vector_runtime_binding::tests::exact_typed_tail_runtime_binding_rejects_tail_relocation_state_and_mode_changes_no_launch' \
             'o0::typed_mutation_model::artifact_tests::exact_typed_mutation_linked_artifact_rejects_detached_and_changed_evidence_no_launch'
+          run_exact own_o0_resource_model \
+            'normal_nonfixture_byte_resource_graph_matches_every_complete_and_short_history' \
+            'normal_zero_reserve_uses_only_original_one_full_history'
+          run_exact own_o0_typed_heap_map_model \
+            'normal_typed_map_original_short_complete_and_incomplete_histories_without_launch' \
+            'normal_typed_map_zero_response_and_distinct_source_values' \
+            'normal_typed_map_explicit_route_and_source_return_fail_closed'
+          run_exact lib \
+            'o0::resource_reloc::tests::actual_resource_emission_retains_all_original_functions_and_exact_roles' \
+            'o0::resource_reloc::tests::actual_resource_literal_zero_reserve_uses_no_grow_import' \
+            'o0::typed_heap_map_runtime_binding::tests::exact_typed_map_slots8_runtime_correspondence_rejects_pair_and_mapping_mutations_no_launch'
 
   compiler_own_o0_no_cranelift:
     runs-on: ubuntu-24.04
@@ -1068,18 +1098,19 @@ jobs:
           set -euo pipefail
           target=x86_64-unknown-linux-gnu
           all8=own-o0-line-model,own-o0-prefix-model,own-o0-line-report-model,own-o0-scalar-stream-model,own-o0-file-buffer-model,own-o0-typed-vector-model,own-o0-stream-report-model,own-o0-typed-mutation-model
+          all10="$all8,own-o0-resource-model,own-o0-typed-heap-map-model"
           legacy=$(cargo +1.100.1 tree --locked -p rable-codegen --target "$target" -e normal,build --prefix none --format '{p}')
           cli=$(cargo +1.100.1 tree --locked -p rable-cli --target "$target" -e normal,build --prefix none --format '{p}')
           for crate in cranelift-codegen cranelift-frontend cranelift-module cranelift-object; do
             grep -E "^${crate} v0\.116\.1([[:space:]]|$)" <<< "$legacy"
             grep -E "^${crate} v0\.116\.1([[:space:]]|$)" <<< "$cli"
           done
-          for feature in own-o0-experimental own-o0-effects-experimental ${all8//,/ } "$all8"; do
+          for feature in own-o0-experimental own-o0-effects-experimental ${all8//,/ } "$all8" own-o0-resource-model own-o0-typed-heap-map-model "$all10"; do
             graph=$(cargo +1.100.1 tree --locked -p rable-codegen --target "$target" -e normal,build --no-default-features --features "$feature" --prefix none --format '{p}')
             if grep -E '^cranelift-' <<< "$graph"; then exit 1; fi
             printf 'Zero Cranelift normal/build dependencies: %s\n' "$feature"
           done
-          for feature in own-o0-experimental own-o0-effects-experimental ${all8//,/ } "$all8"; do
+          for feature in own-o0-experimental own-o0-effects-experimental ${all8//,/ } "$all8" own-o0-resource-model own-o0-typed-heap-map-model "$all10"; do
             cargo +1.100.1 check --locked -p rable-codegen --lib --no-default-features --features "$feature"
             cargo +1.100.1 clippy --locked -p rable-codegen --all-targets --no-default-features --features "$feature" -- -D warnings
             cargo +1.100.1 check --locked --release -p rable-codegen --lib --no-default-features --features "$feature"
@@ -1087,12 +1118,14 @@ jobs:
           # An actual package-scoped normal release build is separate from tests
           # that may include the old backend as a dev-only differential reference.
           cargo +1.100.1 build --locked --release --target "$target" -p rable-codegen --lib --no-default-features --features "$all8"
+          cargo +1.100.1 build --locked --release --target "$target" -p rable-codegen --lib --no-default-features --features "$all10"
           cargo +1.100.1 check --locked -p rable-cli
 
       - name: Require proof-bound own library and old default model evidence without generated launch
         run: |
           set -euo pipefail
           all8=own-o0-line-model,own-o0-prefix-model,own-o0-line-report-model,own-o0-scalar-stream-model,own-o0-file-buffer-model,own-o0-typed-vector-model,own-o0-stream-report-model,own-o0-typed-mutation-model
+          all10="$all8,own-o0-resource-model,own-o0-typed-heap-map-model"
           run_cases() {
             local features="$1" target="$2"
             shift 2
@@ -1141,6 +1174,35 @@ jobs:
             'typed_sequence_kernel::composed_typed_fixture::mutation::private_composed_mutation_exact_compiled_histories_without_launch' \
             'pure_byte_io::tests::decoder_rejects_a_different_compiler_produced_helper_under_same_symbol' \
             'o0::byte_stdio_model::tests::actual_linked_own_byte_stdio_all_source_paths_no_launch'
+          run_cases "$all10" own_o0_file_buffer_model \
+            'normal_library_standalone_utf8_file_linked_artifact_preserves_exact_source_and_typed_pending'
+          run_cases "$all10" own_o0_typed_mutation_model \
+            'normal_library_own_mutation_publication_binds_exact_graph_route_and_preserves_no_clobber'
+          run_cases "$all10" own_o0_resource_model \
+            'normal_nonfixture_byte_resource_graph_matches_every_complete_and_short_history' \
+            'normal_zero_reserve_uses_only_original_one_full_history'
+          run_cases "$all10" own_o0_typed_heap_map_model \
+            'normal_typed_map_original_short_complete_and_incomplete_histories_without_launch' \
+            'normal_typed_map_zero_response_and_distinct_source_values' \
+            'normal_typed_map_explicit_route_and_source_return_fail_closed'
+          run_cases "$all10" lib \
+            'o0::implicit_file_owner_threshold_link::full_effects::normal::exact_standalone_utf8_file_linked_artifact_rejects_detached_and_changed_evidence_no_launch' \
+            'o0::resource_reloc::tests::actual_resource_emission_retains_all_original_functions_and_exact_roles' \
+            'o0::resource_reloc::tests::actual_resource_literal_zero_reserve_uses_no_grow_import' \
+            'o0::typed_heap_map_runtime_binding::tests::exact_typed_map_slots8_runtime_correspondence_rejects_pair_and_mapping_mutations_no_launch'
+          run_cases "" lib \
+            'closed_resource_fixture::graph::cases::independent_resource_graph_all_schedules_match_source_role_and_decoded_traces' \
+            'closed_resource_fixture::graph::cases::private_graph_rejects_missing_excess_responses_and_mismatched_call_bindings' \
+            'closed_resource_fixture::graph::cases::checked_histories_cover_single_owner_repeated_reader_and_status255' \
+            'closed_resource_fixture::graph::cases::public_closed_resource_build_refuses_existing_and_dangling_output_before_linking' \
+            'closed_resource_fixture::graph::cases::public_closed_resource_build_publishes_only_after_full_model_gate' \
+            'closed_resource_fixture::graph::build::tests::public_resource_model_marker_rejects_changed_held_image_and_no_clobber' \
+            'typed_heap_map_gate::typed_map_i16_bool_collision_peer_and_status_all_exact_decoded_histories' \
+            'typed_heap_map_gate::typed_map_u8_i16_negative_payload_and_u8_return_all_exact_decoded_histories' \
+            'typed_heap_map_gate::typed_map_rejects_relabelled_source_plan_stale_bits_and_return' \
+            'typed_heap_map_gate::typed_map_rejects_bad_contract_coercion_and_full_width_exit_before_link' \
+            'typed_heap_map_gate::typed_selected_public_same_retained_image_model_only' \
+            'typed_heap_map_gate::typed_selected_public_rejects_mixed_false_and_changed_artifact_without_launch'
 
   compiler_own_only_cli:
     runs-on: ubuntu-24.04
