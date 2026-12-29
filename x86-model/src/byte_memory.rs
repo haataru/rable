@@ -171,6 +171,21 @@ impl Memory {
             .ok_or("implicit exact live mapping absent")?;
         Ok(map.bytes[..len].to_vec())
     }
+    /// Snapshot one original stream mapping, including its unwritten suffix.
+    /// No guest read, allocation, or host memory access is performed.
+    pub(super) fn stream_owner_mapping(
+        &self,
+        limit: u64,
+    ) -> Result<Option<(u64, Vec<u8>)>, String> {
+        match self.maps.as_slice() {
+            [] => Ok(None),
+            [map] if limit > 0 && limit <= 4096 && map.bytes.len() as u64 == limit => {
+                Ok(Some((map.addr, map.bytes.clone())))
+            }
+            _ => Err("stream owner mapping inventory or extent differs".into()),
+        }
+    }
+
     pub(super) fn implicit_map_count(&self) -> Result<usize, String> {
         if self.implicit.is_none() {
             return Err("implicit policy absent".into());

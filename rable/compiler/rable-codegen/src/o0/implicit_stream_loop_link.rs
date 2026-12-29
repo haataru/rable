@@ -330,3 +330,6 @@ fn actual_own_o0_original_scalar_stream_ranked_fixed_rows_no_launch() {
 
 #[path = "implicit_stream_loop_fixed_smoke.rs"]
 mod fixed_smoke;
+
+#[path = "implicit_stream_owner_cutpoints.rs"]
+mod owner_cutpoints;
