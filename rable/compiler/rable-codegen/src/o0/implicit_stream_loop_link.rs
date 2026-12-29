@@ -156,6 +156,29 @@ impl Retained {
         }
         Ok(())
     }
+    /// Read the same held original one last time, verify its whole inode
+    /// identity, and remove private link storage before data can leave.
+    #[cfg(feature = "own-o0-scalar-stream-model")]
+    fn readback_and_close(self) -> R<(Box<[u8]>, Box<[u8]>)> {
+        self.check()?;
+        let mut readback = vec![0; self.bytes.len()];
+        self.file.read_exact_at(&mut readback, 0).map_err(io)?;
+        self.check()?;
+        if readback != self.bytes {
+            return Err(err("final whole scalar stream image readback differs"));
+        }
+        let Self {
+            dir,
+            held_dir,
+            file,
+            bytes,
+            ..
+        } = self;
+        drop(file);
+        drop(held_dir);
+        dir.close().map_err(io)?;
+        Ok((bytes.into_boxed_slice(), readback.into_boxed_slice()))
+    }
 }
 
 fn stdin(value: ReadOutcome) -> Stdin {
@@ -342,6 +365,7 @@ mod owner_cutpoints;
 
 #[cfg(feature = "own-o0-scalar-stream-model")]
 pub use owner_cutpoints::{
-    OwnO0ScalarStreamModelReport, OwnO0ScalarStreamPolicy, OwnO0ScalarStreamReserve,
+    OwnO0ScalarStreamLinkedArtifact, OwnO0ScalarStreamModelReport, OwnO0ScalarStreamPolicy,
+    OwnO0ScalarStreamReserve, compile_experimental_own_scalar_stream_linked,
     validate_experimental_own_scalar_stream,
 };

@@ -7,7 +7,7 @@
 //! Use independently named source locals and different literal bounds.
 use rable_codegen::{
     OwnO0Error, OwnO0ScalarStreamPolicy, OwnO0ScalarStreamReserve,
-    validate_experimental_own_scalar_stream,
+    compile_experimental_own_scalar_stream_linked, validate_experimental_own_scalar_stream,
 };
 use rable_logic::VerifiedStreamLoop;
 use rable_semantics::stream_loop_reference::{Completion, Exit, Incomplete, ReadOutcome};
@@ -59,7 +59,10 @@ fn main() -> u64 effects [Alloc, Io]
     .replace("LIMIT", &limit.to_string())
 }
 fn proof(limit: u64) -> VerifiedStreamLoop {
-    let program = rable_syntax::parse(&text(limit)).unwrap();
+    proof_source(&text(limit))
+}
+fn proof_source(source: &str) -> VerifiedStreamLoop {
+    let program = rable_syntax::parse(source).unwrap();
     let plan = rable_mir::stream_loop::lower_source(&program).unwrap();
     rable_logic::verify_bounded_stream(&plan).unwrap()
 }
@@ -181,4 +184,77 @@ fn zero_bound_and_unsupported_source_or_policy_fail_closed() {
     let mut wrong = rable_mir::stream_loop::StreamLoopPlan::canonical(2).unwrap();
     wrong.invariants.clear();
     assert!(rable_logic::verify_bounded_stream(&wrong).is_err());
+}
+
+#[test]
+fn normal_linked_scalar_artifact_preserves_exact_source_policy_and_typed_pending() {
+    use OwnO0ScalarStreamReserve::{Available, Denied};
+    use ReadOutcome::{Byte, Eof, Error};
+
+    // Distinct independently parsed source names, same canonical plan and
+    // selected model result. Even equal image data does not bind another
+    // original borrowed proof identity.
+    let first = proof(5);
+    let renamed = text(5)
+        .replace("collection", "payload")
+        .replace("octet", "sample")
+        .replace("index", "position");
+    let other = proof_source(&renamed);
+    let response = policy(Available, vec![Byte(0), Eof, Error]);
+    let a = compile_experimental_own_scalar_stream_linked(&first, response.clone()).unwrap();
+    let b = compile_experimental_own_scalar_stream_linked(&other, response.clone()).unwrap();
+    assert_eq!(a.bytes(), b.bytes());
+    assert_eq!(&a.bytes()[..4], b"\x7fELF");
+    assert_eq!(a.report().source_report(), b.report().source_report());
+    assert_eq!(
+        a.report().runtime_correspondence_counts(),
+        (10, 131, 16, 18, 520, 10)
+    );
+    assert_eq!(a.report().source_report().returned_length(), Some(1));
+    assert!(a.check_binding(&first, &response).is_ok());
+    assert!(a.check_binding(&other, &response).is_err());
+    assert!(a.check_binding(&first.clone(), &response).is_err());
+    // Unused suffix is explicitly bound even when its value is not read.
+    assert!(
+        a.check_binding(&first, &policy(Available, vec![Byte(0), Eof, Byte(7)]))
+            .is_err()
+    );
+    assert!(
+        a.check_binding(&first, &policy(Denied, response.reads.clone()))
+            .is_err()
+    );
+    let report_only = validate_experimental_own_scalar_stream(&first, response.clone()).unwrap();
+    assert_eq!(report_only.source_report(), a.report().source_report());
+    assert_eq!(
+        report_only.compared_cutpoints(),
+        a.report().compared_cutpoints()
+    );
+
+    // A different bound can have identical returned length but must emit
+    // genuinely different code and retain original source-specific evidence.
+    let different = proof(7);
+    let c = compile_experimental_own_scalar_stream_linked(&different, response).unwrap();
+    assert_eq!(c.report().source_report().returned_length(), Some(1));
+    assert_ne!(a.bytes(), c.bytes());
+
+    // The identical source emits the identical image for a missing-read
+    // schedule, but the model report remains explicitly incomplete and live.
+    let pending = policy(Available, vec![Byte(0), Byte(255)]);
+    let d = compile_experimental_own_scalar_stream_linked(&first, pending.clone()).unwrap();
+    assert_eq!(a.bytes(), d.bytes());
+    assert_eq!(
+        d.report().source_report().completion,
+        Completion::Incomplete(Incomplete::MissingReadResponse)
+    );
+    assert_eq!(d.report().source_report().returned_length(), None);
+    assert_eq!(
+        d.report().source_report().prefix.as_ref().unwrap().bytes,
+        [0, 255]
+    );
+    assert!(d.report().source_report().owner_live);
+    assert!(d.check_binding(&first, &pending).is_ok());
+    assert!(matches!(
+        compile_experimental_own_scalar_stream_linked(&first, policy(Available, vec![Eof; 8])),
+        Err(OwnO0Error::RouteRejected(_))
+    ));
 }

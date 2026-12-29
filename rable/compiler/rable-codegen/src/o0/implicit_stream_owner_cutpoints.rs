@@ -278,23 +278,35 @@ mod normal {
         }
     }
 
-    /// Validate one original canonical stream proof (N<=64) with a finite
-    /// explicit response prefix. Requires the existing compiler-owned
-    /// rustc/as/ld tooling and private temporary link storage. The resulting
-    /// image is decoded only; no generated process, caller-selected files,
-    /// alternate producer, or output publication is involved.
-    pub fn validate_experimental_own_scalar_stream<'proof>(
-        proof: &'proof VerifiedStreamLoop,
-        policy: OwnO0ScalarStreamPolicy,
-    ) -> Result<OwnO0ScalarStreamModelReport<'proof>, OwnO0Error> {
-        let n = proof.plan().limit;
-        if n > rable_mir::stream_loop::MAX_READS || policy.reads.len() as u64 > n + 2 {
-            return Err(OwnO0Error::RouteRejected(
-                "canonical scalar stream finite policy exceeds original bound".into(),
-            ));
+    impl<'proof> OwnO0ScalarStreamModelReport<'proof> {
+        fn sealed_copy(&self) -> Self {
+            Self {
+                proof: self.proof,
+                policy: self.policy.clone(),
+                source: self.source.clone(),
+                cutpoints: self.cutpoints,
+                runtime: self.runtime,
+            }
         }
-        let c = Candidate::build(proof).map_err(OwnO0Error::RouteRejected)?;
-        let probes = probes(&c).map_err(OwnO0Error::RouteRejected)?;
+
+        fn same_evidence(&self, original: &Self) -> bool {
+            std::ptr::eq(self.proof, original.proof)
+                && self.policy == original.policy
+                && self.source == original.source
+                && self.cutpoints == original.cutpoints
+                && self.runtime == original.runtime
+        }
+    }
+
+    fn bounded_policy(proof: &VerifiedStreamLoop, policy: &OwnO0ScalarStreamPolicy) -> bool {
+        let n = proof.plan().limit;
+        n <= rable_mir::stream_loop::MAX_READS && policy.reads.len() as u64 <= n + 2
+    }
+
+    fn prepare_source(
+        proof: &VerifiedStreamLoop,
+        policy: &OwnO0ScalarStreamPolicy,
+    ) -> Result<(ReserveOutcome, source::Report, History), OwnO0Error> {
         let reserve = match policy.reserve {
             OwnO0ScalarStreamReserve::Available => ReserveOutcome::Available,
             OwnO0ScalarStreamReserve::Denied => ReserveOutcome::Denied,
@@ -322,6 +334,31 @@ mod normal {
                 "original stream source stopped outside modeled outcomes".into(),
             ));
         }
+        Ok((reserve, report, expected))
+    }
+
+    struct CheckedScalarStream<'proof> {
+        report: OwnO0ScalarStreamModelReport<'proof>,
+        buffer: Vec<u8>,
+        io: Vec<u8>,
+        held: Retained,
+    }
+
+    // One unchanged finite model gate for both report-only and linked-data
+    // routes. No caller path, runtime selection, fallback or generated launch.
+    fn checked_model_candidate<'proof>(
+        proof: &'proof VerifiedStreamLoop,
+        policy: OwnO0ScalarStreamPolicy,
+    ) -> Result<CheckedScalarStream<'proof>, OwnO0Error> {
+        let n = proof.plan().limit;
+        if !bounded_policy(proof, &policy) {
+            return Err(OwnO0Error::RouteRejected(
+                "canonical scalar stream finite policy exceeds original bound".into(),
+            ));
+        }
+        let c = Candidate::build(proof).map_err(OwnO0Error::RouteRejected)?;
+        let probes = probes(&c).map_err(OwnO0Error::RouteRejected)?;
+        let (reserve, report, expected) = prepare_source(proof, &policy)?;
         let buffer = crate::buffer_link::compile_buffer_runtime(false, false)
             .map_err(OwnO0Error::ModelRejected)?;
         let io = crate::io_link::compile_runtime().map_err(OwnO0Error::ModelRejected)?;
@@ -372,7 +409,146 @@ mod normal {
             runtime,
         };
         answer.check_binding(proof, &answer.policy)?;
-        Ok(answer)
+        Ok(CheckedScalarStream {
+            report: answer,
+            buffer,
+            io,
+            held: retained,
+        })
+    }
+
+    /// Validate one original canonical stream proof (N<=64) with a finite
+    /// explicit response prefix. Requires the existing compiler-owned
+    /// rustc/as/ld tooling and private temporary link storage. The resulting
+    /// image is decoded only; no generated process, caller-selected files,
+    /// alternate producer, or output publication is involved. The report
+    /// alone retains no linked bytes.
+    pub fn validate_experimental_own_scalar_stream<'proof>(
+        proof: &'proof VerifiedStreamLoop,
+        policy: OwnO0ScalarStreamPolicy,
+    ) -> Result<OwnO0ScalarStreamModelReport<'proof>, OwnO0Error> {
+        Ok(checked_model_candidate(proof, policy)?.report)
+    }
+
+    /// Immutable linked model data for one original sealed proof and the
+    /// exact finite policy. Incomplete missing reads remain incomplete:
+    /// the attached report includes the prefix/live-owner evidence, not a
+    /// completed execution. This is not a native-ready or artifact-admission
+    /// token. No path, generated process, publication or fallback method.
+    pub struct OwnO0ScalarStreamLinkedArtifact<'proof> {
+        proof: &'proof VerifiedStreamLoop,
+        policy: OwnO0ScalarStreamPolicy,
+        buffer: Box<[u8]>,
+        original_buffer: Box<[u8]>,
+        io: Box<[u8]>,
+        original_io: Box<[u8]>,
+        bytes: Box<[u8]>,
+        readback: Box<[u8]>,
+        report: OwnO0ScalarStreamModelReport<'proof>,
+        report_seal: OwnO0ScalarStreamModelReport<'proof>,
+    }
+
+    impl std::fmt::Debug for OwnO0ScalarStreamLinkedArtifact<'_> {
+        fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            out.debug_struct("OwnO0ScalarStreamLinkedArtifact")
+                .field("byte_len", &self.bytes.len())
+                .field("report", &self.report)
+                .finish_non_exhaustive()
+        }
+    }
+
+    impl OwnO0ScalarStreamLinkedArtifact<'_> {
+        /// Whole immutable linker image as data, not an execution token.
+        pub fn bytes(&self) -> &[u8] {
+            &self.bytes
+        }
+
+        pub fn report(&self) -> &OwnO0ScalarStreamModelReport<'_> {
+            &self.report
+        }
+
+        /// Re-derive the exact private caller from the original proof and
+        /// check the startup, actual linked call targets, fixed buffer/IO
+        /// bytes and loader-visible STATE. No second linker image or machine
+        /// invocation. Compare sealed full report and independent whole
+        /// readback; additionally rederive source report/cutpoint inventory
+        /// from the same bounded policy, including typed pending evidence.
+        pub fn check_binding(
+            &self,
+            proof: &VerifiedStreamLoop,
+            policy: &OwnO0ScalarStreamPolicy,
+        ) -> Result<(), OwnO0Error> {
+            self.report.check_binding(proof, policy)?;
+            let check = || -> R<()> {
+                if !std::ptr::eq(self.proof, proof)
+                    || &self.policy != policy
+                    || !bounded_policy(proof, policy)
+                    || self.bytes.is_empty()
+                    || self.bytes != self.readback
+                    || self.buffer != self.original_buffer
+                    || self.io != self.original_io
+                    || !self.report.same_evidence(&self.report_seal)
+                {
+                    return Err(err(
+                        "retained original scalar stream proof, policy, whole image/runtime or report differs",
+                    ));
+                }
+                let (_, source, expected) = prepare_source(proof, policy)
+                    .map_err(|why| err(&format!("source replay rejected: {why:?}")))?;
+                if source != self.report.source || expected.len() != self.report.cutpoints {
+                    return Err(err(
+                        "retained scalar stream source report/cutpoint inventory differs",
+                    ));
+                }
+                let candidate = Candidate::build(proof)?;
+                candidate.validate_fixed_runtime(&self.buffer, &self.io)?;
+                candidate.bind_linked_image(&self.bytes)?;
+                bind_startup(&self.bytes)?;
+                if bind_scalar_stream_runtime(&self.buffer, &self.io, &self.bytes)?
+                    != self.report.runtime
+                {
+                    return Err(err("retained scalar stream runtime differs from report"));
+                }
+                Ok(())
+            };
+            check().map_err(OwnO0Error::BindingRejected)
+        }
+    }
+
+    /// Return the exact immutable linked data already accepted by the same
+    /// bounded source/decoded model gate as the report API. Independent whole
+    /// readback and checked private-storage cleanup precede return. This
+    /// supplies only model evidence for the selected policy, not admission
+    /// or permission for an arbitrary policy or native launch.
+    pub fn compile_experimental_own_scalar_stream_linked<'proof>(
+        proof: &'proof VerifiedStreamLoop,
+        policy: OwnO0ScalarStreamPolicy,
+    ) -> Result<OwnO0ScalarStreamLinkedArtifact<'proof>, OwnO0Error> {
+        let CheckedScalarStream {
+            report,
+            buffer,
+            io,
+            held,
+        } = checked_model_candidate(proof, policy)?;
+        let (bytes, readback) = held
+            .readback_and_close()
+            .map_err(OwnO0Error::BindingRejected)?;
+        let buffer = buffer.into_boxed_slice();
+        let io = io.into_boxed_slice();
+        let artifact = OwnO0ScalarStreamLinkedArtifact {
+            proof,
+            policy: report.policy.clone(),
+            original_buffer: buffer.clone(),
+            buffer,
+            original_io: io.clone(),
+            io,
+            bytes,
+            readback,
+            report_seal: report.sealed_copy(),
+            report,
+        };
+        artifact.check_binding(proof, artifact.report.policy())?;
+        Ok(artifact)
     }
 
     #[test]
@@ -496,6 +672,122 @@ mod normal {
             crate::buffer_link::compile_buffer_runtime_config(false, false, true, false).unwrap();
         assert!(bind_scalar_stream_runtime(&file_runtime, &io, &retained.bytes).is_err());
         retained.check().unwrap();
+    }
+
+    #[test]
+    fn exact_scalar_stream_linked_artifact_rejects_detached_and_changed_evidence_no_launch() {
+        use object_reader::{Object, ObjectSection, ObjectSymbol, read::elf::ElfFile64};
+        use source::{Completion, Exit, Incomplete, ReadOutcome};
+        let plan = rable_mir::stream_loop::StreamLoopPlan::canonical(13).unwrap();
+        let proof = rable_logic::verify_bounded_stream(&plan).unwrap();
+        let policy = OwnO0ScalarStreamPolicy {
+            reserve: OwnO0ScalarStreamReserve::Available,
+            reads: vec![ReadOutcome::Byte(0), ReadOutcome::Byte(255)],
+        };
+        let mut a = compile_experimental_own_scalar_stream_linked(&proof, policy.clone()).unwrap();
+        assert_eq!(
+            a.report.source.completion,
+            Completion::Incomplete(Incomplete::MissingReadResponse)
+        );
+        assert!(a.report.source.owner_live);
+        assert!(a.report.source.returned_length().is_none());
+        assert!(a.check_binding(&proof, &policy).is_ok());
+        assert!(a.check_binding(&proof.clone(), &policy).is_err());
+        let mut wrong_policy = policy.clone();
+        wrong_policy.reads.push(ReadOutcome::Eof);
+        assert!(a.check_binding(&proof, &wrong_policy).is_err());
+
+        let offset = |raw: &[u8], name: &str| {
+            let file = ElfFile64::<object_reader::Endianness>::parse(raw).unwrap();
+            let sym = file.symbols().find(|s| s.name() == Ok(name)).unwrap();
+            let sec = file.section_by_index(sym.section_index().unwrap()).unwrap();
+            usize::try_from(sec.file_range().unwrap().0 + sym.address() - sec.address()).unwrap()
+        };
+        let state_name = {
+            let file = ElfFile64::<object_reader::Endianness>::parse(&*a.buffer).unwrap();
+            file.symbols()
+                .find(|s| s.name().is_ok_and(|n| n.ends_with("STATE")))
+                .unwrap()
+                .name()
+                .unwrap()
+                .to_owned()
+        };
+        a.bytes[0] ^= 1;
+        assert!(a.check_binding(&proof, &policy).is_err());
+        a.bytes[0] ^= 1;
+
+        // Both compiler-owned original object identities, not only their
+        // exported names or eventual machine result.
+        let at = offset(&a.buffer, "rable_buffer_write");
+        a.buffer[at] ^= 1;
+        assert!(a.check_binding(&proof, &policy).is_err());
+        a.original_buffer[at] ^= 1;
+        assert!(a.check_binding(&proof, &policy).is_err());
+        a.buffer[at] ^= 1;
+        a.original_buffer[at] ^= 1;
+        let at = offset(&a.io, "rable_io_write_byte");
+        a.io[at] ^= 1;
+        assert!(a.check_binding(&proof, &policy).is_err());
+        a.original_io[at] ^= 1;
+        assert!(a.check_binding(&proof, &policy).is_err());
+        a.io[at] ^= 1;
+        a.original_io[at] ^= 1;
+
+        // Even both image copies agreeing cannot bypass independent caller
+        // call-target, startup, byte-I/O, and loaded STATE correspondence.
+        let candidate = Candidate::build(&proof).unwrap();
+        let call = candidate.emission().body.calls[0].opcode + 1;
+        for at in [
+            offset(a.bytes(), "rable_main") + call,
+            offset(a.bytes(), "_start") + 1,
+            offset(a.bytes(), "rable_io_read_byte"),
+            offset(a.bytes(), "rable_io_write_byte"),
+            offset(a.bytes(), "rable_buffer_write"),
+            offset(a.bytes(), &state_name) + 512,
+        ] {
+            a.bytes[at] ^= 1;
+            a.readback[at] ^= 1;
+            assert!(a.check_binding(&proof, &policy).is_err());
+            a.bytes[at] ^= 1;
+            a.readback[at] ^= 1;
+        }
+
+        // Complete source report and exact cutpoint count, not just
+        // eventual result. The source replay also rejects a simultaneous
+        // substitution of the report and its private seal.
+        a.report.cutpoints += 1;
+        assert!(a.check_binding(&proof, &policy).is_err());
+        a.report_seal.cutpoints += 1;
+        assert!(a.check_binding(&proof, &policy).is_err());
+        a.report.cutpoints -= 1;
+        a.report_seal.cutpoints -= 1;
+        a.report.source.completion = Completion::Returned(Exit::Eof);
+        assert!(a.check_binding(&proof, &policy).is_err());
+        a.report_seal.source.completion = Completion::Returned(Exit::Eof);
+        assert!(a.check_binding(&proof, &policy).is_err());
+        a.report.source.completion = Completion::Incomplete(Incomplete::MissingReadResponse);
+        a.report_seal.source.completion = Completion::Incomplete(Incomplete::MissingReadResponse);
+        a.report.source.prefix.as_mut().unwrap().bytes[0] = 17;
+        assert!(a.check_binding(&proof, &policy).is_err());
+        a.report.source.prefix.as_mut().unwrap().bytes[0] = 0;
+        assert!(a.check_binding(&proof, &policy).is_ok());
+
+        // A terminal response leaves an unused suffix. Corrupt the two
+        // report policy copies to the same alternative suffix: the artifact
+        // still checks its original independently retained policy.
+        let full = OwnO0ScalarStreamPolicy {
+            reserve: OwnO0ScalarStreamReserve::Available,
+            reads: vec![ReadOutcome::Eof, ReadOutcome::Byte(1)],
+        };
+        let mut complete =
+            compile_experimental_own_scalar_stream_linked(&proof, full.clone()).unwrap();
+        let substitute = OwnO0ScalarStreamPolicy {
+            reserve: full.reserve,
+            reads: vec![ReadOutcome::Eof, ReadOutcome::Byte(2)],
+        };
+        complete.report.policy = substitute.clone();
+        complete.report_seal.policy = substitute.clone();
+        assert!(complete.check_binding(&proof, &substitute).is_err());
     }
 }
 #[cfg(feature = "own-o0-scalar-stream-model")]
