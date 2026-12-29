@@ -136,6 +136,15 @@ pub use o0::typed_mutation_model::{
     validate_experimental_own_typed_mutation_model,
 };
 #[cfg(all(
+    feature = "own-o0-scoped-loan-model",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::typed_scoped_model::{
+    OwnO0ScopedLoanHistory, OwnO0ScopedLoanModelReport, OwnO0ScopedLoanOutcome,
+    validate_experimental_own_scoped_loan_model,
+};
+#[cfg(all(
     feature = "own-o0-typed-vector-model",
     target_os = "linux",
     target_arch = "x86_64"
@@ -145,6 +154,7 @@ pub use o0::typed_vector_model::{
     OwnO0TypedVectorOutcome, compile_experimental_own_typed_vector_linked,
     validate_experimental_own_typed_vector_model,
 };
+
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod path_pair_start_fixture;
 #[cfg(any(test, feature = "legacy-cranelift"))]
@@ -1483,6 +1493,16 @@ pub use closed_resource_fixture::{ClosedResourceArtifactReport, build_closed_res
     target_arch = "x86_64"
 ))]
 mod composed_typed_compare;
+#[cfg(all(
+    any(
+        test,
+        feature = "legacy-cranelift",
+        feature = "own-o0-scoped-loan-model"
+    ),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+mod scoped_loan_compare;
 #[cfg(all(
     any(
         test,

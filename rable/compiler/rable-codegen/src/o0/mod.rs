@@ -242,6 +242,10 @@ mod typed_resource_abi;
 mod typed_resource_lower;
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod typed_scoped_actual_validate;
+#[cfg(any(test, feature = "own-o0-scoped-loan-model"))]
+mod typed_scoped_descriptor;
+#[cfg(feature = "own-o0-scoped-loan-model")]
+pub(super) mod typed_scoped_model;
 #[cfg(all(test, feature = "own-o0-typed-mutation-model"))]
 mod typed_tail_runtime_metadata;
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]

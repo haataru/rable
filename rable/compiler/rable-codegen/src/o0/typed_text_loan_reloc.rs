@@ -448,11 +448,11 @@ impl<'a, 'g> Candidate<'a, 'g> {
     pub(super) fn kind(&self) -> Kind {
         self.view.kind
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-scoped-loan-model"))]
     pub(super) fn frames(&self) -> &[FrameCatalog] {
         &self.view.frames
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-scoped-loan-model"))]
     pub(super) fn shapes(&self) -> &[TypedGraphShape] {
         &self.view.shapes
     }
@@ -481,7 +481,7 @@ impl<'a, 'g> Candidate<'a, 'g> {
     }
     /// Existing fixed runtime provider; no authentication of arbitrary bytes
     /// merely by format check, actual linker must retain compiler output.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-scoped-loan-model"))]
     pub(super) fn validate_fixed_runtime(&self, runtime: &[u8]) -> R<()> {
         self.check(self.abi())?;
         let mut exports = crate::buffer_link::FUNCTIONS
@@ -503,7 +503,7 @@ impl<'a, 'g> Candidate<'a, 'g> {
     /// relocation fields must match and every E8 resolves to its exact
     /// source helper or fixed known runtime. An independent model is still
     /// required; this method never creates an ELF or executes anything.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-scoped-loan-model"))]
     pub(super) fn bind_linked_image(&self, image: &[u8]) -> R<()> {
         self.check(self.abi())?;
         use object_reader::{
