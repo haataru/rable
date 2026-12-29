@@ -503,7 +503,9 @@ mod tests {
         let data = sec.data().unwrap();
         assert_eq!(data.len() % 24, 0);
         let row = data
-            .chunks_exact(24)
+            .as_chunks::<24>()
+            .0
+            .iter()
             .position(|r| u64::from_le_bytes(r[..8].try_into().unwrap()) == field)
             .unwrap();
         base + row * 24
