@@ -94,6 +94,14 @@ pub use o0::line_report_linked::{
     OwnO0LineReportLinkedArtifact, OwnO0LineReportModelReport,
     compile_experimental_own_line_report_linked, validate_experimental_own_line_report,
 };
+#[cfg(all(
+    feature = "own-o0-stream-report-model",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::stream_model_link::{
+    OwnO0StreamReportModelReport, validate_experimental_own_stream_report,
+};
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod path_pair_start_fixture;
 mod scalar_entry;

@@ -6,12 +6,12 @@ use super::{
     asm::{Assembler, Condition as C, Label, Register as G, StackSlot},
     copy_abi::CopyShape,
     copy_call_abi::{ReturnKind, WirePosition},
-    copy_lower::selected::fold,
-    file_fold_callback_plan as fc,
     line_contract_emit::condition,
     stream_callback_plan as sc,
     word_width::{MathValue, Signedness, Width, WordKind},
 };
+#[cfg(test)]
+use super::{copy_lower::selected::fold, file_fold_callback_plan as fc};
 use std::collections::BTreeSet;
 
 type R<T> = Result<T, String>;
@@ -41,7 +41,7 @@ pub(super) struct Guard {
     pub(super) failure: usize,
 }
 #[derive(Debug, Eq, PartialEq)]
-pub(super) struct FoldContractEmission<I = fc::Identity> {
+pub(super) struct FoldContractEmission<I> {
     pub(super) identity: I,
     pub(super) start: usize,
     pub(super) end: usize,
@@ -170,6 +170,7 @@ macro_rules! predicate_view {
         }
     };
 }
+#[cfg(test)]
 predicate_view!(fc);
 predicate_view!(sc);
 
@@ -236,6 +237,7 @@ fn bound(a: &mut Assembler, trap: Label, value: u64, cmp: C) -> R<usize> {
     asm(a.jcc(cmp, trap))?;
     Ok(at)
 }
+#[cfg(test)]
 fn graph<'a, 'p>(plan: &'a fc::Plan<'p>, ns: fc::Namespace) -> R<&'a fc::Graph<'p>> {
     match ns {
         fc::Namespace::Fold => Ok(&plan.fold),
@@ -248,12 +250,13 @@ fn graph<'a, 'p>(plan: &'a fc::Plan<'p>, ns: fc::Namespace) -> R<&'a fc::Graph<'
 /// Emit after the exact private ABI ingress has saved all incoming source
 /// words. The caller owns the one internal failure label and must bind it to
 /// a trap before finalizing. No result or guard observation is a body proof.
+#[cfg(test)]
 pub(super) fn guard_fold_entry(
     a: &mut Assembler,
     plan: &fold::Plan<'_>,
     identity: fc::Identity,
     trap: Label,
-) -> R<FoldContractEmission> {
+) -> R<FoldContractEmission<fc::Identity>> {
     let rebound = fc::prepare(plan.original.source)?;
     let source_graph = graph(&rebound, identity.namespace)?;
     let retained_graph = graph(&plan.original, identity.namespace)?;
@@ -783,7 +786,10 @@ mod tests {
 #[verified] #[total] fn fold_report(s:State)->Report {let lo:u64=2322221545502373235;let hi:u64=729628681037160496+report_digit(s.check);if s.count==0{return new Report{lo:lo,hi:hi,used:0};}if s.count>256{return new Report{lo:lo,hi:hi,used:9};}return new Report{lo:lo,hi:hi,used:16};}"#;
     // A diagnostic guard-only fixture. The continuation sentinel deliberately
     // is not the original function result; no source body claim is made.
-    fn diagnostic(plan: &fold::Plan<'_>, id: fc::Identity) -> (Vec<u8>, FoldContractEmission) {
+    fn diagnostic(
+        plan: &fold::Plan<'_>,
+        id: fc::Identity,
+    ) -> (Vec<u8>, FoldContractEmission<fc::Identity>) {
         let scoped = match id.namespace {
             fc::Namespace::Fold => &plan.fold,
             fc::Namespace::Formatter => plan.formatter.as_ref().unwrap(),

@@ -9,6 +9,7 @@ own-o0-experimental = []
 own-o0-effects-experimental = ["own-o0-experimental"]
 own-o0-line-model = ["own-o0-effects-experimental"]
 own-o0-line-report-model = ["own-o0-line-model"]
+own-o0-stream-report-model = ["own-o0-line-report-model"]
 own-o0-prefix-model = ["own-o0-effects-experimental", "object-reader/write", "dep:rable-syntax"]
 own-o0-scalar-stream-model = ["own-o0-effects-experimental"]
 

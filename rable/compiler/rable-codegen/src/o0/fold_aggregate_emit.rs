@@ -15,13 +15,12 @@ use super::{
         Fill, Region,
         selected::{
             Value,
-            fold::{self, FoldBody, FoldStep, FoldTail, FoldValue, Plan, Rank, Scalar, ScalarNode},
+            fold::{FoldBody, FoldStep, FoldTail, FoldValue, Rank, Scalar, ScalarNode},
             stream,
         },
     },
-    file_fold_callback_plan as fc,
     file_fold_contract_emit::{
-        FoldContractEmission, GuardKind as ContractKind, guard_fold_entry, guard_stream_entry,
+        FoldContractEmission, GuardKind as ContractKind, guard_stream_entry,
     },
     selected_copy_emit::{
         CallCapture, FillCapture, FillKind, Ingress, ReturnCapture, StageCapture, StageSite,
@@ -30,6 +29,12 @@ use super::{
     stream_callback_plan as sc,
     width_emit::{CheckSite, Emitter, GuardEmission, LoopEdge, LoopEdgeKind},
     width_lower::{Action, GuardSite},
+};
+#[cfg(test)]
+use super::{
+    copy_lower::selected::fold::{self, Plan},
+    file_fold_callback_plan as fc,
+    file_fold_contract_emit::guard_fold_entry,
 };
 use rable_mir::{BinOp, CheckKind, Ty, UnOp};
 type R<T> = Result<T, String>;
@@ -41,20 +46,30 @@ fn asm<T>(r: Result<T, super::asm::AsmError>) -> R<T> {
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Mode {
+    #[cfg(test)]
     Registers,
+    #[cfg(test)]
     Stack12,
     Stream13,
 }
 impl Mode {
     fn wire_limit(self) -> usize {
         match self {
+            #[cfg(test)]
             Self::Registers => 6,
+            #[cfg(test)]
             Self::Stack12 => 12,
             Self::Stream13 => 13,
         }
     }
     fn stacked(self) -> bool {
-        self != Self::Registers
+        match self {
+            #[cfg(test)]
+            Self::Registers => false,
+            #[cfg(test)]
+            Self::Stack12 => true,
+            Self::Stream13 => true,
+        }
     }
 }
 #[derive(Debug, Eq, PartialEq)]
@@ -65,7 +80,7 @@ pub(super) struct StackCallCapture {
     pub(super) installs: Vec<StackInstallCapture>,
 }
 #[derive(Debug)]
-pub(super) struct FrameEmission<I = fc::Identity> {
+pub(super) struct FrameEmission<I> {
     pub(super) identity: I,
     pub(super) function: RelocatableFunction,
     pub(super) result: Ty,
@@ -83,10 +98,11 @@ pub(super) struct FrameEmission<I = fc::Identity> {
     pub(super) stack_calls: Vec<StackCallCapture>,
 }
 #[derive(Debug)]
+#[cfg(test)]
 pub(super) struct FoldEmission<'p> {
     pub(super) plan: Plan<'p>,
-    pub(super) fold: Vec<FrameEmission>,
-    pub(super) formatter: Vec<FrameEmission>,
+    pub(super) fold: Vec<FrameEmission<fc::Identity>>,
+    pub(super) formatter: Vec<FrameEmission<fc::Identity>>,
 }
 fn projected(
     e: &mut Emitter<'_, '_>,
@@ -172,7 +188,7 @@ fn projected(
     };
     e.actions(&[act], adjacent)
 }
-struct Machine<'a, 'p, I = fc::Identity> {
+struct Machine<'a, 'p, I> {
     scalar: Emitter<'a, 'p>,
     frame: &'a CopyCallFrame<'p>,
     body: &'a FoldBody<'p, I>,
@@ -197,7 +213,7 @@ impl<'a, 'p, I> Machine<'a, 'p, I> {
         // Preserve actual incoming register packet first, including the
         // separately spilled hidden result pointer, before using scratch.
         let packet = PacketIngress::from_frame(self.frame)?;
-        if self.mode == Mode::Registers && !packet.stack_ordinals.is_empty() {
+        if !self.mode.stacked() && !packet.stack_ordinals.is_empty() {
             return Err(err("stack formal outside register-only fold emitter"));
         }
         for p in self.frame.parameters() {
@@ -673,7 +689,12 @@ impl<'a, 'p, I> Machine<'a, 'p, I> {
         Ok(())
     }
 }
-fn emit_body<'p>(plan: &Plan<'p>, identity: fc::Identity, mode: Mode) -> R<FrameEmission> {
+#[cfg(test)]
+fn emit_body<'p>(
+    plan: &Plan<'p>,
+    identity: fc::Identity,
+    mode: Mode,
+) -> R<FrameEmission<fc::Identity>> {
     let (source_graph, graph) = match identity.namespace {
         fc::Namespace::Fold => (&plan.original.fold, &plan.fold),
         fc::Namespace::Formatter => (
@@ -913,12 +934,15 @@ fn emit_machine<'a, 'p, I: Copy + Eq>(
 }
 /// Dedicated original FileFold bounded stack route. Never relax the
 /// existing register-only entry; no general scalar/external pointer route.
+#[cfg(test)]
 pub(super) fn emit_stacked_fold(source: fc::Source<'_>) -> R<FoldEmission<'_>> {
     emit_mode(source, Mode::Stack12)
 }
+#[cfg(test)]
 pub(super) fn emit(source: fc::Source<'_>) -> R<FoldEmission<'_>> {
     emit_mode(source, Mode::Registers)
 }
+#[cfg(test)]
 fn emit_mode(source: fc::Source<'_>, mode: Mode) -> R<FoldEmission<'_>> {
     if mode == Mode::Stream13 {
         return Err(err("Stream13 requires original Stream proof"));
@@ -1103,6 +1127,10 @@ pub(super) fn emit_stream13(
     // Explicit first eight-state Stack13 callback scope, including the
     // leading hidden result word. Do not equate 13 with user argument count.
     if !std::ptr::eq(original.caller.proof, proof)
+        || original
+            .pending
+            .iter()
+            .any(|p| matches!(p, sc::Pending::UnsupportedRequires(..)))
         || original.caller.abi.state_words() != 8
         || original.caller.abi.step_argument_words() != 13
         || original.caller.abi.step_result_words() != 13

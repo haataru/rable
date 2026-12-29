@@ -6,9 +6,9 @@
 use super::asm::{FrameLayout, StackSlot};
 #[cfg(test)]
 pub(super) mod fold;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-stream-report-model"))]
 pub(super) mod stack_packet;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-stream-report-model"))]
 pub(super) mod stream;
 use super::copy_abi::CopyShape;
 #[cfg(test)]

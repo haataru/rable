@@ -17,7 +17,7 @@ mod call_lower;
 mod checked_copy_companion;
 #[cfg(any(test, feature = "own-o0-line-model"))]
 mod checked_scalar_wrapper;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-stream-report-model"))]
 mod conditional_copy_project;
 #[cfg(any(test, feature = "own-o0-experimental"))]
 mod copy_abi;
@@ -57,7 +57,7 @@ pub(super) mod experimental_scoped;
 mod file_fold_abi;
 #[cfg(test)]
 mod file_fold_callback_plan;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-stream-report-model"))]
 mod file_fold_contract_emit;
 #[cfg(test)]
 mod file_fold_emit;
@@ -85,7 +85,7 @@ mod fixed_exclusive_array;
 mod fixed_shared_array;
 #[cfg(test)]
 mod fixed_smoke;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-stream-report-model"))]
 mod fold_aggregate_emit;
 mod freestanding_object;
 #[cfg(any(test, feature = "own-o0-experimental"))]
@@ -190,25 +190,25 @@ mod selected_copy_callback;
 mod selected_copy_emit;
 #[cfg(test)]
 mod shared_slice;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-stream-report-model"))]
 mod stream_callback_plan;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-stream-report-model"))]
 mod stream_combined_manifest;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-stream-report-model"))]
 mod stream_link_plan;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-stream-report-model"))]
 mod stream_model_corpus;
-#[cfg(test)]
-mod stream_model_link;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-stream-report-model"))]
+pub(super) mod stream_model_link;
+#[cfg(any(test, feature = "own-o0-stream-report-model"))]
 mod stream_object;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-stream-report-model"))]
 mod stream_report_abi;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-stream-report-model"))]
 mod stream_report_emit;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-stream-report-model"))]
 mod stream_source_trace;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-stream-report-model"))]
 mod stream_stack_watch_plan;
 #[cfg(any(test, feature = "own-o0-experimental"))]
 mod sum_copy;

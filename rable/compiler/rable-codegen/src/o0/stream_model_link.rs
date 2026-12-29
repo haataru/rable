@@ -380,8 +380,12 @@ pub(super) struct Candidate<'p> {
     binding: BindingPlan,
 }
 impl<'p> Candidate<'p> {
+    #[cfg(test)]
     fn link_model_only(proof: &'p VerifiedStreamTransition) -> R<Self> {
-        let object = ObjectCandidate::build(proof)?;
+        Self::link_object(ObjectCandidate::build(proof)?)
+    }
+
+    fn link_object(object: ObjectCandidate<'p>) -> R<Self> {
         object.recheck()?;
         let recipe = object.recipe();
         if recipe.startup != crate::START
@@ -435,6 +439,11 @@ impl<'p> Candidate<'p> {
         let mut budget = ModelBudget::new(&view)?;
         let mut nested_calls = 0usize;
         let mut backedges = 0usize;
+        let mut read_exhaustions = 0usize;
+        let mut write_exhaustions = 0usize;
+        let mut zero_progress = 0usize;
+        let mut write_errors = 0usize;
+        use rable_semantics::bounded_multi_line_reference::Stop;
         for index in 0..view.cases().len() {
             let case = view.case(index)?;
             let fuel = budget.before(&case)?;
@@ -483,9 +492,23 @@ impl<'p> Candidate<'p> {
                     .ok_or_else(|| err("actual backedge count overflow"))?;
             }
             budget.account(&case, accepted)?;
+            // Each class is recorded only after the actual retained model and
+            // exact source prefix have passed the original comparator.
+            match row.stop {
+                Stop::IncompleteRead => read_exhaustions += 1,
+                Stop::IncompleteWrite => write_exhaustions += 1,
+                Stop::ZeroProgress => zero_progress += 1,
+                Stop::WriteError => write_errors += 1,
+                _ => {}
+            }
         }
         budget.finish(&view)?;
         let (tested, work, complete, write_failures, incomplete) = budget.totals();
+        if incomplete != read_exhaustions + write_exhaustions
+            || write_failures != zero_progress + write_errors
+        {
+            return Err(err("exact source/model completion classes differ"));
+        }
         Ok(ModelCounts {
             tested,
             work,
@@ -494,6 +517,10 @@ impl<'p> Candidate<'p> {
             incomplete,
             nested_calls,
             backedges,
+            read_exhaustions,
+            write_exhaustions,
+            zero_progress,
+            write_errors,
         })
     }
 }
@@ -508,10 +535,80 @@ struct ModelCounts {
     incomplete: usize,
     nested_calls: usize,
     backedges: usize,
+    read_exhaustions: usize,
+    write_exhaustions: usize,
+    zero_progress: usize,
+    write_errors: usize,
 }
 
+#[cfg(test)]
 fn prepare(proof: &VerifiedStreamTransition) -> R<ModelCounts> {
     Candidate::link_model_only(proof)?.check_corpus()
+}
+
+/// Finite same-linked-image evidence for the original eight-state repeated
+/// Stream13 profile. This is not a native-ready executable, a general stream
+/// compiler, or a proof of unbounded I/O. The original source and fuel policy
+/// determine the actual representative rows, including incomplete schedules.
+#[cfg(feature = "own-o0-stream-report-model")]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OwnO0StreamReportModelReport {
+    pub modeled_cases: usize,
+    pub modeled_complete_cases: usize,
+    pub modeled_write_failure_cases: usize,
+    pub modeled_incomplete_cases: usize,
+    pub modeled_zero_progress_cases: usize,
+    pub modeled_write_error_cases: usize,
+    pub modeled_incomplete_read_cases: usize,
+    pub modeled_incomplete_write_cases: usize,
+    /// Full budget charge includes the original per-case allowance for
+    /// inconclusive exhausted replies, not only decoded completed instructions.
+    pub charged_model_work: u64,
+    /// Nested calls/backedges on completed (including terminal-write-failure)
+    /// observations; incomplete rows validate the actual prefix separately.
+    pub modeled_nested_calls: usize,
+    pub modeled_backedges: usize,
+}
+
+/// Explicit retained proof-bound StreamReport model-only route. The original
+/// conditional-copy caller and nested rank watcher run together on the same
+/// linked bytes. Never accepts an externally supplied image, path, input
+/// schedule, source equality fixture, scalar substitute or fallback backend.
+#[cfg(feature = "own-o0-stream-report-model")]
+pub fn validate_experimental_own_stream_report(
+    proof: &VerifiedStreamTransition,
+) -> Result<OwnO0StreamReportModelReport, super::experimental::OwnO0Error> {
+    use super::experimental::OwnO0Error;
+    let object = ObjectCandidate::build(proof).map_err(OwnO0Error::RouteRejected)?;
+    let candidate = Candidate::link_object(object).map_err(OwnO0Error::BindingRejected)?;
+    let stats = candidate
+        .check_corpus()
+        .map_err(OwnO0Error::ModelRejected)?;
+    // No bytes or path are exported. The held model is explicitly rechecked
+    // and closed in its private directory after the complete original corpus.
+    candidate
+        .check_bytes()
+        .map_err(OwnO0Error::BindingRejected)?;
+    let HeldImage {
+        directory, file, ..
+    } = candidate.held;
+    drop(file);
+    directory.close().map_err(|why| {
+        OwnO0Error::BindingRejected(format!("own stream private model cleanup: {why}"))
+    })?;
+    Ok(OwnO0StreamReportModelReport {
+        modeled_cases: stats.tested,
+        modeled_complete_cases: stats.complete,
+        modeled_write_failure_cases: stats.write_failures,
+        modeled_incomplete_cases: stats.incomplete,
+        modeled_zero_progress_cases: stats.zero_progress,
+        modeled_write_error_cases: stats.write_errors,
+        modeled_incomplete_read_cases: stats.read_exhaustions,
+        modeled_incomplete_write_cases: stats.write_exhaustions,
+        charged_model_work: stats.work,
+        modeled_nested_calls: stats.nested_calls,
+        modeled_backedges: stats.backedges,
+    })
 }
 
 /// Read-only same-retained-image projection. Its constructor is private to
@@ -811,6 +908,14 @@ mod tests {
         );
         assert!(stats.tested >= super::super::stream_model_corpus::BASE_CASES);
         assert!(stats.complete > 0 && stats.write_failures > 0 && stats.incomplete > 0);
+        assert_eq!(
+            stats.incomplete,
+            stats.read_exhaustions + stats.write_exhaustions
+        );
+        assert_eq!(
+            stats.write_failures,
+            stats.zero_progress + stats.write_errors
+        );
         // Original source uses a ranked helper. The same decoded CPU must
         // witness its calls and backedges, not just match the final exit code.
         assert!(stats.work > 0 && stats.nested_calls > 0 && stats.backedges > 0);

@@ -77,6 +77,7 @@ pub(super) struct Manifest<'p> {
     pub(super) symbols: Vec<Symbol>,
     pub(super) relocations: Vec<Relocation>,
 }
+#[cfg(test)]
 impl Manifest<'_> {
     /// Bytes/relocations are not an independent decoded-source gate. This
     /// stays unavailable until a combined object read-back, retained image,

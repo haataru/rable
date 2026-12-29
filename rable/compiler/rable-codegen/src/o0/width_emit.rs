@@ -189,7 +189,7 @@ impl<'p> ScalarProof<'p> {
 /// Fold conditional contracts are a distinct check-only authority bound to
 /// the exact original planned namespace, never an ordinary source proof.
 enum CheckAuthority<'a, 'p> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-stream-report-model"))]
     Stream {
         plan: &'a super::stream_callback_plan::Plan<'p>,
         identity: super::stream_callback_plan::Identity,
@@ -214,7 +214,7 @@ impl<'a, 'p> CheckAuthority<'a, 'p> {
     fn check_proved(&self, function: &str, id: u32) -> bool {
         match self {
             Self::Source { proof, .. } => proof.check_proved(function, id),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "own-o0-stream-report-model"))]
             Self::Stream { plan, identity } => plan.frames.get(&identity.source).is_some_and(|f| {
                 f.identity == *identity
                     && f.source.name == function
@@ -518,7 +518,7 @@ impl<'a, 'p> Emitter<'a, 'p> {
     }
     /// Construct scalar actions only from the exact selected repeated stream
     /// proof/body/frame. No generic ordinary proof or Fold surrogate.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-stream-report-model"))]
     pub(super) fn for_scoped_stream(
         plan: &'a super::copy_lower::selected::stream::Plan<'p>,
         identity: super::stream_callback_plan::Identity,
