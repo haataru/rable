@@ -130,14 +130,7 @@ fn own_only_non_native_proofs_and_replay_stay_live_legacy_native_stays_closed() 
     let before = fs::read_dir(root).unwrap().count();
     for args in [
         &["build", "source.rb", "-o", "native"][..],
-        &[
-            "build",
-            "source.rb",
-            "--backend",
-            "legacy",
-            "-o",
-            "existing",
-        ][..],
+        &["build", "source.rb", "-o", "existing"][..],
         &["build", "source.rb", "-o", "dangling"][..],
         &["run", "source.rb"][..],
         &["validate", "source.rb"][..],
@@ -185,6 +178,21 @@ fn own_only_non_native_proofs_and_replay_stay_live_legacy_native_stays_closed() 
         rejected(&cli(root, args), DISABLED);
         assert_eq!(fs::read_dir(root).unwrap().count(), before, "{args:?}");
     }
+    // "legacy" has never been a supported explicit --backend value.
+    let invalid_backend = cli(
+        root,
+        &[
+            "build",
+            "source.rb",
+            "--backend",
+            "legacy",
+            "-o",
+            "existing",
+        ],
+    );
+    assert_eq!(invalid_backend.status.code(), Some(2));
+    assert!(invalid_backend.stdout.is_empty());
+    assert!(stderr(&invalid_backend).contains("unsupported --backend"));
     rejected(
         &cli(root, &["build", "refuted.rb", "-o", "badnative"]),
         "refuted:",
