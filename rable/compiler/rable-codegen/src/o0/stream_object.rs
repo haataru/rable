@@ -702,7 +702,7 @@ fn audit_object(image: &[u8], m: &Manifest<'_>) -> R<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use rable_logic::verify_pure_stream_transition;
     use rable_mir::{RawModuleUnit, pure_stream_transition};
@@ -719,7 +719,7 @@ struct Step{next:State,report:Report,status:u8,stop:bool}
     return new Step{next:new State{count,tag:s.tag,small:s.small,medium:s.medium,wide:s.wide,mark:s.mark,top:s.top,flag:!s.flag},report:new Report{lo,hi,used},status:a[0],stop:kind==0&&used==1&&lo==88};
 }
 "#;
-    fn proof() -> VerifiedStreamTransition {
+    pub(in super::super) fn proof() -> VerifiedStreamTransition {
         let units = vec![RawModuleUnit {
             path: vec![],
             offset: 0,

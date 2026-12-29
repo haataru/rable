@@ -1,7 +1,7 @@
 //! Private model-only linked image binding for the exact Stream13 object.
 //! Existing fixed startup and byte runtime only. Source preparation here does
 //! not create a native-ready marker or a decoded-success witness. The same
-//! CPU repeated/nested watcher is still the separate admission gate.
+//! CPU repeated/nested watcher must accept the full original corpus.
 use super::{
     stream_combined_manifest::{Binding, Identity, Manifest},
     stream_object::Candidate as ObjectCandidate,
@@ -372,8 +372,7 @@ impl HeldImage {
         Ok(())
     }
 }
-/// Model-only linked candidate. Construction remains private until the
-/// independent repeated+nested watcher adapter is wired. There is deliberately
+/// Model-only linked candidate. Construction remains private. There is deliberately
 /// no method exposing a filesystem path or allowing executable mode.
 pub(super) struct Candidate<'p> {
     object: ObjectCandidate<'p>,
@@ -423,29 +422,101 @@ impl<'p> Candidate<'p> {
         self.check_bytes()?;
         Ok(ModelView { candidate: self })
     }
-    pub(super) fn require_independent_watch(&self) -> R<()> {
-        self.check_bytes()?;
-        Err(err(
-            "independent Stream13 repeated+nested same-CPU watch unavailable",
-        ))
+    fn check_corpus(&self) -> R<ModelCounts> {
+        let view = self.model_view()?;
+        let ranges = view
+            .binding()
+            .functions
+            .iter()
+            .filter_map(|(&identity, range)| match identity {
+                Identity::Local(id) => Some((id, (range.start, range.end))),
+                _ => None,
+            })
+            .collect::<BTreeMap<_, _>>();
+        let mut budget = ModelBudget::new(&view)?;
+        let mut nested_calls = 0usize;
+        let mut backedges = 0usize;
+        for index in 0..view.cases().len() {
+            let case = view.case(index)?;
+            let fuel = budget.before(&case)?;
+            let row = case.source();
+            let proof = case.view().proof();
+            let original = case.view().manifest();
+            let source = super::stream_source_trace::observe(
+                proof,
+                &row.schedule.reads,
+                &row.schedule.writes,
+            )?;
+            let (closure, stack) = super::conditional_copy_project::project_stream(
+                &original.companion,
+                &source,
+                &ranges,
+            )?;
+            // One model CPU, exact linked bytes. On schedule exhaustion the
+            // nested checker must already have finished every preceding
+            // source activity before the outer typed error may be classified.
+            let actual = rable_semantics::model_repeated_own_stream_copy_elf(
+                case.view().bytes(),
+                fuel,
+                original.original.observer.clone(),
+                case.reads(),
+                case.writes(),
+                &closure,
+                &stack,
+            );
+            let outer = actual.as_ref().map(|a| &a.stream);
+            let accepted = case.compare_outer(outer).map_err(|why| {
+                format!(
+                    "original Stream13 row {} ({}): {why}",
+                    case.index(),
+                    row.name
+                )
+            })?;
+            if let Ok(ref value) = actual {
+                if value.closure.roots != source.roots.len() {
+                    return Err(err("actual callback count differs from source"));
+                }
+                nested_calls = nested_calls
+                    .checked_add(value.closure.nested_calls)
+                    .ok_or_else(|| err("actual nested count overflow"))?;
+                backedges = backedges
+                    .checked_add(value.closure.backedges)
+                    .ok_or_else(|| err("actual backedge count overflow"))?;
+            }
+            budget.account(&case, accepted)?;
+        }
+        budget.finish(&view)?;
+        let (tested, work, complete, write_failures, incomplete) = budget.totals();
+        Ok(ModelCounts {
+            tested,
+            work,
+            complete,
+            write_failures,
+            incomplete,
+            nested_calls,
+            backedges,
+        })
     }
 }
-/// Until the independent original repeated+nested watcher adapter is wired,
-/// refuse before linking. No synthetic watch proof/token is manufactured.
-fn ensure_watch_available() -> R<()> {
-    Err(err(
-        "independent Stream13 repeated+nested same-CPU watch unavailable",
-    ))
+
+/// Model evidence only, never a native executable capability.
+#[derive(Debug)]
+struct ModelCounts {
+    tested: usize,
+    work: u64,
+    complete: usize,
+    write_failures: usize,
+    incomplete: usize,
+    nested_calls: usize,
+    backedges: usize,
 }
-pub(super) fn prepare(proof: &VerifiedStreamTransition) -> R<Candidate<'_>> {
-    ensure_watch_available()?;
-    let candidate = Candidate::link_model_only(proof)?;
-    candidate.require_independent_watch()?;
-    Ok(candidate)
+
+fn prepare(proof: &VerifiedStreamTransition) -> R<ModelCounts> {
+    Candidate::link_model_only(proof)?.check_corpus()
 }
 
 /// Read-only same-retained-image projection. Its constructor is private to
-/// the held candidate, so the future source-to-PC adapter cannot accept an
+/// the held candidate, so the source-to-PC adapter cannot accept an
 /// arbitrary ELF, proof or substitute range. No path or execution handle.
 pub(super) struct ModelView<'a, 'p> {
     candidate: &'a Candidate<'p>,
@@ -512,7 +583,7 @@ impl<'a, 'p> ModelView<'a, 'p> {
     }
 }
 /// An exact original source row and machine schedules, not an expected
-/// decoded result. Mini's source/rank adapter receives only this proof and
+/// decoded result. The source/rank adapter receives only this proof and
 /// original row, preserving exact source/PC identity from the same image.
 pub(super) struct CaseView<'a, 'p> {
     view: ModelView<'a, 'p>,
@@ -731,30 +802,20 @@ impl<'a, 'p> ModelBudget<'a, 'p> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rable_logic::verify_pure_stream_transition;
-    use rable_mir::{RawModuleUnit, pure_stream_transition};
-    const SOURCE: &str = r#"
-struct State{count:u8,tag:i8,small:i16,medium:i32,wide:i64,mark:u16,top:u64,flag:bool}
-struct Report{lo:u64,hi:u64,used:u64}
-struct Step{next:State,report:Report,status:u8,stop:bool}
-#[verified] #[total] fn stream_init()->State ensures{result.count==0}{return new State{count:0,tag:-128,small:-32768,medium:-2147483648,wide:-9223372036854775808,mark:65535,top:18446744073709551615,flag:true};}
-#[verified] #[total] fn stream_step(s:State,lo:u64,hi:u64,used:u64,kind:u8)->Step requires{s.count<=32} requires{used<=16&&kind<=4} ensures{result.next.count<=32}{
-    let mut count:u8=s.count;if count<32{count=count+1;}
-    let mut next=s; next.count=count;next.flag=!s.flag;
-    return new Step{next,report:new Report{lo,hi,used},status:255,stop:kind==0&&used==1&&lo==88};
-}
-"#;
     #[test]
-    fn exact_original_repeated_watch_unavailable_refuses_before_link() {
-        let units = vec![RawModuleUnit {
-            path: vec![],
-            offset: 0,
-            file: rable_syntax::parse_project_module(SOURCE).unwrap(),
-        }];
-        let proof =
-            verify_pure_stream_transition(&pure_stream_transition::lower_project(units).unwrap())
-                .unwrap();
-        assert!(prepare(&proof).is_err());
+    fn exact_original_repeated_stream13_linked_full_corpus() {
+        let proof = super::super::stream_object::tests::proof();
+        let stats = prepare(&proof).unwrap();
+        assert_eq!(
+            stats.tested,
+            stats.complete + stats.write_failures + stats.incomplete
+        );
+        assert!(stats.tested >= super::super::stream_model_corpus::BASE_CASES);
+        assert!(stats.complete > 0 && stats.write_failures > 0 && stats.incomplete > 0);
+        // Original source uses a ranked helper. The same decoded CPU must
+        // witness its calls and backedges, not just match the final exit code.
+        assert!(stats.work > 0 && stats.nested_calls > 0 && stats.backedges > 0);
+        eprintln!("retained Stream13: {stats:?}");
     }
     #[test]
     fn exact_fixed_startup_direct_relocation_arithmetic_rejects_mutations() {
