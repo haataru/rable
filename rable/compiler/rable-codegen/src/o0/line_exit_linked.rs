@@ -354,7 +354,7 @@ fn symbol<'a>(file: &ElfFile64<'a, object_reader::Endianness>, name: &str) -> R<
             .ok_or_else(|| err("exact linked symbol bytes absent"))?,
     ))
 }
-fn bind_runtime(image: &[u8], runtime: &[u8]) -> R<()> {
+pub(super) fn bind_runtime(image: &[u8], runtime: &[u8]) -> R<()> {
     crate::buffer_link::validate_object(
         runtime,
         &BTreeSet::new(),
@@ -406,23 +406,35 @@ fn bind_runtime(image: &[u8], runtime: &[u8]) -> R<()> {
 }
 
 fn incomplete_read(image: &[u8], diagnostic: &str) -> R<()> {
+    incomplete_stdio(
+        image,
+        diagnostic,
+        "rable_io_read_byte",
+        "stream read schedule exhausted (inconclusive) at 0x",
+    )
+}
+
+pub(super) fn incomplete_stdio(image: &[u8], diagnostic: &str, name: &str, prefix: &str) -> R<()> {
     let linked =
         ElfFile64::<object_reader::Endianness>::parse(image).map_err(|why| why.to_string())?;
-    let (base, read) = symbol(&linked, "rable_io_read_byte")?;
+    let (base, body) = symbol(&linked, name)?;
     let Some(address) = diagnostic
-        .strip_prefix("stream read schedule exhausted (inconclusive) at 0x")
+        .strip_prefix(prefix)
         .and_then(|tail| tail.strip_suffix(" (Syscall)"))
     else {
-        return Err(err("unexpected incomplete original line read diagnostic"));
+        return Err(err("unexpected incomplete original line I/O diagnostic"));
     };
     let pc =
-        u64::from_str_radix(address, 16).map_err(|_| err("invalid missing-read syscall PC"))?;
-    let offset = pc
-        .checked_sub(base)
-        .and_then(|n| usize::try_from(n).ok())
-        .ok_or_else(|| err("missing-read syscall outside fixed runtime"))?;
-    if read.get(offset..offset.saturating_add(2)) != Some(&[0x0f, 0x05]) {
-        return Err(err("missing-read syscall outside fixed runtime"));
+        u64::from_str_radix(address, 16).map_err(|_| err("invalid missing-response syscall PC"))?;
+    let mut sites = body
+        .windows(2)
+        .enumerate()
+        .filter_map(|(offset, bytes)| (bytes == [0x0f, 0x05]).then_some(offset));
+    let offset = pc.checked_sub(base).and_then(|n| usize::try_from(n).ok());
+    if offset.is_none() || sites.next() != offset || sites.next().is_some() {
+        return Err(err(
+            "missing-response syscall outside unique fixed runtime site",
+        ));
     }
     Ok(())
 }
@@ -536,7 +548,7 @@ pub struct OwnO0LineStdioModelReport {
     pub modeled_instructions: u64,
     pub modeled_exit_codes: Vec<u8>,
 }
-struct HeldImage {
+pub(super) struct HeldImage {
     directory: tempfile::TempDir,
     path: PathBuf,
     file: fs::File,
@@ -560,15 +572,13 @@ fn read_held(file: &fs::File) -> R<Vec<u8>> {
 }
 impl HeldImage {
     fn new(caller: &Caller<'_>, companion: &Companion<'_>, runtime: &[u8]) -> R<Self> {
+        Self::link(caller.object.bytes(), companion.object(), runtime)
+    }
+
+    pub(super) fn link(caller: &[u8], companion: &[u8], runtime: &[u8]) -> R<Self> {
         let directory = tempfile::tempdir().map_err(|why| why.to_string())?;
         let output = directory.path().join("model-only-own-line");
-        crate::link_parts_with_helper(
-            caller.object.bytes(),
-            None,
-            Some(runtime),
-            Some(companion.object()),
-            &output,
-        )?;
+        crate::link_parts_with_helper(caller, None, Some(runtime), Some(companion), &output)?;
         let path = fs::canonicalize(&output).map_err(|why| why.to_string())?;
         let file = fs::File::open(&path).map_err(|why| why.to_string())?;
         file.set_permissions(fs::Permissions::from_mode(0o400))
@@ -586,7 +596,12 @@ impl HeldImage {
         held.check()?;
         Ok(held)
     }
-    fn check(&self) -> R<()> {
+    #[cfg(any(test, feature = "own-o0-line-report-model"))]
+    pub(super) fn model_bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    pub(super) fn check(&self) -> R<()> {
         for m in [fs::symlink_metadata(&self.path), self.file.metadata()] {
             let m = m.map_err(|why| why.to_string())?;
             if !m.is_file()

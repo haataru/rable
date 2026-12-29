@@ -5,9 +5,9 @@ use super::{
     copy_call_abi::{ReturnKind, WirePosition},
     line_callback_plan::Source,
     object::SCALAR_WRAPPER_ID,
+    reloc_object::word,
     reloc_object::{CallSite, Definition, Flavor, RelocObject, RelocText, Signature, Word},
     selected_copy_callback::Candidate,
-    verified_link::word,
 };
 use rable_logic::LineReportStatusProof;
 use std::collections::{BTreeMap, BTreeSet};
@@ -57,6 +57,9 @@ fn project(proof: &LineReportStatusProof, raw: &Candidate<'_>) -> R<Projection> 
     if selected != plan.abi.entry()
         || selected != plan.selected.selected
         || selected >= SCALAR_WRAPPER_ID
+        || plan.abi.depth() == 0
+        || plan.abi.depth() > 8
+        || plan.abi.chain_bytes() > 32 * 1024
         || emission.frames.len() != plan.abi.frames().len()
         || raw.ranges().len() != emission.frames.len() + 1
     {
@@ -295,7 +298,7 @@ impl<'p> Companion<'p> {
             return Err(err("exact retained proof/raw/object binding differs"));
         }
         self.object.check_binding(self.projection.input())?;
-        crate::closed_resource_fixture::bind_ordinary_functions(
+        crate::ordinary_text_binding::bind_ordinary_functions(
             self.object(),
             image,
             &self.projection.expected,

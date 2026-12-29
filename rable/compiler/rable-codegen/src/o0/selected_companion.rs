@@ -104,38 +104,6 @@ fn wrapper(
 ) -> R<(RelocatableFunction, Vec<IngressGuard>, usize)> {
     wrapper_inner(selected, formals, 2)
 }
-/// Exact original selected Copy closure's scalar external entry. Internal
-/// aggregate sret transport is not exposed as an external pointer ABI.
-pub(super) fn selected_copy_wrapper(
-    plan: &super::copy_lower::selected::SelectedBodyPlan<'_>,
-) -> R<(RelocatableFunction, Vec<IngressGuard>, usize)> {
-    let source = &plan.selected;
-    let f = source.frames[&source.selected].source;
-    if !matches!(source.source, super::line_callback_plan::Source::Report(_))
-        || !std::ptr::eq(plan.abi.proof(), source.ordinary)
-        || !std::ptr::eq(f, &source.ordinary.program().functions[source.selected])
-        || f.name != "main"
-        || !f.requires.is_empty()
-        || f.ret != Ty::U64
-        || f.params.len() != 6
-        || plan.abi.entry() != source.selected
-    {
-        return Err(err("selected Copy original report wrapper entry differs"));
-    }
-    let formals = f
-        .params
-        .iter()
-        .enumerate()
-        .map(|(position, &local)| {
-            Ok(Formal {
-                position,
-                source_local: local,
-                kind: mixed_kind(&f.locals[local].ty)?,
-            })
-        })
-        .collect::<R<Vec<_>>>()?;
-    wrapper_inner(source.selected, &formals, 6)
-}
 /// Reuse the checked scalar ABI recipe only for the exact existing sealed
 /// byte-stdio source callback. The mixed canonical edge gate below remains
 /// unchanged; no fabricated canonical resource graph or new external root.

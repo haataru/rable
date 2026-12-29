@@ -1,6 +1,7 @@
 //! Original bounded LineReport own caller and complete source/model corpus.
 //! Linked validation requires the distinct source-bound selected Copy
 //! companion raw-machine gate. No launch, fallback or public route.
+use super::line_exit_linked::{HeldImage, bind_runtime};
 use super::{
     asm::{
         Assembler, Condition as C, FunctionId, IntegerWidth, Label, Register as G, ShiftDirection,
@@ -9,7 +10,7 @@ use super::{
     checked_copy_companion::Companion,
     io_abi::{LineProfile, SourceWord, checked_query, plan_line, report_byte},
     line_callback_plan::{Plan, Source, prepare},
-    line_exit_linked::{framed_line, schedule},
+    line_exit_linked::{framed_line, incomplete_stdio, schedule},
     reloc_object::{
         CHECKED_COMPANION_IMPORT, CallSite, Definition, Flavor, Import, RelocObject, RelocText,
         STDIO_READ_IMPORT, STDIO_WRITE_IMPORT, Signature, Word, line_report_import,
@@ -445,8 +446,12 @@ pub(super) fn compare_linked_data(
     };
     for reads in [&[][..], &[Stdin::Byte(88)][..]] {
         match model_linux_pure_line_report_elf(image, FUEL, reads, &[]) {
-            Err(why) if why.contains("stream read schedule exhausted") => {}
-            Err(why) => return Err(format!("unexpected incomplete report read: {why}")),
+            Err(why) => incomplete_stdio(
+                image,
+                &why,
+                "rable_io_read_byte",
+                "stream read schedule exhausted (inconclusive) at 0x",
+            )?,
             Ok(_) => return Err(err("incomplete original report read fabricated terminal")),
         }
     }
@@ -467,8 +472,12 @@ pub(super) fn compare_linked_data(
         let actual = model_linux_pure_line_report_elf(image, FUEL, &reads, &case.writes);
         if observed.completion == Completion::Incomplete {
             match actual {
-                Err(why) if why.contains("report write schedule exhausted") => {}
-                Err(why) => return Err(format!("unexpected incomplete report write: {why}")),
+                Err(why) => incomplete_stdio(
+                    image,
+                    &why,
+                    "rable_io_write_byte",
+                    "report write schedule exhausted (inconclusive) at 0x",
+                )?,
                 Ok(_) => return Err(err("incomplete report write fabricated normal terminal")),
             }
             count.incomplete += 1;
@@ -563,6 +572,47 @@ fn validate_combined(
     companion.audit_linked_image(proof, image)?;
     compare_linked_data(proof, caller, image)
 }
+/// Finite same-linked-image evidence for the original admitted aggregate
+/// report route. Failure rows have a terminal write error; incomplete rows
+/// have no fabricated completion. No native launch or artifact authority.
+#[cfg(feature = "own-o0-line-report-model")]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OwnO0LineReportModelReport {
+    pub modeled_complete_cases: usize,
+    pub modeled_write_failure_cases: usize,
+    pub modeled_incomplete_write_cases: usize,
+    pub modeled_incomplete_read_cases: usize,
+    pub modeled_callback_returns: usize,
+}
+
+/// Explicit retained aggregate proof/model route. The fixed link is temporary
+/// and never exposes a path or a runnable artifact. Unsupported source graphs
+/// are rejected rather than sent to the scalar or Cranelift backend.
+#[cfg(feature = "own-o0-line-report-model")]
+pub fn validate_experimental_own_line_report(
+    proof: &LineReportStatusProof,
+) -> Result<OwnO0LineReportModelReport, super::experimental::OwnO0Error> {
+    use super::experimental::OwnO0Error;
+    let caller = ReportCaller::build(proof).map_err(OwnO0Error::RouteRejected)?;
+    let companion = Companion::build(proof).map_err(OwnO0Error::RouteRejected)?;
+    let runtime = crate::io_link::compile_runtime().map_err(OwnO0Error::BindingRejected)?;
+    let held = HeldImage::link(caller.object(), companion.object(), &runtime)
+        .map_err(OwnO0Error::BindingRejected)?;
+    bind_runtime(held.model_bytes(), &runtime).map_err(OwnO0Error::BindingRejected)?;
+    let counts = validate_combined(proof, &caller, &companion, held.model_bytes())
+        .map_err(OwnO0Error::ModelRejected)?;
+    held.check().map_err(OwnO0Error::BindingRejected)?;
+    Ok(OwnO0LineReportModelReport {
+        modeled_complete_cases: counts.complete,
+        modeled_write_failure_cases: counts.failures,
+        modeled_incomplete_write_cases: counts.incomplete,
+        modeled_incomplete_read_cases: 2,
+        // All completed observations (including terminal failures) compare
+        // eight returns; incomplete observations do not produce a report.
+        modeled_callback_returns: 8 * (counts.complete + counts.failures),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -641,18 +691,11 @@ mod tests {
         let c = ReportCaller::build(&p).unwrap();
         let companion = Companion::build(&p).unwrap();
         assert_eq!(companion.selected(), c.selected());
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("report-model-data");
         let runtime = crate::io_link::compile_runtime().unwrap();
-        crate::link_parts_with_helper(
-            c.object(),
-            None,
-            Some(&runtime),
-            Some(companion.object()),
-            &path,
-        )
-        .unwrap();
-        let image = std::fs::read(path).unwrap();
+        let held = HeldImage::link(c.object(), companion.object(), &runtime).unwrap();
+        let image = held.model_bytes().to_vec();
+        bind_runtime(&image, &runtime).unwrap();
+        held.check().unwrap();
         assert_eq!(
             validate_combined(&p, &c, &companion, &image).unwrap(),
             Counts {

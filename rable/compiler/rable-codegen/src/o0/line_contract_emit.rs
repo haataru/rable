@@ -9,7 +9,7 @@ use super::{
     width_emit::Emitter,
     word_width::{MathValue, Signedness, Width, WordKind},
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-line-report-model"))]
 use super::{
     copy_call_abi::{ReturnKind, WirePosition},
     copy_lower::selected::SelectedBodyPlan,
@@ -176,7 +176,7 @@ pub(super) fn guard_entry(
 /// scalar formal words, including a body returning a separate hidden record.
 /// Aggregate-formal predicates/guards remain fail-closed; hidden result pointer
 /// transport is the distinct ABI obligation, not a source scalar predicate.
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-line-report-model"))]
 pub(super) fn guard_selected_copy_entry(
     emit: &mut Emitter<'_, '_>,
     plan: &SelectedBodyPlan<'_>,

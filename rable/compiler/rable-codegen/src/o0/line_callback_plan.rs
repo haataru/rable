@@ -2,7 +2,7 @@
 //! ordinary callback closure. No synthetic graph, old gate expansion, machine
 //! emission, or I/O admission. Preserve real requires and aggregate blockers.
 use super::word_width::{MathValue, WordKind};
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-line-report-model"))]
 use rable_logic::LineReportStatusProof;
 use rable_logic::{LineAbiObservation, LineExitProof, VerifiedProgram};
 use rable_mir::{BinOp, Expr, ExprKind, Function, Statement, Terminator, Ty, UnOp};
@@ -19,20 +19,20 @@ fn word(ty: &Ty) -> R<WordKind> {
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Source<'p> {
     Exit(&'p LineExitProof),
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-line-report-model"))]
     Report(&'p LineReportStatusProof),
 }
 impl<'p> Source<'p> {
     fn ordinary(self) -> R<&'p VerifiedProgram> {
         match self {
             Self::Exit(p) => p.checked_ordinary(),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "own-o0-line-report-model"))]
             Self::Report(p) => p.checked_ordinary(),
         }
     }
     fn formals(self) -> Vec<Ty> {
         let mut params = vec![Ty::U64, Ty::U64, Ty::U64, Ty::U8];
-        #[cfg(test)]
+        #[cfg(any(test, feature = "own-o0-line-report-model"))]
         if matches!(self, Self::Report(_)) {
             params.push(Ty::U8);
         }
@@ -298,7 +298,7 @@ pub(super) fn prepare(source: Source<'_>) -> R<Plan<'_>> {
                 return Err(err("exact original line exit entry differs"));
             }
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "own-o0-line-report-model"))]
         Source::Report(_) => {}
     }
     if fixed.ret != Ty::U64
@@ -565,7 +565,7 @@ pub(super) struct Observation<'a> {
     pub(super) input: LineObservation<'a>,
     pub(super) fields: Vec<u64>,
     pub(super) calls: Vec<(Vec<u64>, u64)>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-line-report-model"))]
     pub(super) target: Vec<u8>,
 }
 impl Plan<'_> {
@@ -594,7 +594,7 @@ impl Plan<'_> {
                 }
                 vec![r.result]
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "own-o0-line-report-model"))]
             Source::Report(p) => {
                 let r = p
                     .source()
@@ -643,7 +643,7 @@ impl Plan<'_> {
                 calls.push((args, want));
             }
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "own-o0-line-report-model"))]
         let target = if fields.len() == 4 {
             let mut b = fields[0].to_le_bytes().to_vec();
             b.extend(fields[1].to_le_bytes());
@@ -656,7 +656,7 @@ impl Plan<'_> {
             input,
             fields,
             calls,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "own-o0-line-report-model"))]
             target,
         })
     }

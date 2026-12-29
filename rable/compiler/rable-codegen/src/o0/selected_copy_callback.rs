@@ -5,11 +5,11 @@ use super::{
     asm::{
         FunctionId, FunctionRange, LinkedCallSite, RelocatableFunction, StackSlot, link_functions,
     },
+    checked_scalar_wrapper::selected_copy_wrapper,
     copy_call_abi::{CopyCallFrame, ReturnKind, SiteResult},
     line_callback_plan::Source,
     line_contract_emit::GuardKind,
     object::SCALAR_WRAPPER_ID,
-    selected_companion::selected_copy_wrapper,
     selected_copy_emit::{
         BodyEmission, SelectedCopyEmission, StageCapture, StageSite, emit_selected_copy,
     },
