@@ -2,7 +2,7 @@
 use super::path_pair_preparation as fixed;
 use super::*;
 use crate::mini_compiler_fixture::{MiniPathHelpers, build_mini_path_helpers};
-use cranelift_object::object::{Endianness, RelocationKind, RelocationTarget, SectionIndex};
+use object_reader::{Endianness, RelocationKind, RelocationTarget, SectionIndex};
 use rable_semantics::{
     PathImageBufferStateRange, PathImageMachineCall, PathImageMachineCatalog,
     PathImageMachineOrigin, PathImageMachinePlan, PathImageMachineRange,

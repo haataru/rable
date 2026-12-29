@@ -1,6 +1,6 @@
 //! Validate the serialized target artifact and publish it without replacing
 //! any existing path. Neither operation runs platform commands.
-use cranelift_object::object::{
+use object_reader::{
     Architecture, Object, ObjectKind, ObjectSection, ObjectSymbol, RelocationTarget, SectionKind,
     SymbolKind, read::elf::ElfFile64,
 };
@@ -32,7 +32,7 @@ fn validate_catalog(bytes: &[u8], expected: &[&[u8]]) -> Result<(), String> {
     if catalog.is_empty() || catalog.len() != expected.len() {
         return Err("invalid exact freestanding export catalog".into());
     }
-    let file = ElfFile64::<cranelift_object::object::Endianness>::parse(bytes)
+    let file = ElfFile64::<object_reader::Endianness>::parse(bytes)
         .map_err(|e| format!("invalid freestanding ELF: {e}"))?;
     if file.kind() != ObjectKind::Relocatable
         || file.architecture() != Architecture::X86_64
