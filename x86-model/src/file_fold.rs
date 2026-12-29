@@ -1236,6 +1236,282 @@ pub fn model_closed_file_fold_report_elf(
     })
 }
 
+/// Separate conjunctive original file watcher + private closure chronology.
+/// Both observe one actual CPU step, and the original file contract remains
+/// a mandatory independent conjunct of the new route.
+pub(super) struct OwnWatch<'p> {
+    outer: Watch,
+    inner: super::own_fold_copy::Watch<'p>,
+}
+impl<'p> OwnWatch<'p> {
+    fn new(outer: Watch, plan: &'p super::OwnFoldCopyPlan, fuel: u64) -> Result<Self, String> {
+        Self::new_mode(outer, plan, None, fuel)
+    }
+    fn new_mode(
+        outer: Watch,
+        plan: &'p super::OwnFoldCopyPlan,
+        stack: Option<&'p super::StackedCopyPlan>,
+        fuel: u64,
+    ) -> Result<Self, String> {
+        use super::{FoldCopyRoot as Root, own_fold_copy::RootBinding};
+        let site = |offset: Option<u32>| -> Result<Option<u64>, String> {
+            offset
+                .map(|off| {
+                    outer
+                        .sym
+                        .main
+                        .0
+                        .checked_add(u64::from(off))
+                        .ok_or_else(|| "own fold original root site overflow".into())
+                })
+                .transpose()
+        };
+        let mut bindings = vec![
+            RootBinding {
+                root: Root::Init,
+                site: site(Some(outer.d.init_site))?,
+                target: outer.sym.init,
+            },
+            RootBinding {
+                root: Root::Step,
+                site: site(outer.d.step_site)?,
+                target: outer.sym.step,
+            },
+            RootBinding {
+                root: Root::Finish,
+                site: site(Some(outer.d.finish_site))?,
+                target: outer.sym.finish,
+            },
+        ];
+        if let Some(report) = &outer.report {
+            bindings.push(RootBinding {
+                root: Root::Formatter,
+                site: site(Some(report.frame.formatter_site))?,
+                target: report.formatter,
+            });
+        }
+        let inner = match stack {
+            Some(s) => super::own_fold_copy::Watch::new_stacked(plan, s, &bindings, fuel, 12)?,
+            None => super::own_fold_copy::Watch::new(plan, &bindings, fuel)?,
+        };
+        Ok(Self { outer, inner })
+    }
+    pub(super) fn entry(&self) -> u64 {
+        self.outer.entry()
+    }
+    pub(super) fn validate_entries(&self, image: &super::Image<'_>) -> Result<(), String> {
+        self.inner.validate(image)
+    }
+    pub(super) fn before(&mut self, cpu: &Cpu<'_>, i: &Instruction) -> Result<(), String> {
+        self.outer.before(cpu, i)?;
+        self.inner.before(cpu, i)
+    }
+    pub(super) fn accesses(&mut self, cpu: &Cpu<'_>, i: &Instruction) -> Result<(), String> {
+        self.outer.accesses(cpu, i)?;
+        self.inner.after(cpu, i)
+    }
+    pub(super) fn entered(&mut self, cpu: &mut Cpu<'_>, i: &Instruction) -> Result<(), String> {
+        self.outer.entered(cpu, i)
+    }
+    pub(super) fn finish(&self, cpu: &Cpu<'_>, exit: u64) -> Result<(), String> {
+        self.outer.finish(cpu, exit)?;
+        self.inner.finish()?;
+        Ok(())
+    }
+}
+#[derive(Debug, Eq, PartialEq)]
+pub struct OwnFoldCopyObservation {
+    pub fold: FileFoldObservation,
+    pub closure: super::FoldCopyStats,
+}
+#[derive(Debug, Eq, PartialEq)]
+pub struct OwnFoldCopyReportObservation {
+    pub report: FileFoldReportObservation,
+    pub closure: super::FoldCopyStats,
+}
+
+/// Private decoded conditional callback validation on the exact retained
+/// fixed-file image. Existing acquisition and state-scratch observer stays
+/// unchanged; no host file or generated process is consulted.
+#[doc(hidden)]
+pub fn model_closed_own_fold_copy_elf(
+    bytes: &[u8],
+    fuel: u64,
+    policy: FileValidatorPolicy<'_>,
+    descriptor: &FileFoldFrame,
+    closure: &super::OwnFoldCopyPlan,
+) -> Result<OwnFoldCopyObservation, String> {
+    model_own_fold_copy_mode(bytes, fuel, policy, descriptor, closure, None)
+}
+/// Separate original Fold12 ABI; legacy register-only admission stays closed.
+#[doc(hidden)]
+pub fn model_closed_own_stacked_fold_copy_elf(
+    bytes: &[u8],
+    fuel: u64,
+    policy: FileValidatorPolicy<'_>,
+    descriptor: &FileFoldFrame,
+    closure: &super::OwnFoldCopyPlan,
+    stack: &super::StackedCopyPlan,
+) -> Result<OwnFoldCopyObservation, String> {
+    model_own_fold_copy_mode(bytes, fuel, policy, descriptor, closure, Some(stack))
+}
+fn model_own_fold_copy_mode(
+    bytes: &[u8],
+    fuel: u64,
+    policy: FileValidatorPolicy<'_>,
+    descriptor: &FileFoldFrame,
+    closure: &super::OwnFoldCopyPlan,
+    stack: Option<&super::StackedCopyPlan>,
+) -> Result<OwnFoldCopyObservation, String> {
+    if bytes.len() > 16 * 1024 * 1024
+        || fuel > 5_000_000
+        || policy.max_bytes > 4096
+        || policy.allow_mmap_at_most > 4096
+    {
+        return err("own fold Copy original model budget exceeded (inconclusive)");
+    }
+    let watch = Watch::new(
+        Symbols::new(bytes, policy.max_bytes > 0)?,
+        descriptor.clone(),
+        policy.max_bytes,
+        policy.allow_mmap_at_most,
+    )?;
+    let mut watch = match stack {
+        Some(s) => OwnWatch::new_mode(watch, closure, Some(s), fuel)?,
+        None => OwnWatch::new(watch, closure, fuel)?,
+    };
+    let (elf, _, _, _, file) = model_observed(
+        bytes,
+        fuel,
+        Some(byte_memory::Memory::new(policy.allow_mmap_at_most)?),
+        None,
+        None,
+        None,
+        Some(file_io::Environment::new_validator(policy)?),
+        Some(CallWatch::OwnFoldCopy(&mut watch)),
+    )?;
+    let closure = watch.inner.finish()?;
+    let outer = watch.outer;
+    Ok(OwnFoldCopyObservation {
+        fold: FileFoldObservation {
+            file: file
+                .ok_or("lost own fold Copy file observation")?
+                .finish_validator(elf)?,
+            snapshot: outer.scratch.snapshot,
+            initial: outer.initial,
+            steps: outer.steps,
+            final_state: outer.final_state,
+            value: outer.value,
+        },
+        closure,
+    })
+}
+#[doc(hidden)]
+pub fn model_closed_own_fold_copy_report_elf(
+    bytes: &[u8],
+    fuel: u64,
+    policy: FileValidatorPolicy<'_>,
+    descriptor: &FileFoldReportFrame,
+    writes: &[ReportWriteReply],
+    closure: &super::OwnFoldCopyPlan,
+) -> Result<OwnFoldCopyReportObservation, String> {
+    model_own_fold_copy_report_mode(bytes, fuel, policy, descriptor, writes, closure, None)
+}
+#[doc(hidden)]
+pub fn model_closed_own_stacked_fold_copy_report_elf(
+    bytes: &[u8],
+    fuel: u64,
+    policy: FileValidatorPolicy<'_>,
+    descriptor: &FileFoldReportFrame,
+    writes: &[ReportWriteReply],
+    closure: &super::OwnFoldCopyPlan,
+    stack: &super::StackedCopyPlan,
+) -> Result<OwnFoldCopyReportObservation, String> {
+    model_own_fold_copy_report_mode(
+        bytes,
+        fuel,
+        policy,
+        descriptor,
+        writes,
+        closure,
+        Some(stack),
+    )
+}
+fn model_own_fold_copy_report_mode(
+    bytes: &[u8],
+    fuel: u64,
+    policy: FileValidatorPolicy<'_>,
+    descriptor: &FileFoldReportFrame,
+    writes: &[ReportWriteReply],
+    closure: &super::OwnFoldCopyPlan,
+    stack: Option<&super::StackedCopyPlan>,
+) -> Result<OwnFoldCopyReportObservation, String> {
+    if bytes.len() > 16 * 1024 * 1024
+        || fuel > 5_000_000
+        || policy.max_bytes > 4096
+        || policy.allow_mmap_at_most > 4096
+        || writes.len() > 32
+    {
+        return err("own fold Copy report model budget exceeded (inconclusive)");
+    }
+    let outer = Watch::with_report(
+        bytes,
+        descriptor,
+        policy.max_bytes,
+        policy.allow_mmap_at_most,
+    )?;
+    let mut watch = match stack {
+        Some(s) => OwnWatch::new_mode(outer, closure, Some(s), fuel)?,
+        None => OwnWatch::new(outer, closure, fuel)?,
+    };
+    let (elf, _, stream, _, file) = model_observed(
+        bytes,
+        fuel,
+        Some(byte_memory::Memory::new(policy.allow_mmap_at_most)?),
+        None,
+        Some(byte_stdio::StreamEnvironment::new_file_fold_report(writes)?),
+        None,
+        Some(file_io::Environment::new_validator(policy)?),
+        Some(CallWatch::OwnFoldCopy(&mut watch)),
+    )?;
+    let closure = watch.inner.finish()?;
+    let mut outer = watch.outer;
+    let mode = outer
+        .report
+        .take()
+        .ok_or("lost own fold Copy report mode")?;
+    let ledger = mode.ledger.ok_or("lost own fold Copy report ledger")?;
+    let events = stream
+        .and_then(|s| s.report)
+        .ok_or("lost own fold Copy report writes")?
+        .events;
+    if events.as_slice() != ledger.writes() {
+        return err("own fold Copy original writer traces differ");
+    }
+    let unused_writes = writes
+        .len()
+        .checked_sub(events.len())
+        .ok_or("own fold Copy report write underflow")?;
+    Ok(OwnFoldCopyReportObservation {
+        report: FileFoldReportObservation {
+            fold: FileFoldObservation {
+                file: file
+                    .ok_or("lost own fold Copy report file observation")?
+                    .finish_validator(elf)?,
+                snapshot: outer.scratch.snapshot,
+                initial: outer.initial,
+                steps: outer.steps,
+                final_state: outer.final_state,
+                value: outer.value,
+            },
+            words: ledger.words(),
+            writes: events,
+            unused_writes,
+        },
+        closure,
+    })
+}
+
 #[cfg(test)]
 mod report_cpu_tests {
     use super::*;

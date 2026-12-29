@@ -58,7 +58,7 @@ struct Activation {
     rbp: u64,
 }
 fn snapshot(c: &Cpu<'_>, lo: u64) -> Result<Vec<Option<u8>>, String> {
-    if lo < STACK_LOW || lo > STACK_TOP || STACK_TOP - lo > 32768 {
+    if !(STACK_LOW..=STACK_TOP).contains(&lo) || STACK_TOP - lo > 32768 {
         return err("selected Copy caller snapshot extent");
     }
     Ok((lo..STACK_TOP).map(|p| c.stack.get(&p).copied()).collect())
@@ -190,10 +190,10 @@ pub fn model_selected_copy_calls_elf(
                         return err("selected Copy checkpoint local word differs");
                     }
                 }
-                if let Some(w) = c.rax {
-                    if cpu.reg(R::RAX)? != w {
-                        return err("selected Copy checkpoint RAX differs");
-                    }
+                if let Some(w) = c.rax
+                    && cpu.reg(R::RAX)? != w
+                {
+                    return err("selected Copy checkpoint RAX differs");
                 }
                 if c.args.len() > 6
                     || c.args
@@ -223,10 +223,10 @@ pub fn model_selected_copy_calls_elf(
                     .hidden_base
                     .map(|d| local(a.rbp, f.frame_bytes, d))
                     .transpose()?;
-                if let Some(h) = hidden {
-                    if cpu.reg(R::RDI)? != h {
-                        return err("selected Copy actual hidden pointer differs");
-                    }
+                if let Some(h) = hidden
+                    && cpu.reg(R::RDI)? != h
+                {
+                    return err("selected Copy actual hidden pointer differs");
                 }
                 let saved = snapshot(&cpu, sp)?;
                 let return_pc = ins.next_ip();
@@ -287,15 +287,14 @@ pub fn model_selected_copy_calls_elf(
                 }
                 continue;
             }
-            if let Some(&disp) = f.local_writes.get(&off) {
-                if ins.mnemonic() != M::Mov
+            if let Some(&disp) = f.local_writes.get(&off)
+                && (ins.mnemonic() != M::Mov
                     || ins.op0_kind() != K::Memory
                     || ins.op1_kind() != K::Register
                     || cpu.addr(&ins)? != local(a.rbp, f.frame_bytes, disp)?
-                    || Cpu::width(&ins, 0)? != 8
-                {
-                    return err("selected Copy source local store exact instruction differs");
-                }
+                    || Cpu::width(&ins, 0)? != 8)
+            {
+                return err("selected Copy source local store exact instruction differs");
             }
             if ins.op0_kind() == K::Memory || ins.op1_kind() == K::Memory {
                 let addr = cpu.addr(&ins)?;
