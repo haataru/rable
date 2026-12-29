@@ -1,8 +1,8 @@
 # Explicit normal-library typed Vector model report
 
-Source-only candidate rooted in accepted 6d5d2e7b. No actual build, model
-run, native process, or publication has been performed for this new
-feature yet.
+The original report was accepted at fe2c1329. The added independent runtime
+correspondence is a source-only strengthening, not yet built or model
+validated. No generated process or publication is authorized.
 
 Opt in with own-o0-typed-vector-model on Linux x86-64, building on but
 not altering the effects experimental ET_REL feature. The caller passes
@@ -28,10 +28,14 @@ identity and retained bytes around every model observation. Bind all
 original caller/helper function bytes and E8 relocation targets through
 the existing checked binder and bind the actual startup direct call plus
 the static ELF envelope and fixed runtime symbol inventory. Runtime
-object-to-linked text/data relocation correspondence is **not**
-independently authenticated here. Unlike the separately checked simple
-Line runtime, this runtime has mutable private state and relocations.
-Its provenance remains the existing fixed trusted compile/link step.
+object-to-linked text/data correspondence now has an independent,
+fail-closed binder. It authenticates every original fixed runtime
+function byte except the precise relocation fields, recomputes those
+fields from the retained ET_REL metadata, separately authenticates
+the private STATE definition, loader mapping and initializer, and
+rejects extra writable data/BSS. The existing Rust compiler-owned source
+and its compiled object remain trusted inputs; the binder does not
+prove runtime implementation semantics for arbitrary executions.
 
 For the bounded admitted graph, compare_all independently checks the
 source reference, packed-byte correspondence, proof observations,
@@ -62,3 +66,40 @@ Future guarded acceptance:
 - On integration with any later line/prefix features, also test their
   individual and combined normal library builds. No widening of the
   actual original proof/runtime/model limits to satisfy a test.
+
+## Fixed Vector runtime correspondence (source-only strengthening)
+
+The observed pinned compiler's original object has eight distinct text
+sections, one private 520-byte STATE section (only offset 512 starts at
+1), and eight nonexecuted unwind references. The 165 original text
+relocations all target the unique STATE section anchor: 131 PC32, 16
+absolute32, 18 signed absolute32. These observations came from a separate
+metadata-only diagnostic on the original fixed mode, not a path/file,
+text, or map runtime. The new binder derives every site and count from
+the compiler-owned retained object, additionally rejects unsupported
+field contexts, and verifies all relocated and unchanged function
+bytes against the exact loader-visible image. It recomputes S+A-P
+with P equal to the relocated field address, including the particular
+PC32 addends for instructions with a trailing immediate; absolute32 and
+signed absolute32 have distinct checked ranges. It independently
+checks the precise STATE definition and load span, requiring no extra
+writable data/BSS. Original unwind references are accounted for; linked
+unwind metadata must be mapped read-only and nonexecutable, but its
+CIE/FDE rewrite bytes are not asserted equivalent. No arbitrary
+runtime input, executable publication, or path getter is exposed.
+
+The existing caller/helper and startup bindings are still required
+both before and after the full model history corpus. The result remains
+data-only. A new getter reports actual runtime correspondence counts
+only after all original gates succeed.
+
+Guarded acceptance must include the same two varied nonfixture normal
+reports, with runtime counts; and exact private feature test
+o0::typed_vector_runtime_binding::tests::exact_fixed_vector_runtime_binding_rejects_relocation_and_state_differences_no_launch
+on the compiler-owned object and independently modified in-memory copies.
+Cases include all three relocation kinds, unchanged unused runtime
+code, STATE initializer, writable-load permission, extra BSS, shifted
+load bytes, unsupported original relocation kind, duplicate field
+and changed in-bound addend. Do not execute generated ELF or use
+broad ignored-test selection. All previous strict modes and standalone
+checks still apply.

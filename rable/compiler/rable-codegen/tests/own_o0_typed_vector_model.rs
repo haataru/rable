@@ -49,6 +49,10 @@ struct Twin { valid:bool, reading:i16, code:u8 }",
     let graph = prepare_composed_byte_graph(&original).unwrap();
     let plan = prepare_composed_typed_machine_layout(&graph).unwrap();
     let report = validate_experimental_own_typed_vector_model(&plan, TypedVector).unwrap();
+    assert_eq!(
+        report.runtime_correspondence_counts(),
+        (8, 131, 16, 18, 520, 8)
+    );
     assert_eq!(report.route(), TypedVector);
     assert_eq!(report.history_counts(), (4, 3));
     assert_eq!(report.histories().len(), 7);
@@ -114,6 +118,10 @@ fn normal_library_models_distinct_repeated_take_graph_and_rejects_wrong_route() 
         Err(OwnO0Error::RouteRejected(_))
     ));
     let report = validate_experimental_own_typed_vector_model(&plan, TypedVector).unwrap();
+    assert_eq!(
+        report.runtime_correspondence_counts(),
+        (8, 131, 16, 18, 520, 8)
+    );
     assert_eq!(report.history_counts(), (8, 7));
     assert_eq!(report.checked_statuses(), &BTreeSet::from([17, 149]));
     let history = report

@@ -229,6 +229,8 @@ pub(super) mod typed_vector_model;
 mod typed_vector_reloc;
 #[cfg(any(test, feature = "own-o0-typed-vector-model"))]
 mod typed_vector_retained;
+#[cfg(feature = "own-o0-typed-vector-model")]
+mod typed_vector_runtime_binding;
 #[cfg(test)]
 mod typed_vector_validate;
 mod validate;

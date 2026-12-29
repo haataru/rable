@@ -1,13 +1,14 @@
 //! Opt-in linked typed-Vector report, bounded by the original prepared graph.
-//! Exact caller/entry and all modeled effects are checked. The fixed runtime
-//! comes from the existing trusted compiler and linker; this is not an
-//! independent runtime relocation certificate or executable admission.
+//! Exact caller/entry, the original fixed runtime relocation correspondence,
+//! and all modeled effects are checked. The compiler-owned Rust runtime
+//! remains trusted input; this data-only report is not executable admission.
 use super::{
     experimental::OwnO0Error,
     experimental_effect::OwnO0EffectObjectRoute,
     typed_resource_abi::{TypedProfile, TypedResourceAbi},
     typed_vector_reloc::TypedVectorObject,
     typed_vector_retained::Retained,
+    typed_vector_runtime_binding::{RuntimeCorrespondence, bind_fixed_runtime},
 };
 use crate::composed_typed_compare as compare;
 use object_reader::{
@@ -48,15 +49,16 @@ impl OwnO0TypedVectorHistory {
 
 /// Data-only report of one original sealed proof on one privately linked
 /// image. The report deliberately retains no image/object bytes, output path,
-/// file handle, or executable token. Runtime relocation provenance remains
-/// the existing trusted runtime compile/link operation, not an independent
-/// byte-for-byte relocation certificate.
+/// file handle, or executable token. The runtime object-to-image binder
+/// checks the original retained compiler output and STATE initializer; it
+/// does not prove that the external Rust compiler itself is correct.
 #[derive(Debug)]
 pub struct OwnO0TypedVectorModelReport<'p> {
     proof: &'p PreparedComposedTypedMachineLayout<'p>,
     growth_bound: usize,
     histories: Vec<OwnO0TypedVectorHistory>,
     statuses: BTreeSet<u8>,
+    runtime: RuntimeCorrespondence,
 }
 impl OwnO0TypedVectorModelReport<'_> {
     pub fn route(&self) -> OwnO0EffectObjectRoute {
@@ -89,6 +91,21 @@ impl OwnO0TypedVectorModelReport<'_> {
             .filter(|h| h.schedule.len() == self.growth_bound)
             .count();
         (full, self.histories.len() - full)
+    }
+
+    /// Counts from the exact original fixed runtime object-to-image check.
+    /// Order: functions, PC32, absolute32, signed absolute32, STATE bytes,
+    /// original read-only unwind metadata references. No image is returned.
+    pub fn runtime_correspondence_counts(&self) -> (usize, usize, usize, usize, u64, usize) {
+        let r = self.runtime;
+        (
+            r.functions,
+            r.relative,
+            r.absolute,
+            r.signed_absolute,
+            r.state_bytes,
+            r.unwind_relocations,
+        )
     }
 
     /// Every returned status comes from the exact complete proof relation.
@@ -130,7 +147,7 @@ fn function<'a>(
     Ok((s.address(), body))
 }
 
-fn bind_startup(image: &[u8]) -> R<()> {
+pub(super) fn bind_startup(image: &[u8]) -> R<()> {
     let file =
         ElfFile64::<object_reader::Endianness>::parse(image).map_err(|why| why.to_string())?;
     if file.kind() != ObjectKind::Executable
@@ -156,9 +173,9 @@ fn bind_startup(image: &[u8]) -> R<()> {
     if entry != file.entry() || startup != expected {
         return Err(err("actual fixed startup or exact main target differs"));
     }
-    // Require the complete original runtime export inventory in the
-    // held image. This checks symbol identity/extent, not a purported
-    // independent relocation correspondence for the Rust runtime.
+    // Require the complete original runtime export inventory in the held
+    // image; the separate runtime binder additionally checks all text bytes,
+    // exact relocations and the loader-visible private STATE initializer.
     for (name, _) in crate::buffer_link::FUNCTIONS {
         function(&file, name)?;
     }
@@ -197,6 +214,8 @@ pub fn validate_experimental_own_typed_vector_model<'p>(
         .bind_linked_image(&retained.bytes)
         .map_err(OwnO0Error::BindingRejected)?;
     bind_startup(&retained.bytes).map_err(OwnO0Error::BindingRejected)?;
+    let runtime_facts =
+        bind_fixed_runtime(&runtime, &retained.bytes).map_err(OwnO0Error::BindingRejected)?;
     let mut observations = vec![];
     let facts = compare::compare_all(proof, candidate.descriptor(), |schedule| {
         let actual = retained.observe(candidate.descriptor(), schedule);
@@ -210,6 +229,13 @@ pub fn validate_experimental_own_typed_vector_model<'p>(
         .map_err(OwnO0Error::BindingRejected)?;
     bind_startup(&retained.bytes).map_err(OwnO0Error::BindingRejected)?;
 
+    if bind_fixed_runtime(&runtime, &retained.bytes).map_err(OwnO0Error::BindingRejected)?
+        != runtime_facts
+    {
+        return Err(OwnO0Error::BindingRejected(err(
+            "runtime correspondence changed",
+        )));
+    }
     let growth_bound = proof.max_growth_responses();
     let mut histories = Vec::<OwnO0TypedVectorHistory>::new();
     for (schedule, actual) in observations {
@@ -248,6 +274,7 @@ pub fn validate_experimental_own_typed_vector_model<'p>(
         growth_bound,
         histories,
         statuses,
+        runtime: runtime_facts,
     };
     if report.history_counts() != (1usize << growth_bound, (1usize << growth_bound) - 1)
         || facts.len() != 1usize << growth_bound
