@@ -941,6 +941,15 @@ jobs:
             'o0::typed_vector_validate::exact_own_typed_vector_paths_compare_original_machine_and_all_allocation_histories' \
             'o0::typed_vector_runtime_binding::tests::exact_typed_tail_runtime_binding_rejects_tail_relocation_state_and_mode_changes_no_launch'
 
+  compiler_own_o0_linked_models_joint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    defaults: *rable_defaults
+    env: *rable_env
+    steps:
+      - uses: actions/checkout@v4
+      - *install_host
+      - *install_z3
       - name: Require aggregate LineReport and all linked model feature interactions without launch
         run: |
           set -euo pipefail
@@ -1489,6 +1498,7 @@ jobs:
       - compiler_codegen_bootstrap_corpus
       - compiler_own_o0_experimental
       - compiler_own_o0_linked_models
+      - compiler_own_o0_linked_models_joint
       - compiler_codegen_stream_corpus
       - integration_memory
       - integration_collections
@@ -1516,6 +1526,7 @@ jobs:
           CODEGEN_BOOTSTRAP_CORPUS: ${{ needs.compiler_codegen_bootstrap_corpus.result }}
           OWN_O0_EXPERIMENTAL: ${{ needs.compiler_own_o0_experimental.result }}
           OWN_O0_LINKED_MODELS: ${{ needs.compiler_own_o0_linked_models.result }}
+          OWN_O0_LINKED_MODELS_JOINT: ${{ needs.compiler_own_o0_linked_models_joint.result }}
           CODEGEN_STREAM_CORPUS: ${{ needs.compiler_codegen_stream_corpus.result }}
           MEMORY: ${{ needs.integration_memory.result }}
           COLLECTIONS: ${{ needs.integration_collections.result }}
@@ -1530,7 +1541,7 @@ jobs:
           LEAN: ${{ needs.lean.result }}
         run: |
           failed=0
-          for job in STANDALONE COMPILER COMPILER_TESTS COMPILER_LOGIC_PROOFS COMPILER_ASSOCIATIVE_MODELS CLI_TESTS CODEGEN_TESTS CODEGEN_PROOF_CORPUS CODEGEN_BOOTSTRAP_CORPUS OWN_O0_EXPERIMENTAL OWN_O0_LINKED_MODELS CODEGEN_STREAM_CORPUS MEMORY COLLECTIONS TEXT APPLICATION LINE_STDIO LINE_OUTPUT_FIELDS LINE_REPORT TEMPERATURE_STREAM_STEP STREAM_REFERENCE STREAM_REPORT LEAN; do
+          for job in STANDALONE COMPILER COMPILER_TESTS COMPILER_LOGIC_PROOFS COMPILER_ASSOCIATIVE_MODELS CLI_TESTS CODEGEN_TESTS CODEGEN_PROOF_CORPUS CODEGEN_BOOTSTRAP_CORPUS OWN_O0_EXPERIMENTAL OWN_O0_LINKED_MODELS OWN_O0_LINKED_MODELS_JOINT CODEGEN_STREAM_CORPUS MEMORY COLLECTIONS TEXT APPLICATION LINE_STDIO LINE_OUTPUT_FIELDS LINE_REPORT TEMPERATURE_STREAM_STEP STREAM_REFERENCE STREAM_REPORT LEAN; do
             result="${!job}"
             printf '%s: %s\n' "$job" "$result"
             if [[ "$result" != success ]]; then
