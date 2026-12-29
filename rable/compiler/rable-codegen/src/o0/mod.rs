@@ -14,6 +14,8 @@ mod byte_stdio_model;
 mod call_lower;
 #[cfg(test)]
 mod checked_copy_companion;
+#[cfg(test)]
+mod conditional_copy_project;
 #[cfg(any(test, feature = "own-o0-experimental"))]
 mod copy_abi;
 #[cfg(any(test, feature = "own-o0-experimental"))]
@@ -160,6 +162,26 @@ mod selected_companion;
 mod selected_copy_callback;
 #[cfg(test)]
 mod selected_copy_emit;
+#[cfg(test)]
+mod stream_callback_plan;
+#[cfg(test)]
+mod stream_combined_manifest;
+#[cfg(test)]
+mod stream_link_plan;
+#[cfg(test)]
+mod stream_model_corpus;
+#[cfg(test)]
+mod stream_model_link;
+#[cfg(test)]
+mod stream_object;
+#[cfg(test)]
+mod stream_report_abi;
+#[cfg(test)]
+mod stream_report_emit;
+#[cfg(test)]
+mod stream_source_trace;
+#[cfg(test)]
+mod stream_stack_watch_plan;
 #[cfg(any(test, feature = "own-o0-effects-experimental"))]
 mod typed_mutation_emit;
 #[cfg(any(test, feature = "own-o0-effects-experimental"))]

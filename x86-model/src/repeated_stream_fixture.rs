@@ -894,6 +894,188 @@ impl RepeatedWatch {
     }
 }
 
+/// Separate same-CPU conditional Copy adjunct for the eight-state Stream13
+/// route. The existing outer watch retains all argument, report, completion,
+/// committed-state, and syscall policy. This adapter cannot expand that
+/// policy or grant arbitrary callback address/stack access.
+pub(super) struct OwnStreamWatch<'p> {
+    outer: RepeatedWatch,
+    inner: super::own_fold_copy::Watch<'p>,
+}
+impl<'p> OwnStreamWatch<'p> {
+    fn new(
+        ranges: [(u64, u64); 5],
+        descriptor: RepeatedStreamFixtureFrame,
+        plan: &'p super::OwnFoldCopyPlan,
+        stack: &'p super::StackedCopyPlan,
+        fuel: u64,
+    ) -> Result<Self, String> {
+        use super::{FoldCopyNamespace, FoldCopyRoot, own_fold_copy::RootBinding};
+        let outer = RepeatedWatch::new(ranges, descriptor)?;
+        if outer.descriptor.n() != 8
+            || plan
+                .frames
+                .iter()
+                .any(|f| f.id.namespace != FoldCopyNamespace::Stream)
+            || !(1..=MAX_LINES + 1).contains(&plan.activities.len())
+            || plan.activities[0].root != FoldCopyRoot::Init
+            || plan.activities[1..]
+                .iter()
+                .any(|a| a.root != FoldCopyRoot::Step)
+        {
+            return err("own repeated Stream13 original scope/activities differ");
+        }
+        let root_frame = |observer, range: (u64, u64), wire, hidden| {
+            let mut list = plan.frames.iter().filter(|f| f.id.observer == observer);
+            list.next().is_some_and(|f| {
+                (f.start, f.end) == range && f.wire_words == wire && f.hidden_words == Some(hidden)
+            }) && list.next().is_none()
+        };
+        if !root_frame(0, ranges[0], 1, 8) || !root_frame(1, ranges[1], 13, 13) {
+            return err("own repeated exact original root extent/ABI differs");
+        }
+        let bindings = [
+            RootBinding {
+                root: FoldCopyRoot::Init,
+                site: Some(
+                    outer
+                        .main_entry
+                        .checked_add(u64::from(outer.descriptor.init_site))
+                        .ok_or("own Stream init site overflow")?,
+                ),
+                target: ranges[0],
+            },
+            RootBinding {
+                root: FoldCopyRoot::Step,
+                site: Some(
+                    outer
+                        .main_entry
+                        .checked_add(u64::from(outer.descriptor.step_site))
+                        .ok_or("own Stream step site overflow")?,
+                ),
+                target: ranges[1],
+            },
+        ];
+        let inner = super::own_fold_copy::Watch::new_stacked(plan, stack, &bindings, fuel, 13)?;
+        Ok(Self { outer, inner })
+    }
+    pub(super) fn entry(&self) -> u64 {
+        self.outer.init_entry
+    }
+    pub(super) fn validate_entries(&self, image: &super::Image<'_>) -> Result<(), String> {
+        for entry in [
+            self.outer.main_entry,
+            self.outer.init_entry,
+            self.outer.step_entry,
+            self.outer.read_entry,
+            self.outer.write_entry,
+        ] {
+            image.instr(entry)?;
+            if entry == image.entry {
+                return err("own repeated fixture helper cannot be the process entry");
+            }
+        }
+        self.inner.validate(image)
+    }
+    fn root_before(&self, cpu: &Cpu<'_>, i: &Instruction) -> Result<(), String> {
+        if !self.outer.in_main(i.ip()) || i.mnemonic() != M::Call {
+            return Ok(());
+        }
+        let off = u32::try_from(i.ip() - self.outer.main_entry)
+            .map_err(|_| "own repeated root offset")?;
+        let is_init = off == self.outer.descriptor.init_site;
+        let is_step = off == self.outer.descriptor.step_site;
+        let target = Cpu::target(i)?;
+        if !(is_init
+            || is_step
+            || target == self.outer.init_entry
+            || target == self.outer.step_entry)
+        {
+            return Ok(());
+        }
+        let frame = self
+            .outer
+            .frame
+            .as_ref()
+            .ok_or("own repeated root without observed caller frame")?;
+        let (phase, slot, entry) = if is_init {
+            (Phase::Init, frame.slot, self.outer.init_entry)
+        } else if is_step {
+            (
+                Phase::Step,
+                frame
+                    .slot
+                    .checked_add(8 * self.outer.descriptor.n() as u64)
+                    .ok_or("own repeated proposal extent")?,
+                self.outer.step_entry,
+            )
+        } else {
+            return err("own repeated root target outside exact source call site");
+        };
+        if target != entry
+            || cpu.reg(R::RDI)? != slot
+            || cpu.reg(R::RSP)? != frame.base
+            || cpu.reg(R::RBP)? != frame.rbp
+            || !frame.body
+            || frame.returned
+            || frame.closing != 0
+            || self.outer.pending.is_some()
+            || self.outer.phase != phase
+        {
+            return err("own repeated actual root call/result bank differs");
+        }
+        Ok(())
+    }
+    pub(super) fn before(&mut self, cpu: &Cpu<'_>, i: &Instruction) -> Result<(), String> {
+        self.outer.before(cpu, i)?;
+        self.root_before(cpu, i)?;
+        self.inner.before(cpu, i)
+    }
+    pub(super) fn accesses(&mut self, cpu: &Cpu<'_>, i: &Instruction) -> Result<(), String> {
+        // Observe actual post-instruction bytes before outer consumes the
+        // live result slot at root RET. No duplicate CPU execution.
+        self.inner.after(cpu, i)
+    }
+    pub(super) fn entered(&mut self, cpu: &mut Cpu<'_>, i: &Instruction) -> Result<(), String> {
+        self.outer.entered(cpu, i)
+    }
+    pub(super) fn finish(&self) -> Result<super::FoldCopyStats, String> {
+        self.inner.finish()
+    }
+    fn exhaustion(&self, progress: &byte_stdio::ScheduleProgress) -> Result<(), String> {
+        // A missing abstract runtime reply is not a successful machine exit.
+        // But it may retain the original typed diagnostic only once every
+        // source activity that preceded it has completed exactly.
+        self.inner.finish()?;
+        let p = self
+            .outer
+            .pending
+            .as_ref()
+            .ok_or("own repeated exhaustion without actual runtime call")?;
+        let good = match progress.exhaustion() {
+            Some((byte_stdio::ScheduleEnd::Read, completed_reads, _)) => {
+                matches!(p.kind,Kind::Read{prior} if prior==completed_reads)
+                    && self.outer.phase == Phase::Reading
+            }
+            Some((byte_stdio::ScheduleEnd::Write, _, completed_writes)) => {
+                matches!(p.kind,Kind::Write{prior,..} if prior==completed_writes)
+                    && self.outer.phase == Phase::Writing
+            }
+            None => false,
+        };
+        if !good || p.syscall {
+            return err("own repeated missing response outside exact original runtime phase");
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OwnRepeatedStreamObservation {
+    pub stream: RepeatedStreamFixtureObservation,
+    pub closure: super::FoldCopyStats,
+}
+
 /// Typed failure from the fixed repeated stream decoder. Exhaustion is not a
 /// successful machine completion, and neither kind is inferred from error
 /// text. Counts describe only actually completed modeled requests.
@@ -1019,6 +1201,16 @@ fn model_repeated_stream_fixture_inner(
         None,
         Some(CallWatch::RepeatedStreamFixture(&mut watch)),
     )?;
+    finish_repeated(watch, elf, stream, reads, writes)
+}
+
+fn finish_repeated(
+    watch: RepeatedWatch,
+    elf: ElfObservation,
+    stream: Option<super::byte_stdio::StreamEnvironment<'_>>,
+    reads: &[Stdin],
+    writes: &[ReportWriteReply],
+) -> Result<RepeatedStreamFixtureObservation, String> {
     let Phase::Stopped(stop) = watch.phase else {
         return err("repeated fixture did not reach terminal stop");
     };
@@ -1053,6 +1245,67 @@ fn model_repeated_stream_fixture_inner(
         reads: actual_reads,
         writes: actual_writes,
     })
+}
+
+/// Same retained original repeated stream image and one CPU. The private
+/// conditional source/stack adjunct is conjunctive, never an alternate
+/// execution or weaker outer gate.
+#[doc(hidden)]
+pub fn model_repeated_own_stream_copy_elf(
+    bytes: &[u8],
+    fuel: u64,
+    frame: RepeatedStreamFixtureFrame,
+    reads: &[Stdin],
+    writes: &[ReportWriteReply],
+    closure: &super::OwnFoldCopyPlan,
+    stack: &super::StackedCopyPlan,
+) -> Result<OwnRepeatedStreamObservation, RepeatedStreamModelError> {
+    let reject = RepeatedStreamModelError::Rejected;
+    if bytes.len() > 16 * 1024 * 1024 || fuel > 5_000_000 {
+        return Err(reject(
+            "own repeated fixture budget exceeded (inconclusive)".into(),
+        ));
+    }
+    let ranges = fixed_fixture_symbols(
+        bytes,
+        [
+            (b"rable_fn_0\0" as &[u8], 0x02),
+            (b"rable_fn_1\0", 0x02),
+            (b"rable_main\0", 0x12),
+            (b"rable_io_read_byte\0", 0x12),
+            (b"rable_io_write_byte\0", 0x12),
+        ],
+    )
+    .map_err(reject)?;
+    let progress = byte_stdio::ScheduleProgress::default();
+    let mut watch = OwnStreamWatch::new(ranges, frame, closure, stack, fuel).map_err(reject)?;
+    let result = model_observed(
+        bytes,
+        fuel,
+        Some(byte_memory::Memory::new(0).map_err(reject)?),
+        None,
+        Some(byte_stdio::StreamEnvironment::new_repeated_report_observed(
+            reads, writes, &progress,
+        )),
+        None,
+        None,
+        Some(CallWatch::OwnRepeatedStream(&mut watch)),
+    );
+    let (elf, _, stream, _, _) = match result {
+        Ok(v) => v,
+        Err(why) => {
+            if progress.exhaustion().is_some() {
+                // Never reclassify an unfinished or rejected callback as
+                // ordinary original read/write exhaustion.
+                watch.exhaustion(&progress).map_err(reject)?;
+                return Err(RepeatedStreamModelError::classify(why, &progress));
+            }
+            return Err(reject(why));
+        }
+    };
+    let closure = watch.finish().map_err(reject)?;
+    let stream = finish_repeated(watch.outer, elf, stream, reads, writes).map_err(reject)?;
+    Ok(OwnRepeatedStreamObservation { stream, closure })
 }
 
 #[cfg(test)]

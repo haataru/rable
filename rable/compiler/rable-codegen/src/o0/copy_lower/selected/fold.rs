@@ -324,7 +324,7 @@ fn fold_value_at<'p>(
     }
 }
 #[derive(Debug)]
-pub(in super::super::super) enum FoldStep<'p> {
+pub(in super::super::super) enum FoldStep<'p, I = fc::Identity> {
     Check {
         site: GuardSite,
         predicate: &'p Expr,
@@ -336,7 +336,7 @@ pub(in super::super::super) enum FoldStep<'p> {
     },
     Call {
         ordinal: usize,
-        callee: fc::Identity,
+        callee: I,
         destination: Region<'p>,
         actuals: Vec<FoldValue<'p>>,
     },
@@ -361,8 +361,8 @@ fn edges(t: &FoldTail<'_>) -> Vec<usize> {
     }
 }
 #[derive(Debug)]
-pub(in super::super::super) struct FoldBlock<'p> {
-    pub(in super::super::super) steps: Vec<FoldStep<'p>>,
+pub(in super::super::super) struct FoldBlock<'p, I = fc::Identity> {
+    pub(in super::super::super) steps: Vec<FoldStep<'p, I>>,
     pub(in super::super::super) tail: FoldTail<'p>,
 }
 #[derive(Debug)]
@@ -373,13 +373,13 @@ pub(in super::super::super) struct Rank<'p> {
     pub(in super::super::super) backedges: Vec<usize>,
 }
 #[derive(Debug)]
-pub(in super::super::super) struct FoldBody<'p> {
-    pub(in super::super::super) identity: fc::Identity,
+pub(in super::super::super) struct FoldBody<'p, I = fc::Identity> {
+    pub(in super::super::super) identity: I,
     pub(in super::super::super) source: &'p Function,
     pub(in super::super::super) locals: SelectedLocals<'p>,
     pub(in super::super::super) stage_words: usize,
     pub(in super::super::super) scalar_words: usize,
-    pub(in super::super::super) blocks: Vec<FoldBlock<'p>>,
+    pub(in super::super::super) blocks: Vec<FoldBlock<'p, I>>,
     pub(in super::super::super) ranks: Vec<Rank<'p>>,
     pub(in super::super::super) initialized: Vec<Option<BTreeSet<usize>>>,
 }
@@ -429,16 +429,112 @@ fn contract_scratch(f: &fc::Frame<'_>) -> R<usize> {
         })
         .try_fold(0, |n, v| v.map(|v| n.max(v)))
 }
-fn body<'p>(scope: &Scope<'_, 'p>, id: usize) -> R<FoldBody<'p>> {
-    let f = &scope.graph.frames[&id];
-    let source = f.source;
-    if f.identity.source != id
-        || f.identity.namespace != scope.namespace
-        || !std::ptr::eq(source, &scope.graph.program.functions[id])
-        || source.blocks.len() > MAX_BLOCKS
-    {
+
+/// Only internal adapters to the original sealed conditional proof provide
+/// this view. The shared body lowering still inspects every stored statement,
+/// full nominal value, proved check, and rank in the original source.
+pub(super) trait BodyScope<'p> {
+    type Identity: Copy + Eq;
+    fn frame(&self, id: usize) -> R<(Self::Identity, &'p Function)>;
+    fn checked(&self, f: &Function, id: u32) -> bool;
+    fn dead(&self, f: &Function, b: usize) -> bool;
+    fn contract_scratch(&self, id: usize) -> R<usize>;
+    fn call_count(&self) -> usize;
+    fn call(&self, ordinal: usize) -> R<CallView<'p, Self::Identity>>;
+    fn rank(&self, id: usize, block: usize) -> R<(&'p Expr, &'p [Expr])>;
+}
+#[derive(Clone, Copy)]
+pub(super) struct CallView<'p, I> {
+    pub(super) caller: I,
+    pub(super) caller_id: usize,
+    pub(super) callee: I,
+    pub(super) target: &'p Function,
+    pub(super) block: usize,
+    pub(super) statement: usize,
+    pub(super) live: bool,
+    pub(super) destination: usize,
+    pub(super) arguments: &'p [Expr],
+    pub(super) requires: &'p [Expr],
+}
+impl<'p> BodyScope<'p> for Scope<'_, 'p> {
+    type Identity = fc::Identity;
+    fn frame(&self, id: usize) -> R<(Self::Identity, &'p Function)> {
+        let f = self
+            .graph
+            .frames
+            .get(&id)
+            .ok_or_else(|| error("scoped original body missing"))?;
+        if f.identity.source != id
+            || f.identity.namespace != self.namespace
+            || self
+                .graph
+                .program
+                .functions
+                .get(id)
+                .is_none_or(|src| !std::ptr::eq(src, f.source))
+        {
+            return Err(error("scoped original body identity"));
+        }
+        Ok((f.identity, f.source))
+    }
+    fn checked(&self, f: &Function, id: u32) -> bool {
+        Scope::checked(self, f, id)
+    }
+    fn dead(&self, f: &Function, b: usize) -> bool {
+        Scope::dead(self, f, b)
+    }
+    fn contract_scratch(&self, id: usize) -> R<usize> {
+        contract_scratch(
+            self.graph
+                .frames
+                .get(&id)
+                .ok_or_else(|| error("scoped original body missing"))?,
+        )
+    }
+    fn call_count(&self) -> usize {
+        self.graph.calls.len()
+    }
+    fn call(&self, ordinal: usize) -> R<CallView<'p, Self::Identity>> {
+        let c = self
+            .graph
+            .calls
+            .get(ordinal)
+            .ok_or_else(|| error("scoped original call ordinal"))?;
+        let (identity, target) = self.frame(c.callee.source)?;
+        let (caller, _) = self.frame(c.caller.source)?;
+        if identity != c.callee || caller != c.caller {
+            return Err(error("scoped original call source identity"));
+        }
+        Ok(CallView {
+            caller: c.caller,
+            caller_id: c.caller.source,
+            callee: c.callee,
+            target,
+            block: c.block,
+            statement: c.statement,
+            live: c.live,
+            destination: c.destination,
+            arguments: c.arguments,
+            requires: c.requires,
+        })
+    }
+    fn rank(&self, id: usize, block: usize) -> R<(&'p Expr, &'p [Expr])> {
+        let cut = self
+            .graph
+            .frames
+            .get(&id)
+            .and_then(|f| f.loop_cuts.iter().find(|c| c.block == block))
+            .ok_or_else(|| error("scoped original rank cut absent"))?;
+        Ok((cut.decreases, cut.invariants))
+    }
+}
+
+pub(super) fn body<'p, S: BodyScope<'p>>(scope: &S, id: usize) -> R<FoldBody<'p, S::Identity>> {
+    let (identity, source) = scope.frame(id)?;
+    if source.blocks.len() > MAX_BLOCKS {
         return Err(error("scoped original body identity"));
     }
+
     let mut p = Planner {
         source,
         locals: SelectedLocals::new(source)?,
@@ -498,14 +594,18 @@ fn body<'p>(scope: &Scope<'_, 'p>, id: usize) -> R<FoldBody<'p>> {
                     args,
                     dest,
                 } => {
-                    let mut calls = scope.graph.calls.iter().enumerate().filter(|(_, c)| {
-                        (c.caller.source, c.block, c.statement) == (id, bid, index)
-                    });
-                    let (ordinal, c) = calls
-                        .next()
-                        .ok_or_else(|| error("scoped stored call absent"))?;
-                    let target = scope.graph.frames[&c.callee.source].source;
-                    if calls.next().is_some()
+                    let mut found = None;
+                    for ordinal in 0..scope.call_count() {
+                        let c = scope.call(ordinal)?;
+                        if (c.caller_id, c.block, c.statement) == (id, bid, index)
+                            && found.replace((ordinal, c)).is_some()
+                        {
+                            return Err(error("scoped duplicate stored call"));
+                        }
+                    }
+                    let (ordinal, c) = found.ok_or_else(|| error("scoped stored call absent"))?;
+                    let target = c.target;
+                    if c.caller != identity
                         || c.live == dead
                         || c.destination != *dest
                         || !std::ptr::eq(c.arguments, args.as_slice())
@@ -579,20 +679,20 @@ fn body<'p>(scope: &Scope<'_, 'p>, id: usize) -> R<FoldBody<'p>> {
         });
     }
     let mut body = FoldBody {
-        identity: f.identity,
+        identity,
         source,
         locals: p.locals,
         stage_words: p.stage_words,
-        scalar_words: p.scalar_words.max(contract_scratch(f)?),
+        scalar_words: p.scalar_words.max(scope.contract_scratch(id)?),
         blocks,
         ranks: vec![],
         initialized: vec![],
     };
-    flow(scope, &mut body)?;
+    flow(scope, id, &mut body)?;
     Ok(body)
 }
 type Set = BTreeSet<usize>;
-fn root<'p>(b: &FoldBody<'p>, id: usize) -> R<Region<'p>> {
+fn root<'p, I>(b: &FoldBody<'p, I>, id: usize) -> R<Region<'p>> {
     let r = b.locals.local(id)?;
     Ok(Region {
         local: id,
@@ -602,7 +702,7 @@ fn root<'p>(b: &FoldBody<'p>, id: usize) -> R<Region<'p>> {
         whole: true,
     })
 }
-fn projection<'p>(b: &FoldBody<'p>, e: &Expr, depth: usize) -> R<Region<'p>> {
+fn projection<'p, I>(b: &FoldBody<'p, I>, e: &Expr, depth: usize) -> R<Region<'p>> {
     if depth > MAX_DEPTH {
         return Err(error("scoped projection depth"));
     }
@@ -619,7 +719,7 @@ fn projection<'p>(b: &FoldBody<'p>, e: &Expr, depth: usize) -> R<Region<'p>> {
     }
     Ok(r)
 }
-fn place<'p>(b: &FoldBody<'p>, p: &Place) -> R<Region<'p>> {
+fn place<'p, I>(b: &FoldBody<'p, I>, p: &Place) -> R<Region<'p>> {
     let fields = |local, path: &[usize]| -> R<Region<'p>> {
         let mut r = root(b, local)?;
         for &field in path {
@@ -637,7 +737,7 @@ fn place<'p>(b: &FoldBody<'p>, p: &Place) -> R<Region<'p>> {
         _ => Err(error("scoped original place unsupported")),
     }
 }
-fn scalar_read(b: &FoldBody<'_>, s: &Scalar<'_>, init: &Set) -> R<()> {
+fn scalar_read<I>(b: &FoldBody<'_, I>, s: &Scalar<'_>, init: &Set) -> R<()> {
     if WordKind::from_ty(&s.original.ty).ok() != Some(s.kind) {
         return Err(error("scoped scalar original kind"));
     }
@@ -677,7 +777,7 @@ fn scalar_read(b: &FoldBody<'_>, s: &Scalar<'_>, init: &Set) -> R<()> {
     }
     Ok(())
 }
-fn read(b: &FoldBody<'_>, v: &FoldValue<'_>, init: &Set) -> R<()> {
+fn read<I>(b: &FoldBody<'_, I>, v: &FoldValue<'_>, init: &Set) -> R<()> {
     if v.shape().ty() != &v.original().ty || v.shape().word_count() > b.stage_words {
         return Err(error("scoped staged original result extent"));
     }
@@ -805,7 +905,11 @@ fn must(
     }
     Err(error("scoped must-flow convergence bound"))
 }
-fn flow(scope: &Scope<'_, '_>, b: &mut FoldBody<'_>) -> R<()> {
+fn flow<'p, S: BodyScope<'p>>(
+    scope: &S,
+    source_id: usize,
+    b: &mut FoldBody<'p, S::Identity>,
+) -> R<()> {
     let n = b.blocks.len();
     let source = b.source;
     let live = (0..n)
@@ -907,7 +1011,7 @@ fn flow(scope: &Scope<'_, '_>, b: &mut FoldBody<'_>) -> R<()> {
     if count != live.len() {
         return Err(error("scoped irreducible or unranked live cycle"));
     }
-    let frame = &scope.graph.frames[&b.identity.source];
+
     let mut ranks = vec![];
     for (id, block) in source.blocks.iter().enumerate() {
         let returning = backedges
@@ -920,13 +1024,9 @@ fn flow(scope: &Scope<'_, '_>, b: &mut FoldBody<'_>) -> R<()> {
             }
             continue;
         };
-        let cut = frame
-            .loop_cuts
-            .iter()
-            .find(|c| c.block == id)
-            .ok_or_else(|| error("scoped original rank cut absent"))?;
-        if !std::ptr::eq(cut.decreases, decreases)
-            || !std::ptr::eq(cut.invariants, block.invariants.as_slice())
+        let (cut_decreases, cut_invariants) = scope.rank(source_id, id)?;
+        if !std::ptr::eq(cut_decreases, decreases)
+            || !std::ptr::eq(cut_invariants, block.invariants.as_slice())
             || !decreases.ty.is_integer()
             || block.invariants.is_empty()
             || block.invariants.iter().any(|e| e.ty != Ty::Bool)
@@ -1015,11 +1115,7 @@ fn flow(scope: &Scope<'_, '_>, b: &mut FoldBody<'_>) -> R<()> {
                     },
                     Statement::Call { dest, args, .. },
                 ) => {
-                    let c = scope
-                        .graph
-                        .calls
-                        .get(*ordinal)
-                        .ok_or_else(|| error("scoped call ordinal"))?;
+                    let c = scope.call(*ordinal)?;
                     if c.caller != b.identity
                         || c.callee != *callee
                         || c.block != id

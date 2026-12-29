@@ -1334,6 +1334,8 @@ fn link_parts_inner(
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod private_stream_model_compare;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod pure_line_exit;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use pure_line_exit::{

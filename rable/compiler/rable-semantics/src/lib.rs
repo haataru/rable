@@ -40,11 +40,12 @@ pub use rable_x86_model::model_closed_mini_target_elf;
 pub use rable_x86_model::path_image_transport;
 pub use rable_x86_model::{
     BulkResponseKind, BulkStdin, BulkStreamPolicy, ClosedStreamFixtureFrame,
-    ClosedStreamFixtureObservation, ElfBulkStreamObservation, RepeatedStreamFixtureFrame,
-    RepeatedStreamFixtureObservation, RepeatedStreamLineObservation, RepeatedStreamModelError,
-    RepeatedStreamStop, StreamFixtureScalar, StreamFixtureStepObservation,
-    model_closed_stream_fixture_elf, model_linux_bulk_stream_elf,
-    model_repeated_stream_fixture_elf, model_repeated_stream_fixture_elf_checked,
+    ClosedStreamFixtureObservation, ElfBulkStreamObservation, OwnRepeatedStreamObservation,
+    RepeatedStreamFixtureFrame, RepeatedStreamFixtureObservation, RepeatedStreamLineObservation,
+    RepeatedStreamModelError, RepeatedStreamStop, StreamFixtureScalar,
+    StreamFixtureStepObservation, model_closed_stream_fixture_elf, model_linux_bulk_stream_elf,
+    model_repeated_own_stream_copy_elf, model_repeated_stream_fixture_elf,
+    model_repeated_stream_fixture_elf_checked,
 };
 pub use rable_x86_model::{
     CanonicalMixedMissingResponse, CanonicalMixedResourceObservation, CanonicalMixedResourcePlan,
@@ -120,9 +121,11 @@ pub use rable_x86_model::{
     FileFoldStep, FoldCopyActivity, FoldCopyBlock, FoldCopyBranch, FoldCopyCall, FoldCopyEdge,
     FoldCopyEdgeKind, FoldCopyEvent, FoldCopyFrame, FoldCopyId, FoldCopyNamespace, FoldCopyOrigin,
     FoldCopyResult, FoldCopyRoot, FoldCopyStats, OwnFoldCopyObservation, OwnFoldCopyPlan,
-    OwnFoldCopyReportObservation, decode_fold_copy_branches, model_closed_file_fold_elf,
+    OwnFoldCopyReportObservation, StackedCopyCall, StackedCopyIngress, StackedCopyInstall,
+    StackedCopyPlan, decode_fold_copy_branches, model_closed_file_fold_elf,
     model_closed_file_fold_report_elf, model_closed_own_fold_copy_elf,
-    model_closed_own_fold_copy_report_elf,
+    model_closed_own_fold_copy_report_elf, model_closed_own_stacked_fold_copy_elf,
+    model_closed_own_stacked_fold_copy_report_elf,
 };
 pub use rable_x86_model::{
     HeapMapEvent, HeapMapIteratorCursor, HeapMapIteratorMissingResponse, HeapMapIteratorModelRun,

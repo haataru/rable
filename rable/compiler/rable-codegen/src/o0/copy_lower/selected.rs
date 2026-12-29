@@ -3,6 +3,7 @@
 //! callback authority, no fabricated parameterless Program or erased requires.
 use super::*;
 pub(in super::super) mod fold;
+pub(in super::super) mod stream;
 use crate::o0::{
     copy_abi::SelectedLocals,
     copy_call_abi::{ReturnKind, SelectedCallAbi, SiteResult},

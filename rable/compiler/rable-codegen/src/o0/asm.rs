@@ -44,6 +44,9 @@ pub(super) use copy_stack::{CellWidth, RawCell};
 #[cfg(any(test, feature = "own-o0-experimental"))]
 pub(super) use copy_stack::{DispatchSite, FrameRegion, IndexSign, IndexedProjection};
 
+#[cfg(test)]
+#[path = "asm/stream_frame.rs"]
+mod stream_frame;
 #[cfg(any(test, feature = "own-o0-effects-experimental"))]
 #[path = "asm/typed_resource.rs"]
 pub(super) mod typed_resource;

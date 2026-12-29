@@ -3,6 +3,9 @@
 //! No host operation, effect policy, or public backend admission.
 use super::{Cpu, Image, Instruction, K, M, R, STACK_LOW, STACK_TOP, err};
 use std::collections::{BTreeMap, BTreeSet};
+#[path = "own_fold_copy_stack.rs"]
+mod stack;
+pub use stack::{StackedCopyCall, StackedCopyIngress, StackedCopyInstall, StackedCopyPlan};
 
 type Result<T> = std::result::Result<T, String>;
 const ARGS: [R; 6] = [R::RDI, R::RSI, R::RDX, R::RCX, R::R8, R::R9];
@@ -11,6 +14,7 @@ const PRESERVED: [R; 5] = [R::RBX, R::R12, R::R13, R::R14, R::R15];
 pub enum FoldCopyNamespace {
     Fold,
     Formatter,
+    Stream,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub struct FoldCopyId {
@@ -168,10 +172,12 @@ struct Activation {
     rbp: u64,
     current_block: Option<usize>,
     expected_block: Option<usize>,
+    incoming: Vec<u64>,
+    stack: stack::State,
 }
 enum After {
     Call {
-        activation: Activation,
+        activation: Box<Activation>,
         root: bool,
     },
     Return,
@@ -183,6 +189,7 @@ enum After {
         offset: usize,
         branch: FoldCopyBranch,
     },
+    StackWord(stack::WordStep),
     Plain,
 }
 fn address(rbp: u64, disp: i32) -> Result<u64> {
@@ -378,6 +385,7 @@ pub(super) struct Watch<'p> {
     next_activation: usize,
     pending: Option<(u64, After)>,
     stats: FoldCopyStats,
+    stack: Option<stack::Catalog<'p>>,
 }
 impl<'p> Watch<'p> {
     pub(super) fn new(
@@ -385,10 +393,32 @@ impl<'p> Watch<'p> {
         bindings: &[RootBinding],
         fuel: u64,
     ) -> Result<Self> {
+        Self::new_mode(plan, bindings, fuel, None, 6)
+    }
+    pub(super) fn new_stacked(
+        plan: &'p OwnFoldCopyPlan,
+        stack: &'p StackedCopyPlan,
+        bindings: &[RootBinding],
+        fuel: u64,
+        limit: usize,
+    ) -> Result<Self> {
+        if !matches!(limit, 12 | 13) {
+            return err("stacked Copy exact Fold12/Stream13 policy");
+        }
+        Self::new_mode(plan, bindings, fuel, Some(stack), limit)
+    }
+    fn new_mode(
+        plan: &'p OwnFoldCopyPlan,
+        bindings: &[RootBinding],
+        fuel: u64,
+        stack: Option<&'p StackedCopyPlan>,
+        limit: usize,
+    ) -> Result<Self> {
+        let stream = limit == 13;
         if plan.frames.is_empty()
             || plan.frames.len() > 128
             || plan.calls.len() > 8192
-            || plan.activities.len() > 259
+            || plan.activities.len() > if stream { 33 } else { 259 }
             || plan
                 .activities
                 .iter()
@@ -412,7 +442,8 @@ impl<'p> Watch<'p> {
                 || f.end - f.start > 1024 * 1024
                 || f.frame_bytes > 2048
                 || !f.frame_bytes.is_multiple_of(16)
-                || f.wire_words > 6
+                || f.wire_words > limit
+                || (f.id.namespace == FoldCopyNamespace::Stream) != stream
                 || f.hidden_words
                     .is_some_and(|n| n == 0 || n > 32 || f.wire_words == 0)
                 || f.local_words > f.frame_bytes / 8
@@ -485,11 +516,19 @@ impl<'p> Watch<'p> {
                 .values()
                 .find(|f| (f.start, f.end) == b.target)
                 .ok_or("own fold Copy original root range absent")?;
-            let (ns, observer) = match b.root {
-                FoldCopyRoot::Init => (FoldCopyNamespace::Fold, 0),
-                FoldCopyRoot::Step => (FoldCopyNamespace::Fold, 1),
-                FoldCopyRoot::Finish => (FoldCopyNamespace::Fold, 2),
-                FoldCopyRoot::Formatter => (FoldCopyNamespace::Formatter, 0),
+            let (ns, observer) = if stream {
+                match b.root {
+                    FoldCopyRoot::Init => (FoldCopyNamespace::Stream, 0),
+                    FoldCopyRoot::Step => (FoldCopyNamespace::Stream, 1),
+                    _ => return err("stacked Copy Stream root role"),
+                }
+            } else {
+                match b.root {
+                    FoldCopyRoot::Init => (FoldCopyNamespace::Fold, 0),
+                    FoldCopyRoot::Step => (FoldCopyNamespace::Fold, 1),
+                    FoldCopyRoot::Finish => (FoldCopyNamespace::Fold, 2),
+                    FoldCopyRoot::Formatter => (FoldCopyNamespace::Formatter, 0),
+                }
             };
             if f.id.namespace != ns || f.id.observer != observer {
                 return err("own fold Copy root namespace/index differs");
@@ -511,7 +550,9 @@ impl<'p> Watch<'p> {
                     .filter(|r| **r == FoldCopyRoot::Step)
                     .count(),
             ));
-            required.push(FoldCopyRoot::Finish);
+            if !stream {
+                required.push(FoldCopyRoot::Finish);
+            }
             if report {
                 required.push(FoldCopyRoot::Formatter);
             }
@@ -519,6 +560,9 @@ impl<'p> Watch<'p> {
                 return err("own fold Copy original ordered root activities differ");
             }
         }
+        let stack = stack
+            .map(|s| stack::Catalog::new(s, &frames, &sites))
+            .transpose()?;
         Ok(Self {
             plan,
             frames,
@@ -530,6 +574,7 @@ impl<'p> Watch<'p> {
             next_activation: 0,
             pending: None,
             stats: FoldCopyStats::default(),
+            stack,
         })
     }
     /// Decode actual linked ranges and validate every static map entry
@@ -553,6 +598,9 @@ impl<'p> Watch<'p> {
                     return err("own fold Copy actual closed instruction extent");
                 }
                 validate_frame_instruction(f, off, &i)?;
+                if let Some(s) = &self.stack {
+                    s.validate(f, off, &i)?;
+                }
                 match i.mnemonic() {
                     M::Call => {
                         let s = self
@@ -653,6 +701,9 @@ impl<'p> Watch<'p> {
             {
                 return err("own fold Copy metadata not on actual instruction boundary");
             }
+            if let Some(s) = &self.stack {
+                s.coverage(f.id, &offsets)?;
+            }
             for (&at, &block) in &f.return_sites {
                 if !block_offsets.contains_key(&block)
                     || at < 4
@@ -743,7 +794,7 @@ impl<'p> Watch<'p> {
             return err("own fold Copy caller stack geometry");
         }
         if let Some(h) = hidden {
-            if h < sp
+            if h < sp + f.wire_words.saturating_sub(6) as u64 * 8
                 || !h.is_multiple_of(8)
                 || h.checked_add(f.hidden_words.unwrap() as u64 * 8)
                     .is_none_or(|end| end > STACK_TOP)
@@ -764,8 +815,23 @@ impl<'p> Watch<'p> {
         } else if hidden_base.is_some() {
             return err("own fold Copy scalar call has hidden bank");
         }
-        for (reg, word) in ARGS[usize::from(hidden.is_some())..].iter().zip(args) {
-            if cpu.reg(*reg)? != word {
+        let mut incoming = vec![];
+        for (index, word) in args.into_iter().enumerate() {
+            let ordinal = index + usize::from(hidden.is_some());
+            let got = if ordinal < 6 {
+                cpu.reg(ARGS[ordinal])?
+            } else {
+                let slot = sp
+                    .checked_add((ordinal - 6) as u64 * 8)
+                    .ok_or("stacked Copy caller stack slot overflow")?;
+                if self.stack.is_none() || slot.checked_add(8).is_none_or(|end| end > STACK_TOP) {
+                    return err("stacked Copy caller stack argument outside area");
+                }
+                let w = cpu.mem(slot, 8)?;
+                incoming.push(w);
+                w
+            };
+            if got != word {
                 return err("own fold Copy actual original call argument differs");
             }
         }
@@ -789,6 +855,8 @@ impl<'p> Watch<'p> {
             rbp: sp - 16,
             current_block: None,
             expected_block: Some(f.entry_block),
+            incoming,
+            stack: stack::State::default(),
         })
     }
     fn checkpoint(&mut self, cpu: &Cpu<'_>, id: FoldCopyId, off: usize) -> Result<()> {
@@ -866,7 +934,7 @@ impl<'p> Watch<'p> {
                 self.pending = Some((
                     i.ip(),
                     After::Call {
-                        activation,
+                        activation: Box::new(activation),
                         root: true,
                     },
                 ));
@@ -905,6 +973,12 @@ impl<'p> Watch<'p> {
             self.checkpoint(cpu, id, off)?;
         }
         let a = self.active.last().unwrap();
+        let stacked = self
+            .stack
+            .as_ref()
+            .map(|s| s.before(f, a, off, cpu))
+            .transpose()?
+            .flatten();
         let after = match i.mnemonic() {
             M::Call => {
                 let s = *self
@@ -919,9 +993,13 @@ impl<'p> Watch<'p> {
                     activation: a.activation,
                     offset: off,
                 };
+                if let Some(stack) = &self.stack {
+                    stack.check_call(f, a, off)?;
+                    self.active.last_mut().unwrap().stack.consumed();
+                }
                 let activation = self.entering(cpu, i, s.callee, Some(origin), s.hidden_base)?;
                 After::Call {
-                    activation,
+                    activation: Box::new(activation),
                     root: false,
                 }
             }
@@ -933,6 +1011,7 @@ impl<'p> Watch<'p> {
                     || a.expected_block.is_some()
                     || f.return_sites.get(&off).copied() != a.current_block
                     || a.hidden_written != f.hidden_words.unwrap_or(0)
+                    || !a.stack.complete()
                 {
                     return err("own fold Copy actual return/frame/source block differs");
                 }
@@ -956,6 +1035,9 @@ impl<'p> Watch<'p> {
             }
             M::Ud2 => return err("own fold Copy actual guard/dead trap reached"),
             m if m == M::Jmp || branch_kind(m) => {
+                if !a.stack.complete() {
+                    return err("stacked Copy branch during outgoing epoch");
+                }
                 let branch = *f
                     .branches
                     .get(&off)
@@ -966,7 +1048,7 @@ impl<'p> Watch<'p> {
                 }
             }
             _ => {
-                let mut after = After::Plain;
+                let mut after = stacked.map_or(After::Plain, After::StackWord);
                 if i.op0_kind() == K::Memory || i.op1_kind() == K::Memory {
                     let addr = cpu.addr(i)?;
                     if let Some(&lane) = f.hidden_stores.get(&off) {
@@ -995,7 +1077,7 @@ impl<'p> Watch<'p> {
                             address: addr,
                             word,
                         };
-                    } else {
+                    } else if !stacked.is_some_and(|s| s.positive_read()) {
                         if i.memory_base() != R::RBP
                             || i.memory_index() != R::None
                             || cpu.reg(R::RBP)? != a.rbp
@@ -1048,7 +1130,7 @@ impl<'p> Watch<'p> {
                 {
                     return err("own fold Copy actual CALL transfer differs");
                 }
-                self.active.push(a);
+                self.active.push(*a);
                 if root {
                     self.stats.roots += 1;
                 } else {
@@ -1142,6 +1224,16 @@ impl<'p> Watch<'p> {
                     self.stats.edges += 1;
                     self.stats.backedges += usize::from(edge.backedge);
                 }
+            }
+            After::StackWord(step) => {
+                if cpu.ip != i.next_ip() {
+                    return err("stacked Copy word instruction transfer differs");
+                }
+                self.active
+                    .last_mut()
+                    .ok_or("stacked Copy word activation absent")?
+                    .stack
+                    .after(cpu, step)?;
             }
             After::Plain => {
                 if cpu.ip != i.next_ip() {

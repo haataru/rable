@@ -7,7 +7,7 @@ use super::{
         stack_copy::{StackIngressCapture, StackInstallCapture},
     },
     copy_call_abi::{
-        CopyCallFrame, ReturnKind, SiteResult, WirePosition,
+        CallSite, CopyCallFrame, ReturnKind, SiteResult, WirePosition,
         stack_packet::{Ingress as PacketIngress, Packet},
     },
     copy_emit::{mark_lanes, scalar_guard},
@@ -15,17 +15,19 @@ use super::{
         Fill, Region,
         selected::{
             Value,
-            fold::{
-                self, FoldBody, FoldStep, FoldTail, FoldValue, GraphBody, Plan, Scalar, ScalarNode,
-            },
+            fold::{self, FoldBody, FoldStep, FoldTail, FoldValue, Plan, Rank, Scalar, ScalarNode},
+            stream,
         },
     },
     file_fold_callback_plan as fc,
-    file_fold_contract_emit::{FoldContractEmission, GuardKind as ContractKind, guard_fold_entry},
+    file_fold_contract_emit::{
+        FoldContractEmission, GuardKind as ContractKind, guard_fold_entry, guard_stream_entry,
+    },
     selected_copy_emit::{
         CallCapture, FillCapture, FillKind, Ingress, ReturnCapture, StageCapture, StageSite,
         WireCapture, canonical_acc, copy_slots, lane_slots, source_region, zero_sentinel,
     },
+    stream_callback_plan as sc,
     width_emit::{CheckSite, Emitter, GuardEmission, LoopEdge, LoopEdgeKind},
     width_lower::{Action, GuardSite},
 };
@@ -41,6 +43,19 @@ fn asm<T>(r: Result<T, super::asm::AsmError>) -> R<T> {
 enum Mode {
     Registers,
     Stack12,
+    Stream13,
+}
+impl Mode {
+    fn wire_limit(self) -> usize {
+        match self {
+            Self::Registers => 6,
+            Self::Stack12 => 12,
+            Self::Stream13 => 13,
+        }
+    }
+    fn stacked(self) -> bool {
+        self != Self::Registers
+    }
 }
 #[derive(Debug, Eq, PartialEq)]
 pub(super) struct StackCallCapture {
@@ -50,12 +65,12 @@ pub(super) struct StackCallCapture {
     pub(super) installs: Vec<StackInstallCapture>,
 }
 #[derive(Debug)]
-pub(super) struct FrameEmission {
-    pub(super) identity: fc::Identity,
+pub(super) struct FrameEmission<I = fc::Identity> {
+    pub(super) identity: I,
     pub(super) function: RelocatableFunction,
     pub(super) result: Ty,
     pub(super) ingress: Ingress,
-    pub(super) contracts: FoldContractEmission,
+    pub(super) contracts: FoldContractEmission<I>,
     pub(super) blocks: Vec<usize>,
     pub(super) checks: Vec<CheckSite>,
     pub(super) guards: Vec<GuardEmission>,
@@ -157,10 +172,11 @@ fn projected(
     };
     e.actions(&[act], adjacent)
 }
-struct Machine<'a, 'p> {
+struct Machine<'a, 'p, I = fc::Identity> {
     scalar: Emitter<'a, 'p>,
     frame: &'a CopyCallFrame<'p>,
-    body: &'a FoldBody<'p>,
+    body: &'a FoldBody<'p, I>,
+    source_id: usize,
     stage: FrameRegion,
     mode: Mode,
     stack_ingress: Vec<StackIngressCapture>,
@@ -169,7 +185,7 @@ struct Machine<'a, 'p> {
     calls: Vec<CallCapture>,
     returns: Vec<ReturnCapture>,
 }
-impl<'a, 'p> Machine<'a, 'p> {
+impl<'a, 'p, I> Machine<'a, 'p, I> {
     fn ingress(&mut self) -> R<Ingress> {
         asm(self.scalar.a.prologue(self.frame.layout()))?;
         let hidden = if matches!(self.frame.result_kind(), ReturnKind::Hidden(_)) {
@@ -199,7 +215,7 @@ impl<'a, 'p> Machine<'a, 'p> {
                 }
             }
         }
-        if self.mode == Mode::Stack12 {
+        if self.mode.stacked() {
             for &ordinal in &packet.stack_ordinals {
                 let lane = packet.lane(ordinal)?;
                 let cap = self.scalar.a.spill_stack_formal(
@@ -444,29 +460,21 @@ impl<'a, 'p> Machine<'a, 'p> {
     }
     fn call(
         &mut self,
-        plan: &GraphBody<'p>,
-        source_graph: &fc::Graph<'p>,
+        site: &CallSite<'p>,
+        callee_frame: &CopyCallFrame<'p>,
         ordinal: usize,
-        callee: usize,
         destination: &Region<'p>,
         actuals: &[FoldValue<'p>],
     ) -> R<()> {
-        let site = plan
-            .abi
-            .sites
-            .get(ordinal)
-            .ok_or_else(|| err("selected original call site absent"))?;
-        if !source_graph.calls.get(ordinal).is_some_and(|c| c.live)
-            || site.caller != self.body.identity.source
-            || site.callee != callee
+        if site.caller != self.source_id
             || site.destination != destination.local
             || site.arguments.len() != actuals.len()
-            || site.wire_words > if self.mode == Mode::Registers { 6 } else { 12 }
+            || site.wire_words > self.mode.wire_limit()
+            || !matches!(self.body.source.blocks.get(site.block).and_then(|b|b.statements.get(site.statement)),Some(rable_mir::Statement::Call{function,dest,..}) if *function==callee_frame.source().name&&*dest==site.destination)
         {
-            return Err(err(
-                "selected actual call identity/first register envelope differs",
-            ));
+            return Err(err("scoped exact original call/frame envelope differs"));
         }
+        let callee = site.callee;
         for (i, (v, arg)) in actuals.iter().zip(&site.arguments).enumerate() {
             if !std::ptr::eq(v.original(), arg.actual)
                 || v.shape().ty() != arg.shape.ty()
@@ -510,12 +518,7 @@ impl<'a, 'p> Machine<'a, 'p> {
         }
         let stack_start = self.scalar.position();
         let mut installs = vec![];
-        if self.mode == Mode::Stack12 {
-            let callee_frame = plan
-                .abi
-                .frames
-                .get(&callee)
-                .ok_or_else(|| err("scoped stack callee frame absent"))?;
+        if self.mode.stacked() {
             let packet = Packet::from_site(self.frame, callee_frame, site)?;
             if packet.wire_words != site.wire_words
                 || !std::ptr::eq(
@@ -710,11 +713,12 @@ fn emit_body<'p>(plan: &Plan<'p>, identity: fc::Identity, mode: Mode) -> R<Frame
     }
     let stage = asm(frame.layout().region(body.locals.words(), body.stage_words))?;
     let scalar = Emitter::for_scoped_fold(plan, identity)?;
-    let mut m = Machine {
+    let m = Machine {
         scalar,
         frame,
         body,
         stage,
+        source_id: identity.source,
         mode,
         stack_ingress: vec![],
         stack_calls: vec![],
@@ -722,9 +726,65 @@ fn emit_body<'p>(plan: &Plan<'p>, identity: fc::Identity, mode: Mode) -> R<Frame
         calls: vec![],
         returns: vec![],
     };
+    emit_machine(
+        m,
+        |scalar, trap| guard_fold_entry(&mut scalar.a, plan, identity, trap),
+        |ordinal, callee, bid, index| {
+            if callee.namespace != identity.namespace
+                || source_graph.calls.get(ordinal).is_none_or(|c| {
+                    c.caller != identity
+                        || c.callee != callee
+                        || c.block != bid
+                        || c.statement != index
+                        || !c.live
+                })
+            {
+                return Err(err("scoped exact original Fold call identity"));
+            }
+            let site = graph
+                .abi
+                .sites
+                .get(ordinal)
+                .ok_or_else(|| err("scoped Fold original site absent"))?;
+            let frame = graph
+                .abi
+                .frames
+                .get(&callee.source)
+                .ok_or_else(|| err("scoped Fold callee frame absent"))?;
+            if site.callee != callee.source || site.block != bid || site.statement != index {
+                return Err(err("scoped Fold ABI source site differs"));
+            }
+            Ok((site, frame))
+        },
+        |rank| {
+            let cut = original
+                .loop_cuts
+                .iter()
+                .find(|c| c.block == rank.block)
+                .ok_or_else(|| err("scoped exact original Fold rank absent"))?;
+            if !std::ptr::eq(cut.decreases, rank.decreases)
+                || !std::ptr::eq(cut.invariants, rank.invariants)
+            {
+                return Err(err("scoped Fold rank source differs"));
+            }
+            Ok(())
+        },
+    )
+}
+/// One machine body core; each caller must bind its own original scoped
+/// proof (constructor, exact live call references, guards and rank cuts).
+/// No generic source authority is constructed by this helper.
+fn emit_machine<'a, 'p, I: Copy + Eq>(
+    mut m: Machine<'a, 'p, I>,
+    guard: impl FnOnce(&mut Emitter<'a, 'p>, super::asm::Label) -> R<FoldContractEmission<I>>,
+    call: impl Fn(usize, I, usize, usize) -> R<(&'a CallSite<'p>, &'a CopyCallFrame<'p>)>,
+    original_rank: impl Fn(&Rank<'p>) -> R<()>,
+) -> R<FrameEmission<I>> {
+    let body = m.body;
+    let identity = body.identity;
     let ingress = m.ingress()?;
-    let guard_trap = m.scalar.guard_trap_label()?;
-    let contracts = guard_fold_entry(&mut m.scalar.a, plan, identity, guard_trap)?;
+    let trap = m.scalar.guard_trap_label()?;
+    let contracts = guard(&mut m.scalar, trap)?;
     let labels = (0..body.blocks.len())
         .map(|_| asm(m.scalar.a.new_label()))
         .collect::<R<Vec<_>>>()?;
@@ -763,25 +823,8 @@ fn emit_body<'p>(plan: &Plan<'p>, identity: fc::Identity, mode: Mode) -> R<Frame
                     actuals,
                 } => {
                     adjacent.take();
-                    if callee.namespace != identity.namespace
-                        || source_graph.calls.get(*ordinal).is_none_or(|c| {
-                            c.caller != identity
-                                || c.callee != *callee
-                                || c.block != bid
-                                || c.statement != index
-                                || !c.live
-                        })
-                    {
-                        return Err(err("scoped exact original call identity"));
-                    }
-                    m.call(
-                        graph,
-                        source_graph,
-                        *ordinal,
-                        callee.source,
-                        destination,
-                        actuals,
-                    )?;
+                    let (site, callee_frame) = call(*ordinal, *callee, bid, index)?;
+                    m.call(site, callee_frame, *ordinal, destination, actuals)?;
                 }
             }
         }
@@ -823,19 +866,13 @@ fn emit_body<'p>(plan: &Plan<'p>, identity: fc::Identity, mode: Mode) -> R<Frame
         }
     }
     for rank in &body.ranks {
-        let cut = original
-            .loop_cuts
+        original_rank(rank)?;
+        if rank
+            .backedges
             .iter()
-            .find(|c| c.block == rank.block)
-            .ok_or_else(|| err("scoped exact original rank absent"))?;
-        if !std::ptr::eq(cut.decreases, rank.decreases)
-            || !std::ptr::eq(cut.invariants, rank.invariants)
-            || rank
-                .backedges
-                .iter()
-                .any(|from| !edges.iter().any(|e| e.from == *from && e.to == rank.block))
+            .any(|from| !edges.iter().any(|e| e.from == *from && e.to == rank.block))
         {
-            return Err(err("scoped exact rank/backedge emission differs"));
+            return Err(err("scoped original rank/backedge emission differs"));
         }
     }
     let trap = if let Some(label) = m.scalar.trap {
@@ -846,10 +883,7 @@ fn emit_body<'p>(plan: &Plan<'p>, identity: fc::Identity, mode: Mode) -> R<Frame
     } else {
         None
     };
-    let function = asm(m
-        .scalar
-        .a
-        .finish_relocatable(FunctionId::new(identity.source)))?;
+    let function = asm(m.scalar.a.finish_relocatable(FunctionId::new(m.source_id)))?;
     if function.call_sites().len() != m.calls.len()
         || function.call_sites().iter().zip(&m.calls).any(|(a, b)| {
             a.target.index() != b.callee
@@ -886,6 +920,9 @@ pub(super) fn emit(source: fc::Source<'_>) -> R<FoldEmission<'_>> {
     emit_mode(source, Mode::Registers)
 }
 fn emit_mode(source: fc::Source<'_>, mode: Mode) -> R<FoldEmission<'_>> {
+    if mode == Mode::Stream13 {
+        return Err(err("Stream13 requires original Stream proof"));
+    }
     let plan = fold::prepare(source)?;
     if mode == Mode::Stack12
         && plan.fold.abi.stack_arguments.is_empty()
@@ -916,6 +953,202 @@ fn emit_mode(source: fc::Source<'_>, mode: Mode) -> R<FoldEmission<'_>> {
         fold,
         formatter,
     })
+}
+/// Exact original eight-state repeated-stream callback closure. Separate
+/// Stream13 policy: no wider Fold route, no ordinary proof token, no
+/// external arbitrary pointer or dynamic stack/indirect call.
+#[derive(Debug)]
+pub(super) struct StreamEmission<'p> {
+    pub(super) plan: stream::Plan<'p>,
+    pub(super) frames: Vec<FrameEmission<sc::Identity>>,
+}
+fn emit_stream_body<'p>(
+    plan: &stream::Plan<'p>,
+    identity: sc::Identity,
+) -> R<FrameEmission<sc::Identity>> {
+    let original = plan
+        .original
+        .frames
+        .get(&identity.source)
+        .ok_or_else(|| err("original stream source frame absent"))?;
+    let body = plan
+        .bodies
+        .get(&identity.source)
+        .ok_or_else(|| err("original stream body absent"))?;
+    let frame = plan
+        .abi
+        .frames
+        .get(&identity.source)
+        .ok_or_else(|| err("original stream ABI absent"))?;
+    let ingress = plan
+        .abi
+        .ingress
+        .get(&identity.source)
+        .ok_or_else(|| err("original stream ingress absent"))?;
+    if identity != original.identity
+        || body.identity != identity
+        || !std::ptr::eq(original.source, body.source)
+        || !std::ptr::eq(frame.source(), body.source)
+        || !std::ptr::eq(ingress.source, body.source)
+        || original.wire_words > 13
+        || ingress.register_ordinals.len() + ingress.stack_ordinals.len() != original.wire_words
+        || body.initialized.len() != body.blocks.len()
+    {
+        return Err(err("original Stream13 body/frame/ingress geometry differs"));
+    }
+    let stage = asm(frame.layout().region(body.locals.words(), body.stage_words))?;
+    let scalar = Emitter::for_scoped_stream(plan, identity)?;
+    let m = Machine {
+        scalar,
+        frame,
+        body,
+        stage,
+        source_id: identity.source,
+        mode: Mode::Stream13,
+        stack_ingress: vec![],
+        stack_calls: vec![],
+        stages: vec![],
+        calls: vec![],
+        returns: vec![],
+    };
+    emit_machine(
+        m,
+        |scalar, trap| guard_stream_entry(&mut scalar.a, plan, identity, trap),
+        |ordinal, callee, bid, index| {
+            let c = plan
+                .original
+                .calls
+                .get(ordinal)
+                .ok_or_else(|| err("original stream source call absent"))?;
+            let s = plan
+                .abi
+                .sites
+                .get(ordinal)
+                .ok_or_else(|| err("original stream ABI call absent"))?;
+            let original_packet = plan
+                .abi
+                .packets
+                .get(ordinal)
+                .ok_or_else(|| err("original stream call packet absent"))?;
+            let target = plan
+                .abi
+                .frames
+                .get(&callee.source)
+                .ok_or_else(|| err("original stream callee frame absent"))?;
+            if !c.live
+                || c.caller != identity
+                || c.callee != callee
+                || c.block != bid
+                || c.statement != index
+                || s.caller != identity.source
+                || s.callee != callee.source
+                || s.block != bid
+                || s.statement != index
+                || s.wire_words > 13
+                || !std::ptr::eq(c.source, original_packet.source)
+                || !std::ptr::eq(original_packet.caller, body.source)
+                || !std::ptr::eq(original_packet.callee, target.source())
+                || original_packet.wire_words != s.wire_words
+            {
+                return Err(err("exact original Stream13 live call/packet differs"));
+            }
+            let rebound = Packet::from_site(frame, target, s)?;
+            if rebound.transfers != original_packet.transfers
+                || rebound.stack_install != original_packet.stack_install
+                || rebound.register_install != original_packet.register_install
+                || rebound.scalar != original_packet.scalar
+            {
+                return Err(err("exact original Stream13 transport packet differs"));
+            }
+            match (&rebound.hidden, &original_packet.hidden) {
+                (None, None) => {}
+                (Some(a), Some(b))
+                    if a.shape.ty() == b.shape.ty()
+                        && a.shape.lanes() == b.shape.lanes()
+                        && a.pointer_stage == b.pointer_stage
+                        && a.pointer_spill == b.pointer_spill
+                        && a.base == b.base
+                        && a.buffer == b.buffer
+                        && a.capture == b.capture
+                        && a.destination == b.destination => {}
+                _ => return Err(err("exact original Stream13 hidden packet differs")),
+            }
+            Ok((s, target))
+        },
+        |rank| {
+            let cut = original
+                .blocks
+                .get(rank.block)
+                .ok_or_else(|| err("original stream rank block absent"))?;
+            if cut.id != rank.block
+                || !std::ptr::eq(cut.source, &body.source.blocks[rank.block])
+                || !cut
+                    .source
+                    .decreases
+                    .as_ref()
+                    .is_some_and(|e| std::ptr::eq(e, rank.decreases))
+                || !std::ptr::eq(cut.source.invariants.as_slice(), rank.invariants)
+            {
+                return Err(err("original Stream13 rank cut differs"));
+            }
+            Ok(())
+        },
+    )
+}
+pub(super) fn emit_stream13(
+    proof: &rable_logic::VerifiedStreamTransition,
+) -> R<StreamEmission<'_>> {
+    let plan = stream::prepare(proof)?;
+    let original = &plan.original;
+    // Explicit first eight-state Stack13 callback scope, including the
+    // leading hidden result word. Do not equate 13 with user argument count.
+    if !std::ptr::eq(original.caller.proof, proof)
+        || original.caller.abi.state_words() != 8
+        || original.caller.abi.step_argument_words() != 13
+        || original.caller.abi.step_result_words() != 13
+        || original.roots[0].observer != 0
+        || original.roots[1].observer != 1
+        || original.frames.values().any(|f| f.wire_words > 13)
+        || plan.abi.sites.iter().any(|s| s.wire_words > 13)
+        || plan.abi.depth > 8
+        || plan.abi.chain_bytes > 32768
+    {
+        return Err(err(
+            "original Stream13 scoped root/closure envelope differs",
+        ));
+    }
+    for (i, p) in plan.abi.roots.iter().enumerate() {
+        let id = original.roots[i];
+        let f = &original.frames[&id.source];
+        let n = if i == 0 { 8 } else { 13 };
+        if p.identity != id
+            || !std::ptr::eq(p.source, f.source)
+            || p.shape.ty() != &f.source.ret
+            || p.shape.word_count() != n
+            || p.result_words.len() != n
+            || p.capture.len() != n
+            || p.wire_words != if i == 0 { 1 } else { 13 }
+            || p.source_transfers.len() + 1 != p.wire_words
+            || p.stack_install.iter().copied().ne(6..p.wire_words)
+            || p.register_install
+                .iter()
+                .copied()
+                .ne(0..p.wire_words.min(6))
+        {
+            return Err(err("original Stream13 root packet/result identity differs"));
+        }
+        for (i, &slot) in p.result_words.iter().enumerate() {
+            if slot.displacement() != p.result_base.displacement() + 8 * i as i32 {
+                return Err(err("original Stream13 root result ascending lane differs"));
+            }
+        }
+    }
+    let frames = original
+        .frames
+        .values()
+        .map(|f| emit_stream_body(&plan, f.identity))
+        .collect::<R<Vec<_>>>()?;
+    Ok(StreamEmission { plan, frames })
 }
 #[cfg(test)]
 mod tests {
@@ -1199,5 +1432,205 @@ mod tests {
                 .is_err()
         );
         assert_eq!(a.position(), at);
+    }
+    fn original_stream_fixture(eight: bool) -> &'static str {
+        let text = include_str!("../private_stream_candidate_cases.rs");
+        text.split_once(if eight {
+            "const EIGHT: &str = r#\""
+        } else {
+            "const ONE: &str = r#\""
+        })
+        .unwrap()
+        .1
+        .split_once("\"#;")
+        .unwrap()
+        .0
+    }
+    fn stream_proof(source: &str) -> rable_logic::VerifiedStreamTransition {
+        use rable_mir::{RawModuleUnit, pure_stream_transition};
+        let units = vec![RawModuleUnit {
+            path: vec![],
+            offset: 0,
+            file: rable_syntax::parse_project_module(source).unwrap(),
+        }];
+        rable_logic::verify_pure_stream_transition(
+            &pure_stream_transition::lower_project(units).unwrap(),
+        )
+        .unwrap()
+    }
+    fn assert_stream_transport(p: &rable_logic::VerifiedStreamTransition, ranked: bool) {
+        let e = emit_stream13(p).unwrap();
+        assert_eq!(e.frames.len(), e.plan.original.frames.len());
+        let roots = e.plan.original.roots;
+        let init = e.frames.iter().find(|f| f.identity == roots[0]).unwrap();
+        let step = e.frames.iter().find(|f| f.identity == roots[1]).unwrap();
+        assert_eq!(init.identity.symbol(), "rable_fn_0");
+        assert_eq!(step.identity.symbol(), "rable_fn_1");
+        assert!(init.stack_ingress.is_empty());
+        assert_eq!(
+            step.stack_ingress
+                .iter()
+                .map(|s| s.ordinal)
+                .collect::<Vec<_>>(),
+            (6..13).collect::<Vec<_>>()
+        );
+        assert!(init.returns.iter().all(|r| r.stores.len() == 8));
+        assert!(step.returns.iter().all(|r| r.stores.len() == 13));
+        let root = &e.plan.abi.roots[1];
+        assert_eq!(root.wire_words, 13);
+        assert_eq!(root.result_words.len(), 13);
+        assert_eq!(root.stack_install, (6..13).collect::<Vec<_>>());
+        let mut installed = 0;
+        let mut ranks = 0;
+        for f in &e.frames {
+            let original = &e.plan.bodies[&f.identity.source];
+            let frame = &e.plan.abi.frames[&f.identity.source];
+            assert_eq!(f.function.identity().index(), f.identity.source);
+            assert_eq!(f.blocks.len(), original.blocks.len());
+            assert_eq!(f.contracts.identity, f.identity);
+            assert_eq!(f.contracts.start, f.ingress.end);
+            assert_eq!(f.contracts.end + 5, f.blocks[0]);
+            let text = f.function.bytes();
+            let at = f.contracts.end;
+            let j = &text[at..at + 5];
+            assert_eq!(j[0], 0xe9);
+            assert_eq!(
+                at as i64 + 5 + i64::from(i32::from_le_bytes(j[1..5].try_into().unwrap())),
+                f.blocks[original.source.entry] as i64
+            );
+            for g in &f.contracts.guards {
+                let b = &text[g.failure..g.end];
+                assert_eq!(b.len(), 6);
+                assert_eq!(b[0], 0x0f);
+                assert!((0x80..=0x8f).contains(&b[1]));
+                assert_eq!(
+                    g.end as i64 + i64::from(i32::from_le_bytes(b[2..6].try_into().unwrap())),
+                    f.trap.unwrap() as i64
+                );
+            }
+            for c in &f.stack_ingress {
+                let lane = e.plan.abi.ingress[&f.identity.source]
+                    .lane(c.ordinal)
+                    .unwrap();
+                assert_eq!(
+                    (c.formal, c.projection, c.kind, c.home),
+                    (lane.formal, lane.projection, lane.kind, lane.home)
+                );
+                assert_eq!(c.incoming_offset, 16 + 8 * (c.ordinal - 6));
+                assert_eq!(c.store, c.load + 7);
+                assert_eq!(c.end, c.store + 7);
+                assert_eq!(&text[c.load..c.load + 3], &[0x48, 0x8b, 0x85]);
+                assert_eq!(
+                    &text[c.load + 3..c.store],
+                    &(c.incoming_offset as i32).to_le_bytes()
+                );
+                assert_eq!(&text[c.store..c.store + 3], &[0x48, 0x89, 0x85]);
+                assert_eq!(
+                    &text[c.store + 3..c.end],
+                    &c.home.displacement().to_le_bytes()
+                );
+                assert!(c.end <= f.contracts.start);
+            }
+            for cap in &f.stack_calls {
+                let site = &e.plan.abi.sites[cap.ordinal];
+                let packet = &e.plan.abi.packets[cap.ordinal];
+                let call = f.calls.iter().find(|c| c.ordinal == cap.ordinal).unwrap();
+                assert_eq!(site.wire_words, packet.wire_words);
+                assert_eq!(cap.stack_start, call.stage_complete);
+                assert_eq!(call.wires.len(), 6);
+                assert_eq!(cap.installs.len(), site.wire_words - 6);
+                let mut cursor = cap.stack_start;
+                for (i, c) in cap.installs.iter().enumerate() {
+                    let lane = &packet
+                        .transfers
+                        .iter()
+                        .find(|l| l.incoming.ordinal == c.ordinal)
+                        .unwrap();
+                    assert_eq!(c.ordinal, 6 + i);
+                    assert_eq!(c.kind, lane.incoming.kind);
+                    assert_eq!(c.stage, frame.staging(c.ordinal).unwrap());
+                    assert_eq!(c.outgoing, frame.outgoing_word(c.ordinal).unwrap());
+                    assert_eq!(c.caller_rsp_offset, 8 * i);
+                    assert_eq!(c.load, cursor);
+                    assert_eq!(c.store, c.load + 7);
+                    assert_eq!(c.end, c.store + 7);
+                    assert_eq!(&text[c.load..c.load + 3], &[0x48, 0x8b, 0x85]);
+                    assert_eq!(
+                        &text[c.load + 3..c.store],
+                        &c.stage.displacement().to_le_bytes()
+                    );
+                    assert_eq!(&text[c.store..c.store + 3], &[0x48, 0x89, 0x85]);
+                    assert_eq!(
+                        &text[c.store + 3..c.end],
+                        &c.outgoing.displacement().to_le_bytes()
+                    );
+                    cursor = c.end;
+                    installed += 1;
+                }
+                assert_eq!(cursor, cap.registers_start);
+                assert_eq!(call.wires[0].start, cap.registers_start);
+                assert_eq!(call.wires.last().unwrap().end, call.opcode);
+                assert_eq!(&text[call.opcode..call.continuation], &[0xe8, 0, 0, 0, 0]);
+            }
+            for rank in &original.ranks {
+                for from in &rank.backedges {
+                    assert!(
+                        f.edges
+                            .iter()
+                            .any(|e| e.from == *from && e.to == rank.block)
+                    );
+                    ranks += 1;
+                }
+            }
+            for ret in &f.returns {
+                for (i, lane) in ret.stores.iter().enumerate() {
+                    assert_eq!(lane.lane, i);
+                    assert!(lane.start >= ret.capture_end && lane.end <= ret.return_start);
+                }
+            }
+        }
+        assert!(installed >= 7);
+        if ranked {
+            assert!(ranks > 0);
+        }
+        let frame = &e.plan.abi.frames[&step.identity.source];
+        let lane = e.plan.abi.ingress[&step.identity.source].lane(12).unwrap();
+        let mut a = super::super::asm::Assembler::new();
+        a.prologue(frame.layout()).unwrap();
+        let at = a.position();
+        assert!(
+            a.spill_stack_formal(frame, lane.formal, lane.projection, 13)
+                .is_err()
+        );
+        assert!(
+            a.spill_stack_formal(frame, lane.formal, lane.projection + 1, 12)
+                .is_err()
+        );
+        assert_eq!(a.position(), at);
+        let c = a
+            .spill_stack_formal(frame, lane.formal, lane.projection, 12)
+            .unwrap();
+        assert_eq!(c.incoming_offset, 64);
+        assert_eq!(c.end - at, 14);
+    }
+    #[test]
+    fn exact_original_repeated_stream_eight_state_stack13_and_hidden_return() {
+        let proof = stream_proof(original_stream_fixture(true));
+        assert_stream_transport(&proof, false);
+        let one = stream_proof(original_stream_fixture(false));
+        assert!(emit_stream13(&one).is_err());
+    }
+    #[test]
+    fn exact_stream_ranked_conditional_closure_array_and_hidden_transport() {
+        let body = include_str!("copy_lower/selected/stream.rs");
+        let body = body
+            .split_once("const SOURCE: &str = r#\"")
+            .unwrap()
+            .1
+            .split_once("\"#;")
+            .unwrap()
+            .0;
+        let proof = stream_proof(body);
+        assert_stream_transport(&proof, true);
     }
 }
