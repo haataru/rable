@@ -44,6 +44,11 @@ pub(crate) use mixed::{
 #[path = "closed_resource_nested_mixed_fixture.rs"]
 mod nested_mixed;
 pub use graph::{ClosedResourceArtifactReport, build_closed_resource_elf};
+#[cfg(feature = "own-o0-resource-model")]
+pub use graph::{
+    OwnO0ByteResourceHistory, OwnO0ByteResourceModelReport, OwnO0ByteResourceOutcome,
+    validate_experimental_own_byte_resource_model,
+};
 
 const TRAP: TrapCode = TrapCode::unwrap_user(1);
 const CAPACITY: u64 = 64;

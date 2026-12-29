@@ -37,7 +37,7 @@ pub(super) mod mixed;
 #[cfg(test)]
 #[path = "asm/nested_mixed.rs"]
 pub(super) mod nested_mixed;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-resource-model"))]
 #[path = "asm/resource.rs"]
 pub(super) mod resource;
 #[cfg(any(test, feature = "own-o0-line-report-model"))]

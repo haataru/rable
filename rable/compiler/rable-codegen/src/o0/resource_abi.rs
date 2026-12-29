@@ -3,6 +3,7 @@
 //! Existing observer role words are contiguous in increasing address order;
 //! reverse their physical RBP slot order while retaining exact source IDs.
 //! Its exact resource epilogue requires ADD RSP,frame_bytes before MOV/POP/RET.
+#[cfg(test)]
 use super::abi::ScalarWord;
 use super::asm::{FrameLayout, StackSlot};
 use rable_logic::{ClosedResourcePrimitive as P, PreparedBoundedResourceGraph};
@@ -21,6 +22,7 @@ fn err(reason: &str) -> String {
     format!("private resource O0 ABI: {reason}")
 }
 
+#[cfg(test)]
 fn scalar(ty: rp::ScalarType) -> ScalarWord {
     match ty {
         rp::ScalarType::U8 => ScalarWord::U8,
@@ -31,8 +33,10 @@ fn scalar(ty: rp::ScalarType) -> ScalarWord {
 
 /// Raw tokens observed from the exact runtime. This constructor validates
 /// representation only; it confers no proof of allocation or token liveness.
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct ObservedToken(u64);
+#[cfg(test)]
 impl ObservedToken {
     pub(super) fn observe(raw: u64) -> Result<Self, String> {
         if raw == 0 || raw > i64::MAX as u64 {
@@ -51,6 +55,7 @@ impl ObservedToken {
     }
 }
 
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum PrimitiveOutcome {
     Owner(ObservedToken),
@@ -99,6 +104,7 @@ impl PrimitiveAbi {
     /// Validate only machine representation of the exact source operands.
     /// Bounds against initialized length and ownership/liveness must still
     /// be proved by the sealed graph and observed by the existing model.
+    #[cfg(test)]
     pub(super) fn observe_args(self, args: &[u64]) -> Result<(), String> {
         if args.len() != self.signature().1 {
             return Err(err("primitive argument count differs"));
@@ -122,6 +128,7 @@ impl PrimitiveAbi {
     /// Grow denial -7 and Push full -4 are the only recoverable primitive
     /// failures. Unexpected statuses trap, not silently convert to false
     /// or fabricate an owner; actual model still verifies changes.
+    #[cfg(test)]
     pub(super) fn observe_result(self, raw: u64) -> Result<PrimitiveOutcome, String> {
         let outcome = match self.semantic {
             P::NewEmpty => PrimitiveOutcome::Owner(ObservedToken::observe(raw)?),
@@ -211,6 +218,7 @@ impl RoleSlot {
     pub(super) fn observer_role(self) -> ResourceFixtureRole {
         role(self.source)
     }
+    #[cfg(test)]
     pub(super) fn observe_scalar(self, raw: u64) -> Result<u64, String> {
         let ex::FrameSlot::Scalar { ty, .. } = self.source else {
             return Err(err("owner/loan word used as scalar"));
@@ -220,12 +228,14 @@ impl RoleSlot {
         }
         Ok(raw)
     }
+    #[cfg(test)]
     pub(super) fn observe_handle(self, raw: u64) -> Result<ObservedToken, String> {
         if matches!(self.source, ex::FrameSlot::Scalar { .. }) {
             return Err(err("scalar used as owner/loan"));
         }
         ObservedToken::observe(raw)
     }
+    #[cfg(test)]
     pub(super) fn vacant(self, raw: u64) -> Result<(), String> {
         if matches!(self.source, ex::FrameSlot::Scalar { .. }) || raw != 0 {
             return Err(err("nonvacant owner/loan role"));
@@ -498,6 +508,7 @@ impl<'g> ResourceFrame<'g> {
     /// Existing role words must actually have all been cleared before the
     /// normal epilogue, including the returned owner's in-flight slot and
     /// all borrowed formal slots. Scalar words are not owning authorities.
+    #[cfg(test)]
     pub(super) fn observe_close_vacancy(&self, physical_words: &[u64]) -> Result<(), String> {
         if physical_words.len() != self.roles.len() {
             return Err(err("close role count differs"));
@@ -533,6 +544,7 @@ pub(super) struct Binding {
     pub(super) staged: StackSlot,
     pub(super) formal: Formal,
 }
+#[cfg(test)]
 impl Binding {
     /// Observe the caller role immediately before argument collection and
     /// after any required Take clear, then actual staged/register/ingress
@@ -583,6 +595,7 @@ pub(super) struct UserSite<'g> {
     pub(super) bindings: Vec<Binding>,
     pub(super) destination: Option<RoleSlot>,
 }
+#[cfg(test)]
 impl UserSite<'_> {
     pub(super) fn observe_result(
         &self,
@@ -674,6 +687,7 @@ pub(super) struct MoveSite<'g> {
     pub(super) from: RoleSlot,
     pub(super) to: RoleSlot,
 }
+#[cfg(test)]
 impl MoveSite<'_> {
     pub(super) fn observe(
         self,

@@ -188,13 +188,13 @@ mod object;
 mod object_route_parity;
 #[cfg(any(test, feature = "own-o0-effects-experimental"))]
 mod reloc_object;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-resource-model"))]
 mod resource_abi;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-resource-model"))]
 mod resource_emit;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-resource-model"))]
 mod resource_lower;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-resource-model"))]
 pub(crate) mod resource_reloc;
 mod scalar_object;
 mod scalar_wide_object;

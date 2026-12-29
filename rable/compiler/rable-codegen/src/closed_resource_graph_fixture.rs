@@ -723,3 +723,12 @@ pub(super) fn run_fixed_own_o0_original(
 mod own_model;
 #[cfg(test)]
 pub(crate) use own_model::{FixedMixedModel, FixedRecordModel};
+
+#[cfg(feature = "own-o0-resource-model")]
+#[path = "closed_resource_graph_own_report.rs"]
+mod own_report;
+#[cfg(feature = "own-o0-resource-model")]
+pub use own_report::{
+    OwnO0ByteResourceHistory, OwnO0ByteResourceModelReport, OwnO0ByteResourceOutcome,
+    validate_experimental_own_byte_resource_model,
+};
