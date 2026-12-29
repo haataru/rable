@@ -1,9 +1,11 @@
 //! Actual own x86-64 O0 caller body for the original bounded implicit
 //! byte-buffer CFG. Machine bytes plus exact runtime call placeholders and
 //! micro-step ranges only; no runtime/link/host/default or public admission.
+#[cfg(any(test, feature = "own-o0-file-buffer-model"))]
+use super::super::implicit_byte_owner::Origin;
 use super::super::implicit_byte_owner::{Cell, Layout, Predicate, Runtime, Scratch, Step, Value};
 #[cfg(test)]
-use super::super::implicit_byte_owner::{Origin, Packet, Plan};
+use super::super::implicit_byte_owner::{Packet, Plan};
 use super::{AsmError, Assembler, Condition, FrameLayout, Label, Register, StackSlot};
 #[cfg(test)]
 use rable_logic::VerifiedByteBuffer;
@@ -15,9 +17,10 @@ const C: Register = Register::Rcx;
 #[cfg(test)]
 #[path = "implicit_bulk_stream_emit.rs"]
 pub(in super::super) mod bulk_stream;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-file-buffer-model"))]
 #[path = "implicit_file_owner_emit.rs"]
 pub(in super::super) mod file;
+#[cfg(any(test, feature = "own-o0-scalar-stream-model"))]
 #[path = "implicit_stream_loop_emit.rs"]
 pub(in super::super) mod stream;
 fn err(s: &str) -> String {

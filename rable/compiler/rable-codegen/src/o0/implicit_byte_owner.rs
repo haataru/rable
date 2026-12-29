@@ -5,7 +5,9 @@
 #[cfg(test)]
 use rable_logic::VerifiedByteBuffer;
 #[cfg(test)]
-use rable_mir::ownership::byte_buffer::{self as ir, BufferFunction};
+use rable_mir::ownership::byte_buffer as ir;
+#[cfg(any(test, feature = "own-o0-file-buffer-model"))]
+use rable_mir::ownership::byte_buffer::BufferFunction;
 use rable_mir::ownership::byte_buffer::{Exit, LocalType, Op, Operand};
 #[cfg(test)]
 use rable_semantics::byte_buffer_cfg::Exploration;
@@ -473,7 +475,7 @@ fn order(f: &BufferFunction) -> R<Vec<usize>> {
     Ok(out)
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-file-buffer-model"))]
 pub(super) enum Origin<'p> {
     Op {
         block: usize,
@@ -498,7 +500,7 @@ pub(super) struct Layout {
     pub(super) frame_bytes: usize,
 }
 impl Layout {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-file-buffer-model"))]
     pub(super) fn new(f: &BufferFunction) -> Self {
         let len = f.locals.len();
         let slots = len + 3;

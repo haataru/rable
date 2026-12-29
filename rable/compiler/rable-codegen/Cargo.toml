@@ -8,6 +8,7 @@ default = []
 own-o0-experimental = []
 own-o0-effects-experimental = ["own-o0-experimental"]
 own-o0-scalar-stream-model = ["own-o0-effects-experimental"]
+own-o0-file-buffer-model = ["own-o0-effects-experimental"]
 
 [dependencies]
 rable-mir = { path = "../rable-mir" }
