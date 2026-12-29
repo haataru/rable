@@ -271,12 +271,12 @@ impl<'p> Candidate<'p> {
         Ok(())
     }
     pub(super) fn bind_linked_image(&self, image: &[u8]) -> R<()> {
-        use cranelift_object::object::{
+        use object_reader::{
             Architecture, Object, ObjectKind, ObjectSection, ObjectSymbol, SectionKind, SymbolKind,
             read::elf::ElfFile64,
         };
         self.check(self.proof)?;
-        let file = ElfFile64::<cranelift_object::object::Endianness>::parse(image)
+        let file = ElfFile64::<object_reader::Endianness>::parse(image)
             .map_err(|why| err(&why.to_string()))?;
         if file.kind() != ObjectKind::Executable
             || file.architecture() != Architecture::X86_64

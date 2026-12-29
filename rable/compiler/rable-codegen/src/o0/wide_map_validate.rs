@@ -5,7 +5,7 @@ use super::{wide_map_abi::Proof, wide_map_reloc::WideMapObject};
 use crate::buffer_link::{
     HeapMapRuntimeTier as Runtime, compile_heap_map_runtime_tier, compile_heap_set_runtime,
 };
-use cranelift_object::object::{Object, ObjectSection, ObjectSymbol, read::elf::ElfFile64};
+use object_reader::{Object, ObjectSection, ObjectSymbol, read::elf::ElfFile64};
 use rable_logic::heap_map_proof;
 use std::{
     fs::{self, File, OpenOptions},
@@ -109,7 +109,7 @@ impl Retained {
         Ok(())
     }
     fn check_mutations(&self, c: &WideMapObject<'_>) -> R<()> {
-        let file = ElfFile64::<cranelift_object::object::Endianness>::parse(self.bytes.as_slice())
+        let file = ElfFile64::<object_reader::Endianness>::parse(self.bytes.as_slice())
             .map_err(|why| err(&why.to_string()))?;
         let symbol_range = |name: &str| -> R<(usize, usize)> {
             let mut found = file.symbols().filter(|s| s.name() == Ok(name));

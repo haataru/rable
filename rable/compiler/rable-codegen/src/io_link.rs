@@ -83,7 +83,7 @@ pub(super) fn fixture() -> Result<Vec<u8>, String> {
 
 #[test]
 fn private_byte_io_link_uses_real_input_output_and_failure_statuses() {
-    use cranelift_object::object::{Object, ObjectSymbol, read::elf::ElfFile64};
+    use object_reader::{Object, ObjectSymbol, read::elf::ElfFile64};
     use std::{io::Write, process::Stdio};
 
     let temporary = tempfile::tempdir().unwrap();
@@ -92,7 +92,7 @@ fn private_byte_io_link_uses_real_input_output_and_failure_statuses() {
     let runtime = compile_runtime().unwrap();
     link_parts(&caller, None, Some(&runtime), &output).unwrap();
     let bytes = fs::read(&output).unwrap();
-    let elf = ElfFile64::<cranelift_object::object::Endianness>::parse(&*bytes).unwrap();
+    let elf = ElfFile64::<object_reader::Endianness>::parse(&*bytes).unwrap();
     assert!(elf.section_by_name(".interp").is_none());
     assert!(!elf.symbols().any(|sym| {
         sym.name()
