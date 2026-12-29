@@ -1,0 +1,271 @@
+#![cfg(all(
+    feature = "own-o0-file-buffer-model",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+//! Normal-library proof binding and source-derived abstract basename role.
+//! No fixture text, host path input or generated process.
+use rable_codegen::{
+    OwnO0Error, OwnO0FileBufferModelPolicy, validate_experimental_own_file_buffer,
+};
+use rable_logic::VerifiedFileBuffer;
+use rable_semantics::{
+    FileClosePolicy, FileOpenPolicy, FileReadPolicy, OpenFailure, ResourceFixtureAllocation,
+    byte_buffer_cfg::implicit_file_trace::{Completion, FileSlot, Need},
+    byte_vec::Value,
+};
+
+fn text(path: &[u8], capacity: u64) -> String {
+    let pushes=path.iter().enumerate().map(|(i,b)| format!(
+        "let added{i}: bool = vec_try_push(&mut name, {b}); let failed{i}: bool = added{i} == false; if failed{i} {{ vec_drop(name); return 5; }}"
+    )).collect::<Vec<_>>().join("\n");
+    r#"
+#[verified]
+fn main() -> u8 effects [Alloc, Io]
+ensures { result == 0 || result == 1 || result == 2 || result == 3 || result == 5 || result == 6 || result == 7 }
+{
+    let mut name: Vec<u8> = vec_empty::<u8>();
+    let enough: bool = vec_try_reserve(&mut name, PATH_CAP);
+    let no_enough: bool = enough == false;
+    if no_enough { vec_drop(name); return 5; }
+    PATH_PUSHES
+    let valid: bool = file_path_valid(&name);
+    let no_valid: bool = valid == false;
+    if no_valid { vec_drop(name); return 6; }
+    let opened: Result<File,u8> = file_open_readonly(&name);
+    match opened {
+        Result::<File,u8>::Ok(f) => {
+            let mut reader: File = f;
+            vec_drop(name);
+            let mut output: Vec<u8> = vec_empty::<u8>();
+            let room: bool = vec_try_reserve(&mut output, DATA_CAP);
+            let no_room: bool = room == false;
+            if no_room {
+                let ended: bool = file_close(reader);
+                vec_drop(output);
+                if ended { return 5; } else { return 7; }
+            }
+            let prefixed: bool = vec_try_push(&mut output, 17);
+            let no_prefixed: bool = prefixed == false;
+            if no_prefixed {
+                let ended: bool = file_close(reader);
+                vec_drop(output);
+                if ended { return 5; } else { return 7; }
+            }
+            let mut actual: u64 = 0;
+            let status: u8 = file_read_into(&mut reader, &mut output, 1, &mut actual);
+            let closed: bool = file_close(reader);
+            vec_drop(output);
+            if closed { return status; } else { return 7; }
+        },
+        Result::<File,u8>::Err(code) => {
+            vec_drop(name);
+            return 3;
+        }
+    }
+}
+"#.replace("PATH_CAP",&path.len().to_string()).replace("PATH_PUSHES",&pushes).replace("DATA_CAP",&capacity.to_string())
+}
+fn proof(path: &[u8], capacity: u64) -> VerifiedFileBuffer {
+    let ast = rable_syntax::parse(&text(path, capacity)).unwrap();
+    let (function, allowed) = rable_mir::byte_buffer::lower_source_file(&ast).unwrap();
+    rable_logic::verify_byte_buffer_file(&function, &allowed).unwrap()
+}
+fn full(read: FileReadPolicy, close: FileClosePolicy) -> OwnO0FileBufferModelPolicy {
+    OwnO0FileBufferModelPolicy {
+        allocations: vec![ResourceFixtureAllocation::Available; 2],
+        open: Some(FileOpenPolicy::Opened),
+        read: Some(read),
+        close: Some(close),
+    }
+}
+
+#[test]
+fn normal_library_source_basename_and_nonempty_destination_are_exact() {
+    use FileClosePolicy::{Closed, Error as CloseError};
+    use FileReadPolicy::{Data, Eof, Error as ReadError};
+    for (name, reply, close, expected, prefix) in [
+        (b"z9".as_slice(), Data(0), Closed, 0, vec![17, 0]),
+        (b"rec".as_slice(), Data(255), Closed, 0, vec![17, 255]),
+        (b"rec".as_slice(), Eof, Closed, 1, vec![17]),
+        (b"z9".as_slice(), ReadError, Closed, 2, vec![17]),
+        (b"z9".as_slice(), Data(255), CloseError, 7, vec![17, 255]),
+    ] {
+        let p = proof(name, 4);
+        let policy = full(reply, close);
+        let result = validate_experimental_own_file_buffer(&p, policy.clone()).unwrap();
+        let h = result.source_history();
+        let Completion::Returned(observation) = &h.completion else {
+            panic!("expected ordinary File completion")
+        };
+        assert_eq!(observation.return_value, Value::U8(expected));
+        assert_eq!(observation.open.as_ref().unwrap().path, name);
+        assert_eq!(observation.read.as_ref().unwrap().requested, 1);
+        assert_eq!(observation.read.as_ref().unwrap().prefix_after, prefix);
+        assert_eq!(observation.close, Some(close == Closed));
+        assert!(result.compared_events() > 0);
+        assert!(result.check_binding(&p, &policy).is_ok());
+        assert!(matches!(
+            result.check_binding(&p.clone(), &policy),
+            Err(OwnO0Error::BindingRejected(_))
+        ));
+        assert!(matches!(
+            result.check_binding(&p, &OwnO0FileBufferModelPolicy::default()),
+            Err(OwnO0Error::BindingRejected(_))
+        ));
+    }
+}
+
+#[test]
+fn normal_library_file_missing_and_denied_boundaries_are_not_returns() {
+    use ResourceFixtureAllocation::{Available, Denied};
+    let p = proof(b"q7", 4);
+    for failure in [
+        OpenFailure::ProbeOpen,
+        OpenFailure::ProbeClose,
+        OpenFailure::ReadableIdentityMismatch,
+    ] {
+        let policy = OwnO0FileBufferModelPolicy {
+            allocations: vec![Available],
+            open: Some(FileOpenPolicy::Deny(failure)),
+            ..Default::default()
+        };
+        let result = validate_experimental_own_file_buffer(&p, policy).unwrap();
+        let Completion::Returned(o) = &result.source_history().completion else {
+            panic!("ordinary open denial expected")
+        };
+        assert_eq!(o.return_value, Value::U8(3));
+        assert_eq!(o.open.as_ref().unwrap().path, b"q7");
+        assert!(o.read.is_none() && o.close.is_none());
+    }
+    let open = Some(FileOpenPolicy::Opened);
+    for (policy, need, live) in [
+        (
+            OwnO0FileBufferModelPolicy::default(),
+            Need::Allocation { requested: 2 },
+            false,
+        ),
+        (
+            OwnO0FileBufferModelPolicy {
+                allocations: vec![Available],
+                ..Default::default()
+            },
+            Need::Open,
+            false,
+        ),
+        (
+            OwnO0FileBufferModelPolicy {
+                allocations: vec![Available],
+                open,
+                ..Default::default()
+            },
+            Need::Allocation { requested: 4 },
+            true,
+        ),
+        (
+            OwnO0FileBufferModelPolicy {
+                allocations: vec![Available, Available],
+                open,
+                ..Default::default()
+            },
+            Need::Read,
+            true,
+        ),
+        (
+            OwnO0FileBufferModelPolicy {
+                allocations: vec![Available, Available],
+                open,
+                read: Some(FileReadPolicy::Data(255)),
+                ..Default::default()
+            },
+            Need::Close,
+            true,
+        ),
+    ] {
+        let result = validate_experimental_own_file_buffer(&p, policy).unwrap();
+        let Completion::Missing {
+            need: actual,
+            state,
+            ..
+        } = &result.source_history().completion
+        else {
+            panic!("missing reply cannot fabricate return")
+        };
+        assert_eq!(*actual, need);
+        assert_eq!(matches!(state.file, FileSlot::Live { .. }), live);
+        if need == Need::Close {
+            assert_eq!(state.read.as_ref().unwrap().prefix_after, [17, 255]);
+            assert!(state.close.is_none());
+        }
+    }
+    let denied = validate_experimental_own_file_buffer(
+        &p,
+        OwnO0FileBufferModelPolicy {
+            allocations: vec![Denied],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let Completion::Returned(o) = &denied.source_history().completion else {
+        panic!("ordinary allocation denial expected")
+    };
+    assert_eq!(o.return_value, Value::U8(5));
+    assert!(o.open.is_none() && o.read.is_none() && o.close.is_none());
+}
+
+#[test]
+fn normal_library_file_model_rejects_outside_bounds_and_unconsumed_replies() {
+    use ResourceFixtureAllocation::{Available, Denied};
+    let p = proof(b"z9", 4);
+    assert!(matches!(
+        validate_experimental_own_file_buffer(
+            &p,
+            OwnO0FileBufferModelPolicy {
+                allocations: vec![Available; 5],
+                ..Default::default()
+            }
+        ),
+        Err(OwnO0Error::RouteRejected(_))
+    ));
+    assert!(matches!(
+        validate_experimental_own_file_buffer(
+            &p,
+            OwnO0FileBufferModelPolicy {
+                allocations: vec![Denied],
+                open: Some(FileOpenPolicy::Opened),
+                ..Default::default()
+            }
+        ),
+        Err(OwnO0Error::ModelRejected(_))
+    ));
+    // An early denied selected history cannot admit an entire proof with an
+    // out-of-envelope alternative successful allocation or pathname.
+    for p in [proof(b"z9", 65), proof(b"a/b", 4), proof(b"..", 4)] {
+        assert!(matches!(
+            validate_experimental_own_file_buffer(
+                &p,
+                OwnO0FileBufferModelPolicy {
+                    allocations: vec![Denied],
+                    ..Default::default()
+                }
+            ),
+            Err(OwnO0Error::RouteRejected(_))
+        ));
+    }
+    // A strict application-path test rejects invalid UTF-8 before any open;
+    // no fabricated pathname is needed in the abstract observer.
+    let p = proof(&[255], 4);
+    let result = validate_experimental_own_file_buffer(
+        &p,
+        OwnO0FileBufferModelPolicy {
+            allocations: vec![Available],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let Completion::Returned(o) = &result.source_history().completion else {
+        panic!("strict local rejection expected")
+    };
+    assert_eq!(o.return_value, Value::U8(6));
+    assert!(o.open.is_none());
+}

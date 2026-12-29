@@ -1014,12 +1014,79 @@ pub fn model_implicit_file_owner(
     plan: Plan,
     replies: Replies,
 ) -> ResultOf<Observation> {
+    if !matches!(replies.path.as_slice(), b"a" | [255]) {
+        return err("implicit private model fixed envelope exceeds bound");
+    }
+    model_implicit_file_owner_inner(bytes, fuel, plan, replies)
+}
+
+/// An abstract basename role from the original source trace, or an exact
+/// history which stops/returns before that role is reached. Never a path
+/// supplied to the host filesystem or a runtime capability.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SourceReplies {
+    pub allocations: Vec<A>,
+    pub basename: Option<Vec<u8>>,
+    pub open: Option<FileOpenPolicy>,
+    pub read: Option<FileReadPolicy>,
+    pub close: Option<FileClosePolicy>,
+}
+
+fn abstract_basename(bytes: &[u8]) -> bool {
+    (1..=64).contains(&bytes.len())
+        && !bytes.contains(&0)
+        && !bytes.contains(&b'/')
+        && !bytes.contains(&b'\\')
+        && bytes != b"."
+        && bytes != b".."
+}
+
+/// Distinct bounded source-derived observer entry. The original fixed
+/// b"a"/[255] model entry above retains its exact whitelist.
+#[doc(hidden)]
+pub fn model_implicit_file_owner_source(
+    bytes: &[u8],
+    fuel: u64,
+    plan: Plan,
+    replies: SourceReplies,
+) -> ResultOf<Observation> {
+    if replies
+        .basename
+        .as_ref()
+        .is_some_and(|p| !abstract_basename(p))
+        || (replies.basename.is_none()
+            && (replies.open.is_some() || replies.read.is_some() || replies.close.is_some()))
+    {
+        return err("source File basename role outside original bounded model");
+    }
+    // Empty is unreachable for the absent role: the exact abstract initial
+    // open policy rejects every real nonempty probe, and no open response
+    // is supplied. The caller also compares exact source calls and events.
+    model_implicit_file_owner_inner(
+        bytes,
+        fuel,
+        plan,
+        Replies {
+            allocations: replies.allocations,
+            path: replies.basename.unwrap_or_default(),
+            open: replies.open,
+            read: replies.read,
+            close: replies.close,
+        },
+    )
+}
+
+fn model_implicit_file_owner_inner(
+    bytes: &[u8],
+    fuel: u64,
+    plan: Plan,
+    replies: Replies,
+) -> ResultOf<Observation> {
     if bytes.len() > 16 * 1024 * 1024
         || fuel > 5_000_000
         || replies.allocations.len() > 4
         || plan.locals > 256
         || plan.file_local >= plan.locals
-        || !matches!(replies.path.as_slice(), b"a" | [255])
         || plan.frame_bytes != (u32::from(plan.locals + 3) * 8 + 15) & !15
         || plan.packets.is_empty()
         || plan.packets.len() > MAX_EVENTS
@@ -1125,4 +1192,55 @@ pub fn model_implicit_file_owner(
         events: watch.events,
         completion,
     })
+}
+
+#[cfg(test)]
+mod source_path_tests {
+    use super::*;
+    #[test]
+    fn bounded_abstract_basename_does_not_change_fixed_path_entry() {
+        for raw in [b"z9".as_slice(), b"rec", &[255], &[b'x'; 64]] {
+            assert!(abstract_basename(raw));
+        }
+        for raw in [
+            b"".as_slice(),
+            b".",
+            b"..",
+            b"a/b",
+            b"a\\b",
+            b"a\0b",
+            &[b'x'; 65],
+        ] {
+            assert!(!abstract_basename(raw));
+        }
+        let plan = Plan {
+            frame_bytes: 96,
+            locals: 9,
+            file_local: 0,
+            packets: vec![],
+            calls: vec![],
+        };
+        let fixed = Replies {
+            allocations: vec![],
+            path: b"z9".to_vec(),
+            open: None,
+            read: None,
+            close: None,
+        };
+        assert_eq!(
+            model_implicit_file_owner(&[], 0, plan.clone(), fixed).unwrap_err(),
+            "implicit private model fixed envelope exceeds bound"
+        );
+        let source = SourceReplies {
+            allocations: vec![],
+            basename: None,
+            open: Some(FileOpenPolicy::Opened),
+            read: None,
+            close: None,
+        };
+        assert_eq!(
+            model_implicit_file_owner_source(&[], 0, plan, source).unwrap_err(),
+            "source File basename role outside original bounded model"
+        );
+    }
 }

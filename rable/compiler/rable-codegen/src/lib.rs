@@ -68,6 +68,14 @@ pub use o0::experimental_scoped::{
     compile_experimental_own_scoped_object,
 };
 #[cfg(all(
+    feature = "own-o0-file-buffer-model",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::implicit_file_owner_threshold_link::{
+    OwnO0FileBufferModelPolicy, OwnO0FileBufferModelReport, validate_experimental_own_file_buffer,
+};
+#[cfg(all(
     feature = "own-o0-scalar-stream-model",
     target_os = "linux",
     target_arch = "x86_64"

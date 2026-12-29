@@ -2,10 +2,10 @@
 //! controller. Reuses only the existing private byte-frame emitter mechanics.
 //! File calls remain separate typed placeholders; no linker/runtime/host work.
 use super::*;
-use crate::o0::implicit_byte_owner_reloc as byte_reloc;
 use crate::o0::implicit_file_owner::{
     FileRuntime, FileStep, PacketSteps, Payload, Plan as FilePlan,
 };
+use crate::o0::implicit_microstep_catalog as byte_reloc;
 use rable_logic::VerifiedFileBuffer;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(in super::super::super) struct FileCall {

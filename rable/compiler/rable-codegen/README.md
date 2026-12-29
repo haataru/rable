@@ -502,3 +502,32 @@ model report, not object/ELF bytes or a file path. No generated process is
 launched and no host stdin is read. This finite comparison is not a general
 stream CFG or write chronology proof; it does not select or replace the
 normal compiler backend, and it has no fallback.
+
+
+### Experimental own O0 FileBuffer model
+
+The non-default Linux x86-64 feature `own-o0-file-buffer-model` exposes
+`validate_experimental_own_file_buffer`. It accepts a sealed
+`VerifiedFileBuffer` proof (parameterless acyclic file CFG, one static open,
+at most one positive one-byte read and normal cleanup) plus an owned finite
+policy of allocation/open/read/close replies. A missing reply is a typed
+incomplete boundary; extra unconsumed replies are rejected. The independent
+source history envelope remains 64 bytes per owner, four allocation
+replies, 256 steps, 1024 rows and the existing 4 MiB transcript cap. Every
+source history must fit these bounds even if the selected policy would
+stop early.
+
+The abstract basename is derived exclusively from the live initialized
+source owner at the proved open terminator, including exact missing-open
+histories. Only nonempty 1–64-byte single-component names without NUL,
+slash or backslash (excluding . and ..) enter the new model; if the source
+never reaches open, there is no basename role. The old fixed File watcher
+and large threshold model retain their original admission rules.
+
+The compiler's existing fixed support objects are privately linked by
+`rustc`, `as` and `ld`. The independent decoder compares the exact source
+history, owner bytes, calls, descriptor phases, read-prefix effects and
+pending response, and returns a proof/policy-bound report only. No host
+file is opened, no generated process is launched, no linked bytes or
+filesystem output path is exposed. This is separate from FilePrefix and
+does not select the default backend or provide a fallback.

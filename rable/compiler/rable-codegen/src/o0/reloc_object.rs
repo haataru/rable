@@ -192,52 +192,104 @@ pub(super) enum Word {
     HeapCursorPresence,
     HeapCursorEndStatus,
     // Distinct implicit byte-buffer wires; no source or typed-graph alias.
-    #[cfg(any(test, feature = "own-o0-scalar-stream-model"))]
+    #[cfg(any(
+        test,
+        feature = "own-o0-scalar-stream-model",
+        feature = "own-o0-file-buffer-model"
+    ))]
     ImplicitCapacity,
-    #[cfg(any(test, feature = "own-o0-scalar-stream-model"))]
+    #[cfg(any(
+        test,
+        feature = "own-o0-scalar-stream-model",
+        feature = "own-o0-file-buffer-model"
+    ))]
     ImplicitHandle,
-    #[cfg(any(test, feature = "own-o0-scalar-stream-model"))]
+    #[cfg(any(
+        test,
+        feature = "own-o0-scalar-stream-model",
+        feature = "own-o0-file-buffer-model"
+    ))]
     ImplicitByte,
-    #[cfg(any(test, feature = "own-o0-scalar-stream-model"))]
+    #[cfg(any(
+        test,
+        feature = "own-o0-scalar-stream-model",
+        feature = "own-o0-file-buffer-model"
+    ))]
     ImplicitIndex,
-    #[cfg(any(test, feature = "own-o0-scalar-stream-model"))]
+    #[cfg(any(
+        test,
+        feature = "own-o0-scalar-stream-model",
+        feature = "own-o0-file-buffer-model"
+    ))]
     ImplicitCount,
-    #[cfg(any(test, feature = "own-o0-scalar-stream-model"))]
+    #[cfg(any(
+        test,
+        feature = "own-o0-scalar-stream-model",
+        feature = "own-o0-file-buffer-model"
+    ))]
     ImplicitStart,
-    #[cfg(any(test, feature = "own-o0-scalar-stream-model"))]
+    #[cfg(any(
+        test,
+        feature = "own-o0-scalar-stream-model",
+        feature = "own-o0-file-buffer-model"
+    ))]
     ImplicitHandleOrDenial,
-    #[cfg(any(test, feature = "own-o0-scalar-stream-model"))]
+    #[cfg(any(
+        test,
+        feature = "own-o0-scalar-stream-model",
+        feature = "own-o0-file-buffer-model"
+    ))]
     ImplicitStatus,
-    #[cfg(any(test, feature = "own-o0-scalar-stream-model"))]
+    #[cfg(any(
+        test,
+        feature = "own-o0-scalar-stream-model",
+        feature = "own-o0-file-buffer-model"
+    ))]
     ImplicitByteOrError,
-    #[cfg(any(test, feature = "own-o0-scalar-stream-model"))]
+    #[cfg(any(
+        test,
+        feature = "own-o0-scalar-stream-model",
+        feature = "own-o0-file-buffer-model"
+    ))]
     ImplicitCountOrError,
-    #[cfg(any(test, feature = "own-o0-scalar-stream-model"))]
+    #[cfg(any(
+        test,
+        feature = "own-o0-scalar-stream-model",
+        feature = "own-o0-file-buffer-model"
+    ))]
     ImplicitBoolOrError,
-    #[cfg(any(test, feature = "own-o0-scalar-stream-model"))]
+    #[cfg(any(
+        test,
+        feature = "own-o0-scalar-stream-model",
+        feature = "own-o0-file-buffer-model"
+    ))]
     ImplicitStdinResponse,
-    #[cfg(any(test, feature = "own-o0-scalar-stream-model"))]
+    #[cfg(any(
+        test,
+        feature = "own-o0-scalar-stream-model",
+        feature = "own-o0-file-buffer-model"
+    ))]
     ImplicitWriteResponse,
     #[cfg(test)]
     BulkStreamRemaining,
     #[cfg(test)]
     BulkStreamCountOrError,
     // Distinct hosted File capability wires; not raw pointers or byte owners.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-file-buffer-model"))]
     FilePathOwner,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-file-buffer-model"))]
     FileToken,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-file-buffer-model"))]
     FileByteOwner,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-file-buffer-model"))]
     FileOneByteRequest,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-file-buffer-model"))]
     FileValidity,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-file-buffer-model"))]
     FileTaggedTokenOrOpenError,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-file-buffer-model"))]
     FileCountOrHostError,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-file-buffer-model"))]
     FileCloseStatus,
     // Private caller-owned aggregate result pointer and zero sentinel.
     // These are not source integer lanes and cannot enter scalar envelopes.
@@ -463,7 +515,11 @@ fn iterator_wire(id: usize) -> Option<Signature> {
 /// Disjoint fixed catalog; original runtime names are obtained only from the
 /// retained source-bound implicit ABI. Typed graphs and heap flavors cannot
 /// interpret these IDs. The runtime wire result is not a source scalar.
-#[cfg(any(test, feature = "own-o0-scalar-stream-model"))]
+#[cfg(any(
+    test,
+    feature = "own-o0-scalar-stream-model",
+    feature = "own-o0-file-buffer-model"
+))]
 pub(super) const IMPLICIT_RUNTIMES: [super::implicit_byte_owner::Runtime; 11] = {
     use super::implicit_byte_owner::Runtime::*;
     [
@@ -480,26 +536,30 @@ pub(super) const IMPLICIT_RUNTIMES: [super::implicit_byte_owner::Runtime; 11] = 
         WriteStdout,
     ]
 };
-#[cfg(any(test, feature = "own-o0-scalar-stream-model"))]
+#[cfg(any(
+    test,
+    feature = "own-o0-scalar-stream-model",
+    feature = "own-o0-file-buffer-model"
+))]
 pub(super) fn implicit_id(r: super::implicit_byte_owner::Runtime) -> usize {
     90 + r as usize
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-file-buffer-model"))]
 pub(super) const IMPLICIT_FILE_RUNTIMES: [super::implicit_file_owner::FileRuntime; 4] = {
     use super::implicit_file_owner::FileRuntime::*;
     [PathValid, OpenReadonly, ReadInto, Close]
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-file-buffer-model"))]
 pub(super) fn implicit_file_id(r: super::implicit_file_owner::FileRuntime) -> usize {
     110 + r as usize
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-file-buffer-model"))]
 fn implicit_file_runtime(id: usize) -> Option<super::implicit_file_owner::FileRuntime> {
     IMPLICIT_FILE_RUNTIMES
         .into_iter()
         .find(|r| implicit_file_id(*r) == id)
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-file-buffer-model"))]
 pub(super) fn implicit_file_signature(r: super::implicit_file_owner::FileRuntime) -> Signature {
     use super::implicit_file_owner::Wire;
     fn word(w: Wire) -> Word {
@@ -520,7 +580,7 @@ pub(super) fn implicit_file_signature(r: super::implicit_file_owner::FileRuntime
         result: word(ret),
     }
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-file-buffer-model"))]
 fn implicit_file_import(i: &Import) -> bool {
     if let Some(r) = implicit_file_runtime(i.id) {
         return implicit_file_signature(r) == i.signature;
@@ -541,13 +601,21 @@ pub(super) fn implicit_bulk_read_signature() -> Signature {
         result: Word::BulkStreamCountOrError,
     }
 }
-#[cfg(any(test, feature = "own-o0-scalar-stream-model"))]
+#[cfg(any(
+    test,
+    feature = "own-o0-scalar-stream-model",
+    feature = "own-o0-file-buffer-model"
+))]
 fn implicit_runtime(id: usize) -> Option<super::implicit_byte_owner::Runtime> {
     IMPLICIT_RUNTIMES
         .into_iter()
         .find(|r| implicit_id(*r) == id)
 }
-#[cfg(any(test, feature = "own-o0-scalar-stream-model"))]
+#[cfg(any(
+    test,
+    feature = "own-o0-scalar-stream-model",
+    feature = "own-o0-file-buffer-model"
+))]
 pub(super) fn implicit_signature(r: super::implicit_byte_owner::Runtime) -> Signature {
     use super::implicit_byte_owner::Wire;
     fn word(w: Wire) -> Word {
@@ -863,7 +931,7 @@ pub(super) enum Flavor {
     ImplicitBulkStream {
         entry_id: usize,
     },
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-file-buffer-model"))]
     ImplicitFileOwner {
         entry_id: usize,
     },
@@ -931,11 +999,11 @@ impl Flavor {
         }
     }
     fn implicit_file_owner(self) -> bool {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "own-o0-file-buffer-model"))]
         {
             matches!(self, Self::ImplicitFileOwner { .. })
         }
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "own-o0-file-buffer-model")))]
         {
             false
         }
@@ -1498,7 +1566,7 @@ fn bounds(input: RelocText<'_>) -> Result<(), String> {
                 return Err("O0 fixed implicit BulkStream source/runtime ABI differs".into());
             }
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "own-o0-file-buffer-model"))]
         Flavor::ImplicitFileOwner { entry_id } => {
             if entry_id != 0
                 || input.definitions.len() != 1
@@ -1871,7 +1939,7 @@ fn name(id: usize, global: bool, flavor: Flavor) -> String {
             return r.signature().0.into();
         }
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-file-buffer-model"))]
     if let Flavor::ImplicitFileOwner { entry_id } = flavor {
         if id == entry_id {
             return "rable_main".into();

@@ -1,10 +1,10 @@
-//! Fixed original File threshold/link validation only. The existing model
-//! applies one global allocator threshold and one abstract one-byte file;
-//! no arbitrary host paths, schedules or generated process can be supplied.
-use super::{
-    implicit_file_owner_reloc::Candidate,
-    implicit_file_owner_threshold::{Case, Catalog},
-};
+//! Private original File owner linkage. Fixed threshold/smoke tests and
+//! separate feature-gated cap64 source-history model. No host paths, runtime
+//! inputs, generated process, artifact or path publication.
+use super::implicit_file_owner_reloc::Candidate;
+#[cfg(test)]
+use super::implicit_file_owner_threshold::{Case, Catalog};
+#[cfg(test)]
 use rable_semantics::model_linux_file_elf;
 use std::{
     fs::{self, File, OpenOptions},
@@ -207,7 +207,13 @@ fn actual_own_file_buffer_fixed_original_threshold_rows_no_launch() {
     assert!(read_negative && descriptor_negative);
 }
 
+#[cfg(test)]
 #[path = "implicit_file_owner_fixed_smoke.rs"]
 mod fixed_smoke;
 #[path = "implicit_file_owner_full_effects.rs"]
 mod full_effects;
+
+#[cfg(feature = "own-o0-file-buffer-model")]
+pub use full_effects::{
+    OwnO0FileBufferModelPolicy, OwnO0FileBufferModelReport, validate_experimental_own_file_buffer,
+};

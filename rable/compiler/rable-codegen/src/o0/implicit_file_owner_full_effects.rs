@@ -1,6 +1,9 @@
 //! Independent exact File source/decoded effect comparison. Fixed original
-//! cap64 cases only: Large remains threshold-only. No new runtime or host run.
-use super::{Candidate, Case, FUEL, R, Retained, err};
+//! fixtures and a separate explicit bounded source-proof model entry; Large
+//! remains threshold-only. No new runtime or generated host run.
+#[cfg(test)]
+use super::Case;
+use super::{Candidate, FUEL, R, Retained, err};
 use crate::o0::{
     asm::implicit_byte_owner::file::FileEmission,
     implicit_byte_owner::{Cell, Runtime as ByteRuntime, Scratch, Value as Slot},
@@ -1024,6 +1027,7 @@ fn exact_original_independent_file_source_history_catalog_no_link() {
     assert!(s::enumerate(large.function()).is_err());
 }
 #[derive(Default)]
+#[cfg(test)]
 struct Negatives {
     word: bool,
     site: bool,
@@ -1032,6 +1036,7 @@ struct Negatives {
     descriptor: bool,
     missing: bool,
 }
+#[cfg(test)]
 impl Negatives {
     fn observe(
         &mut self,
@@ -1219,3 +1224,213 @@ fn actual_own_file_buffer_independent_full_source_effect_histories_without_launc
     assert_eq!((logical, completed, machine), (2352, 1562, 2403));
     negatives.finish();
 }
+
+#[cfg(feature = "own-o0-file-buffer-model")]
+mod normal {
+    use super::*;
+    use crate::OwnO0Error;
+    use s::{CloseChoice, OpenChoice, ReadChoice, Replies};
+
+    /// Explicit finite abstract replies; no caller pathname, runtime bytes,
+    /// host descriptor, or file input. Every prescribed reply must be used.
+    #[derive(Clone, Debug, Default, Eq, PartialEq)]
+    pub struct OwnO0FileBufferModelPolicy {
+        pub allocations: Vec<ResourceFixtureAllocation>,
+        pub open: Option<FileOpenPolicy>,
+        pub read: Option<FileReadPolicy>,
+        pub close: Option<FileClosePolicy>,
+    }
+    impl OwnO0FileBufferModelPolicy {
+        fn source_replies(&self) -> Replies {
+            Replies {
+                allocations: self
+                    .allocations
+                    .iter()
+                    .map(|r| match r {
+                        ResourceFixtureAllocation::Available => AllocationChoice::Available,
+                        ResourceFixtureAllocation::Denied => AllocationChoice::Denied,
+                    })
+                    .collect(),
+                open: self.open.map(|r| match r {
+                    FileOpenPolicy::Opened => OpenChoice::Opened,
+                    FileOpenPolicy::Deny(_) => OpenChoice::Denied,
+                }),
+                read: self.read.map(|r| match r {
+                    FileReadPolicy::Data(b) => ReadChoice::Data(b),
+                    FileReadPolicy::Eof => ReadChoice::Eof,
+                    FileReadPolicy::Error => ReadChoice::Error,
+                }),
+                close: self.close.map(|r| match r {
+                    FileClosePolicy::Closed => CloseChoice::Closed,
+                    FileClosePolicy::Error => CloseChoice::Error,
+                }),
+            }
+        }
+    }
+
+    /// Retain the exact source proof and finite abstract reply history only.
+    /// Every returned source event was checked against actual decoded
+    /// caller/runtime events. No generated image, path, host descriptor or
+    /// executable publication authority is retained by this report.
+    #[derive(Debug)]
+    pub struct OwnO0FileBufferModelReport<'proof> {
+        proof: &'proof VerifiedFileBuffer,
+        policy: OwnO0FileBufferModelPolicy,
+        source: History,
+        compared_events: usize,
+    }
+    impl OwnO0FileBufferModelReport<'_> {
+        pub fn policy(&self) -> &OwnO0FileBufferModelPolicy {
+            &self.policy
+        }
+        pub fn source_history(&self) -> &History {
+            &self.source
+        }
+        pub fn compared_events(&self) -> usize {
+            self.compared_events
+        }
+        pub fn check_binding(
+            &self,
+            proof: &VerifiedFileBuffer,
+            policy: &OwnO0FileBufferModelPolicy,
+        ) -> Result<(), OwnO0Error> {
+            if !std::ptr::eq(self.proof, proof) || &self.policy != policy {
+                return Err(OwnO0Error::BindingRejected(
+                    "original FileBuffer proof or finite policy differs".into(),
+                ));
+            }
+            Ok(())
+        }
+    }
+
+    /// Bind the pathname role to the actual original source terminator and
+    /// its live initialized owner at the selected source event. It is an
+    /// abstract basename, not an external/path input supplied by the caller.
+    fn path_at(proof: &VerifiedFileBuffer, location: Location, state: &Snapshot) -> R<Vec<u8>> {
+        let Location::Terminator(block) = location else {
+            return Err(err("File open not original terminator"));
+        };
+        let Exit::TryOpenReadonly { path, .. } = proof
+            .function()
+            .blocks
+            .get(block)
+            .ok_or_else(|| err("File open source block absent"))?
+            .exit
+        else {
+            return Err(err("File open not original source operation"));
+        };
+        let bytes = &owner(state, path)?.initial;
+        if !(1..=64).contains(&bytes.len())
+            || bytes.contains(&0)
+            || bytes.contains(&b'/')
+            || bytes.contains(&b'\\')
+            || bytes.as_slice() == b"."
+            || bytes.as_slice() == b".."
+        {
+            return Err(err(
+                "original File open path outside bounded abstract basename role",
+            ));
+        }
+        Ok(bytes.clone())
+    }
+    fn basename(proof: &VerifiedFileBuffer, h: &History) -> R<Option<Vec<u8>>> {
+        let mut path = None;
+        for event in &h.events {
+            if let Effect::Open(open) = &event.effect {
+                let p = path_at(proof, event.location, &event.before)?;
+                if p != open.path || path.replace(p).is_some() {
+                    return Err(err("original File open path differs or repeated"));
+                }
+            }
+        }
+        if let Completion::Missing {
+            location,
+            need: Need::Open,
+            state,
+        } = &h.completion
+        {
+            let p = path_at(proof, *location, state)?;
+            if path.replace(p).is_some() {
+                return Err(err("original File missing open follows a prior open"));
+            }
+        }
+        Ok(path)
+    }
+
+    /// Validate one original FileBuffer proof and finite history under the
+    /// independent cap64/4-response/256-step/1024-row/4MiB source envelope.
+    /// All reachable source histories must satisfy the same restricted
+    /// basename role before any private model linking. No new runtime or
+    /// host-file access. Compiler-owned rustc/as/ld and private temporary link
+    /// storage are required; generated code is only independently decoded.
+    pub fn validate_experimental_own_file_buffer<'proof>(
+        proof: &'proof VerifiedFileBuffer,
+        policy: OwnO0FileBufferModelPolicy,
+    ) -> Result<OwnO0FileBufferModelReport<'proof>, OwnO0Error> {
+        if policy.allocations.len() > 4 {
+            return Err(OwnO0Error::RouteRejected(
+                "FileBuffer model allocation response cap exceeded".into(),
+            ));
+        }
+        let c = Candidate::build(proof).map_err(OwnO0Error::RouteRejected)?;
+        let histories = s::enumerate(proof.function()).map_err(OwnO0Error::RouteRejected)?;
+        for h in &histories {
+            basename(proof, h).map_err(OwnO0Error::RouteRejected)?;
+        }
+        let source = s::replay(proof.function(), policy.source_replies())
+            .map_err(OwnO0Error::ModelRejected)?;
+        if !histories.contains(&source) {
+            return Err(OwnO0Error::ModelRejected(
+                "FileBuffer policy outside original complete source-prefix catalog".into(),
+            ));
+        }
+        let basename = basename(proof, &source).map_err(OwnO0Error::RouteRejected)?;
+        let config = c.config();
+        let runtime = crate::buffer_link::compile_buffer_runtime_config(
+            config.utf8,
+            config.bulk,
+            true,
+            config.path_valid,
+        )
+        .map_err(OwnO0Error::ModelRejected)?;
+        let retained = Retained::link(&c, &runtime).map_err(OwnO0Error::ModelRejected)?;
+        retained.check().map_err(OwnO0Error::ModelRejected)?;
+        let owners: Vec<_> = proof
+            .function()
+            .locals
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| (*t == LocalType::Owner).then_some(i))
+            .collect();
+        let actual = m::model_implicit_file_owner_source(
+            &retained.bytes,
+            FUEL,
+            plan(c.emission(), &source).map_err(OwnO0Error::ModelRejected)?,
+            m::SourceReplies {
+                allocations: policy.allocations.clone(),
+                basename,
+                open: policy.open,
+                read: policy.read,
+                close: policy.close,
+            },
+        )
+        .map_err(OwnO0Error::ModelRejected)?;
+        compare_history(c.emission(), &source, &actual, &owners, policy.open)
+            .map_err(OwnO0Error::ModelRejected)?;
+        compare_calls(proof, c.emission(), &source, &actual).map_err(OwnO0Error::ModelRejected)?;
+        retained.check().map_err(OwnO0Error::ModelRejected)?;
+        c.bind_linked_image(&retained.bytes)
+            .map_err(OwnO0Error::BindingRejected)?;
+        let result = OwnO0FileBufferModelReport {
+            proof,
+            policy,
+            source,
+            compared_events: actual.events.len(),
+        };
+        result.check_binding(proof, &result.policy)?;
+        Ok(result)
+    }
+}
+
+#[cfg(feature = "own-o0-file-buffer-model")]
+pub use normal::*;
