@@ -166,10 +166,7 @@ fn graph(
                         && call.statement == site.statement
                 })
                 .ok_or_else(|| err("original source call absent"))?;
-            let Statement::Call {
-                args, destination, ..
-            } = packet.source
-            else {
+            let Statement::Call { args, dest, .. } = packet.source else {
                 return Err(err("original statement call absent"));
             };
             if !calls_seen.insert(c.ordinal)
@@ -178,7 +175,7 @@ fn graph(
                 || site.caller != identity.source
                 || c.callee != site.callee
                 || !std::ptr::eq(src.arguments, args.as_slice())
-                || src.destination != *destination
+                || src.destination != *dest
                 || packet.wire_words != src.wire_words
                 || packet.wire_words > 12
                 || c.wires.len() != packet.register_install.len()
