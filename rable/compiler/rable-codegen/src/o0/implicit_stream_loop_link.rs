@@ -170,8 +170,8 @@ fn stdin(value: ReadOutcome) -> Stdin {
 /// instruction PC. Bind the only allowed missing reason to the original
 /// retained fixed read helper, rather than accepting an arbitrary suffix.
 fn missing_error(image: &[u8]) -> R<String> {
-    use cranelift_object::object::{Object, ObjectSection, ObjectSymbol, read::elf::ElfFile64};
-    let file = ElfFile64::<cranelift_object::object::Endianness>::parse(image)
+    use object_reader::{Object, ObjectSection, ObjectSymbol, read::elf::ElfFile64};
+    let file = ElfFile64::<object_reader::Endianness>::parse(image)
         .map_err(|why| err(&why.to_string()))?;
     let mut syms = file
         .symbols()

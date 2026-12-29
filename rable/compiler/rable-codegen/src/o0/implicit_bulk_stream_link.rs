@@ -167,8 +167,8 @@ fn actual_reply(row: &Reply) -> BulkStdin<'_> {
     }
 }
 fn read_errors(image: &[u8]) -> R<(String, String)> {
-    use cranelift_object::object::{Object, ObjectSection, ObjectSymbol, read::elf::ElfFile64};
-    let file = ElfFile64::<cranelift_object::object::Endianness>::parse(image)
+    use object_reader::{Object, ObjectSection, ObjectSymbol, read::elf::ElfFile64};
+    let file = ElfFile64::<object_reader::Endianness>::parse(image)
         .map_err(|why| err(&why.to_string()))?;
     let mut syms = file
         .symbols()
