@@ -13,8 +13,7 @@ use rable_semantics::{
 #[cfg(test)]
 #[path = "private_stream_candidate_cases.rs"]
 mod cases;
-#[path = "private_stream_model_compare.rs"]
-mod compare;
+use crate::private_stream_model_compare as compare;
 
 #[path = "stream_report_gate.rs"]
 mod gate;

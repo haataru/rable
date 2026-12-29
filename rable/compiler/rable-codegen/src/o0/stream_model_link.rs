@@ -22,8 +22,7 @@ type R<T> = Result<T, String>;
 fn err(reason: &str) -> String {
     format!("private Stream13 retained model link: {reason}")
 }
-#[path = "../private_stream_model_compare.rs"]
-mod compare;
+use crate::private_stream_model_compare as compare;
 
 const MAX_IMAGE: u64 = 16 * 1024 * 1024;
 const STARTUP: &[u8] = &[
