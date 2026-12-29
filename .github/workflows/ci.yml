@@ -800,6 +800,38 @@ jobs:
           [[ $(grep -Fxc "$case: test" <<< "$ignored" || true) == 0 ]]
           cargo +1.100.1 test --locked -p rable-codegen --no-default-features --features own-o0-effects-experimental --test own_o0_effect_object -- "$case" --exact --test-threads=1
 
+      - name: Require exact typed Vector linked model and immutable artifact without launch
+        run: |
+          set -euo pipefail
+          feature=own-o0-typed-vector-model
+          cargo +1.100.1 check --locked -p rable-codegen --lib --no-default-features --features "$feature"
+          cargo +1.100.1 check --locked --release -p rable-codegen --lib --no-default-features --features "$feature"
+          cargo +1.100.1 clippy --locked -p rable-codegen --all-targets --no-default-features --features "$feature" -- -D warnings
+          run_cases() {
+            local target="$1"
+            shift
+            local args listed ignored case
+            if [[ "$target" == lib ]]; then
+              args=(--lib)
+            else
+              args=(--test "$target")
+            fi
+            listed=$(cargo +1.100.1 test --locked -p rable-codegen --no-default-features --features "$feature" "${args[@]}" -- --list)
+            ignored=$(cargo +1.100.1 test --locked -p rable-codegen --no-default-features --features "$feature" "${args[@]}" -- --list --ignored)
+            for case in "$@"; do
+              [[ $(grep -Fxc "$case: test" <<< "$listed") == 1 ]]
+              [[ $(grep -Fxc "$case: test" <<< "$ignored" || true) == 0 ]]
+              cargo +1.100.1 test --locked -p rable-codegen --no-default-features --features "$feature" "${args[@]}" -- "$case" --exact --test-threads=1
+            done
+          }
+          run_cases own_o0_typed_vector_model \
+            'normal_library_models_nonfixture_nominal_owners_and_full_histories' \
+            'normal_library_models_distinct_repeated_take_graph_and_rejects_wrong_route' \
+            'normal_library_linked_artifacts_bind_same_result_different_exact_image_and_proof'
+          run_cases lib \
+            'o0::typed_vector_runtime_binding::tests::exact_fixed_vector_runtime_binding_rejects_relocation_and_state_differences_no_launch' \
+            'o0::typed_vector_model::artifact_tests::exact_typed_vector_linked_artifact_rejects_detached_and_changed_evidence_no_launch'
+
       - name: Require experimental mutation, scoped and heap objects without launch
         run: |
           set -euo pipefail
