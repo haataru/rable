@@ -1,6 +1,7 @@
 //! Same-original bounded FilePrefix model gate for the own O0 caller.
-//! Internal to file_prefix_composite_fixture. The
-//! old comparator, corpus, runtime and startup remain authoritative. No
+//! A normal library feature compiles this module independently of legacy
+//! lowering; internal unit tests retain their original namespace. The
+//! comparator, corpus, runtime and startup remain authoritative. No
 //! host process, native-ready marker or public build route is produced.
 use crate::o0::{
     file_prefix_companion::Candidate as CheckedCompanion, file_prefix_reloc::caller_part,

@@ -519,10 +519,12 @@ impl PreparedFixture<'_> {
     }
 }
 
-#[cfg(any(test, feature = "own-o0-prefix-model"))]
+// Keep the original internal test paths, without compiling the producer
+// twice in any configuration. The normal route is in the crate root.
+#[cfg(test)]
 #[path = "file_prefix_own_model.rs"]
 mod own_model;
-#[cfg(feature = "own-o0-prefix-model")]
+#[cfg(all(test, feature = "own-o0-prefix-model"))]
 pub use own_model::{
     OwnO0FilePrefixLinkedArtifact, OwnO0FilePrefixModelReport,
     compile_experimental_own_file_prefix_linked, verify_experimental_own_file_prefix_model,
