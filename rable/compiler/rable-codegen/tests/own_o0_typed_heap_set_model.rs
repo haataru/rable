@@ -1,0 +1,167 @@
+#![cfg(all(
+    feature = "own-o0-typed-heap-set-model",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+use rable_codegen::{
+    OwnO0Error, OwnO0HeapObjectRoute as Route, validate_experimental_own_typed_heap_set,
+};
+use rable_logic::heap_map_proof::verify_set;
+use rable_mir::heap_map_graph::HeapMapTier;
+use rable_semantics::{
+    HeapMapEvent, HeapMapMode, HeapMapModelRun, HeapMapOperation,
+    resource_reference::ReserveResponse::{Available, Denied},
+};
+
+const REPEAT: &str = r#"
+#[verified] fn main()->u64 effects [Alloc] ensures {result==cast::<u64>(1) || result==cast::<u64>(2)} {
+    let mut ids:HashSet<i16> = set_empty();
+    let first:SetReserveResult = set_try_reserve(&mut ids,4);
+    let inserted:SetInsertResult = set_insert(&mut ids,cast::<i16>(-32768));
+    let duplicate:SetInsertResult = set_insert(&mut ids,cast::<i16>(-32768));
+    let retry:SetReserveResult = set_try_reserve(&mut ids,2);
+    let check:SetContains = set_contains(&ids,cast::<i16>(-32768));
+    set_drop(ids);
+    return duplicate.status;
+}
+"#;
+
+#[test]
+fn normal_typed_set_short_complete_and_precise_missing_with_read_only_duplicates() {
+    let p = verify_set(REPEAT).unwrap();
+    let other = verify_set(REPEAT).unwrap();
+    let report = validate_experimental_own_typed_heap_set(&p, Route::TypedSet).unwrap();
+    report.check_binding(&p, Route::TypedSet).unwrap();
+    assert!(matches!(
+        report.check_binding(&other, Route::TypedSet),
+        Err(OwnO0Error::BindingRejected(_))
+    ));
+    assert_eq!(report.route(), Route::TypedSet);
+    assert_eq!(report.tier(), HeapMapTier::Slots8);
+    assert_eq!(report.reserve_bound(), 2);
+    assert_eq!(report.history_counts(), (4, 1, 2));
+    assert_eq!(report.normal_status(), 1);
+    assert_eq!(
+        report.checked_statuses(),
+        &[1u8, 2]
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>()
+    );
+    assert_eq!(report.read_only_duplicate_visits(), 3);
+    for row in report.histories() {
+        match row.schedule() {
+            [] | [Denied] => {
+                let HeapMapModelRun::MissingResponse(o) = row.outcome() else {
+                    panic!("expected missing Set response")
+                };
+                assert_eq!(o.mode, HeapMapMode::Set);
+                assert_eq!(o.site, if row.schedule().is_empty() { 1 } else { 4 });
+                assert_eq!(
+                    o.requested_bytes,
+                    if row.schedule().is_empty() { 96 } else { 48 }
+                );
+                assert_eq!(o.allocations_consumed, row.schedule().len());
+            }
+            _ => {
+                let HeapMapModelRun::Complete(o) = row.outcome() else {
+                    panic!("expected complete Set history")
+                };
+                assert_eq!(o.mode, HeapMapMode::Set);
+                assert_eq!(
+                    o.elf.exit_arg,
+                    if row.schedule()[0] == Available { 1 } else { 2 }
+                );
+                if row.schedule()[0] == Available {
+                    let duplicate = &o.operations[3];
+                    assert_eq!(duplicate.kind, HeapMapOperation::SetInsert);
+                    assert_eq!(duplicate.args[1], 32768);
+                    assert_eq!(duplicate.result, [1, 0]);
+                    assert_eq!(duplicate.before, duplicate.after);
+                    assert_eq!(duplicate.owners_before, duplicate.owners_after);
+                    assert_eq!(duplicate.table_before, duplicate.table_after);
+                    assert!(duplicate.descriptor_writes.is_empty());
+                    assert!(
+                        duplicate
+                            .events
+                            .iter()
+                            .all(|e| matches!(e, HeapMapEvent::Access { write: false, .. }))
+                    );
+                    assert!(!duplicate.events.is_empty());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn normal_typed_set_distinct_bool_move_remove_and_zero_response_sources() {
+    let source = r#"
+#[verified] fn main()->bool effects [Alloc] ensures {result==true || result==false} {
+    let mut flags:HashSet<bool> = set_empty();
+    let reserve:SetReserveResult = set_try_reserve(&mut flags,2);
+    let inserted:SetInsertResult = set_insert(&mut flags,true);
+    let removed:SetRemove = set_remove(&mut flags,true);
+    let absent:SetContains = set_contains(&flags,true);
+    let mut moved:HashSet<bool> = flags;
+    set_drop(moved);
+    return removed.removed;
+}
+"#;
+    let p = verify_set(source).unwrap();
+    let report = validate_experimental_own_typed_heap_set(&p, Route::TypedSet).unwrap();
+    assert_eq!(report.history_counts(), (2, 0, 1));
+    assert_eq!(report.normal_status(), 1);
+    assert_eq!(report.read_only_duplicate_visits(), 0);
+    for row in report.histories() {
+        if row.schedule().len() == 1 {
+            let HeapMapModelRun::Complete(o) = row.outcome() else {
+                panic!("expected actual bool result")
+            };
+            assert_eq!(o.elf.exit_arg, u64::from(row.schedule() == [Available]));
+            assert_eq!(o.operations[2].args[1], 1);
+            assert!(o.operations.last().unwrap().owners_after.is_empty());
+        }
+    }
+
+    let empty = r#"
+#[verified] fn main()->bool effects [Alloc] ensures {result==false} {
+    let mut s:HashSet<u64> = set_empty();
+    let r:SetReserveResult = set_try_reserve(&mut s,0);
+    set_drop(s);
+    return false;
+}
+"#;
+    let p = verify_set(empty).unwrap();
+    let report = validate_experimental_own_typed_heap_set(&p, Route::TypedSet).unwrap();
+    assert_eq!(report.reserve_bound(), 0);
+    assert_eq!(report.history_counts(), (1, 0, 0));
+    assert_eq!(report.normal_status(), 0);
+    assert_eq!(report.histories()[0].schedule(), []);
+}
+
+#[test]
+fn normal_typed_set_explicit_route_and_invalid_source_fail_closed() {
+    let p = verify_set(REPEAT).unwrap();
+    for route in [Route::LegacyMap, Route::TypedMap] {
+        assert!(matches!(
+            validate_experimental_own_typed_heap_set(&p, route),
+            Err(OwnO0Error::RouteRejected(_))
+        ));
+    }
+    let report = validate_experimental_own_typed_heap_set(&p, Route::TypedSet).unwrap();
+    assert!(matches!(
+        report.check_binding(&p, Route::TypedMap),
+        Err(OwnO0Error::BindingRejected(_))
+    ));
+    for invalid in [
+        REPEAT.replace("HashSet<i16>", "HashSet<i32>"),
+        REPEAT.replace("cast::<i16>(-32768)", "cast::<u8>(0)"),
+        REPEAT.replace(
+            "result==cast::<u64>(1) || result==cast::<u64>(2)",
+            "result==cast::<u64>(1)",
+        ),
+        REPEAT.replace("set_drop(ids);", ""),
+    ] {
+        assert!(verify_set(&invalid).is_err());
+    }
+}

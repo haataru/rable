@@ -280,7 +280,7 @@ impl HeapMapRuntimeTier {
 }
 /// Private validation seam for the own-O0 associative caller. The original
 /// compiler-owned runtime catalog and exact storage marker checks are reused.
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-typed-heap-set-model"))]
 pub(super) fn validate_narrow_heap_runtime(bytes: &[u8], set: bool) -> Result<(), String> {
     if set {
         validate_object_mode(bytes, &BTreeSet::new(), &set_exports(), ObjectMode::Set)
