@@ -1,11 +1,8 @@
 //! Independent model-only acceptance for actual whole FilePrefixComposite
 //! source. Expected lanes, outcomes and descriptor lifecycle come from
 //! literal byte arithmetic and the sealed independent source observation.
-use super::{
-    PreparedFixture,
-    compare::{CompareFailure, compare_complete},
-    prepare_fixture,
-};
+use super::{PreparedFixture, prepare_fixture};
+use crate::file_prefix_compare::{self as compare, CompareFailure, compare_complete};
 use rable_logic::{
     file_prefix_composite::{VerifiedFilePrefixComposite, verify_file_prefix_composite},
     file_prefix_composite_reference::{CompositeCompletion, CompositeReport},
@@ -144,7 +141,7 @@ fn reference(
     proof: &VerifiedFilePrefixComposite,
     p: FilePrefixCompositePolicy<'_>,
 ) -> CompositeReport {
-    super::compare::reference(proof, p).unwrap()
+    compare::reference(proof, p).unwrap()
 }
 
 fn packed(bytes: &[u8]) -> CopyPrefix {

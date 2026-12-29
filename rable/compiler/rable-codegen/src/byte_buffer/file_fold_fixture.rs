@@ -2,8 +2,8 @@
 //! The sampled checked build gate is separate; no runtime-file read or
 //! application process can be triggered by object generation.
 use super::file_acquisition_lower::{AcquisitionLayout, exact_buffer, open_checked, validator_op};
-use super::file_prefix_composite_fixture::{bind_text, capture_text, read_image};
 use super::*;
+use crate::file_prefix_common::{bind_text, capture_text, read_image};
 use cranelift_module::FuncId;
 use rable_logic::file_fold::{FileFoldScratch, PrivateFileFoldAbi, VerifiedFileFold};
 use rable_mir::file_validator::{self, FileValidatorOp, FileValidatorPlan};
