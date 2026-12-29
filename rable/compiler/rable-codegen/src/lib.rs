@@ -1613,6 +1613,12 @@ mod buffer_link;
 ))]
 mod byte_buffer;
 #[cfg(all(
+    any(test, feature = "legacy-cranelift"),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+mod file_fold_compare;
+#[cfg(all(
     any(test, feature = "legacy-cranelift", feature = "own-o0-prefix-model"),
     target_os = "linux",
     target_arch = "x86_64"
