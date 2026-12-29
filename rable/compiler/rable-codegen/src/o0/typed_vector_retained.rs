@@ -29,6 +29,13 @@ pub(super) struct Retained {
     file: File,
     pub(super) bytes: Vec<u8>,
 }
+/// Closed immutable model bytes, never a path or execution handle.
+#[cfg(feature = "own-o0-typed-mutation-model")]
+pub(super) struct ClosedTypedReadback {
+    pub(super) bytes: Box<[u8]>,
+    pub(super) readback: Box<[u8]>,
+}
+
 impl Retained {
     pub(super) fn link(object: &[u8], runtime: &[u8]) -> R<Self> {
         let directory = tempfile::tempdir().map_err(|e| e.to_string())?;
@@ -97,6 +104,31 @@ impl Retained {
         }
         Ok(actual)
     }
+    /// Mutation artifact promotion consumes the private held inode only
+    /// after final independent whole-image readback and checked cleanup.
+    #[cfg(feature = "own-o0-typed-mutation-model")]
+    pub(super) fn readback_and_close(self) -> R<ClosedTypedReadback> {
+        let readback = self.readback()?;
+        self.check()?;
+        if readback != self.bytes {
+            return Err(err("final whole image readback differs"));
+        }
+        let Self {
+            directory,
+            directory_file,
+            file,
+            bytes,
+            ..
+        } = self;
+        drop(file);
+        drop(directory_file);
+        directory.close().map_err(|why| why.to_string())?;
+        Ok(ClosedTypedReadback {
+            bytes: bytes.into_boxed_slice(),
+            readback: readback.into_boxed_slice(),
+        })
+    }
+
     pub(super) fn observe(
         &self,
         desc: &ComposedTypedFixturePlan,

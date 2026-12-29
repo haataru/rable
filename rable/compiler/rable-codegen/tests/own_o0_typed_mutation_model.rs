@@ -7,7 +7,7 @@
 // Normal dependency, no fixture-whitelist or cfg(test) emitter admission.
 use rable_codegen::{
     OwnO0EffectObjectRoute, OwnO0Error, OwnO0TypedMutationOutcome,
-    validate_experimental_own_typed_mutation_model,
+    compile_experimental_own_typed_mutation_linked, validate_experimental_own_typed_mutation_model,
 };
 use rable_logic::{
     VerifiedSequenceModule, prepare_composed_mutation_graph,
@@ -172,6 +172,17 @@ fn normal_library_models_nonfixture_mutation_adjacent_element_and_precise_tail_e
     );
     assert_eq!(report.checked_statuses(), &BTreeSet::from([17, 19, 57]));
     report.check_binding(&plan, TypedMutation).unwrap();
+    let linked = compile_experimental_own_typed_mutation_linked(&plan, TypedMutation).unwrap();
+    assert_eq!(linked.report().histories(), report.histories());
+    assert_eq!(
+        linked.report().checked_statuses(),
+        report.checked_statuses()
+    );
+    assert_eq!(
+        linked.report().runtime_correspondence_counts(),
+        report.runtime_correspondence_counts()
+    );
+    linked.check_binding(&plan, TypedMutation).unwrap();
     for schedule in [[A::Available; 3], [A::Available, A::Available, A::Denied]] {
         let actual = returned(&report, &schedule);
         assert_eq!(actual.ordinary.elf.exit_arg, 57);
@@ -230,4 +241,53 @@ fn normal_library_models_nonfixture_mutation_adjacent_element_and_precise_tail_e
             (Some(8), Some(4), 0)
         );
     }
+}
+
+#[test]
+fn normal_library_linked_mutation_artifacts_bind_same_result_different_exact_image_and_proof() {
+    use OwnO0EffectObjectRoute::{TypedMutation, TypedVector};
+    let first = proof(&SOURCE.replace("41", "49").replace("-32768", "-1234"));
+    let second = proof(&SOURCE.replace("41", "49").replace("-32768", "-1235"));
+    let graph_a = prepare_composed_mutation_graph(&first).unwrap();
+    let graph_b = prepare_composed_mutation_graph(&second).unwrap();
+    let plan_a = prepare_composed_mutation_machine_layout(&graph_a).unwrap();
+    let plan_b = prepare_composed_mutation_machine_layout(&graph_b).unwrap();
+    let detached = prepare_composed_mutation_machine_layout(&graph_a).unwrap();
+    let a = compile_experimental_own_typed_mutation_linked(&plan_a, TypedMutation).unwrap();
+    let b = compile_experimental_own_typed_mutation_linked(&plan_b, TypedMutation).unwrap();
+    assert_eq!(a.route(), TypedMutation);
+    assert_eq!(&a.bytes()[..4], b"\x7fELF");
+    assert_eq!(&b.bytes()[..4], b"\x7fELF");
+    assert_ne!(a.bytes(), b.bytes());
+    assert_eq!(a.report().checked_statuses(), &BTreeSet::from([17, 19, 49]));
+    assert_eq!(a.report().checked_statuses(), b.report().checked_statuses());
+    assert_eq!(a.report().history_counts(), (8, 7));
+    assert_eq!(a.report().history_counts(), b.report().history_counts());
+    assert_ne!(a.report().histories(), b.report().histories());
+    assert_eq!(
+        a.report().runtime_correspondence_counts(),
+        (9, 147, 16, 22, 520, 9)
+    );
+    assert_eq!(
+        a.report().runtime_correspondence_counts(),
+        b.report().runtime_correspondence_counts()
+    );
+    a.check_binding(&plan_a, TypedMutation).unwrap();
+    b.check_binding(&plan_b, TypedMutation).unwrap();
+    assert!(matches!(
+        a.check_binding(&plan_b, TypedMutation),
+        Err(OwnO0Error::BindingRejected(_))
+    ));
+    assert!(matches!(
+        a.check_binding(&detached, TypedMutation),
+        Err(OwnO0Error::BindingRejected(_))
+    ));
+    assert!(matches!(
+        a.check_binding(&plan_a, TypedVector),
+        Err(OwnO0Error::BindingRejected(_))
+    ));
+    assert!(matches!(
+        compile_experimental_own_typed_mutation_linked(&plan_a, TypedVector),
+        Err(OwnO0Error::RouteRejected(_))
+    ));
 }

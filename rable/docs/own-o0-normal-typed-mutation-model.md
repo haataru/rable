@@ -1,8 +1,9 @@
 # Explicit normal-library composed typed mutation model report
 
-The original report and metadata diagnostic were accepted at 39c1f74a.
-The new exact typed-tail correspondence binder below is source-only;
-no new build or model acceptance has occurred yet. It adds one explicit opt-in
+The original report and metadata diagnostic were accepted at 39c1f74a,
+the exact typed-tail correspondence binder at 39dacc0c. The new
+immutable linked artifact below is a source-only successor; no new
+build or model acceptance has occurred yet. It adds one explicit opt-in
 own-o0-typed-mutation-model feature, depending on the existing Vector
 model infrastructure for the shared retained-image and caller bindings.
 The distinct original PreparedComposedMutationMachineLayout is required,
@@ -84,3 +85,50 @@ images agreeing, wrong original RELA target/type/offset/addend, both
 STATE copies changing, loader writable permissions/BSS and original
 caller/startup. All original no-launch mutation/Vector/Text/scalar
 independent regressions and strict normal/joint modes remain required.
+
+## Immutable linked mutation data (separate source-only API)
+
+The existing report-only validate function remains unchanged to its
+callers. The distinct explicit compile_experimental_own_typed_mutation_linked
+function uses exactly one common checked original source/machine candidate
+pipeline, including the original typed-tail correspondence and caller/
+startup checks before and after the full/prefix corpus. No new mutation
+shape, proof/schedule bound, user pathname, runtime mode or fallback.
+The final held-inode readback must equal the whole original image;
+checked private-storage cleanup precedes returning immutable data.
+The artifact retains the borrowed original prepared proof and exact
+route, whole runtime and image readback seals, full actual observations
+and report seal. No path, execution or publication method, NativeReady
+marker or external artifact input is exposed.
+
+Binding reconstructs the original source-bound caller, exact runtime
+relocation/STATE correspondence and startup on the same immutable bytes.
+It also replays the independent source/byte/model relation for every
+original full/prefix schedule on those same bytes (no relink or generated
+process), comparing the complete actual mutation observations and exact
+incomplete diagnostics to the stored report. A changed report is not
+authenticated by a matching count/result or even by two identical
+private copies. Only finite original model evidence is supplied; this
+is not a proof of arbitrary native executions, the Rust runtime compiler,
+or nonexecuted unwind CIE/FDE rewrite equivalence.
+
+Guarded acceptance:
+- Previous two normal mutation tests with correspondence facts, plus
+  the new same-result/different-image test with distinct signed payloads
+  and exact full observations; the changed adjacent K3 artifact must
+  have exactly the same full/prefix report as the report-only API.
+  Wrong route and detached prepared proofs reject.
+- Existing typed-tail runtime cross-mode mutation test and the new
+  exact private test
+  o0::typed_mutation_model::artifact_tests::exact_typed_mutation_linked_artifact_rejects_detached_and_changed_evidence_no_launch:
+  plain mode substituted for typed-tail, original runtime and whole
+  image corruption, caller/startup, actual tail PC32/ABS32S fields,
+  STATE initializer, detached report, altered runtime facts, complete
+  old/new mutation event bytes and instruction count, and changed
+  incomplete diagnostic. Changes to both private report copies must
+  reject on independent source/model replay; the restored artifact
+  binds. All are in-memory only, never executing generated images.
+- Keep original no-launch mutation/Vector/Text/scalar and independent
+  runtime gate regressions. Default/typed-mutation/joint feature dev/
+  release/strict, semantics/x86 and workspace/standalone fmt and
+  standalone strict remain required. Do not select ignored smokes.

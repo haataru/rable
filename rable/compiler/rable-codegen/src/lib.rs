@@ -122,7 +122,8 @@ pub use o0::stream_model_link::{
     target_arch = "x86_64"
 ))]
 pub use o0::typed_mutation_model::{
-    OwnO0TypedMutationHistory, OwnO0TypedMutationModelReport, OwnO0TypedMutationOutcome,
+    OwnO0TypedMutationHistory, OwnO0TypedMutationLinkedArtifact, OwnO0TypedMutationModelReport,
+    OwnO0TypedMutationOutcome, compile_experimental_own_typed_mutation_linked,
     validate_experimental_own_typed_mutation_model,
 };
 #[cfg(all(
