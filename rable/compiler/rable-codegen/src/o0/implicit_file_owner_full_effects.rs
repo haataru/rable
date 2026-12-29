@@ -1989,6 +1989,157 @@ mod normal {
         Ok(artifact)
     }
 
+    /// Immutable whole linked data for the exact standalone UTF-8 FileBuffer mode100
+    /// proof and selected finite policy. The complete original source and
+    /// decoded report remain bound (including typed missing responses).
+    /// Exactly one standalone Utf8Valid in the original admitted graph.
+    /// No path, generated process, alternate runtime, NativeReady marker,
+    /// publication method or fallback is supplied.
+    pub struct OwnO0Utf8FileBufferLinkedArtifact<'proof> {
+        proof: &'proof VerifiedFileBuffer,
+        policy: OwnO0FileBufferModelPolicy,
+        runtime: Box<[u8]>,
+        original_runtime: Box<[u8]>,
+        bytes: Box<[u8]>,
+        readback: Box<[u8]>,
+        report: OwnO0FileBufferModelReport<'proof>,
+        report_seal: OwnO0FileBufferModelReport<'proof>,
+        actual: m::Observation,
+        actual_seal: m::Observation,
+    }
+
+    impl std::fmt::Debug for OwnO0Utf8FileBufferLinkedArtifact<'_> {
+        fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            out.debug_struct("OwnO0Utf8FileBufferLinkedArtifact")
+                .field("byte_len", &self.bytes.len())
+                .field("report", &self.report)
+                .finish_non_exhaustive()
+        }
+    }
+
+    impl OwnO0Utf8FileBufferLinkedArtifact<'_> {
+        /// Whole immutable linked model image, not an execution token.
+        pub fn bytes(&self) -> &[u8] {
+            &self.bytes
+        }
+
+        pub fn report(&self) -> &OwnO0FileBufferModelReport<'_> {
+            &self.report
+        }
+
+        /// Re-derive the exact original finite source history (including
+        /// the abstract basename policy), check all retained source and
+        /// decoded observations, then independently rebind caller, exact
+        /// runtime relocation/data/strings, the separate readonly UTF-8 validator
+        /// table roles and startup on the same image.
+        /// No second linker image or generated process is used.
+        pub fn check_binding(
+            &self,
+            proof: &VerifiedFileBuffer,
+            policy: &OwnO0FileBufferModelPolicy,
+        ) -> Result<(), OwnO0Error> {
+            self.report.check_binding(proof, policy)?;
+            let check = || -> R<()> {
+                if !std::ptr::eq(self.proof, proof)
+                    || &self.policy != policy
+                    || policy.allocations.len() > 4
+                    || self.bytes.is_empty()
+                    || self.bytes != self.readback
+                    || self.runtime != self.original_runtime
+                    || !self.report.same_evidence(&self.report_seal)
+                    || self.actual != self.actual_seal
+                    || self.report.raw_runtime.is_some()
+                    || self.report.path_valid_runtime.is_some()
+                {
+                    return Err(err(
+                        "retained original standalone UTF-8 File proof, policy, complete image/runtime or report differs",
+                    ));
+                }
+                let candidate = Candidate::build(proof)?;
+                let config = candidate.config();
+                if !config.utf8
+                    || config.bulk
+                    || config.path_valid
+                    || !single_utf8_file_graph(proof)
+                {
+                    return Err(err(
+                        "standalone UTF-8 File artifact is not original mode100",
+                    ));
+                }
+                let original = self
+                    .report
+                    .utf8_runtime
+                    .ok_or_else(|| err("standalone UTF-8 File runtime correspondence absent"))?;
+                candidate.validate_fixed_runtime(&self.runtime)?;
+                candidate.bind_linked_image(&self.bytes)?;
+                if bind_utf8_file_runtime(&self.runtime, &self.bytes)? != original {
+                    return Err(err(
+                        "retained standalone UTF-8 File runtime correspondence differs",
+                    ));
+                }
+                let prepared = prepare_source(proof, policy)
+                    .map_err(|why| err(&format!("source replay rejected: {why:?}")))?;
+                if prepared.history != self.report.source
+                    || self.report.compared_events != self.actual.events.len()
+                {
+                    return Err(err(
+                        "original standalone UTF-8 File source history/event extent differs",
+                    ));
+                }
+                // Compare exact stored machine history to the re-derived
+                // source again. This retains typed pending location/need,
+                // descriptor state, owner storage and exact calls, not
+                // merely a result or an event count.
+                compare_history(
+                    candidate.emission(),
+                    &prepared.history,
+                    &self.actual,
+                    &owner_locals(proof),
+                    policy.open,
+                )?;
+                compare_calls(proof, candidate.emission(), &prepared.history, &self.actual)?;
+                Ok(())
+            };
+            check().map_err(OwnO0Error::BindingRejected)
+        }
+    }
+
+    /// Return immutable data from exactly the same standalone UTF-8 runtime/source/
+    /// decoded gate as `validate_experimental_own_utf8_file_buffer_runtime`.
+    /// Other modes reject, never fall back to observation-only evidence.
+    /// Final independent inode readback and checked private-storage cleanup
+    /// precede returning whole data. The selected history may be incomplete
+    /// and is not authority for any native process or other policy.
+    pub fn compile_experimental_own_utf8_file_buffer_linked<'proof>(
+        proof: &'proof VerifiedFileBuffer,
+        policy: OwnO0FileBufferModelPolicy,
+    ) -> Result<OwnO0Utf8FileBufferLinkedArtifact<'proof>, OwnO0Error> {
+        let CheckedFile {
+            report,
+            runtime,
+            held,
+            actual,
+        } = checked_model_candidate(proof, policy, RuntimeRequirement::Utf8Valid)?;
+        let ClosedReadback { bytes, readback } = held
+            .readback_and_close()
+            .map_err(OwnO0Error::BindingRejected)?;
+        let runtime = runtime.into_boxed_slice();
+        let artifact = OwnO0Utf8FileBufferLinkedArtifact {
+            proof,
+            policy: report.policy.clone(),
+            original_runtime: runtime.clone(),
+            runtime,
+            bytes,
+            readback,
+            report_seal: report.sealed_copy(),
+            report,
+            actual_seal: actual.clone(),
+            actual,
+        };
+        artifact.check_binding(proof, artifact.report.policy())?;
+        Ok(artifact)
+    }
+
     #[test]
     fn exact_raw_file_buffer_runtime_correspondence_rejects_mutations_no_launch() {
         use crate::o0::implicit_file_owner_threshold::Case;
@@ -2491,6 +2642,297 @@ mod normal {
     }
 
     #[test]
+    fn exact_standalone_utf8_file_linked_artifact_rejects_detached_and_changed_evidence_no_launch()
+    {
+        use crate::o0::implicit_file_owner_threshold::Case;
+        use ResourceFixtureAllocation::Available;
+        use object_reader::{Object, ObjectSection, ObjectSymbol, read::elf::ElfFile64};
+        let proof = standalone_utf8_file_fixture_proof();
+        let policy = OwnO0FileBufferModelPolicy {
+            allocations: vec![Available, Available],
+            open: Some(FileOpenPolicy::Opened),
+            ..Default::default()
+        };
+        let mut a =
+            compile_experimental_own_utf8_file_buffer_linked(&proof, policy.clone()).unwrap();
+        assert!(matches!(
+            a.report.source.completion,
+            Completion::Missing {
+                need: Need::Read,
+                ..
+            }
+        ));
+        a.check_binding(&proof, &policy).unwrap();
+        assert!(a.check_binding(&proof.clone(), &policy).is_err());
+        let mut changed_policy = policy.clone();
+        changed_policy.read = Some(FileReadPolicy::Data(255));
+        assert!(a.check_binding(&proof, &changed_policy).is_err());
+        a.report.policy = changed_policy.clone();
+        a.report_seal.policy = changed_policy.clone();
+        assert!(a.check_binding(&proof, &changed_policy).is_err());
+        a.report.policy = policy.clone();
+        a.report_seal.policy = policy.clone();
+
+        // Independent expected runtime mode fact cannot be substituted even
+        // if both private report copies agree on the wrong mode.
+        let raw_proof = Case::RawNonUtf8.proof().unwrap();
+        let raw =
+            validate_experimental_own_raw_file_buffer_runtime(&raw_proof, policy.clone()).unwrap();
+        a.report.raw_runtime = raw.raw_runtime;
+        a.report_seal.raw_runtime = raw.raw_runtime;
+        assert!(a.check_binding(&proof, &policy).is_err());
+        a.report.raw_runtime = None;
+        a.report_seal.raw_runtime = None;
+        let path_proof = Case::Base.proof().unwrap();
+        let path =
+            validate_experimental_own_path_valid_file_buffer_runtime(&path_proof, policy.clone())
+                .unwrap();
+        a.report.path_valid_runtime = path.path_valid_runtime;
+        a.report_seal.path_valid_runtime = path.path_valid_runtime;
+        assert!(a.check_binding(&proof, &policy).is_err());
+        a.report.path_valid_runtime = None;
+        a.report_seal.path_valid_runtime = None;
+
+        let offset = |raw: &[u8], name: &str| {
+            let file = ElfFile64::<object_reader::Endianness>::parse(raw).unwrap();
+            let sym = file.symbols().find(|s| s.name() == Ok(name)).unwrap();
+            let sec = file.section_by_index(sym.section_index().unwrap()).unwrap();
+            usize::try_from(sec.file_range().unwrap().0 + sym.address() - sec.address()).unwrap()
+        };
+        let (
+            state_name,
+            files_name,
+            original_strings,
+            original_tables,
+            linked_tables,
+            linked_rodata,
+        ) = {
+            let original = ElfFile64::<object_reader::Endianness>::parse(&*a.runtime).unwrap();
+            let image = ElfFile64::<object_reader::Endianness>::parse(a.bytes()).unwrap();
+            let find = |suffix| {
+                original
+                    .symbols()
+                    .find(|s| s.name().is_ok_and(|n| n.ends_with(suffix)))
+                    .unwrap()
+                    .name()
+                    .unwrap()
+                    .to_owned()
+            };
+            let rodata = image.section_by_name(".rodata").unwrap();
+            let ro_at = rodata.file_range().unwrap().0 as usize;
+            let ro = rodata.data().unwrap();
+            let mut original_tables = Vec::new();
+            let mut linked_tables = Vec::new();
+            for name in [
+                ".rodata..Lswitch.table.rable_buffer_utf8_valid",
+                ".rodata..Lswitch.table.rable_buffer_utf8_valid.1",
+                ".rodata..Lswitch.table.rable_buffer_utf8_valid.2",
+            ] {
+                let sec = original.section_by_name(name).unwrap();
+                let table = sec.data().unwrap();
+                let positions = ro
+                    .windows(table.len())
+                    .enumerate()
+                    .filter_map(|(i, b)| (b == table).then_some(i))
+                    .collect::<Vec<_>>();
+                assert_eq!(positions.len(), 1);
+                original_tables.push(sec.file_range().unwrap().0 as usize);
+                linked_tables.push(ro_at + positions[0]);
+            }
+            (
+                find("STATE"),
+                find("FILES"),
+                original
+                    .section_by_name(".rodata.str1.1")
+                    .unwrap()
+                    .file_range()
+                    .unwrap()
+                    .0 as usize,
+                original_tables,
+                linked_tables,
+                ro_at,
+            )
+        };
+
+        let (original_rela, linked_relocs) = {
+            let original = ElfFile64::<object_reader::Endianness>::parse(&*a.runtime).unwrap();
+            let rela = original
+                .section_by_name(".rela.text.rable_buffer_utf8_valid")
+                .unwrap();
+            let text = original
+                .section_by_name(".text.rable_buffer_utf8_valid")
+                .unwrap();
+            let base = offset(a.bytes(), "rable_buffer_utf8_valid");
+            let sites = text
+                .relocations()
+                .map(|(at, _)| base + at as usize)
+                .collect::<Vec<_>>();
+            assert_eq!(sites.len(), 21);
+            (rela.file_range().unwrap().0 as usize, sites)
+        };
+        // Whole-image and original runtime seals. Even when both private
+        // copies are modified, independent runtime binding must still fail.
+        a.bytes[0] ^= 1;
+        assert!(a.check_binding(&proof, &policy).is_err());
+        a.bytes[0] ^= 1;
+        let runtime_offsets = [
+            offset(&a.runtime, "rable_buffer_utf8_valid"),
+            offset(&a.runtime, &state_name) + 512,
+            offset(&a.runtime, &files_name) + 384,
+            original_strings,
+            original_rela + 16,
+        ];
+        for at in runtime_offsets.into_iter().chain(original_tables) {
+            a.runtime[at] ^= 1;
+            assert!(a.check_binding(&proof, &policy).is_err());
+            a.original_runtime[at] ^= 1;
+            assert!(a.check_binding(&proof, &policy).is_err());
+            a.runtime[at] ^= 1;
+            a.original_runtime[at] ^= 1;
+        }
+        let candidate = Candidate::build(&proof).unwrap();
+        let call = candidate.emission().body.calls[0].opcode + 1;
+        let image_offsets = [
+            offset(a.bytes(), "rable_main") + call,
+            offset(a.bytes(), "_start") + 1,
+            offset(a.bytes(), "rable_buffer_utf8_valid"),
+            offset(a.bytes(), &state_name) + 512,
+            offset(a.bytes(), &files_name) + 384,
+            linked_rodata,
+        ];
+        for at in image_offsets
+            .into_iter()
+            .chain(linked_tables)
+            .chain(linked_relocs)
+        {
+            a.bytes[at] ^= 1;
+            a.readback[at] ^= 1;
+            assert!(a.check_binding(&proof, &policy).is_err());
+            a.bytes[at] ^= 1;
+            a.readback[at] ^= 1;
+        }
+
+        // Report and decoded observation seals do not replace independent
+        // source replay or mode-specific runtime and call correspondence.
+        a.report.utf8_runtime.as_mut().unwrap().table_bytes += 1;
+        a.report_seal.utf8_runtime.as_mut().unwrap().table_bytes += 1;
+        assert!(a.check_binding(&proof, &policy).is_err());
+        a.report.utf8_runtime.as_mut().unwrap().table_bytes -= 1;
+        a.report_seal.utf8_runtime.as_mut().unwrap().table_bytes -= 1;
+
+        for h in [&mut a.report.source, &mut a.report_seal.source] {
+            let Completion::Missing { need, .. } = &mut h.completion else {
+                panic!("expected missing read");
+            };
+            *need = Need::Close;
+        }
+        assert!(a.check_binding(&proof, &policy).is_err());
+        for h in [&mut a.report.source, &mut a.report_seal.source] {
+            let Completion::Missing { need, .. } = &mut h.completion else {
+                panic!("expected missing read");
+            };
+            *need = Need::Read;
+        }
+        for actual in [&mut a.actual, &mut a.actual_seal] {
+            let m::Completion::Missing(pending) = &mut actual.completion else {
+                panic!("expected decoded missing read");
+            };
+            pending.need = m::Need::Close;
+        }
+        assert!(a.check_binding(&proof, &policy).is_err());
+        for actual in [&mut a.actual, &mut a.actual_seal] {
+            let m::Completion::Missing(pending) = &mut actual.completion else {
+                panic!("expected decoded missing read");
+            };
+            pending.need = m::Need::Read;
+        }
+        let original_actual = a.actual.clone();
+        for actual in [&mut a.actual, &mut a.actual_seal] {
+            let call = actual
+                .events
+                .iter_mut()
+                .flat_map(|e| e.calls.iter_mut())
+                .find(|c| !c.args.is_empty())
+                .unwrap();
+            call.args[0] ^= 1;
+        }
+        assert!(a.check_binding(&proof, &policy).is_err());
+        a.actual = original_actual.clone();
+        a.actual_seal = original_actual;
+        a.check_binding(&proof, &policy).unwrap();
+
+        let complete_policy = OwnO0FileBufferModelPolicy {
+            read: Some(FileReadPolicy::Data(255)),
+            close: Some(FileClosePolicy::Closed),
+            ..policy.clone()
+        };
+        let mut complete =
+            compile_experimental_own_utf8_file_buffer_linked(&proof, complete_policy.clone())
+                .unwrap();
+        assert_eq!(a.bytes(), complete.bytes());
+        assert!(matches!(
+            complete.report.source.completion,
+            Completion::Returned(_)
+        ));
+        assert!(complete.check_binding(&proof, &policy).is_err());
+        for mutation in 0..3 {
+            let actual = complete.actual.clone();
+            for other in [&mut complete.actual, &mut complete.actual_seal] {
+                let call = other
+                    .events
+                    .iter_mut()
+                    .flat_map(|e| e.calls.iter_mut())
+                    .find(|c| c.runtime == m::Runtime::Utf8)
+                    .unwrap();
+                match mutation {
+                    0 => call.args[0] ^= 1,
+                    1 => call.reply ^= 1,
+                    _ => call.offset ^= 1,
+                }
+            }
+            assert!(complete.check_binding(&proof, &complete_policy).is_err());
+            complete.actual = actual.clone();
+            complete.actual_seal = actual;
+        }
+        let source = complete.report.source.clone();
+        for other in [
+            &mut complete.report.source,
+            &mut complete.report_seal.source,
+        ] {
+            let event = other
+                .events
+                .iter_mut()
+                .find(|e| match e.location {
+                    Location::Event { block, index } => matches!(
+                        proof.function().blocks[block].ops[index],
+                        Op::Utf8Valid { .. }
+                    ),
+                    _ => false,
+                })
+                .unwrap();
+            let Location::Event { block, index } = event.location else {
+                unreachable!()
+            };
+            let Op::Utf8Valid { owner, dest } = proof.function().blocks[block].ops[index] else {
+                unreachable!()
+            };
+            event.after.bytes.scalars[dest] = Some(Value::Bool(true));
+            event
+                .after
+                .bytes
+                .live_owners
+                .iter_mut()
+                .find(|o| o.local == owner)
+                .unwrap()
+                .initial[0] ^= 1;
+        }
+        assert!(complete.check_binding(&proof, &complete_policy).is_err());
+        complete.report.source = source.clone();
+        complete.report_seal.source = source;
+        complete.check_binding(&proof, &complete_policy).unwrap();
+    }
+
+    #[test]
     fn exact_path_valid_file_runtime_correspondence_rejects_table_and_relocation_mutations_no_launch()
      {
         use crate::o0::implicit_file_owner_threshold::Case;
@@ -2658,6 +3100,17 @@ mod normal {
         c.bind_linked_image(&retained.bytes).unwrap();
     }
 
+    #[cfg(test)]
+    fn standalone_utf8_file_fixture_proof() -> VerifiedFileBuffer {
+        let source = include_str!("../../../rable-mir/tests/fixtures/byte-buffer/file-read.rb").replace("\r\n", "\n")
+            .replace("let valid: bool = file_path_valid(&path);\n    let invalid: bool = valid == false;\n    if invalid { vec_drop(path); return 6; }", "")
+            .replace("result == 7 }", "result == 7 || result == 8 }")
+            .replace("vec_drop(bytes);\n            if closed { return status; } else { return 7; }", "let valid: bool = vec_utf8_valid(&bytes);\n            let data: bool = status == 0;\n            vec_drop(bytes);\n            if closed { if data { if valid { return 0; } else { return 8; } } return status; } else { return 7; }");
+        let ast = rable_syntax::parse(&source).unwrap();
+        let (function, allowed) = rable_mir::byte_buffer::lower_source_file(&ast).unwrap();
+        rable_logic::verify_byte_buffer_file(&function, &allowed).unwrap()
+    }
+
     #[test]
     fn exact_standalone_utf8_file_runtime_and_source_call_mutations_no_launch() {
         use object_reader::{
@@ -2665,13 +3118,7 @@ mod normal {
             read::elf::ElfFile64,
         };
         use std::collections::BTreeSet;
-        let source = include_str!("../../../rable-mir/tests/fixtures/byte-buffer/file-read.rb").replace("\r\n", "\n")
-            .replace("let valid: bool = file_path_valid(&path);\n    let invalid: bool = valid == false;\n    if invalid { vec_drop(path); return 6; }", "")
-            .replace("result == 7 }", "result == 7 || result == 8 }")
-            .replace("vec_drop(bytes);\n            if closed { return status; } else { return 7; }", "let valid: bool = vec_utf8_valid(&bytes);\n            let data: bool = status == 0;\n            vec_drop(bytes);\n            if closed { if data { if valid { return 0; } else { return 8; } } return status; } else { return 7; }");
-        let ast = rable_syntax::parse(&source).unwrap();
-        let (function, allowed) = rable_mir::byte_buffer::lower_source_file(&ast).unwrap();
-        let proof = rable_logic::verify_byte_buffer_file(&function, &allowed).unwrap();
+        let proof = standalone_utf8_file_fixture_proof();
         let policy = OwnO0FileBufferModelPolicy {
             allocations: vec![ResourceFixtureAllocation::Available; 2],
             open: Some(FileOpenPolicy::Opened),

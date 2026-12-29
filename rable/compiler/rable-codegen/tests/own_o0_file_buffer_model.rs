@@ -7,7 +7,8 @@
 //! No fixture text, host path input or generated process.
 use rable_codegen::{
     OwnO0Error, OwnO0FileBufferModelPolicy, compile_experimental_own_path_valid_file_buffer_linked,
-    compile_experimental_own_raw_file_buffer_linked, validate_experimental_own_file_buffer,
+    compile_experimental_own_raw_file_buffer_linked,
+    compile_experimental_own_utf8_file_buffer_linked, validate_experimental_own_file_buffer,
     validate_experimental_own_path_valid_file_buffer_runtime,
     validate_experimental_own_raw_file_buffer_runtime,
     validate_experimental_own_utf8_file_buffer_runtime,
@@ -926,6 +927,16 @@ fn normal_library_standalone_utf8_file_typed_pending_refusal_and_mode_separation
     ] {
         let other = proof_source(&source);
         assert!(matches!(
+            compile_experimental_own_utf8_file_buffer_linked(
+                &other,
+                OwnO0FileBufferModelPolicy {
+                    allocations: vec![Denied],
+                    ..Default::default()
+                }
+            ),
+            Err(OwnO0Error::RouteRejected(_))
+        ));
+        assert!(matches!(
             validate_experimental_own_utf8_file_buffer_runtime(
                 &other,
                 OwnO0FileBufferModelPolicy {
@@ -936,4 +947,107 @@ fn normal_library_standalone_utf8_file_typed_pending_refusal_and_mode_separation
             Err(OwnO0Error::RouteRejected(_))
         ));
     }
+}
+
+#[test]
+fn normal_library_standalone_utf8_file_linked_artifact_preserves_exact_source_and_typed_pending() {
+    use ResourceFixtureAllocation::{Available, Denied};
+    let first = proof_source(&standalone_utf8_text(b"u7", 4));
+    let second = proof_source(&standalone_utf8_text(b"v8", 4));
+    let invalid_policy = full(FileReadPolicy::Data(255), FileClosePolicy::Closed);
+    let valid_policy = full(FileReadPolicy::Data(127), FileClosePolicy::Closed);
+    let a =
+        compile_experimental_own_utf8_file_buffer_linked(&first, invalid_policy.clone()).unwrap();
+    let b =
+        compile_experimental_own_utf8_file_buffer_linked(&second, invalid_policy.clone()).unwrap();
+    assert_eq!(&a.bytes()[..4], b"\x7fELF");
+    assert_eq!(&b.bytes()[..4], b"\x7fELF");
+    assert_ne!(a.bytes(), b.bytes());
+    a.check_binding(&first, &invalid_policy).unwrap();
+    b.check_binding(&second, &invalid_policy).unwrap();
+    assert!(a.check_binding(&first.clone(), &invalid_policy).is_err());
+    assert!(a.check_binding(&second, &invalid_policy).is_err());
+    assert!(a.check_binding(&first, &valid_policy).is_err());
+    let report =
+        validate_experimental_own_utf8_file_buffer_runtime(&first, invalid_policy.clone()).unwrap();
+    assert_eq!(a.report().source_history(), report.source_history());
+    assert_eq!(a.report().compared_events(), report.compared_events());
+    let facts = report.utf8_runtime_correspondence().unwrap();
+    assert_eq!(a.report().utf8_runtime_correspondence(), Some(facts));
+    assert_eq!(
+        (
+            facts.functions,
+            facts.relative_text,
+            facts.absolute_text,
+            facts.signed_absolute_text
+        ),
+        (12, 230, 67, 29)
+    );
+    assert_eq!(
+        (
+            facts.state_bytes,
+            facts.files_bytes,
+            facts.table_bytes,
+            facts.linked_rodata_bytes
+        ),
+        (520, 392, 63, 79)
+    );
+    for (art, basename) in [(&a, b"u7".as_slice()), (&b, b"v8".as_slice())] {
+        assert!(art.report().raw_runtime_correspondence().is_none());
+        assert!(art.report().path_valid_runtime_correspondence().is_none());
+        assert_eq!(art.report().utf8_runtime_correspondence(), Some(facts));
+        let Completion::Returned(observation) = &art.report().source_history().completion else {
+            panic!("expected File UTF-8 return")
+        };
+        assert_eq!(observation.return_value, Value::U8(8));
+        assert_eq!(observation.open.as_ref().unwrap().path, basename);
+        assert_eq!(observation.read.as_ref().unwrap().prefix_after, [17, 255]);
+    }
+    let valid =
+        compile_experimental_own_utf8_file_buffer_linked(&first, valid_policy.clone()).unwrap();
+    assert_eq!(a.bytes(), valid.bytes());
+    valid.check_binding(&first, &valid_policy).unwrap();
+    let Completion::Returned(observation) = &valid.report().source_history().completion else {
+        panic!("expected File UTF-8 return")
+    };
+    assert_eq!(observation.return_value, Value::U8(0));
+    assert_eq!(observation.read.as_ref().unwrap().prefix_after, [17, 127]);
+    let pending = OwnO0FileBufferModelPolicy {
+        allocations: vec![Available, Available],
+        open: Some(FileOpenPolicy::Opened),
+        ..Default::default()
+    };
+    let incomplete =
+        compile_experimental_own_utf8_file_buffer_linked(&first, pending.clone()).unwrap();
+    assert_eq!(a.bytes(), incomplete.bytes());
+    assert_eq!(
+        incomplete.report().utf8_runtime_correspondence(),
+        Some(facts)
+    );
+    let Completion::Missing {
+        need: Need::Read,
+        state,
+        ..
+    } = &incomplete.report().source_history().completion
+    else {
+        panic!("typed missing read remains incomplete")
+    };
+    assert!(matches!(state.file, FileSlot::Live { .. }));
+    assert!(state.read.is_none() && state.close.is_none());
+    assert!(state.bytes.live_owners.iter().any(|o| o.initial == [17]));
+    incomplete.check_binding(&first, &pending).unwrap();
+    assert!(incomplete.check_binding(&first, &invalid_policy).is_err());
+    let refusal = OwnO0FileBufferModelPolicy {
+        allocations: vec![Denied],
+        ..Default::default()
+    };
+    let refused =
+        compile_experimental_own_utf8_file_buffer_linked(&first, refusal.clone()).unwrap();
+    assert_eq!(refused.bytes(), a.bytes());
+    let Completion::Returned(observation) = &refused.report().source_history().completion else {
+        panic!("expected allocation refusal")
+    };
+    assert_eq!(observation.return_value, Value::U8(5));
+    assert!(observation.read.is_none() && observation.close.is_none());
+    refused.check_binding(&first, &refusal).unwrap();
 }
