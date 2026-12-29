@@ -3,12 +3,12 @@
 //! frames; no default/public backend selection, fallback or host execution.
 #[cfg(any(test, feature = "own-o0-experimental"))]
 use super::wide_call_catalog::selected_ids;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-line-model"))]
 use super::{
     line_callback_plan::ScalarLine,
     line_contract_emit::{ContractEmission, guard_entry},
 };
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "own-o0-line-model")))]
 type ContractEmission = ();
 use super::{
     asm::{Condition, FunctionId, Register, RelocatableFunction, link_functions},
@@ -71,8 +71,8 @@ fn plan_body_mode<'p>(
     proof: &'p VerifiedProgram,
     function: usize,
     transport: ScalarTransport,
-    #[cfg(test)] line: Option<&ScalarLine<'p>>,
-    #[cfg(not(test))] line: Option<&()>,
+    #[cfg(any(test, feature = "own-o0-line-model"))] line: Option<&ScalarLine<'p>>,
+    #[cfg(not(any(test, feature = "own-o0-line-model")))] line: Option<&()>,
 ) -> Result<BodyPlan<'p>, String> {
     if line.is_some() && transport != ScalarTransport::Register6 {
         return Err(err("line source retains original six-word transport"));
@@ -83,11 +83,11 @@ fn plan_body_mode<'p>(
         .functions
         .get(function)
         .ok_or_else(|| err("original function absent"))?;
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "own-o0-line-model")))]
     if line.is_some() {
-        return Err(err("line mode is test-only"));
+        return Err(err("line mode requires explicit model feature"));
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-line-model"))]
     if let Some(line) = line
         && (!std::ptr::eq(proof, line.plan().ordinary)
             || !std::ptr::eq(source, line.frame(function)?.source))
@@ -238,9 +238,9 @@ fn plan_body_mode<'p>(
             BodyBlock { steps, tail }
         });
     }
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "own-o0-line-model")))]
     let scratch_words = p.scratch;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-line-model"))]
     let scratch_words = if let Some(line) = line {
         p.scratch.max(line.scratch_words(function)?)
     } else {
@@ -552,7 +552,7 @@ fn emit_raw(
 ) -> Result<RawWideEmission, String> {
     Ok(emit_raw_mode(proof, bodies, abi, transport, None)?.0)
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-line-model"))]
 pub(super) fn emit_line_scalar(
     line: &ScalarLine<'_>,
 ) -> Result<(RawWideEmission, BTreeMap<usize, ContractEmission>), String> {
@@ -585,8 +585,8 @@ fn emit_raw_mode(
     bodies: &BTreeMap<usize, BodyPlan<'_>>,
     abi: &WideCallCatalog<'_>,
     transport: ScalarTransport,
-    #[cfg(test)] line: Option<&ScalarLine<'_>>,
-    #[cfg(not(test))] line: Option<&()>,
+    #[cfg(any(test, feature = "own-o0-line-model"))] line: Option<&ScalarLine<'_>>,
+    #[cfg(not(any(test, feature = "own-o0-line-model")))] line: Option<&()>,
 ) -> Result<(RawWideEmission, BTreeMap<usize, ContractEmission>), String> {
     if line.is_some() && transport != ScalarTransport::Register6 {
         return Err(err("line emitter retains original six-word transport"));
@@ -597,13 +597,13 @@ fn emit_raw_mode(
     let mut relocatable = Vec::new();
     let mut metadata = BTreeMap::new();
     let mut local_sites = BTreeMap::new();
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "own-o0-line-model")))]
     if line.is_some() {
-        return Err(err("line mode is test-only"));
+        return Err(err("line mode requires explicit model feature"));
     }
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "own-o0-line-model")))]
     let contracts = BTreeMap::new();
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-line-model"))]
     let mut contracts = BTreeMap::new();
     for (&id, body) in bodies {
         let frame = abi.frame(id).ok_or_else(|| err("exact frame absent"))?;
@@ -655,7 +655,7 @@ fn emit_raw_mode(
                 .store(parameter.received_in, register)
                 .map_err(asm_err)?;
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "own-o0-line-model"))]
         if let Some(line) = line {
             let guard = guard_entry(&mut emit, line, id, frame)?;
             if guard.function != id

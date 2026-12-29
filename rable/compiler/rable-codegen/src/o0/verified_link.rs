@@ -3,12 +3,12 @@
 //! runtime replacement, public build route, or arbitrary symbol/path input.
 //! A role-bound relocation object remains pending until the existing
 //! linked-image binders and every independent resource history accept it.
+pub(super) use super::reloc_object::word;
 use super::reloc_object::{
     CHECKED_COMPANION_IMPORT, CallSite, Definition, Flavor, Import, RelocObject, RelocText,
     RuntimeImport, Signature, Word,
 };
 use super::scalar_wide_object::{RelocationView, relocation_view};
-use super::word_width::{Signedness, Width, WordKind};
 use rable_logic::{VerifiedProgram, canonical_resource::VerifiedCanonicalResource};
 use rable_mir::resource_execution::{
     self as ex, CanonicalFramePlan, CanonicalInstruction, lower_canonical,
@@ -16,45 +16,6 @@ use rable_mir::resource_execution::{
 use rable_mir::resource_program::{ResultMode, ScalarType};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-pub(super) fn word(kind: WordKind) -> Word {
-    use Signedness::*;
-    use Width::*;
-    match kind {
-        WordKind::Bool => Word::Bool,
-        WordKind::Integer {
-            width: W8,
-            sign: Unsigned,
-        } => Word::U8,
-        WordKind::Integer {
-            width: W16,
-            sign: Unsigned,
-        } => Word::U16,
-        WordKind::Integer {
-            width: W32,
-            sign: Unsigned,
-        } => Word::U32,
-        WordKind::Integer {
-            width: W64,
-            sign: Unsigned,
-        } => Word::U64,
-        WordKind::Integer {
-            width: W8,
-            sign: Signed,
-        } => Word::I8,
-        WordKind::Integer {
-            width: W16,
-            sign: Signed,
-        } => Word::I16,
-        WordKind::Integer {
-            width: W32,
-            sign: Signed,
-        } => Word::I32,
-        WordKind::Integer {
-            width: W64,
-            sign: Signed,
-        } => Word::I64,
-    }
-}
 fn resource_word(t: ScalarType) -> Word {
     match t {
         ScalarType::U8 => Word::U8,

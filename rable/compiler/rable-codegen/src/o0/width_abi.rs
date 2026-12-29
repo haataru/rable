@@ -127,7 +127,7 @@ impl<'p> WideFrame<'p> {
             ScalarTransport::Register6,
         )
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-line-model"))]
     pub(super) fn from_line(
         line: &super::line_callback_plan::ScalarLine<'p>,
         id: usize,
@@ -288,7 +288,7 @@ impl<'p> WideFrame<'p> {
         self.local_kind(local)?;
         self.slot(local)
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-line-model"))]
     pub(super) fn scratch(&self, index: usize) -> Result<StackSlot, String> {
         if index >= self.scratch_words {
             return Err(err("scratch outside role bank"));

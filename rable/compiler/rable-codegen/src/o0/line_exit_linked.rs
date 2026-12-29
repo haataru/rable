@@ -23,6 +23,12 @@ use rable_mir::pure_line_io as line;
 use rable_semantics::{
     Stdin, bounded_line_reference::ReadOutcome, model_linux_pure_line_stdio_elf,
 };
+use std::{
+    collections::BTreeSet,
+    fs,
+    os::unix::fs::{FileExt, MetadataExt, PermissionsExt},
+    path::PathBuf,
+};
 type R<T> = Result<T, String>;
 const MAIN: &str = "rable_main";
 const FUEL: u64 = 5_000_000;
@@ -294,36 +300,7 @@ impl<'p> Caller<'p> {
         {
             return Err(err("actual static linked line image shape differs"));
         }
-        let symbol = |name: &str| -> R<_> {
-            let mut symbols = file.symbols().filter(|s| s.name() == Ok(name));
-            let s = symbols
-                .next()
-                .ok_or_else(|| err("exact linked symbol absent"))?;
-            if symbols.next().is_some()
-                || !s.is_global()
-                || !s.is_definition()
-                || s.kind() != SymbolKind::Text
-                || s.size() == 0
-            {
-                return Err(err("exact linked symbol ambiguous"));
-            }
-            let sec = file
-                .section_by_index(
-                    s.section_index()
-                        .ok_or_else(|| err("exact linked symbol outside section"))?,
-                )
-                .map_err(|why| why.to_string())?;
-            if sec.kind() != SectionKind::Text {
-                return Err(err("linked fixed symbol outside text"));
-            }
-            Ok((
-                s.address(),
-                sec.data_range(s.address(), s.size())
-                    .map_err(|why| why.to_string())?
-                    .ok_or_else(|| err("exact linked symbol bytes absent"))?,
-            ))
-        };
-        let (base, actual) = symbol(MAIN)?;
+        let (base, actual) = symbol(&file, MAIN)?;
         let mut text = self.projection.text.clone();
         if actual.len() != text.len() {
             return Err(err("actual linked caller extent differs"));
@@ -334,7 +311,7 @@ impl<'p> Caller<'p> {
             if sig != c.signature || actual[c.opcode_offset] != 0xe8 {
                 return Err(err("actual linked call shape differs"));
             }
-            let (target, _) = symbol(name)?;
+            let (target, _) = symbol(&file, name)?;
             let next = base
                 .checked_add(c.next_offset as u64)
                 .ok_or_else(|| err("linked call extent overflow"))?;
@@ -347,6 +324,107 @@ impl<'p> Caller<'p> {
         }
         Ok(())
     }
+}
+fn symbol<'a>(file: &ElfFile64<'a, object_reader::Endianness>, name: &str) -> R<(u64, &'a [u8])> {
+    let mut symbols = file.symbols().filter(|s| s.name() == Ok(name));
+    let s = symbols
+        .next()
+        .ok_or_else(|| err("exact linked symbol absent"))?;
+    if symbols.next().is_some()
+        || !s.is_global()
+        || !s.is_definition()
+        || s.kind() != SymbolKind::Text
+        || s.size() == 0
+    {
+        return Err(err("exact linked symbol ambiguous"));
+    }
+    let sec = file
+        .section_by_index(
+            s.section_index()
+                .ok_or_else(|| err("exact linked symbol outside section"))?,
+        )
+        .map_err(|why| why.to_string())?;
+    if sec.kind() != SectionKind::Text {
+        return Err(err("linked fixed symbol outside text"));
+    }
+    Ok((
+        s.address(),
+        sec.data_range(s.address(), s.size())
+            .map_err(|why| why.to_string())?
+            .ok_or_else(|| err("exact linked symbol bytes absent"))?,
+    ))
+}
+fn bind_runtime(image: &[u8], runtime: &[u8]) -> R<()> {
+    crate::buffer_link::validate_object(
+        runtime,
+        &BTreeSet::new(),
+        &crate::io_link::IO_FUNCTIONS.map(|(name, _)| name).into(),
+    )?;
+    let object =
+        ElfFile64::<object_reader::Endianness>::parse(runtime).map_err(|why| why.to_string())?;
+    let linked =
+        ElfFile64::<object_reader::Endianness>::parse(image).map_err(|why| why.to_string())?;
+    for (name, _) in crate::io_link::IO_FUNCTIONS {
+        let (base, body) = symbol(&object, name)?;
+        let original = object
+            .symbols()
+            .find(|s| s.name() == Ok(name))
+            .ok_or_else(|| err("original runtime symbol absent"))?;
+        let section = object
+            .section_by_index(
+                original
+                    .section_index()
+                    .ok_or_else(|| err("runtime text section absent"))?,
+            )
+            .map_err(|why| why.to_string())?;
+        let from = base
+            .checked_sub(section.address())
+            .ok_or_else(|| err("runtime symbol extent"))?;
+        let end = from
+            .checked_add(body.len() as u64)
+            .ok_or_else(|| err("runtime symbol extent"))?;
+        if section
+            .relocations()
+            .any(|(offset, _)| offset >= from && offset < end)
+            || symbol(&linked, name)?.1 != body
+        {
+            return Err(err("actual linked fixed runtime text differs"));
+        }
+    }
+    let (entry, startup) = symbol(&linked, "_start")?;
+    let (main, _) = symbol(&linked, MAIN)?;
+    let delta = i32::try_from(i128::from(main) - i128::from(entry) - 5)
+        .map_err(|_| err("startup call span"))?;
+    let mut expected = [
+        0xe8, 0, 0, 0, 0, 0x48, 0x89, 0xc7, 0xb8, 0x3c, 0, 0, 0, 0x0f, 0x05, 0x0f, 0x0b,
+    ];
+    expected[1..5].copy_from_slice(&delta.to_le_bytes());
+    if entry != linked.entry() || startup != expected {
+        return Err(err("actual fixed startup bytes or entry differs"));
+    }
+    Ok(())
+}
+
+fn incomplete_read(image: &[u8], diagnostic: &str) -> R<()> {
+    let linked =
+        ElfFile64::<object_reader::Endianness>::parse(image).map_err(|why| why.to_string())?;
+    let (base, read) = symbol(&linked, "rable_io_read_byte")?;
+    let Some(address) = diagnostic
+        .strip_prefix("stream read schedule exhausted (inconclusive) at 0x")
+        .and_then(|tail| tail.strip_suffix(" (Syscall)"))
+    else {
+        return Err(err("unexpected incomplete original line read diagnostic"));
+    };
+    let pc =
+        u64::from_str_radix(address, 16).map_err(|_| err("invalid missing-read syscall PC"))?;
+    let offset = pc
+        .checked_sub(base)
+        .and_then(|n| usize::try_from(n).ok())
+        .ok_or_else(|| err("missing-read syscall outside fixed runtime"))?;
+    if read.get(offset..offset.saturating_add(2)) != Some(&[0x0f, 0x05]) {
+        return Err(err("missing-read syscall outside fixed runtime"));
+    }
+    Ok(())
 }
 pub(super) fn schedule(line: &str) -> R<Vec<ReadOutcome>> {
     let (hex, end) = line
@@ -378,17 +456,21 @@ fn validate(
     caller: &Caller<'_>,
     companion: &Companion<'_>,
     image: &[u8],
-) -> R<usize> {
+) -> R<OwnO0LineStdioModelReport> {
     caller.bind(proof, companion, image)?;
     let abi = plan_line(LineProfile::Exit(proof))?;
     let source = super::line_callback_plan::prepare(Source::Exit(proof))?;
     let entry = crate::pure_byte_io::helper_entry(image)?;
-    if model_linux_pure_line_stdio_elf(image, FUEL, &[]).is_ok()
-        || model_linux_pure_line_stdio_elf(image, FUEL, &[Stdin::Byte(88)]).is_ok()
-    {
-        return Err(err("incomplete original reads fabricated terminal"));
+    for reads in [&[][..], &[Stdin::Byte(88)][..]] {
+        let diagnostic = match model_linux_pure_line_stdio_elf(image, FUEL, reads) {
+            Err(value) => value,
+            Ok(_) => return Err(err("incomplete original reads fabricated terminal")),
+        };
+        incomplete_read(image, &diagnostic)?;
     }
     let mut count = 0;
+    let mut work = 0u64;
+    let mut exits = BTreeSet::new();
     for row in include_str!("../line_schedules.tsv").lines() {
         let replies = schedule(row)?;
         let expected = source.observe(&replies)?;
@@ -426,12 +508,127 @@ fn validate(
                 call.check_result(c.status, c.value)?;
             }
         }
+        work = work
+            .checked_add(model.stream.elf.instructions)
+            .ok_or_else(|| err("decoded line instruction count overflow"))?;
+        exits.insert(model.stream.elf.exit);
         count += 1;
     }
     if count != 1863 {
         return Err(err("original line corpus count differs"));
     }
-    Ok(count)
+    Ok(OwnO0LineStdioModelReport {
+        modeled_complete_cases: count,
+        modeled_incomplete_cases: 2,
+        modeled_callback_returns: count * 2,
+        modeled_instructions: work,
+        modeled_exit_codes: exits.into_iter().collect(),
+    })
+}
+
+/// Finite same-linked-image evidence for the admitted scalar LineStdio shape.
+/// No native process, user output path, executable capability, or fallback.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OwnO0LineStdioModelReport {
+    pub modeled_complete_cases: usize,
+    pub modeled_incomplete_cases: usize,
+    pub modeled_callback_returns: usize,
+    pub modeled_instructions: u64,
+    pub modeled_exit_codes: Vec<u8>,
+}
+struct HeldImage {
+    directory: tempfile::TempDir,
+    path: PathBuf,
+    file: fs::File,
+    bytes: Vec<u8>,
+    device: u64,
+    inode: u64,
+}
+fn read_held(file: &fs::File) -> R<Vec<u8>> {
+    let m = file.metadata().map_err(|why| why.to_string())?;
+    if !m.is_file() || m.len() == 0 || m.len() > 16 * 1024 * 1024 {
+        return Err(err("private linked file extent differs"));
+    }
+    let mut bytes = vec![0; m.len() as usize];
+    file.read_exact_at(&mut bytes, 0)
+        .map_err(|why| why.to_string())?;
+    let end = file.metadata().map_err(|why| why.to_string())?;
+    if (end.dev(), end.ino(), end.len()) != (m.dev(), m.ino(), m.len()) {
+        return Err(err("private linked inode changed during read"));
+    }
+    Ok(bytes)
+}
+impl HeldImage {
+    fn new(caller: &Caller<'_>, companion: &Companion<'_>, runtime: &[u8]) -> R<Self> {
+        let directory = tempfile::tempdir().map_err(|why| why.to_string())?;
+        let output = directory.path().join("model-only-own-line");
+        crate::link_parts_with_helper(
+            caller.object.bytes(),
+            None,
+            Some(runtime),
+            Some(companion.object()),
+            &output,
+        )?;
+        let path = fs::canonicalize(&output).map_err(|why| why.to_string())?;
+        let file = fs::File::open(&path).map_err(|why| why.to_string())?;
+        file.set_permissions(fs::Permissions::from_mode(0o400))
+            .map_err(|why| why.to_string())?;
+        let m = file.metadata().map_err(|why| why.to_string())?;
+        let bytes = read_held(&file)?;
+        let held = Self {
+            directory,
+            path,
+            file,
+            bytes,
+            device: m.dev(),
+            inode: m.ino(),
+        };
+        held.check()?;
+        Ok(held)
+    }
+    fn check(&self) -> R<()> {
+        for m in [fs::symlink_metadata(&self.path), self.file.metadata()] {
+            let m = m.map_err(|why| why.to_string())?;
+            if !m.is_file()
+                || m.dev() != self.device
+                || m.ino() != self.inode
+                || m.permissions().mode() & 0o7777 != 0o400
+                || m.len() != self.bytes.len() as u64
+            {
+                return Err(err("private linked model inode/mode differs"));
+            }
+        }
+        if self.path.parent()
+            != Some(
+                fs::canonicalize(self.directory.path())
+                    .map_err(|why| why.to_string())?
+                    .as_path(),
+            )
+            || fs::canonicalize(&self.path).map_err(|why| why.to_string())? != self.path
+            || read_held(&self.file)? != self.bytes
+        {
+            return Err(err("private linked model bytes/path differs"));
+        }
+        Ok(())
+    }
+}
+
+/// Explicit admitted proof-bound LineStdio model; never uses legacy lowering.
+#[cfg(feature = "own-o0-line-model")]
+pub fn validate_experimental_own_line_stdio(
+    proof: &LineExitProof,
+) -> Result<OwnO0LineStdioModelReport, super::experimental::OwnO0Error> {
+    use super::experimental::OwnO0Error;
+    let companion = Companion::build(Source::Exit(proof)).map_err(OwnO0Error::RouteRejected)?;
+    let caller = Caller::build(proof, &companion).map_err(OwnO0Error::RouteRejected)?;
+    let runtime = crate::io_link::compile_runtime().map_err(OwnO0Error::BindingRejected)?;
+    let held =
+        HeldImage::new(&caller, &companion, &runtime).map_err(OwnO0Error::BindingRejected)?;
+    bind_runtime(&held.bytes, &runtime).map_err(OwnO0Error::BindingRejected)?;
+    let report =
+        validate(proof, &caller, &companion, &held.bytes).map_err(OwnO0Error::ModelRejected)?;
+    held.check().map_err(OwnO0Error::BindingRejected)?;
+    Ok(report)
 }
 #[cfg(test)]
 mod tests {
@@ -457,19 +654,17 @@ mod tests {
         let p = proof(src);
         let companion = Companion::build(Source::Exit(&p)).unwrap();
         let caller = Caller::build(&p, &companion).unwrap();
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("line-model-data");
         let runtime = crate::io_link::compile_runtime().unwrap();
-        crate::link_parts_with_helper(
-            caller.object.bytes(),
-            None,
-            Some(&runtime),
-            Some(companion.object()),
-            &path,
-        )
-        .unwrap();
-        let image = std::fs::read(path).unwrap();
-        assert_eq!(validate(&p, &caller, &companion, &image).unwrap(), 1863);
+        let held = HeldImage::new(&caller, &companion, &runtime).unwrap();
+        bind_runtime(&held.bytes, &runtime).unwrap();
+        assert_eq!(
+            validate(&p, &caller, &companion, &held.bytes)
+                .unwrap()
+                .modeled_complete_cases,
+            1863
+        );
+        held.check().unwrap();
+        let image = held.bytes.clone();
         let f = ElfFile64::<object_reader::Endianness>::parse(&*image).unwrap();
         let main = f.symbols().find(|s| s.name() == Ok(MAIN)).unwrap();
         let section = f.section_by_index(main.section_index().unwrap()).unwrap();

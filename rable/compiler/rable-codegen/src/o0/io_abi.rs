@@ -1,14 +1,26 @@
 //! Source-only checked caller ABI for existing byte, line and fixed-prefix
 //! I/O profiles. These are original proof-bound transport/staging plans,
 //! not new I/O authorities. No runtime, relocation, publication or host code.
+#[cfg(any(test, feature = "own-o0-line-model"))]
+use super::asm::FrameLayout;
+#[cfg(any(test, feature = "own-o0-prefix-model"))]
+use super::file_prefix_lower::{PrefixPlan, Tail};
 use super::{
-    asm::{FrameLayout, Register, StackSlot},
-    byte_stdio_lower::{ByteStdioPlan, EffectSite},
-    file_prefix_lower::{self as prefix, Action, PrefixPlan, ReadRole, ReadyBinding, Tail},
+    asm::{Register, StackSlot},
     word_width::WordKind,
 };
-use rable_logic::{LineExitProof, LineReportStatusProof, REPORT_WRITE_FAILED, VerifiedProgram};
-use rable_mir::{Function, Ty, pure_line_io as line};
+#[cfg(test)]
+use super::{
+    byte_stdio_lower::{ByteStdioPlan, EffectSite},
+    file_prefix_lower::{self as prefix, Action, ReadRole, ReadyBinding},
+};
+#[cfg(test)]
+use rable_logic::LineReportStatusProof;
+#[cfg(any(test, feature = "own-o0-line-model"))]
+use rable_logic::{LineExitProof, REPORT_WRITE_FAILED, VerifiedProgram};
+#[cfg(any(test, feature = "own-o0-line-model"))]
+use rable_mir::pure_line_io as line;
+use rable_mir::{Function, Ty};
 use std::collections::BTreeSet;
 
 type R<T> = Result<T, String>;
@@ -18,9 +30,22 @@ fn err(why: &str) -> String {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum SourceWord {
+    #[cfg(any(test, feature = "own-o0-prefix-model"))]
     Local(usize),
+    #[cfg(any(test, feature = "own-o0-line-model"))]
     LineLane(usize),
+    #[cfg(any(test, feature = "own-o0-line-model"))]
     Literal(u64),
+}
+#[cfg(any(test, feature = "own-o0-prefix-model"))]
+impl SourceWord {
+    pub(super) fn local(self) -> R<usize> {
+        match self {
+            Self::Local(id) => Ok(id),
+            #[cfg(any(test, feature = "own-o0-line-model"))]
+            _ => Err(err("prefix arg source differs")),
+        }
+    }
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Argument {
@@ -38,9 +63,12 @@ pub(super) struct CallAbi<'p> {
     pub(super) args: Vec<Argument>,
     pub(super) result: WordKind,
     pub(super) result_max: u64,
+    #[cfg(any(test, feature = "own-o0-line-model"))]
     prefix_limit: Option<u64>,
+    #[cfg(any(test, feature = "own-o0-line-model"))]
     line_tuple: bool,
 }
+#[cfg(any(test, feature = "own-o0-line-model"))]
 impl CallAbi<'_> {
     /// All source operands are staged before installing any ABI register.
     /// No high bits are repaired. Both full result words are checked before
@@ -113,11 +141,14 @@ fn call_abi<'p>(
         args,
         result: WordKind::from_ty(&result).map_err(|why| format!("{why:?}"))?,
         result_max,
+        #[cfg(any(test, feature = "own-o0-line-model"))]
         prefix_limit: None,
+        #[cfg(any(test, feature = "own-o0-line-model"))]
         line_tuple: false,
     })
 }
 
+#[cfg(test)]
 pub(super) fn byte_callback<'p>(plan: &ByteStdioPlan<'p>) -> R<CallAbi<'p>> {
     let cb = plan.callback();
     let callbacks = plan
@@ -157,6 +188,7 @@ pub(super) fn byte_callback<'p>(plan: &ByteStdioPlan<'p>) -> R<CallAbi<'p>> {
 
 /// The private conditional prefix wrapper is not a VerifiedProgram or a
 /// freely selectable ordinary object. Keep its exact conditional proof.
+#[cfg(any(test, feature = "own-o0-prefix-model"))]
 pub(super) fn prefix_callback<'p>(plan: &PrefixPlan<'p>) -> R<CallAbi<'p>> {
     let ready = plan
         .blocks()
@@ -187,7 +219,7 @@ pub(super) fn prefix_callback<'p>(plan: &PrefixPlan<'p>) -> R<CallAbi<'p>> {
             Ok((SourceWord::Local(id), stage))
         })
         .collect::<R<Vec<_>>>()?;
-    let mut abi = call_abi(
+    let abi = call_abi(
         cb.entries().wrapper,
         binding.wrapper,
         &[Ty::U64, Ty::U64, Ty::U64],
@@ -195,12 +227,17 @@ pub(super) fn prefix_callback<'p>(plan: &PrefixPlan<'p>) -> R<CallAbi<'p>> {
         u64::from(rable_mir::pure_prefix_continuation::MAX_APPLICATION_STATUS),
         &sources,
     )?;
-    abi.prefix_limit = Some(binding.limit);
+    #[cfg(any(test, feature = "own-o0-line-model"))]
+    let abi = CallAbi {
+        prefix_limit: Some(binding.limit),
+        ..abi
+    };
     Ok(abi)
 }
 
 /// Complete Ready predicate on actual frame words. These are observations
 /// from the original role slots, not a reconstruction of bytes from proof.
+#[cfg(test)]
 pub(super) fn check_ready(binding: ReadyBinding, roles: &[u64]) -> R<[u64; 3]> {
     let get = |id| {
         roles
@@ -229,12 +266,14 @@ pub(super) fn check_ready(binding: ReadyBinding, roles: &[u64]) -> R<[u64; 3]> {
     Ok(words)
 }
 
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct BufferObservation {
     pub(super) token: u64,
     pub(super) cap: u64,
     pub(super) len: u64,
 }
+#[cfg(test)]
 impl BufferObservation {
     pub(super) fn exact(self, cap: u64, len: u64) -> bool {
         self.cap == cap
@@ -247,11 +286,13 @@ impl BufferObservation {
             }
     }
 }
+#[cfg(test)]
 pub(super) fn live_file(token: u64) -> bool {
     token > i64::MIN as u64
 }
 /// Read-into uses actual append-at-end behavior of the existing runtime.
 /// No synthetic push, raw pointer, descriptor substitution or growth.
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct ReadGuard {
     file: u64,
@@ -259,6 +300,7 @@ pub(super) struct ReadGuard {
     peer: BufferObservation,
     requested: u64,
 }
+#[cfg(test)]
 impl ReadGuard {
     pub(super) fn before(
         plan: &PrefixPlan<'_>,
@@ -368,6 +410,7 @@ impl ReadGuard {
         Ok((actual, status))
     }
 }
+#[cfg(test)]
 pub(super) fn close_file(before: u64, raw: u64, after: u64) -> R<bool> {
     if !live_file(before) || after != 0 {
         return Err(err("consuming close did not clear exact descriptor"));
@@ -375,11 +418,14 @@ pub(super) fn close_file(before: u64, raw: u64, after: u64) -> R<bool> {
     prefix::decode_close(raw)
 }
 
+#[cfg(any(test, feature = "own-o0-line-model"))]
 #[derive(Clone, Copy, Debug)]
 pub(super) enum LineProfile<'p> {
     Exit(&'p LineExitProof),
+    #[cfg(test)]
     Report(&'p LineReportStatusProof),
 }
+#[cfg(any(test, feature = "own-o0-line-model"))]
 #[derive(Debug)]
 pub(super) struct LineAbi<'p> {
     pub(super) proof: LineProfile<'p>,
@@ -391,9 +437,11 @@ pub(super) struct LineAbi<'p> {
 }
 /// Exact existing normalized graph entry: immutable completed four-word
 /// line tuple, selector if report, Boolean inspection before every value.
+#[cfg(any(test, feature = "own-o0-line-model"))]
 pub(super) fn plan_line<'p>(proof: LineProfile<'p>) -> R<LineAbi<'p>> {
     let (ordinary, report) = match proof {
         LineProfile::Exit(p) => (p.checked_ordinary()?, false),
+        #[cfg(test)]
         LineProfile::Report(p) => (p.checked_ordinary()?, true),
     };
     let entry = rable_mir::freestanding_scalar_entry(ordinary.program(), "main")?;
@@ -459,6 +507,7 @@ pub(super) fn plan_line<'p>(proof: LineProfile<'p>) -> R<LineAbi<'p>> {
     })
 }
 
+#[cfg(any(test, feature = "own-o0-line-model"))]
 pub(super) fn checked_query(call: &CallAbi<'_>, status: u64, value: u64) -> R<()> {
     if call
         .args
@@ -472,6 +521,7 @@ pub(super) fn checked_query(call: &CallAbi<'_>, status: u64, value: u64) -> R<()
 }
 /// Completed framing words come from actual reads; each active octet
 /// occupies its original position, and inactive suffix is zero.
+#[cfg(any(test, feature = "own-o0-line-model"))]
 pub(super) fn check_line_tuple(words: [u64; 4]) -> R<()> {
     let [lo, hi, used, kind] = words;
     if used > 16
@@ -495,6 +545,7 @@ pub(super) fn check_line_tuple(words: [u64; 4]) -> R<()> {
 /// A successful report write uses exactly the active extent; a failed write
 /// is terminal and never authorizes emitting later bytes. This returns the
 /// next selected byte and leaves scheduling to the existing model/caller.
+#[cfg(test)]
 pub(super) fn report_byte(words: [u64; 4], offset: usize) -> R<Option<u8>> {
     let [lo, hi, extent, status] = words;
     if extent > 16 || status >= u64::from(REPORT_WRITE_FAILED) || offset > extent as usize {

@@ -178,7 +178,7 @@ impl<'p> WideCallCatalog<'p> {
         }
         Self::build(proof, entry, scratch, ScalarTransport::Stack32, None)
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-line-model"))]
     pub(super) fn from_line(
         line: &super::line_callback_plan::ScalarLine<'p>,
         scratch: &BTreeMap<usize, usize>,
@@ -200,12 +200,14 @@ impl<'p> WideCallCatalog<'p> {
         entry: usize,
         scratch: &BTreeMap<usize, usize>,
         transport: ScalarTransport,
-        #[cfg(test)] line: Option<&super::line_callback_plan::ScalarLine<'p>>,
-        #[cfg(not(test))] line: Option<&()>,
+        #[cfg(any(test, feature = "own-o0-line-model"))] line: Option<
+            &super::line_callback_plan::ScalarLine<'p>,
+        >,
+        #[cfg(not(any(test, feature = "own-o0-line-model")))] line: Option<&()>,
     ) -> Result<Self, String> {
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "own-o0-line-model")))]
         if line.is_some() {
-            return Err(err("line mode is test-only"));
+            return Err(err("line mode requires explicit model feature"));
         }
         if line.is_some() && transport != ScalarTransport::Register6 {
             return Err(err("line source retains original six-word transport"));
@@ -292,7 +294,7 @@ impl<'p> WideCallCatalog<'p> {
                 let frame = if limit > 6 {
                     WideFrame::new_for_transport(&functions[id], words, staged[id], transport)?
                 } else {
-                    #[cfg(test)]
+                    #[cfg(any(test, feature = "own-o0-line-model"))]
                     {
                         if let Some(line) = line {
                             WideFrame::from_line(line, id, words, staged[id])?
@@ -300,7 +302,7 @@ impl<'p> WideCallCatalog<'p> {
                             WideFrame::from_proof(proof, id, words, staged[id])?
                         }
                     }
-                    #[cfg(not(test))]
+                    #[cfg(not(any(test, feature = "own-o0-line-model")))]
                     {
                         WideFrame::from_proof(proof, id, words, staged[id])?
                     }
@@ -321,7 +323,7 @@ impl<'p> WideCallCatalog<'p> {
                 "stored graph does not close over all original functions",
             ));
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "own-o0-line-model"))]
         if let Some(line) = line {
             let source = &line.plan().calls;
             if source.len() != stored.len()

@@ -14,6 +14,8 @@ mod byte_stdio_model;
 mod call_lower;
 #[cfg(test)]
 mod checked_copy_companion;
+#[cfg(any(test, feature = "own-o0-line-model"))]
+mod checked_scalar_wrapper;
 #[cfg(test)]
 mod conditional_copy_project;
 #[cfg(any(test, feature = "own-o0-experimental"))]
@@ -66,13 +68,13 @@ mod file_fold_observer_adapter;
 mod file_fold_source_trace;
 #[cfg(test)]
 mod file_fold_stack_watch_plan;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-prefix-model"))]
 pub(crate) mod file_prefix_companion;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-prefix-model"))]
 mod file_prefix_emit;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-prefix-model"))]
 mod file_prefix_lower;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-prefix-model"))]
 pub(crate) mod file_prefix_reloc;
 #[cfg(test)]
 mod fixed_exclusive_array;
@@ -124,16 +126,16 @@ mod implicit_stream_loop;
 mod implicit_stream_loop_link;
 #[cfg(test)]
 mod implicit_stream_loop_reloc;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-prefix-model", feature = "own-o0-line-model"))]
 mod io_abi;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-line-model"))]
 mod line_callback_plan;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-line-model"))]
 mod line_callback_scalar;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-line-model"))]
 mod line_contract_emit;
-#[cfg(test)]
-mod line_exit_linked;
+#[cfg(any(test, feature = "own-o0-line-model"))]
+pub(super) mod line_exit_linked;
 #[cfg(test)]
 mod line_report_linked;
 mod loop_artifact;

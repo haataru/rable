@@ -3,9 +3,11 @@
 //! is deliberately not wired into the first u64/bool ABI or public route.
 //! Canonical input validation is distinct from deliberate finite-word
 //! truncation: validating an ABI argument must never repair its high bits.
+#[cfg(any(test, feature = "own-o0-line-model"))]
+use rable_mir::BinOp;
 use rable_mir::Ty;
 #[cfg(test)]
-use rable_mir::{BinOp, UnOp};
+use rable_mir::UnOp;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Width {
@@ -61,7 +63,7 @@ pub(super) enum WordError {
     OutOfRange,
     #[cfg(test)]
     Undefined,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-line-model"))]
     UnsupportedOperation,
 }
 type Result<T> = std::result::Result<T, WordError>;
@@ -145,7 +147,7 @@ impl WordKind {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-line-model"))]
     pub(super) fn decode(self, raw: u64) -> Result<MathValue> {
         if !self.canonical(raw) {
             return Err(WordError::Noncanonical);
@@ -283,7 +285,7 @@ impl WordKind {
     /// Compare mathematical source values. Integer ordering corresponds
     /// to signed or unsigned machine conditions, not whichever register's
     /// 64-bit representation is convenient. Bool allows equality only.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-line-model"))]
     pub(super) fn compare(self, op: BinOp, left: u64, right: u64) -> Result<u64> {
         let result = match (self.decode(left)?, self.decode(right)?) {
             (MathValue::Bool(l), MathValue::Bool(r)) => match op {

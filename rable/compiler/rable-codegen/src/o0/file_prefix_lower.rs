@@ -3,11 +3,13 @@
 //! into VerifiedProgram or a fabricated effect graph. No native object,
 //! new runtime, file path parameter, host access or publication.
 use super::asm::{FrameLayout, StackSlot};
+#[cfg(test)]
+use rable_logic::file_prefix_rule::Reason;
 use rable_logic::{
     file_prefix_composite::{
         CompositeCase, CompositeReturn, PrivatePrefixAbi, VerifiedFilePrefixComposite,
     },
-    file_prefix_rule::{self as rule, CloseOutcome, ExitRule, Reason, Terminal, TransportFailure},
+    file_prefix_rule::{self as rule, CloseOutcome, ExitRule, Terminal, TransportFailure},
     pure_prefix_continuation::TransportStatus,
 };
 use rable_mir::{
@@ -58,12 +60,14 @@ impl Runtime {
         (name, args, 1)
     }
 }
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum OpenReply {
     FileToken(u64),
     HostDenied,
     BadPath,
 }
+#[cfg(test)]
 pub(super) fn decode_open(raw: u64) -> R<OpenReply> {
     if raw > i64::MAX as u64 && raw != i64::MIN as u64 {
         Ok(OpenReply::FileToken(raw))
@@ -75,6 +79,7 @@ pub(super) fn decode_open(raw: u64) -> R<OpenReply> {
         }
     }
 }
+#[cfg(test)]
 pub(super) fn decode_read(raw: u64, requested: u64) -> R<(u64, u8)> {
     if requested == 0 || requested > MAX_PREFIX_BYTES {
         return Err(err("file request outside selected positive extent"));
@@ -89,6 +94,7 @@ pub(super) fn decode_read(raw: u64, requested: u64) -> R<(u64, u8)> {
         }
     }
 }
+#[cfg(test)]
 pub(super) fn decode_close(raw: u64) -> R<bool> {
     match raw {
         0 => Ok(true),
@@ -96,6 +102,7 @@ pub(super) fn decode_close(raw: u64) -> R<bool> {
         _ => Err(err("unexpected close protocol result")),
     }
 }
+#[cfg(test)]
 pub(super) fn decode_application(status: u64, value: u64) -> R<u8> {
     if status != 0 || value > u64::from(MAX_APPLICATION_STATUS) {
         return Err(err("callback application status outside private ABI"));

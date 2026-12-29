@@ -4,12 +4,16 @@
 //! external noncanonical values separately. Data only, no host execution.
 use super::{
     asm::{Condition as C, Label, Register as G, StackSlot},
-    copy_call_abi::{ReturnKind, WirePosition},
-    copy_lower::selected::SelectedBodyPlan,
-    line_callback_plan::{Frame, Predicate, ScalarLine, prepare},
+    line_callback_plan::{Frame, Predicate, ScalarLine},
     width_abi::WideFrame,
     width_emit::Emitter,
     word_width::{MathValue, Signedness, Width, WordKind},
+};
+#[cfg(test)]
+use super::{
+    copy_call_abi::{ReturnKind, WirePosition},
+    copy_lower::selected::SelectedBodyPlan,
+    line_callback_plan::prepare,
 };
 use rable_mir::BinOp;
 type R<T> = Result<T, String>;
@@ -172,6 +176,7 @@ pub(super) fn guard_entry(
 /// scalar formal words, including a body returning a separate hidden record.
 /// Aggregate-formal predicates/guards remain fail-closed; hidden result pointer
 /// transport is the distinct ABI obligation, not a source scalar predicate.
+#[cfg(test)]
 pub(super) fn guard_selected_copy_entry(
     emit: &mut Emitter<'_, '_>,
     plan: &SelectedBodyPlan<'_>,

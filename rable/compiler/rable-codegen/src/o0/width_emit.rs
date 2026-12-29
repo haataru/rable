@@ -166,21 +166,21 @@ enum ScalarSlots<'a, 'p> {
 #[derive(Clone, Copy)]
 enum ScalarProof<'p> {
     Ordinary(&'p VerifiedProgram),
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-prefix-model"))]
     Prefix(&'p rable_logic::file_prefix_composite::PrivatePrefixAbi<'p>),
 }
 impl<'p> ScalarProof<'p> {
     fn program(self) -> &'p rable_mir::Program {
         match self {
             Self::Ordinary(p) => p.program(),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "own-o0-prefix-model"))]
             Self::Prefix(p) => p.program(),
         }
     }
     fn check_proved(self, function: &str, id: u32) -> bool {
         match self {
             Self::Ordinary(p) => p.check_proved(function, id),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "own-o0-prefix-model"))]
             Self::Prefix(p) => p.check_proved(function, id),
         }
     }
@@ -287,7 +287,7 @@ impl<'a, 'p> Emitter<'a, 'p> {
             transport,
         )
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-prefix-model"))]
     pub(super) fn dense_prefix(
         abi: &'p rable_logic::file_prefix_composite::PrivatePrefixAbi<'p>,
         function: &str,
