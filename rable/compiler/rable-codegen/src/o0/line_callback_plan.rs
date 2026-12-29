@@ -489,6 +489,45 @@ impl<'p> ScalarLine<'p> {
                 "original line callback requires unsupported aggregate/control/contract parity",
             ));
         }
+        // Preserve the original scalar frame and stored original call
+        // identities even when this closure is selected by the normal API.
+        if plan
+            .frames
+            .values()
+            .any(|f| !f.nonscalar.is_empty() || f.aggregate_result || f.cyclic)
+        {
+            return Err(err("non-scalar original selected frame"));
+        }
+        for c in &plan.calls {
+            let from = plan
+                .frames
+                .get(&c.caller)
+                .ok_or_else(|| err("original call frame absent"))?;
+            let to = plan
+                .frames
+                .get(&c.callee)
+                .ok_or_else(|| err("original callee frame absent"))?;
+            let Some(Statement::Call {
+                function,
+                args,
+                dest,
+            }) = from
+                .source
+                .blocks
+                .get(c.block)
+                .and_then(|b| b.statements.get(c.statement))
+            else {
+                return Err(err("original stored call statement absent"));
+            };
+            if c.aggregate
+                || *function != to.source.name
+                || *dest != c.destination
+                || !std::ptr::eq(args.as_slice(), c.arguments)
+                || !std::ptr::eq(to.source.requires.as_slice(), c.requires)
+            {
+                return Err(err("original scalar call identity differs"));
+            }
+        }
         Ok(Self { plan })
     }
     pub(super) fn plan(&self) -> &Plan<'p> {

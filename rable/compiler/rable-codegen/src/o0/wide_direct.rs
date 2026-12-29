@@ -85,7 +85,7 @@ fn plan_body_mode<'p>(
         .ok_or_else(|| err("original function absent"))?;
     #[cfg(not(any(test, feature = "own-o0-line-model")))]
     if line.is_some() {
-        return Err(err("line mode is test-only"));
+        return Err(err("line mode requires explicit model feature"));
     }
     #[cfg(any(test, feature = "own-o0-line-model"))]
     if let Some(line) = line
@@ -599,7 +599,7 @@ fn emit_raw_mode(
     let mut local_sites = BTreeMap::new();
     #[cfg(not(any(test, feature = "own-o0-line-model")))]
     if line.is_some() {
-        return Err(err("line mode is test-only"));
+        return Err(err("line mode requires explicit model feature"));
     }
     #[cfg(not(any(test, feature = "own-o0-line-model")))]
     let contracts = BTreeMap::new();

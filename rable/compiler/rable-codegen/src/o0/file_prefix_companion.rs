@@ -664,7 +664,7 @@ impl<'p> Candidate<'p> {
         image: &[u8],
     ) -> R<()> {
         self.check(proof)?;
-        crate::closed_resource_fixture::bind_ordinary_functions(
+        crate::ordinary_text_binding::bind_ordinary_functions(
             self.object(),
             image,
             &self.projection.expected,

@@ -47,8 +47,9 @@ pub(super) fn wrapper_inner(
     let frame = FrameLayout::new(formals.len()).map_err(asm_error)?;
     let mut a = Assembler::new();
     a.prologue(frame).map_err(asm_error)?;
+    let mut homes = std::collections::BTreeSet::new();
     for (i, formal) in formals.iter().enumerate() {
-        if i != formal.position {
+        if i != formal.position || !homes.insert(formal.source_local) {
             return Err(err("wrapper argument source order differs"));
         }
         let register = Register::sysv_argument(i).map_err(asm_error)?;

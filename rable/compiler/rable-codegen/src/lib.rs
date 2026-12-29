@@ -15,6 +15,12 @@ mod mini_path_fixed_plan;
 ))]
 mod o0;
 #[cfg(all(
+    any(test, feature = "own-o0-prefix-model", feature = "own-o0-line-model"),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+mod ordinary_text_binding;
+#[cfg(all(
     feature = "own-o0-experimental",
     target_os = "linux",
     target_arch = "x86_64"
@@ -1411,6 +1417,12 @@ pub use byte_buffer::{
     FileFoldArtifactReport, FileFoldReportArtifact, FilePrefixArtifactReport, build_file_fold_elf,
     build_file_prefix_elf, build_file_report_elf,
 };
+#[cfg(all(
+    feature = "own-o0-prefix-model",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use byte_buffer::{OwnO0FilePrefixModelReport, verify_experimental_own_file_prefix_model};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod io_link;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
