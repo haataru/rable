@@ -63,10 +63,11 @@ pub use o0::experimental_scoped::{
 pub use o0::implicit_file_owner_threshold_link::{
     OwnO0FileBufferModelPolicy, OwnO0FileBufferModelReport,
     OwnO0PathValidFileRuntimeCorrespondence, OwnO0RawFileBufferLinkedArtifact,
-    OwnO0RawFileRuntimeCorrespondence, compile_experimental_own_raw_file_buffer_linked,
-    validate_experimental_own_file_buffer,
+    OwnO0RawFileRuntimeCorrespondence, OwnO0Utf8FileRuntimeCorrespondence,
+    compile_experimental_own_raw_file_buffer_linked, validate_experimental_own_file_buffer,
     validate_experimental_own_path_valid_file_buffer_runtime,
     validate_experimental_own_raw_file_buffer_runtime,
+    validate_experimental_own_utf8_file_buffer_runtime,
 };
 #[cfg(all(
     feature = "own-o0-scalar-stream-model",
