@@ -8,7 +8,7 @@ use super::{
     },
     typed_text_loan_emit::{Kind, Operand, Symbol, When},
     typed_text_loan_reloc::Candidate,
-    typed_vector_validate::Retained,
+    typed_vector_retained::Retained,
 };
 use rable_logic::{
     TextMachineConversion, prepare_composed_text_append_layout, prepare_composed_text_graph,

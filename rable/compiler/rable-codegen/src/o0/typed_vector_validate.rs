@@ -1,21 +1,14 @@
 //! Independent model-only acceptance for fixed own-O0 composed typed Vec.
 //! Uses the unchanged source/byte correspondence and actual x86 observer;
 //! never runs the linked output or changes the runtime or public profiles.
+use super::typed_vector_retained::{FUEL, IMAGE_LIMIT, Retained};
 use crate::composed_typed_compare::{self as compare, CompleteObservation};
 use rable_logic::PreparedComposedTypedMachineLayout;
 use rable_semantics::{
     ComposedTypedEvent, ComposedTypedFixturePlan, ComposedTypedObservation, ComposedTypedPhase,
     ResourceFixtureAllocation as A, ResourceFixturePrimitive as P, model_closed_composed_typed_elf,
 };
-use std::{
-    fs::{self, File},
-    io::Read,
-    os::unix::fs::{MetadataExt, PermissionsExt},
-    path::PathBuf,
-};
 
-const FUEL: u64 = 5_000_000;
-const IMAGE_LIMIT: u64 = 16 * 1024 * 1024;
 const RECORD: &str =
     include_str!("../../../rable-logic/tests/fixtures/typed_sample_fresh_take_return.rb");
 const FRESH: &str = include_str!("../../../../examples/closed-typed-sequence/fresh-owner.rb");
@@ -73,92 +66,6 @@ impl Fixture {
             [A::Available, A::Denied, ..] if self != Self::Repeated => Some((self.code(), 2, 4)),
             _ => None,
         }
-    }
-}
-
-/// Owns the originally linked regular file, retains a directory and an open
-/// inode, and permits only read-only comparison. There is no path getter or
-/// model-to-execution conversion. For every history, read the held inode and
-/// check the directory entry independently both before and after the model.
-pub(super) struct Retained {
-    directory: tempfile::TempDir,
-    directory_file: File,
-    path: PathBuf,
-    file: File,
-    pub(super) bytes: Vec<u8>,
-}
-impl Retained {
-    pub(super) fn link(object: &[u8], runtime: &[u8]) -> R<Self> {
-        let directory = tempfile::tempdir().map_err(|e| e.to_string())?;
-        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700))
-            .map_err(|e| e.to_string())?;
-        let directory_file = File::open(directory.path()).map_err(|e| e.to_string())?;
-        let path = directory.path().join("private-own-o0-typed-vector-model");
-        if path.exists() {
-            return Err(err("unexpected preexisting output"));
-        }
-        crate::link_parts(object, Some(runtime), None, &path)?;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).map_err(|e| e.to_string())?;
-        let file = File::open(&path).map_err(|e| e.to_string())?;
-        let metadata = file.metadata().map_err(|e| e.to_string())?;
-        if metadata.len() == 0 || metadata.len() > IMAGE_LIMIT {
-            return Err(err("original retained image length outside bound"));
-        }
-        let mut bytes = Vec::new();
-        (&file)
-            .take(IMAGE_LIMIT + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|e| e.to_string())?;
-        let this = Self {
-            directory,
-            directory_file,
-            path,
-            file,
-            bytes,
-        };
-        this.check()?;
-        Ok(this)
-    }
-    pub(super) fn check(&self) -> R<()> {
-        let dir = self.directory_file.metadata().map_err(|e| e.to_string())?;
-        let named_dir = fs::symlink_metadata(self.directory.path()).map_err(|e| e.to_string())?;
-        let held = self.file.metadata().map_err(|e| e.to_string())?;
-        let named = fs::symlink_metadata(&self.path).map_err(|e| e.to_string())?;
-        if !dir.is_dir()
-            || !named_dir.is_dir()
-            || dir.dev() != named_dir.dev()
-            || dir.ino() != named_dir.ino()
-            || named_dir.mode() & 0o7777 != 0o700
-            || !held.is_file()
-            || !named.is_file()
-            || held.dev() != named.dev()
-            || held.ino() != named.ino()
-            || held.nlink() != 1
-            || named.nlink() != 1
-            || named.mode() & 0o7777 != 0o400
-            || held.len() != self.bytes.len() as u64
-            || held.len() == 0
-            || held.len() > IMAGE_LIMIT
-        {
-            return Err(err("retained directory, inode, mode or length differs"));
-        }
-        let mut actual = vec![0; self.bytes.len()];
-        std::os::unix::fs::FileExt::read_exact_at(&self.file, &mut actual, 0)
-            .map_err(|e| e.to_string())?;
-        if actual != self.bytes {
-            return Err(err("retained original bytes changed"));
-        }
-        Ok(())
-    }
-    fn observe(
-        &self,
-        desc: &ComposedTypedFixturePlan,
-        schedule: &[A],
-    ) -> R<ComposedTypedObservation> {
-        self.check()?;
-        let result = model_closed_composed_typed_elf(&self.bytes, FUEL, desc, schedule);
-        self.check()?;
-        result
     }
 }
 

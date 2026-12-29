@@ -233,8 +233,14 @@ mod typed_text_loan_emit;
 mod typed_text_loan_reloc;
 #[cfg(any(test, feature = "own-o0-effects-experimental"))]
 mod typed_vector_emit;
+#[cfg(feature = "own-o0-typed-vector-model")]
+pub(super) mod typed_vector_model;
 #[cfg(any(test, feature = "own-o0-effects-experimental"))]
 mod typed_vector_reloc;
+#[cfg(any(test, feature = "own-o0-typed-vector-model"))]
+mod typed_vector_retained;
+#[cfg(feature = "own-o0-typed-vector-model")]
+mod typed_vector_runtime_binding;
 #[cfg(test)]
 mod typed_vector_validate;
 mod validate;
