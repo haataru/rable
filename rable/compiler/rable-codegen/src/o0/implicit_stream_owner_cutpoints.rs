@@ -530,7 +530,7 @@ mod normal {
             io,
             held,
         } = checked_model_candidate(proof, policy)?;
-        let (bytes, readback) = held
+        let ClosedReadback { bytes, readback } = held
             .readback_and_close()
             .map_err(OwnO0Error::BindingRejected)?;
         let buffer = buffer.into_boxed_slice();

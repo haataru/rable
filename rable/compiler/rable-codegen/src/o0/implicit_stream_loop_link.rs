@@ -57,6 +57,12 @@ struct Retained {
     id: Identity,
     bytes: Vec<u8>,
 }
+#[cfg(feature = "own-o0-scalar-stream-model")]
+struct ClosedReadback {
+    bytes: Box<[u8]>,
+    readback: Box<[u8]>,
+}
+
 impl Retained {
     fn link(c: &Candidate<'_>, buffer: &[u8], io_runtime: &[u8]) -> R<Self> {
         c.validate_fixed_runtime(buffer, io_runtime)?;
@@ -159,7 +165,7 @@ impl Retained {
     /// Read the same held original one last time, verify its whole inode
     /// identity, and remove private link storage before data can leave.
     #[cfg(feature = "own-o0-scalar-stream-model")]
-    fn readback_and_close(self) -> R<(Box<[u8]>, Box<[u8]>)> {
+    fn readback_and_close(self) -> R<ClosedReadback> {
         self.check()?;
         let mut readback = vec![0; self.bytes.len()];
         self.file.read_exact_at(&mut readback, 0).map_err(io)?;
@@ -177,7 +183,10 @@ impl Retained {
         drop(file);
         drop(held_dir);
         dir.close().map_err(io)?;
-        Ok((bytes.into_boxed_slice(), readback.into_boxed_slice()))
+        Ok(ClosedReadback {
+            bytes: bytes.into_boxed_slice(),
+            readback: readback.into_boxed_slice(),
+        })
     }
 }
 
