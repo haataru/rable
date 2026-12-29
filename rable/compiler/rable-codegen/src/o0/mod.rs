@@ -215,6 +215,8 @@ mod stream_stack_watch_plan;
 mod sum_copy;
 #[cfg(any(test, feature = "own-o0-effects-experimental"))]
 mod typed_mutation_emit;
+#[cfg(feature = "own-o0-typed-mutation-model")]
+pub(super) mod typed_mutation_model;
 #[cfg(any(test, feature = "own-o0-effects-experimental"))]
 mod typed_mutation_reloc;
 #[cfg(test)]

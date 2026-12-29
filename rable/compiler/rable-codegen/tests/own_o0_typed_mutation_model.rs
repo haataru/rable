@@ -1,0 +1,225 @@
+#![cfg(all(
+    feature = "own-o0-typed-mutation-model",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+
+// Normal dependency, no fixture-whitelist or cfg(test) emitter admission.
+use rable_codegen::{
+    OwnO0EffectObjectRoute, OwnO0Error, OwnO0TypedMutationOutcome,
+    validate_experimental_own_typed_mutation_model,
+};
+use rable_logic::{
+    VerifiedSequenceModule, prepare_composed_mutation_graph,
+    prepare_composed_mutation_machine_layout, verify_sequence_module,
+};
+use rable_mir::owned_sequence;
+use rable_semantics::{
+    ComposedMutationObservation, ResourceFixtureAllocation as A, TypedMutationMarkerOutcome as O,
+    TypedMutationPrimitive as P,
+};
+use std::collections::BTreeSet;
+
+const SOURCE: &str = include_str!("../../../examples/closed-typed-sequence/composed-mixed.rb");
+
+fn proof(source: &str) -> VerifiedSequenceModule {
+    let source = owned_sequence::lower_module(&rable_syntax::parse(source).unwrap()).unwrap();
+    verify_sequence_module(&source).unwrap()
+}
+
+fn returned<'a>(
+    report: &'a rable_codegen::OwnO0TypedMutationModelReport<'_>,
+    schedule: &[A],
+) -> &'a ComposedMutationObservation {
+    let h = report
+        .histories()
+        .iter()
+        .find(|h| h.schedule() == schedule)
+        .unwrap();
+    let OwnO0TypedMutationOutcome::Returned(actual) = h.outcome() else {
+        panic!("missing completed mutation history");
+    };
+    actual
+}
+
+#[test]
+fn normal_library_models_nonfixture_typed_mutation_nominal_peer_and_full_histories() {
+    use OwnO0EffectObjectRoute::{TypedMutation, TypedVector};
+    let source = SOURCE
+        .replace("41", "49")
+        .replace("32767", "1234")
+        .replace("-32768", "-1234")
+        .replace("Peer", "Twin")
+        .replace(
+            "struct Twin { valid:bool, reading:i16, code:u8 }",
+            "struct Twin { valid:bool, reading:i16, code:u8, flag:u8 }",
+        )
+        .replace(
+            "new Twin{valid:true,reading:-1234,code:42}",
+            "new Twin{valid:true,reading:-1234,code:73,flag:7}",
+        );
+    let verified = proof(&source);
+    let graph = prepare_composed_mutation_graph(&verified).unwrap();
+    let plan = prepare_composed_mutation_machine_layout(&graph).unwrap();
+    assert!(matches!(
+        validate_experimental_own_typed_mutation_model(&plan, TypedVector),
+        Err(OwnO0Error::RouteRejected(_))
+    ));
+    let report = validate_experimental_own_typed_mutation_model(&plan, TypedMutation).unwrap();
+    assert_eq!(report.route(), TypedMutation);
+    assert_eq!(report.history_counts(), (8, 7));
+    assert_eq!(report.histories().len(), 15);
+    assert_eq!(report.checked_statuses(), &BTreeSet::from([17, 19, 49]));
+    report.check_binding(&plan, TypedMutation).unwrap();
+    let detached = prepare_composed_mutation_machine_layout(&graph).unwrap();
+    assert!(matches!(
+        report.check_binding(&detached, TypedMutation),
+        Err(OwnO0Error::BindingRejected(_))
+    ));
+    assert!(matches!(
+        report.check_binding(&plan, TypedVector),
+        Err(OwnO0Error::BindingRejected(_))
+    ));
+    assert!(report.histories().iter().any(|h| h.schedule().is_empty()
+        && matches!(
+            h.outcome(),
+            OwnO0TypedMutationOutcome::Incomplete { consumed: 0, .. }
+        )));
+
+    for schedule in [[A::Available; 3], [A::Available, A::Available, A::Denied]] {
+        let actual = returned(&report, &schedule);
+        assert_eq!(actual.ordinary.elf.exit_arg, 49);
+        let [none, replace, pop] = actual.mutations.as_slice() else {
+            panic!("expected None/Replace/Pop chronology");
+        };
+        assert_eq!(none.site.outcome, O::None);
+        assert_eq!(replace.site.outcome, O::Some);
+        assert_eq!(pop.site.outcome, O::Some);
+        let owner = none.primitives[0].owner_id;
+        let peer = none.owners.iter().find(|o| o.id != owner).unwrap();
+        let selected = none.owners.iter().find(|o| o.id == owner).unwrap();
+        assert_ne!(peer.shape, selected.shape);
+        assert_eq!((selected.stride, peer.stride), (4, 5));
+        for (boundary, stored, old) in [
+            (none, &[1, 46, 251, 173][..], None),
+            (replace, &[0, 210, 4, 49][..], Some([1u8, 46, 251, 173])),
+            (pop, &[][..], Some([0u8, 210, 4, 49])),
+        ] {
+            let state = boundary.live.iter().find(|h| h.id == owner).unwrap();
+            let peer_state = boundary.live.iter().find(|h| h.id == peer.id).unwrap();
+            assert_eq!(state.bytes, stored);
+            assert_eq!(peer_state.bytes, [1, 46, 251, 73, 7]);
+            let reads = boundary
+                .primitives
+                .iter()
+                .filter(|p| p.site.primitive == P::Read)
+                .map(|p| p.result)
+                .collect::<Vec<_>>();
+            let fresh = boundary
+                .copies
+                .iter()
+                .filter(|c| {
+                    c.activation == boundary.activation && c.copy.freshly_written.iter().any(|b| *b)
+                })
+                .collect::<Vec<_>>();
+            match old {
+                Some(old) => {
+                    assert_eq!(reads, old.map(i64::from));
+                    assert_eq!(fresh.len(), 1);
+                    assert_eq!(fresh[0].copy.bytes, old);
+                }
+                None => {
+                    assert!(reads.is_empty());
+                    assert!(fresh.is_empty());
+                }
+            }
+        }
+    }
+    assert!(
+        returned(&report, &[A::Denied, A::Available, A::Available])
+            .mutations
+            .is_empty()
+    );
+}
+
+#[test]
+fn normal_library_models_nonfixture_mutation_adjacent_element_and_precise_tail_extent() {
+    use OwnO0EffectObjectRoute::TypedMutation;
+    // The existing admitted two-element graph, with changed neighbor,
+    // old/replacement values and final result. No fixed source equality.
+    let source = SOURCE.replace("proof_cap(result)==2", "proof_cap(result)==3")
+        .replace("proof_prefix(result)==[new Sample{valid:false,reading:32767,code:41}]", "proof_prefix(result)==[new Sample{valid:true,reading:-9,code:7},new Sample{valid:false,reading:32767,code:41}]")
+        .replace("vec_try_reserve(&mut buffer,2)", "vec_try_reserve(&mut buffer,3)")
+        .replace("vec_try_replace(&mut buffer,0,next)", "vec_try_replace(&mut buffer,1,next)")
+        .replace("vec_try_reserve(&mut samples,1)", "vec_try_reserve(&mut samples,2)")
+        .replace("let item:Sample=new Sample{valid:true,reading:-32768,code:173};", "let neighbor:Sample=new Sample{valid:true,reading:-9,code:7};let first:bool=vec_try_push(&mut samples,neighbor);if first {} else {vec_drop(peers);vec_drop(samples);return 99;}let item:Sample=new Sample{valid:true,reading:-32768,code:173};")
+        .replace("reading:-9,code:7", "reading:-10,code:9")
+        .replace("41", "57")
+        .replace("32767", "32766")
+        .replace("-32768", "-123");
+    let verified = proof(&source);
+    let graph = prepare_composed_mutation_graph(&verified).unwrap();
+    let plan = prepare_composed_mutation_machine_layout(&graph).unwrap();
+    let report = validate_experimental_own_typed_mutation_model(&plan, TypedMutation).unwrap();
+    assert_eq!(report.history_counts(), (8, 7));
+    assert_eq!(report.checked_statuses(), &BTreeSet::from([17, 19, 57]));
+    report.check_binding(&plan, TypedMutation).unwrap();
+    for schedule in [[A::Available; 3], [A::Available, A::Available, A::Denied]] {
+        let actual = returned(&report, &schedule);
+        assert_eq!(actual.ordinary.elf.exit_arg, 57);
+        let [none, replace, pop] = actual.mutations.as_slice() else {
+            panic!("expected three original mutation boundaries");
+        };
+        let owner = none.primitives[0].owner_id;
+        let peer = none.owners.iter().find(|o| o.id != owner).unwrap();
+        let neighbor: [u8; 4] = [1, 246, 255, 9];
+        let old: [u8; 4] = [1, 133, 255, 173];
+        let new: [u8; 4] = [0, 254, 127, 57];
+        for (boundary, expected) in [
+            (none, [neighbor, old].concat()),
+            (replace, [neighbor, new].concat()),
+            (pop, neighbor.to_vec()),
+        ] {
+            assert_eq!(
+                boundary.live.iter().find(|h| h.id == owner).unwrap().bytes,
+                expected
+            );
+            assert_eq!(
+                boundary
+                    .live
+                    .iter()
+                    .find(|h| h.id == peer.id)
+                    .unwrap()
+                    .bytes,
+                [1, 133, 255, 42]
+            );
+        }
+        let writes = replace
+            .primitives
+            .iter()
+            .filter(|p| p.site.primitive == P::Write)
+            .map(|p| (p.argument, p.second_argument))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            writes,
+            new.iter()
+                .enumerate()
+                .map(|(i, b)| (Some(4 + i as u64), Some(u64::from(*b))))
+                .collect::<Vec<_>>()
+        );
+        let truncates = pop
+            .primitives
+            .iter()
+            .filter(|p| p.site.primitive == P::TruncateTail)
+            .collect::<Vec<_>>();
+        assert_eq!(truncates.len(), 1);
+        assert_eq!(
+            (
+                truncates[0].argument,
+                truncates[0].second_argument,
+                truncates[0].result
+            ),
+            (Some(8), Some(4), 0)
+        );
+    }
+}

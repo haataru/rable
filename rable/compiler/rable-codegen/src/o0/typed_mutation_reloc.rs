@@ -1,6 +1,6 @@
 //! Separate exact typed mutation ET_REL catalog. Original Vector object
 //! admission never accepts Write/TruncateTail or mutation exit sites.
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-typed-mutation-model"))]
 use super::typed_vector_reloc::bind_linked_view;
 use super::{
     asm::typed_resource::Target,
@@ -319,7 +319,7 @@ impl<'a, 'g> TypedMutationObject<'a, 'g> {
         candidate.check(abi)?;
         Ok(candidate)
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-typed-mutation-model"))]
     pub(super) fn descriptor(&self) -> &ComposedMutationFixturePlan {
         &self.view.descriptor
     }
@@ -346,7 +346,7 @@ impl<'a, 'g> TypedMutationObject<'a, 'g> {
             &["rable_main"].into(),
         )
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-typed-mutation-model"))]
     pub(super) fn validate_fixed_runtime(&self, runtime: &[u8]) -> R<()> {
         self.check(self.emission.abi)?;
         let mut exports = crate::buffer_link::FUNCTIONS
@@ -356,7 +356,7 @@ impl<'a, 'g> TypedMutationObject<'a, 'g> {
         exports.insert(TYPED_TRUNCATE_TAIL_NAME);
         crate::buffer_link::validate_object(runtime, &BTreeSet::new(), &exports)
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-typed-mutation-model"))]
     pub(super) fn bind_linked_image(&self, image: &[u8]) -> R<()> {
         self.check(self.emission.abi)?;
         bind_linked_view(&self.view.base, image, true)
