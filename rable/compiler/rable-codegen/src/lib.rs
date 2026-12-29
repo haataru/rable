@@ -232,14 +232,7 @@ use native_link::link_parts_inner;
     )
 ))]
 use native_link::link_parts_with_helper;
-#[cfg(any(
-    test,
-    all(
-        feature = "legacy-cranelift",
-        target_os = "linux",
-        target_arch = "x86_64"
-    )
-))]
+#[cfg(test)]
 use native_link::run;
 #[cfg(any(
     test,
