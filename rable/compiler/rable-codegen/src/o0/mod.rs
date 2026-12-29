@@ -234,6 +234,8 @@ pub(super) mod typed_heap_map_model;
 mod typed_heap_map_runtime_metadata;
 #[cfg(feature = "own-o0-typed-heap-set-model")]
 pub(super) mod typed_heap_set_model;
+#[cfg(all(test, feature = "own-o0-typed-heap-set-model"))]
+mod typed_heap_set_runtime_metadata;
 #[cfg(any(test, feature = "own-o0-effects-experimental"))]
 mod typed_mutation_emit;
 #[cfg(feature = "own-o0-typed-mutation-model")]
