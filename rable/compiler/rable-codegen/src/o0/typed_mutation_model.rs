@@ -1,7 +1,8 @@
 //! Opt-in linked report for the original sealed composed typed Pop/Replace
-//! source graph. The exact existing typed-tail runtime is compiler-owned and
-//! trusted here; its object-to-linked relocations are not independently
-//! certified by this report. Never returns an image or executable token.
+//! source graph. Exact original typed-tail runtime correspondence and
+//! loader-visible STATE are independently checked in the retained image.
+//! The compiler-owned Rust runtime remains trusted input. Never returns
+//! an image or executable token.
 use super::{
     experimental::OwnO0Error,
     experimental_effect::OwnO0EffectObjectRoute,
@@ -9,7 +10,7 @@ use super::{
     typed_mutation_reloc::TypedMutationObject,
     typed_resource_abi::{TypedProfile, TypedResourceAbi},
     typed_vector_retained::{FUEL, Retained},
-    typed_vector_runtime_binding::bind_startup,
+    typed_vector_runtime_binding::{RuntimeCorrespondence, bind_startup, bind_typed_tail_runtime},
 };
 use crate::composed_typed_compare::compare_mixed_all;
 use object_reader::{
@@ -52,14 +53,16 @@ impl OwnO0TypedMutationHistory {
 
 /// Data-only, proof-bound finite-model report. No image, retained object,
 /// output path, executable artifact, or native-ready authority. The linked
-/// caller and startup are checked; the fixed typed-tail runtime retains its
-/// existing trusted compiler/linker provenance, not a byte-relocation proof.
+/// caller, startup and exact compiler-owned typed-tail runtime relocation
+/// correspondence/initializer are checked; nonexecuted unwind metadata
+/// is not a full CIE/FDE rewrite or Rust compiler correctness proof.
 #[derive(Debug)]
 pub struct OwnO0TypedMutationModelReport<'p> {
     proof: &'p PreparedComposedMutationMachineLayout<'p>,
     growth_bound: usize,
     histories: Vec<OwnO0TypedMutationHistory>,
     statuses: BTreeSet<u8>,
+    runtime: RuntimeCorrespondence,
 }
 impl OwnO0TypedMutationModelReport<'_> {
     pub fn route(&self) -> OwnO0EffectObjectRoute {
@@ -90,6 +93,21 @@ impl OwnO0TypedMutationModelReport<'_> {
             .filter(|h| h.schedule.len() == self.growth_bound)
             .count();
         (full, self.histories.len() - full)
+    }
+
+    /// Actual measured, mode-specific correspondence counts. Functions,
+    /// PC32, absolute32, signed absolute32, STATE bytes, original unwind
+    /// references; the report supplies no linked bytes.
+    pub fn runtime_correspondence_counts(&self) -> (usize, usize, usize, usize, u64, usize) {
+        let r = self.runtime;
+        (
+            r.functions,
+            r.relative,
+            r.absolute,
+            r.signed_absolute,
+            r.state_bytes,
+            r.unwind_relocations,
+        )
     }
 
     pub fn checked_statuses(&self) -> &BTreeSet<u8> {
@@ -158,8 +176,8 @@ pub fn validate_experimental_own_typed_mutation_model<'p>(
     let candidate = TypedMutationObject::build(&abi).map_err(OwnO0Error::RouteRejected)?;
     candidate.check(&abi).map_err(OwnO0Error::BindingRejected)?;
     // The existing compiler-owned mixed mode has the original tail primitive.
-    // Do not substitute the plain Vector runtime or claim that its exact
-    // relocation binder authenticates this distinct compilation mode.
+    // Do not substitute the plain Vector runtime; the distinct exact
+    // typed-tail correspondence binder requires its measured catalog.
     let runtime =
         crate::typed_mutation_fixture::compile_mutation_runtime(TypedMutationProfile::Mixed)
             .map_err(OwnO0Error::BindingRejected)?;
@@ -172,6 +190,8 @@ pub fn validate_experimental_own_typed_mutation_model<'p>(
         .bind_linked_image(&retained.bytes)
         .map_err(OwnO0Error::BindingRejected)?;
     bind_tail_export(&retained.bytes).map_err(OwnO0Error::BindingRejected)?;
+    let runtime_facts =
+        bind_typed_tail_runtime(&runtime, &retained.bytes).map_err(OwnO0Error::BindingRejected)?;
     let mut observations = vec![];
     let facts = compare_mixed_all(proof, candidate.descriptor(), |schedule| {
         retained.check()?;
@@ -192,6 +212,13 @@ pub fn validate_experimental_own_typed_mutation_model<'p>(
         .map_err(OwnO0Error::BindingRejected)?;
     bind_tail_export(&retained.bytes).map_err(OwnO0Error::BindingRejected)?;
 
+    if bind_typed_tail_runtime(&runtime, &retained.bytes).map_err(OwnO0Error::BindingRejected)?
+        != runtime_facts
+    {
+        return Err(OwnO0Error::BindingRejected(err(
+            "typed-tail runtime correspondence changed",
+        )));
+    }
     let growth_bound = proof.max_growth_responses();
     let mut histories = Vec::<OwnO0TypedMutationHistory>::new();
     for (schedule, actual) in observations {
@@ -228,6 +255,7 @@ pub fn validate_experimental_own_typed_mutation_model<'p>(
         growth_bound,
         histories,
         statuses,
+        runtime: runtime_facts,
     };
     if report.history_counts() != (1usize << growth_bound, (1usize << growth_bound) - 1)
         || facts.len() != 1usize << growth_bound

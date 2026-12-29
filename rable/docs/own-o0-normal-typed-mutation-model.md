@@ -1,7 +1,8 @@
 # Explicit normal-library composed typed mutation model report
 
-This source-only candidate is rooted in accepted 0bd03c07. No new build
-or model acceptance has occurred yet. It adds one explicit opt-in
+The original report and metadata diagnostic were accepted at 39c1f74a.
+The new exact typed-tail correspondence binder below is source-only;
+no new build or model acceptance has occurred yet. It adds one explicit opt-in
 own-o0-typed-mutation-model feature, depending on the existing Vector
 model infrastructure for the shared retained-image and caller bindings.
 The distinct original PreparedComposedMutationMachineLayout is required,
@@ -28,12 +29,15 @@ linked typed-tail export identity. Retain the same mode0400 image and
 mode0700 directory and check held inode identity and bytes around each
 actual model observation and before report completion. The typed-tail
 runtime is a distinct Rust compiler configuration from the plain
-Vector/scalar-stream buffer runtime. **Its object-to-linked relocations,
-loader-specific STATE layout and initializer are not independently
-authenticated here.** No plain Vector relocation count or proof is
-claimed for the distinct mode. Runtime provenance remains the exact
-existing trusted compile/link operation. A future independent metadata
-inventory and binder is required before immutable artifact promotion.
+Vector/scalar-stream buffer runtime. The exact typed-tail binder now
+uses the observed original mode separately: 9 text functions,
+147 PC32, 16 absolute32, 22 signed absolute32 text fields, 520 STATE
+bytes (only byte512=1), and 9 original unwind references. It verifies
+all original text bytes and exact relocation fields, loader-visible
+initial data, unique writable extent/no BSS and executable mapping.
+The original Rust compiler output remains trusted input; nonexecuted
+unwind metadata is not a full CIE/FDE rewrite certificate. Immutable
+artifact promotion remains separate.
 
 The unchanged compare_mixed_all independently checks the original
 source reference, packed-byte representation, exact proof observations,
@@ -62,3 +66,21 @@ Guarded acceptance:
 - On actual integration with the later Vector immutable and other
   common linked features, run their exact independent/combined
   regressions. Do not weaken existing limits if a new graph rejects.
+
+The separate typed-tail mode is intentionally exact: the measured
+390-byte tail contains 16 distinct PC32 handle slots and 4 ABS32S
+fields. Validate each measured original site/addend/instruction
+context rather than widen the plain catalog. The sole new context
+4c 8b 81 at tail offset0x109 (ABS32S addend16) is accepted only at
+this exact mode/function/site. The original plain/scalar routes
+retain their original eight-function catalog and instruction rules.
+Run both normal linked mutation reports with exact correspondence
+counts and private feature test
+o0::typed_vector_runtime_binding::tests::exact_typed_tail_runtime_binding_rejects_tail_relocation_state_and_mode_changes_no_launch
+on the compiler-owned original object. It checks correct original
+correspondence and rejects plain/typed-tail cross-mode inputs, changed
+tail instructions/fields, a changed new REX context even with both
+images agreeing, wrong original RELA target/type/offset/addend, both
+STATE copies changing, loader writable permissions/BSS and original
+caller/startup. All original no-launch mutation/Vector/Text/scalar
+independent regressions and strict normal/joint modes remain required.
