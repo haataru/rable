@@ -248,3 +248,27 @@ program is claimed.
 
 Run `bash formal/lean/check-own-o0-signed-sub-bridge.sh` (pinned toolchain).
 All earlier shift and arithmetic proof gates remain mandatory.
+
+
+## Unsigned logical right shifts
+
+The checked unsigned right shift is bound across u8/u16/u32/u64 to
+the original 32-byte packet ending in SHR RAX,CL. The input must be
+the canonical zero-extended source word. The independent theorem proves
+that zero extension commutes with logical right shift, hence the whole
+machine result is already canonical without a normalization suffix.
+The raw u64 count is compared to the exact source width before x86 masks
+the count to six bits. The conclusion compares full result and count
+words and exact failure/fallthrough PCs for every source input/count.
+
+The Rust model-only fixture binds each original typed unsigned maximum
+and count width-1 to the actual adjacent staging and exact trap; all
+four retained ELF results are 1. Independent Lean data admission checks
+the four packet records and rejects nine mutations per width (36 total),
+including SAR substituted for SHR, changed count bound, branch or
+scratch, and an unexpected added normalization or NOP. The source
+and outer memory/PC assumptions are explicit; no proof of the Rust
+emitter, hardware or surrounding program is claimed.
+
+Run `bash formal/lean/check-own-o0-unsigned-shr-bridge.sh` (pinned toolchain).
+All earlier shift and arithmetic proof gates remain mandatory.
