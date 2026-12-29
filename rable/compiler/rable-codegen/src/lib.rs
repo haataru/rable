@@ -150,7 +150,11 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 // Retain the old crate-private helper names for existing callers.
 // They are not additional producer, publication, or proof authorities.
 mod native_link;
-#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(
+    any(test, feature = "own-o0-stream-report-model"),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
 use native_link::START;
 use native_link::link;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
