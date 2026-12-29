@@ -10,6 +10,7 @@ path = "src/main.rs"
 default = ["legacy-cranelift"]
 legacy-cranelift = ["rable-codegen/legacy-cranelift"]
 own-o0-experimental = ["rable-codegen/own-o0-experimental"]
+own-o0-typed-mutation-experimental = ["own-o0-experimental", "rable-codegen/own-o0-typed-mutation-model"]
 [dependencies]
 rable-syntax = { path = "../rable-syntax" }
 rable-mir = { path = "../rable-mir" }

@@ -39,7 +39,7 @@ pub(super) use build::build_composed;
 
 #[path = "composed_mutation_emit.rs"]
 mod mutation;
-pub use mutation::{build_composed_mixed_mutation_elf, composed_mixed_mutation_profile};
+pub use mutation::build_composed_mixed_mutation_elf;
 
 #[derive(Clone, Copy)]
 enum Plan<'p, 'g> {

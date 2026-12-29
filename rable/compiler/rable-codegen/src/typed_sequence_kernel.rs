@@ -38,9 +38,7 @@ pub(crate) use composed_typed_fixture::{
     compare_scoped_reference,
 };
 pub use composed_typed_fixture::{ScopedLoanArtifactReport, build_scoped_loan_elf};
-pub use composed_typed_fixture::{
-    build_composed_mixed_mutation_elf, composed_mixed_mutation_profile,
-};
+pub use composed_typed_fixture::build_composed_mixed_mutation_elf;
 
 pub(super) fn build_composed_typed_sequence_elf(
     verified: &rable_logic::VerifiedSequenceModule,

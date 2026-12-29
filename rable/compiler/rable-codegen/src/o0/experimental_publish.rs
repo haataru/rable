@@ -43,10 +43,38 @@ pub fn publish_experimental_own_o0(
     route: OwnO0Route,
     output: &Path,
 ) -> Result<(), OwnO0PublishError> {
+    publish_checked(artifact.bytes(), output, || {
+        artifact.check_binding(proof, route)
+    })
+}
+
+/// Atomically install an explicitly selected immutable composed typed
+/// mutation artifact. Rebind the original prepared proof and exact route
+/// before any staging I/O and again immediately before the no-clobber link.
+/// No caller bytes, different mode, execution or fallback may enter.
+#[cfg(feature = "own-o0-typed-mutation-model")]
+pub fn publish_experimental_own_typed_mutation_linked(
+    artifact: &super::typed_mutation_model::OwnO0TypedMutationLinkedArtifact<'_>,
+    proof: &rable_logic::PreparedComposedMutationMachineLayout<'_>,
+    route: super::experimental_effect::OwnO0EffectObjectRoute,
+    output: &Path,
+) -> Result<(), OwnO0PublishError> {
+    publish_checked(artifact.bytes(), output, || {
+        artifact.check_binding(proof, route)
+    })
+}
+// Keep this staging operation private to the typed publication wrappers in
+// this module. Only immutable bytes from an existing proof-bound artifact
+// and that same artifact's exact binding check may enter it. There is no
+// public arbitrary-bytes writer and no proof-free publication path. The
+// second binding is intentionally immediately before the atomic link.
+fn publish_checked(
+    bytes: &[u8],
+    output: &Path,
+    check_binding: impl Fn() -> Result<(), OwnO0Error>,
+) -> Result<(), OwnO0PublishError> {
     use OwnO0PublishError::{BindingRejected, OutputRejected};
-    artifact
-        .check_binding(proof, route)
-        .map_err(BindingRejected)?;
+    check_binding().map_err(BindingRejected)?;
     let parent = output
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -66,7 +94,6 @@ pub fn publish_experimental_own_o0(
         .mode(0o755)
         .open(&path)
         .map_err(|why| OutputRejected(format!("creating staged ELF: {why}")))?;
-    let bytes = artifact.bytes();
     file.write_all(bytes)
         .and_then(|_| file.flush())
         .and_then(|_| file.seek(SeekFrom::Start(0)))
@@ -105,9 +132,7 @@ pub fn publish_experimental_own_o0(
             "staged ELF extent, identity or executable mode differs".into(),
         ));
     }
-    artifact
-        .check_binding(proof, route)
-        .map_err(BindingRejected)?;
+    check_binding().map_err(BindingRejected)?;
     // No fallible operation follows successful publication. Dropping the
     // private temporary directory only removes its own name for the inode.
     fs::hard_link(&path, output)

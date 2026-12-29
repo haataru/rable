@@ -63,6 +63,12 @@ pub use o0::experimental_object::{
     OwnO0ObjectArtifact, OwnO0ObjectRoute, compile_experimental_own_o0_object,
 };
 #[cfg(all(
+    feature = "own-o0-typed-mutation-model",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::experimental_publish::publish_experimental_own_typed_mutation_linked;
+#[cfg(all(
     feature = "own-o0-experimental",
     target_os = "linux",
     target_arch = "x86_64"
@@ -1526,6 +1532,12 @@ pub use typed_sequence::{TypedSequenceArtifactReport, build_typed_sequence_elf};
     target_os = "linux",
     target_arch = "x86_64"
 ))]
+pub use typed_sequence_kernel::build_composed_mixed_mutation_elf;
+#[cfg(all(
+    any(test, feature = "legacy-cranelift"),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
 pub use typed_sequence_kernel::{ScopedLoanArtifactReport, build_scoped_loan_elf};
 #[cfg(all(
     any(test, feature = "legacy-cranelift"),
@@ -1534,13 +1546,25 @@ pub use typed_sequence_kernel::{ScopedLoanArtifactReport, build_scoped_loan_elf}
 ))]
 pub use typed_sequence_kernel::{TextArtifactReport, build_text_elf};
 #[cfg(all(
-    any(test, feature = "legacy-cranelift"),
+    any(
+        test,
+        feature = "legacy-cranelift",
+        feature = "own-o0-typed-mutation-model"
+    ),
     target_os = "linux",
     target_arch = "x86_64"
 ))]
-pub use typed_sequence_kernel::{
-    build_composed_mixed_mutation_elf, composed_mixed_mutation_profile,
-};
+mod composed_mutation_profile;
+#[cfg(all(
+    any(
+        test,
+        feature = "legacy-cranelift",
+        feature = "own-o0-typed-mutation-model"
+    ),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use composed_mutation_profile::composed_mixed_mutation_profile;
 
 #[cfg(all(
     any(

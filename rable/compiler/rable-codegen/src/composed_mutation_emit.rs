@@ -20,7 +20,7 @@ mod native;
 
 #[path = "composed_mutation_publication.rs"]
 mod publication;
-pub use publication::{build_composed_mixed_mutation_elf, composed_mixed_mutation_profile};
+pub use publication::build_composed_mixed_mutation_elf;
 
 pub(super) const EXTRAS: [&str; 2] = ["rable_buffer_write", "rable_buffer_truncate_tail"];
 type Extras = [Option<(FuncId, ir::FuncRef)>; 2];

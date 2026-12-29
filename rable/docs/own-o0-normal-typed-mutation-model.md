@@ -132,3 +132,9 @@ Guarded acceptance:
   runtime gate regressions. Default/typed-mutation/joint feature dev/
   release/strict, semantics/x86 and workspace/standalone fmt and
   standalone strict remain required. Do not select ignored smokes.
+
+## Explicit experimental CLI publication
+
+A Linux x86-64 CLI built with `own-o0-typed-mutation-experimental` has a distinct opt-in `rable build FILE.rb --backend own-o0 --o0-route typed-mutation -o OUTPUT` route. The existing default, ordinary own O0 and legacy typed-sequence profile remain unchanged. The specific implicit file, bulk and scalar stream claims retain priority; the explicit typed mutation request selects its original closed-main sequence proof before the old broad allocation catch-all. No other request changes dispatch order, and a rejected input is never retried with another profile or producer. Only the exact multi-function mixed Pop/Replace graph qualifies; unsupported graph preparation, model or proof rejection is final.
+
+The typed proof prepares the same sealed immutable model artifact and invokes its dedicated proof-typed publication wrapper. The original shared private no-clobber staging helper rebinds the exact proof and route before any staging I/O and immediately before the atomic hard link, compares every staged byte, checks held/named inode and extent/mode, and cannot overwrite existing files/symlinks. As with ordinary publication the output directory is assumed trusted; this is not a hostile-filesystem sandbox. The command reports modeled histories and statuses, not a physical heap trace, and does not execute its output. Normal library and CLI fixtures compare exact images, reject detached proof/wrong route, verify no-clobber and preserve old profile exclusions. These tests invoke only the compiler and existing compiler-owned tools, never the generated image.

@@ -1159,9 +1159,10 @@ jobs:
           for crate in cranelift-codegen cranelift-frontend cranelift-module cranelift-object; do
             grep -E "^${crate} v0\.116\.1([[:space:]]|$)" <<< "$default_cli"
           done
-          for mode in proof own; do
+          for mode in proof own typed; do
             args=(--no-default-features)
             if [[ "$mode" == own ]]; then args+=(--features own-o0-experimental); fi
+            if [[ "$mode" == typed ]]; then args+=(--features own-o0-typed-mutation-experimental); fi
             graph=$(cargo +1.100.1 tree --locked -p rable-cli --target "$target" -e normal,build "${args[@]}" --prefix none --format '{p}')
             if grep -E '^cranelift-' <<< "$graph"; then exit 1; fi
             grep -E '^rable-cli v' <<< "$graph"
@@ -1172,11 +1173,14 @@ jobs:
           cargo +1.100.1 build --locked --release --target "$target" -p rable-cli --bin rable
           cargo +1.100.1 build --locked --release --target "$target" -p rable-cli --bin rable --no-default-features
           cargo +1.100.1 build --locked --release --target "$target" -p rable-cli --bin rable --no-default-features --features own-o0-experimental
+          cargo +1.100.1 build --locked --release --target "$target" -p rable-cli --bin rable --no-default-features --features own-o0-typed-mutation-experimental
           # Compile all targets strictly but never execute the legacy native corpus.
           cargo +1.100.1 clippy --locked -p rable-cli --all-targets -- -D warnings
           cargo +1.100.1 clippy --locked -p rable-cli --all-targets --features own-o0-experimental -- -D warnings
           cargo +1.100.1 clippy --locked -p rable-cli --all-targets --no-default-features -- -D warnings
           cargo +1.100.1 clippy --locked -p rable-cli --all-targets --no-default-features --features own-o0-experimental -- -D warnings
+          cargo +1.100.1 clippy --locked -p rable-cli --all-targets --features own-o0-typed-mutation-experimental -- -D warnings
+          cargo +1.100.1 clippy --locked -p rable-cli --all-targets --no-default-features --features own-o0-typed-mutation-experimental -- -D warnings
       - name: Require exact compiler-only default and own-only CLI boundary tests
         run: |
           set -euo pipefail
@@ -1190,6 +1194,8 @@ jobs:
               dual) features=(--features own-o0-experimental) ;;
               proof) features=(--no-default-features) ;;
               own) features=(--no-default-features --features own-o0-experimental) ;;
+              typed_dual) features=(--features own-o0-typed-mutation-experimental) ;;
+              typed_own) features=(--no-default-features --features own-o0-typed-mutation-experimental) ;;
               *) exit 1 ;;
             esac
             listed=$(cargo +1.100.1 test --locked -p rable-cli "${features[@]}" "${args[@]}" -- --list)
@@ -1234,6 +1240,17 @@ jobs:
               'source_initializer_and_transition_are_verified_and_interpreted_only'
             run_cases "$mode" portable_proof_commands \
               'generation_and_independent_replay_bind_exact_fresh_module_mir'
+          done
+          for mode in legacy dual proof own; do
+            run_cases "$mode" own_o0_typed_mutation_backend \
+              'typed_mutation_route_requires_explicit_paired_backend_and_no_legacy_profile' \
+              'typed_mutation_route_unavailable_without_its_own_feature'
+          done
+          for mode in typed_dual typed_own; do
+            run_cases "$mode" own_o0_typed_mutation_backend \
+              'typed_mutation_route_requires_explicit_paired_backend_and_no_legacy_profile' \
+              'enabled::typed_mutation_cli_publishes_exact_immutable_source_bound_images_only' \
+              'enabled::typed_mutation_cli_rejects_bad_proof_and_other_profiles_without_retry_or_clobber'
           done
 
   compiler_codegen_stream_corpus:

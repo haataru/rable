@@ -20,6 +20,7 @@ pub(super) enum OwnRoute {
     DynamicCopy,
     NominalSumCopy,
     FixedSharedArray,
+    TypedMutation,
 }
 
 impl OwnRoute {
@@ -34,6 +35,7 @@ impl OwnRoute {
             Some("dynamic-copy") => Ok(Self::DynamicCopy),
             Some("nominal-sum-copy") => Ok(Self::NominalSumCopy),
             Some("fixed-shared-array") => Ok(Self::FixedSharedArray),
+            Some("typed-mutation") => Ok(Self::TypedMutation),
             _ => Err(
                 "unknown --o0-route; select an explicitly supported ordinary own O0 route".into(),
             ),
@@ -51,6 +53,7 @@ impl OwnRoute {
             Self::DynamicCopy => "dynamic-copy",
             Self::NominalSumCopy => "nominal-sum-copy",
             Self::FixedSharedArray => "fixed-shared-array",
+            Self::TypedMutation => "typed-mutation",
         }
     }
 
@@ -59,9 +62,9 @@ impl OwnRoute {
         target_os = "linux",
         target_arch = "x86_64"
     ))]
-    fn codegen(self) -> rable_codegen::OwnO0Route {
+    fn codegen(self) -> Result<rable_codegen::OwnO0Route, String> {
         use rable_codegen::OwnO0Route as Route;
-        match self {
+        Ok(match self {
             Self::ClosedScalar => Route::ClosedScalar,
             Self::ClosedWidth => Route::ClosedWidth,
             Self::ClosedScalarDirect => Route::ClosedScalarDirect,
@@ -71,7 +74,11 @@ impl OwnRoute {
             Self::DynamicCopy => Route::DynamicCopy,
             Self::NominalSumCopy => Route::NominalSumCopy,
             Self::FixedSharedArray => Route::FixedSharedArray,
-        }
+            Self::TypedMutation => return Err(
+                "own O0 typed-mutation requires its original sequence proof; no backend fallback"
+                    .into(),
+            ),
+        })
     }
 }
 
@@ -92,6 +99,15 @@ pub(super) fn require_legacy_native(command: &str) -> Result<(), String> {
 
 impl Backend {
     pub(super) fn check_available(self) -> Result<(), String> {
+        if matches!(self, Self::Own(OwnRoute::TypedMutation))
+            && !cfg!(all(
+                feature = "own-o0-typed-mutation-experimental",
+                target_os = "linux",
+                target_arch = "x86_64"
+            ))
+        {
+            return Err("own O0 route typed-mutation unavailable: use a Linux x86-64 CLI with the own-o0-typed-mutation-experimental feature".into());
+        }
         if let Self::Own(route) = self
             && !cfg!(all(
                 feature = "own-o0-experimental",
@@ -128,7 +144,7 @@ impl Backend {
 ))]
 pub(super) fn build(p: &VerifiedProgram, route: OwnRoute, output: &Path) -> Result<(), String> {
     super::check_entry(p)?;
-    let selected = route.codegen();
+    let selected = route.codegen()?;
     let artifact = rable_codegen::compile_experimental_own_o0(p, selected)
         .map_err(|why| format!("codegen: {why}"))?;
     rable_codegen::publish_experimental_own_o0(&artifact, p, selected, output)
@@ -167,4 +183,13 @@ pub(super) const LEGACY_DISABLED_HELP: &str = "
 This CLI was built without legacy-cranelift. Legacy native build/run/validate,
 object and native proof-artifact publication routes are disabled; verification
 and interpretation remain available. No automatic backend replacement.
+";
+
+#[cfg(all(
+    feature = "own-o0-typed-mutation-experimental",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub(super) const TYPED_MUTATION_HELP: &str = "
+With own-o0-typed-mutation-experimental: typed-mutation (bounded composed mixed typed Vec Pop/Replace, model-only, no execution or fallback).
 ";
