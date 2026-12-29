@@ -140,6 +140,7 @@ pub(in super::super::super) struct Plan<'p> {
     pub(in super::super::super) bodies: BTreeMap<usize, FoldBody<'p, sc::Identity>>,
     pub(in super::super::super) abi: StreamCallAbi<'p>,
 }
+#[cfg(test)]
 impl Plan<'_> {
     pub(in super::super::super) fn require_own_companion(&self) -> R<()> {
         self.original.require_own_companion()

@@ -19,9 +19,7 @@ use super::{
             stream,
         },
     },
-    file_fold_contract_emit::{
-        FoldContractEmission, GuardKind as ContractKind, guard_stream_entry,
-    },
+    file_fold_contract_emit::{FoldContractEmission, guard_stream_entry},
     selected_copy_emit::{
         CallCapture, FillCapture, FillKind, Ingress, ReturnCapture, StageCapture, StageSite,
         WireCapture, canonical_acc, copy_slots, lane_slots, source_region, zero_sentinel,
@@ -34,7 +32,7 @@ use super::{
 use super::{
     copy_lower::selected::fold::{self, Plan},
     file_fold_callback_plan as fc,
-    file_fold_contract_emit::guard_fold_entry,
+    file_fold_contract_emit::{GuardKind as ContractKind, guard_fold_entry},
 };
 use rable_mir::{BinOp, CheckKind, Ty, UnOp};
 type R<T> = Result<T, String>;
