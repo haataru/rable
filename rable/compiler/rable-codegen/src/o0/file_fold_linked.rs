@@ -574,6 +574,10 @@ struct Observed {
 mod smoke;
 
 #[cfg(test)]
+#[path = "file_fold_generic_corpus.rs"]
+mod generic_corpus;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use rable_logic::file_fold::{verify_fixed_file_fold, verify_fixed_file_fold_report};
