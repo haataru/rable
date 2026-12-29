@@ -117,6 +117,15 @@ pub use o0::stream_model_link::{
     OwnO0StreamReportModelReport, validate_experimental_own_stream_report,
 };
 #[cfg(all(
+    feature = "own-o0-typed-mutation-model",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::typed_mutation_model::{
+    OwnO0TypedMutationHistory, OwnO0TypedMutationModelReport, OwnO0TypedMutationOutcome,
+    validate_experimental_own_typed_mutation_model,
+};
+#[cfg(all(
     feature = "own-o0-typed-vector-model",
     target_os = "linux",
     target_arch = "x86_64"
