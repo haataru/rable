@@ -6,6 +6,12 @@ use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic as M, OpKind as K,
 use std::collections::BTreeMap;
 mod bulk_stdio;
 mod o0_copy;
+mod o0_fixed_exclusive_array;
+#[doc(hidden)]
+pub use o0_fixed_exclusive_array::{
+    FixedExclusiveArrayObservation, FixedExclusiveArrayOp, FixedExclusiveArrayPlan,
+    FixedExclusiveEvent, model_closed_o0_fixed_exclusive_array,
+};
 mod o0_shared_array;
 mod o0_shared_slice;
 #[doc(hidden)]

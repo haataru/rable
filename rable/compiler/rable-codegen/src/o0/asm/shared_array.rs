@@ -111,3 +111,25 @@ impl Assembler {
         self.emit(&[0x48, 0x8b, 0x87, d[0], d[1], d[2], d[3]])
     }
 }
+
+#[cfg(test)]
+impl Assembler {
+    /// One proof-bound fixed exclusive-array cell, RDI origin and RCX RHS.
+    /// No arbitrary base register, displacement, or generic store permission.
+    pub(in super::super) fn fixed_exclusive_array_store(
+        &mut self,
+        len: usize,
+        index: usize,
+    ) -> Result<(), AsmError> {
+        self.frame.ok_or(AsmError::MissingFrame)?;
+        if len == 0 || len > 64 || index >= len {
+            return Err(AsmError::InvalidProjection {
+                offset: index,
+                words: 1,
+                extent: len,
+            });
+        }
+        let d = ((index * 8) as i32).to_le_bytes();
+        self.emit(&[0x48, 0x89, 0x8f, d[0], d[1], d[2], d[3]])
+    }
+}
