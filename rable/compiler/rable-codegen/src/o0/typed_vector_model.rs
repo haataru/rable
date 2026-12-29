@@ -15,7 +15,6 @@ use rable_logic::PreparedComposedTypedMachineLayout;
 use rable_semantics::{ComposedTypedObservation, ResourceFixtureAllocation as A};
 use std::collections::BTreeSet;
 
-type R<T> = Result<T, String>;
 fn err(reason: &str) -> String {
     format!("own O0 generic typed Vector report: {reason}")
 }
