@@ -35,6 +35,14 @@ pub(super) enum Transport {
     Registers,
     Stack12,
 }
+impl Transport {
+    fn wire_limit(self) -> usize {
+        match self {
+            Self::Registers => 6,
+            Self::Stack12 => 12,
+        }
+    }
+}
 fn id(i: fc::Identity) -> FoldCopyId {
     FoldCopyId {
         namespace: match i.namespace {
@@ -118,6 +126,9 @@ impl<'p> Prepared<'p> {
         };
         s.check_inventory()?;
         Ok(s)
+    }
+    pub(super) fn transport(&self) -> Transport {
+        self.transport
     }
     pub(super) fn caller(&self) -> &LinkPlan<'p> {
         &self.caller
@@ -235,6 +246,27 @@ impl<'p> Prepared<'p> {
         let observed = self.source_activity(schedule, writes)?;
         let plan = self.project(&observed, &ranges)?;
         Ok((observed, plan))
+    }
+    /// Distinct admission for the original eight-state program. Register
+    /// callers cannot opt into the wider watch through their legacy entry.
+    pub(super) fn project_stacked_linked_data<'w>(
+        &self,
+        image: &[u8],
+        schedule: Schedule<'_>,
+        writes: &'w [WriteReply],
+    ) -> R<(
+        SourceObservation<'p, 'w>,
+        OwnFoldCopyPlan,
+        rable_semantics::StackedCopyPlan,
+    )> {
+        if self.transport != Transport::Stack12 {
+            return Err(err("stacked observer requires Stack12 emission"));
+        }
+        let stack = super::file_fold_stack_watch_plan::prepare(&self.emission)?;
+        let ranges = self.bind_linked(image)?;
+        let observed = self.source_activity(schedule, writes)?;
+        let plan = self.project(&observed, &ranges)?;
+        Ok((observed, plan, stack))
     }
     fn bind_linked(&self, image: &[u8]) -> R<BTreeMap<fc::Identity, (u64, u64)>> {
         self.check_inventory()?;
@@ -367,7 +399,7 @@ impl<'p> Prepared<'p> {
             let range = *ranges
                 .get(&b.identity)
                 .ok_or_else(|| err("exact linked helper range absent"))?;
-            let (f, local_calls) = frame_plan(original, scope, b, g, range)?;
+            let (f, local_calls) = frame_plan(original, scope, b, g, range, self.transport)?;
             frames.push(f);
             calls.extend(local_calls);
         }
@@ -392,6 +424,7 @@ fn frame_plan(
     b: &FrameEmission,
     g: &RankedCopyGraph,
     range: (u64, u64),
+    transport: Transport,
 ) -> R<(FoldCopyFrame, Vec<FoldCopyCall>)> {
     let f = &scope.abi.frames[&b.identity.source];
     let body = &scope.bodies[&b.identity.source];
@@ -403,9 +436,9 @@ fn frame_plan(
         || b.contracts.identity != b.identity
         || b.contracts.start != b.ingress.end
         || range.1.checked_sub(range.0) != Some(b.function.bytes().len() as u64)
-        || source.wire_words > 6
-        || !b.stack_ingress.is_empty()
-        || !b.stack_calls.is_empty()
+        || source.wire_words > transport.wire_limit()
+        || (transport == Transport::Registers
+            && (!b.stack_ingress.is_empty() || !b.stack_calls.is_empty()))
     {
         return Err(err("independent original graph/frame/ABI extent differs"));
     }
@@ -597,7 +630,7 @@ fn frame_plan(
             || s.caller != b.identity.source
             || s.callee != c.callee
             || original_site.callee.source != s.callee
-            || s.wire_words > 6
+            || s.wire_words > transport.wire_limit()
             || c.result_slots.len() != words(&f.source().locals[s.destination].ty)?
         {
             return Err(err("exact original live call/source destination differs"));
@@ -827,7 +860,10 @@ impl Prepared<'_> {
                         .flat_map(|p| &p.lanes)
                         .find(|l| l.ordinal == *ordinal)
                         .ok_or_else(|| err("original ingress formal lane absent"))?;
-                    if lane.received_in != *slot || *ordinal < hidden || *ordinal >= 6 {
+                    if lane.received_in != *slot
+                        || *ordinal < hidden
+                        || *ordinal >= self.transport.wire_limit()
+                    {
                         return Err(err("original ingress source register home differs"));
                     }
                     let word = *actual_args
@@ -839,8 +875,12 @@ impl Prepared<'_> {
                         *activation,
                         *at,
                         vec![],
-                        None,
-                        vec![(*ordinal, word)],
+                        (*ordinal >= 6).then_some(word),
+                        if *ordinal < 6 {
+                            vec![(*ordinal, word)]
+                        } else {
+                            vec![]
+                        },
                     )?;
                 }
                 let mut before = vec![None; f.source().locals.len()];
@@ -1144,13 +1184,15 @@ impl Prepared<'_> {
                             vec![],
                         )?;
                         for w in bits {
-                            regs.push((wire, w));
+                            if wire < 6 {
+                                regs.push((wire, w));
+                            }
                             wire += 1;
                         }
                     }
-                    if wire != s.wire_words || wire > 6 {
+                    if wire != s.wire_words || wire > self.transport.wire_limit() {
                         return Err(err(
-                            "stacked closure not yet admitted by register-only trace adapter",
+                            "original call wire count differs from selected transport",
                         ));
                     }
                     mark(
@@ -1401,6 +1443,7 @@ mod tests {
                 b,
                 &independent[&b.identity.source],
                 (0, b.function.bytes().len() as u64),
+                Transport::Registers,
             )
             .unwrap();
             assert!(f.local_writes.keys().all(|pc| f.checkpoints.contains(pc)));

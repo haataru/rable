@@ -15,13 +15,14 @@ use object_reader::{
     write::{Object as Writer, Relocation, Symbol, SymbolSection},
 };
 use rable_semantics::{
-    FileClosePolicy, FileOpenPolicy, FileValidatorPolicy, FileValidatorRead, FoldCopyStats,
-    ReportWriteReply,
+    FileClosePolicy, FileOpenPolicy, FileValidatorPolicy, FileValidatorRead, FoldCopyEvent,
+    FoldCopyResult, FoldCopyStats, ReportWriteReply,
     bounded_file_report_reference::WriteReply,
     file_validator_reference::{
         CloseResponse, OpenResponse, ReadResponse, ReleaseOutcome, ReserveOutcome, Schedule,
     },
     model_closed_own_fold_copy_elf, model_closed_own_fold_copy_report_elf,
+    model_closed_own_stacked_fold_copy_elf, model_closed_own_stacked_fold_copy_report_elf,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -70,7 +71,9 @@ impl Projection {
         }
         let e = p.emission();
         for b in e.fold.iter().chain(&e.formatter) {
-            if !b.stack_ingress.is_empty() || !b.stack_calls.is_empty() {
+            if p.transport() == Transport::Registers
+                && (!b.stack_ingress.is_empty() || !b.stack_calls.is_empty())
+            {
                 return Err(err("stacked companion outside register-only object"));
             }
             let (g, a) = match b.identity.namespace {
@@ -316,7 +319,13 @@ struct Candidate<'p> {
 }
 impl<'p> Candidate<'p> {
     fn new(source: Source<'p>) -> R<Self> {
-        let prepared = Prepared::build(source, Transport::Registers)?;
+        Self::with_transport(source, Transport::Registers)
+    }
+    fn with_transport(source: Source<'p>, transport: Transport) -> R<Self> {
+        let prepared = Prepared::build(source, transport)?;
+        if transport == Transport::Stack12 {
+            super::file_fold_stack_watch_plan::prepare(prepared.emission())?;
+        }
         let object = Projection::new(&prepared)?.serialize()?;
         let runtime = crate::buffer_link::compile_buffer_runtime_config(true, false, true, true)?;
         let io = matches!(source, Source::Report(_))
@@ -445,12 +454,50 @@ impl<'p> Candidate<'p> {
                 ReportWriteReply::Error => WriteReply::Error,
             })
             .collect::<Vec<_>>();
-        let (source, plan) =
-            self.prepared
-                .project_linked_data(&self.bytes, schedule, &writes_ref)?;
+        let (source, plan, stack) = match self.prepared.transport() {
+            Transport::Registers => {
+                let (s, p) =
+                    self.prepared
+                        .project_linked_data(&self.bytes, schedule, &writes_ref)?;
+                (s, p, None)
+            }
+            Transport::Stack12 => {
+                let (s, p, manifest) = self.prepared.project_stacked_linked_data(
+                    &self.bytes,
+                    schedule,
+                    &writes_ref,
+                )?;
+                (s, p, Some(manifest))
+            }
+        };
+        // Expected word counts come from the original interpreted call
+        // activations, not the instruction-side stack capture list.
+        let mut ingress = 0;
+        let mut outgoing = 0;
+        for event in plan.activities.iter().flat_map(|activity| &activity.events) {
+            if let FoldCopyEvent::Enter {
+                origin,
+                args,
+                result,
+                ..
+            } = event
+            {
+                let words = (args.len() + usize::from(matches!(result, FoldCopyResult::Hidden(_))))
+                    .saturating_sub(6);
+                ingress += words;
+                if origin.is_some() {
+                    outgoing += words;
+                }
+            }
+        }
         let result = match (&self.prepared.caller().observer, &source.reference) {
             (Observer::Fold(f), Reference::Fold(r)) => {
-                let a = model_closed_own_fold_copy_elf(&self.bytes, fuel, p, f, &plan)?;
+                let a = match &stack {
+                    Some(s) => {
+                        model_closed_own_stacked_fold_copy_elf(&self.bytes, fuel, p, f, &plan, s)?
+                    }
+                    None => model_closed_own_fold_copy_elf(&self.bytes, fuel, p, f, &plan)?,
+                };
                 let (_, exit) = crate::byte_buffer::compare_own_fold_trace(p, r, &a.fold)?;
                 if a.fold.file.elf.exit_arg != u64::from(exit) || a.fold.file.elf.exit != exit {
                     return Err(err("decoded fold exit differs"));
@@ -464,8 +511,25 @@ impl<'p> Candidate<'p> {
                 }
             }
             (Observer::Report(f), Reference::Report(r)) => {
-                let a =
-                    model_closed_own_fold_copy_report_elf(&self.bytes, fuel, p, f, writes, &plan)?;
+                let a = match &stack {
+                    Some(s) => model_closed_own_stacked_fold_copy_report_elf(
+                        &self.bytes,
+                        fuel,
+                        p,
+                        f,
+                        writes,
+                        &plan,
+                        s,
+                    )?,
+                    None => model_closed_own_fold_copy_report_elf(
+                        &self.bytes,
+                        fuel,
+                        p,
+                        f,
+                        writes,
+                        &plan,
+                    )?,
+                };
                 crate::byte_buffer::compare_own_fold_report(p, r, &a.report)?;
                 Observed {
                     closure: a.closure,
@@ -487,8 +551,12 @@ impl<'p> Candidate<'p> {
         if result.instructions == 0
             || result.instructions > fuel
             || result.closure.roots != source.roots.len()
+            || result.closure.stack_ingress_words != ingress
+            || result.closure.stack_outgoing_words != outgoing
         {
-            return Err(err("actual root or instruction budget differs"));
+            return Err(err(
+                "actual roots, stack-word counts or instruction budget differ",
+            ));
         }
         Ok(result)
     }
@@ -548,8 +616,10 @@ mod tests {
                 .ok_or_else(|| err("aggregate budget"))?
                 .min(FUEL);
             let a = c.run(p, writes, fuel)?;
-            assert_eq!(a.closure.stack_ingress_words, 0);
-            assert_eq!(a.closure.stack_outgoing_words, 0);
+            if c.prepared.transport() == Transport::Registers {
+                assert_eq!(a.closure.stack_ingress_words, 0);
+                assert_eq!(a.closure.stack_outgoing_words, 0);
+            }
             total += 1;
             instructions += a.instructions;
             backedges += a.closure.backedges;
@@ -579,6 +649,15 @@ mod tests {
                     (bytes.iter().map(|&b| u64::from(b)).sum::<u64>() % 128) as u8
                 );
                 assert_eq!(x.closure.backedges, bytes.len());
+                if c.prepared.transport() == Transport::Stack12 {
+                    // Step: sret + eight state words + three data words.
+                    // Finish: eight state words. Report: sret + eight states.
+                    let root_words = 6 * bytes.len().div_ceil(16) + 2 + 3 * usize::from(report);
+                    assert_eq!(
+                        x.closure.stack_ingress_words - x.closure.stack_outgoing_words,
+                        root_words
+                    );
+                }
                 assert_eq!(
                     x.closure.roots,
                     2 + bytes.len().div_ceil(16) + usize::from(report)
@@ -724,6 +803,39 @@ mod tests {
         }
         assert!(roots > 0);
         Ok((total, negatives, backedges))
+    }
+    fn eight_state() -> &'static str {
+        include_str!("../byte_buffer/file_fold_model_cases.rs")
+            .split_once("pub(super) const SOURCE: &str = r#\"")
+            .unwrap()
+            .1
+            .split_once("\"#;")
+            .unwrap()
+            .0
+    }
+
+    #[test]
+    fn own_file_fold_original_stack12_corpus_no_launch() {
+        let pure = lower_standalone(&rable_syntax::parse(eight_state()).unwrap()).unwrap();
+        for n in [0, 17, 257, 4096] {
+            let proof = verify_fixed_file_fold(&pure, n).unwrap();
+            let c = Candidate::with_transport(Source::Fold(&proof), Transport::Stack12).unwrap();
+            let (rows, rejected, ranks) =
+                corpus(&c, n, false).unwrap_or_else(|e| panic!("Fold12 N={n}: {e}"));
+            assert!(rows > 0 && rejected == 2 && (n == 0 || ranks > 0));
+        }
+    }
+    #[test]
+    fn own_file_report_original_stack12_corpus_no_launch() {
+        let src = format!("{}\n{FORMATTER}", eight_state());
+        let pure = lower_report_standalone(&rable_syntax::parse(&src).unwrap()).unwrap();
+        for n in [0, 17, 257, 4096] {
+            let proof = verify_fixed_file_fold_report(&pure, n).unwrap();
+            let c = Candidate::with_transport(Source::Report(&proof), Transport::Stack12).unwrap();
+            let (rows, rejected, ranks) =
+                corpus(&c, n, true).unwrap_or_else(|e| panic!("Report12 N={n}: {e}"));
+            assert!(rows > 0 && rejected == 2 + usize::from(n > 0) && (n == 0 || ranks > 0));
+        }
     }
     #[test]
     fn own_file_fold_original_register_corpus_no_launch() {

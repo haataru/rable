@@ -65,6 +65,8 @@ mod file_fold_observer_adapter;
 #[cfg(test)]
 mod file_fold_source_trace;
 #[cfg(test)]
+mod file_fold_stack_watch_plan;
+#[cfg(test)]
 pub(crate) mod file_prefix_companion;
 #[cfg(test)]
 mod file_prefix_emit;
