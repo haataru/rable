@@ -21,7 +21,7 @@ structure Disp32 where
 def Disp32.bytes (d : Disp32) : List Nat := [d.a,d.b,d.c,d.d]
 
 def Disp32.valid (d : Disp32) : Prop :=
-  d.a < 256 в€§ d.b < 256 в€§ d.c < 256 в€§ d.d < 256
+  d.a < 256 ∧ d.b < 256 ∧ d.c < 256 ∧ d.d < 256
 
 def Disp32.unsigned (d : Disp32) : Nat :=
   d.a + 256*d.b + 65536*d.c + 16777216*d.d
@@ -41,14 +41,14 @@ structure Binding where
 -- JAE ends at start+22. The only memory operand subsequently reads
 -- an eight-byte private frame cell at the decoded signed RBP displacement.
 def Binding.valid (b : Binding) : Prop :=
-  b.branchDisp.valid в€§ b.scratchDisp.valid в€§
-  0 в‰¤ b.start в€§ b.start + 36 < 18446744073709551616 в€§
-  0 в‰¤ b.trap в€§ b.trap < 18446744073709551616 в€§
-  b.trap = b.start + 22 + b.branchDisp.signed в€§
-  (b.trap < b.start в€Ё b.start + 36 в‰¤ b.trap) в€§
-  b.scratch = b.scratchDisp.signed в€§
-  0 в‰¤ b.frameBytes в€§ b.frameBytes в‰¤ 2048 в€§
-  -b.frameBytes в‰¤ b.scratch в€§ b.scratch в‰¤ -8 в€§ b.scratch % 8 = 0
+  b.branchDisp.valid ∧ b.scratchDisp.valid ∧
+  0 ≤ b.start ∧ b.start + 36 < 18446744073709551616 ∧
+  0 ≤ b.trap ∧ b.trap < 18446744073709551616 ∧
+  b.trap = b.start + 22 + b.branchDisp.signed ∧
+  (b.trap < b.start ∨ b.start + 36 ≤ b.trap) ∧
+  b.scratch = b.scratchDisp.signed ∧
+  0 ≤ b.frameBytes ∧ b.frameBytes ≤ 2048 ∧
+  -b.frameBytes ≤ b.scratch ∧ b.scratch ≤ -8 ∧ b.scratch % 8 = 0
 
 instance (b : Binding) : Decidable (b.valid) := by
   unfold Binding.valid Disp32.valid
@@ -66,14 +66,14 @@ def packetBytes (b : Binding) : List Nat :=
   [0x48,0xd3,0xe0,0x48,0x0f,0xb6,0xc0]
 
 def decode (raw : List Nat) (b : Binding) : Option Binding :=
-  if raw = packetBytes b в€§ b.valid then some b else none
+  if raw = packetBytes b ∧ b.valid then some b else none
 
 theorem decode_sound (raw : List Nat) (b : Binding)
     (h : decode raw b = some b) :
-    raw = packetBytes b в€§ b.valid := by
-  by_cases good : raw = packetBytes b в€§ b.valid
-  В· exact good
-  В· simp [decode,good] at h
+    raw = packetBytes b ∧ b.valid := by
+  by_cases good : raw = packetBytes b ∧ b.valid
+  · exact good
+  · simp [decode,good] at h
 
 theorem decode_length (raw : List Nat) (b : Binding)
     (h : decode raw b = some b) : raw.length = 36 := by
@@ -110,7 +110,7 @@ def shl64 (r : Regs) : Regs :=
 def movzxByte (r : Regs) : Regs := { r with rax := r.rax % 256 }
 
 def runMicro (b : Binding) (count oldRcx lhsWord : Nat) : Outcome :=
-  let r := movBound (movCount вџЁcount,oldRcxвџ©)
+  let r := movBound (movCount ⟨count,oldRcx⟩)
   if cmpBorrow r then
     .next (b.start+36) (movzxByte (shl64 (loadScratch r lhsWord)))
   else
@@ -119,18 +119,18 @@ def runMicro (b : Binding) (count oldRcx lhsWord : Nat) : Outcome :=
 -- Source semantics is the existing checked finite-word reference, not
 -- reconstructed from the machine instruction sequence.
 def sourceShift (x : BitVec 8) (count : Nat) : Option Nat :=
-  (FixedBitwiseModel.checkedShift BitVec.shiftLeft x (Int.ofNat count)).map
+  (FixedBitwiseModel.checkedShift BitVec.shiftLeft x (count : Int)).map
     (fun w => w.toNat)
 
 theorem source_shift_exact (x : BitVec 8) (count : Nat) :
     sourceShift x count =
       if count < 8 then some ((x <<< count).toNat) else none := by
   by_cases h : count < 8
-  В· have valid : FixedBitwiseModel.ValidCount 8 (Int.ofNat count) := by
+  · have valid : FixedBitwiseModel.ValidCount 8 (count : Int) := by
       unfold FixedBitwiseModel.ValidCount
       omega
     simp [sourceShift,FixedBitwiseModel.checkedShift,valid,h]
-  В· have invalid : В¬ FixedBitwiseModel.ValidCount 8 (Int.ofNat count) := by
+  · have invalid : ¬ FixedBitwiseModel.ValidCount 8 (count : Int) := by
       unfold FixedBitwiseModel.ValidCount
       omega
     simp [sourceShift,FixedBitwiseModel.checkedShift,invalid,h]
@@ -142,14 +142,14 @@ theorem guard_preserves_count (count : Nat) (h : count < 8) :
 
 theorem truncation_commutes (x count : Nat) :
     ((x * 2^count) % 2^64) % 256 = (x * 2^count) % 256 := by
-  exact Nat.mod_mod_of_dvd _ (by decide : 256 в€Ј 2^64)
+  exact Nat.mod_mod_of_dvd _ (by decide : 256 ∣ 2^64)
 
 -- This conclusion quantifies over *every* finite u8 value, every u64
 -- count, and any prior RCX; compare the whole RAX/RCX values, not exit8.
 def sourceOutcome (b : Binding) (x : BitVec 8) (count : BitVec 64) : Outcome :=
   match sourceShift x count.toNat with
-  | some value => .next (b.start+36) вџЁvalue,count.toNatвџ©
-  | none => .branchFailure b.trap вџЁ8,count.toNatвџ©
+  | some value => .next (b.start+36) ⟨value,count.toNat⟩
+  | none => .branchFailure b.trap ⟨8,count.toNat⟩
 
 theorem micro_refines_source (b : Binding) (x : BitVec 8) (count : BitVec 64)
     (oldRcx : Nat) :
@@ -157,10 +157,10 @@ theorem micro_refines_source (b : Binding) (x : BitVec 8) (count : BitVec 64)
   unfold sourceOutcome
   rw [source_shift_exact]
   by_cases h : count.toNat < 8
-  В· have n := guard_preserves_count count.toNat h
+  · have n := guard_preserves_count count.toNat h
     simp [runMicro,movBound,movCount,cmpBorrow,loadScratch,shl64,movzxByte,
       h,n,truncation_commutes,FixedBitwiseModel.left_truncates,Nat.shiftLeft_eq]
-  В· simp [runMicro,movBound,movCount,cmpBorrow,h]
+  · simp [runMicro,movBound,movCount,cmpBorrow,h]
 
 def runBytes (raw : List Nat) (b : Binding) (x : BitVec 8)
     (count : BitVec 64) (oldRcx : Nat) : Option Outcome :=
@@ -173,7 +173,7 @@ theorem decoded_packet_refines_source (raw : List Nat) (b : Binding)
 
 -- Concrete byte-admission diagnostics, not the universal theorem above.
 def exampleBinding : Binding :=
-  вџЁ4096,4134,-16,32,вџЁ16,0,0,0вџ©,вџЁ240,255,255,255вџ©вџ©
+  ⟨4096,4134,-16,32,⟨16,0,0,0⟩,⟨240,255,255,255⟩⟩
 
 -- Separate fixed diagnostic bytes, not a byte fixture obtained by invoking
 -- the checker or by compiling a program. These only exercise the decoder.
