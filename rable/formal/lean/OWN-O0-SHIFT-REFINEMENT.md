@@ -222,3 +222,29 @@ inferred from the width-neutral machine opcode.
 Run `bash formal/lean/check-own-o0-signed-add-bridge.sh` (pinned toolchain).
 All earlier shift and checked unsigned arithmetic proof gates remain
 mandatory.
+
+
+## Proof-authorized signed checked subtraction
+
+The same full-word SUB packet serves signed inputs. For all
+i8/i16/i32/i64 canonical sign-extended operands, the independent local
+machine model computes the encoding of their exact mathematical signed
+difference modulo 2^64. Under the original source representability
+proof, the word equals the sign extension of the exact source-width
+result and its signed interpretation equals the mathematical difference.
+A separate theorem characterizes source failure outside that domain
+alongside the actual machine fallthrough and modulo value, not a trap.
+
+The model-only fixture binds each original Overflow proof to signed
+minimum and minimum+1 operands, exact canonical initialized words and
+their adjacent staging in the retained ELF. The full machine result
+is -1 (u64::MAX). Positive and negative out-of-range subtraction examples
+at every width must be rejected by the source verifier. Lean admits the
+four resulting exact 13-byte SUB packets with their frame and operand
+descriptor, and rejects ten independent mutations per packet (40 total).
+The same explicit outer source-verifier and canonical-memory assumptions
+remain; no proof of the Rust compiler, flags, CPU behavior or surrounding
+program is claimed.
+
+Run `bash formal/lean/check-own-o0-signed-sub-bridge.sh` (pinned toolchain).
+All earlier shift and arithmetic proof gates remain mandatory.

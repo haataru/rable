@@ -1262,6 +1262,8 @@ jobs:
         run: bash formal/lean/check-own-o0-unsigned-sub-bridge.sh
       - name: Require independent Lean admission of retained own O0 checked signed addition bytes
         run: bash formal/lean/check-own-o0-signed-add-bridge.sh
+      - name: Require independent Lean admission of retained own O0 checked signed subtraction bytes
+        run: bash formal/lean/check-own-o0-signed-sub-bridge.sh
 
   # Preserve the existing required-check name. No failed, cancelled or skipped
   # predecessor (including either standalone matrix member) counts as success.
