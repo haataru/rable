@@ -141,3 +141,32 @@ invariant, or the full x86 implementation or surrounding program.
 
 Run `bash formal/lean/check-own-o0-signed-shr-bridge.sh` (pinned toolchain).
 All earlier unsigned proof and bridge gates remain required.
+
+
+## Proof-authorized unsigned checked addition
+
+Unlike the shifts, the original checked ADD path has no runtime overflow
+branch or post-result normalization. The source verifier must establish
+representability of the exact mathematical sum before code generation.
+`OwnO0UnsignedAddRefinement.lean` proves that, for all u8/u16/u32/u64
+canonical input pairs satisfying that precondition, the full 64-bit machine
+word is the exact sum. It separately proves the precise source failure
+condition: outside admission the same x86 packet yields a noncanonical
+narrow result or a wrapped u64, not a trap. It neither proves the Rust
+source verifier sound nor offers runtime testing as a replacement for it.
+The 13-byte packet independently decodes MOV RCX,RAX; MOV RAX,[RBP+disp32];
+ADD RAX,RCX, with the scratch displacement and fallthrough PC bound.
+
+The model-only Rust fixture binds four original MIR overflow proof sites,
+checks the same-width canonical operands max-1 and one, exact initial stores
+and adjacent staging in the retained ELF, and requires complete source/model
+agreement. A separate overflowing original is rejected at source proof
+admission for each width. The Lean data gate binds the width-neutral packet
+to the supplied fixture operand descriptor, not to an imaginary machine
+width or runtime guard, and rejects ten independent packet/binding changes
+per width (40 total). The outer Rust source-proof and memory assumptions
+remain explicit. No flag, CPU, global backend, or source-verifier proof
+is claimed.
+
+Run `bash formal/lean/check-own-o0-unsigned-add-bridge.sh` (pinned toolchain).
+All earlier shift proof/bridge scripts remain mandatory.
