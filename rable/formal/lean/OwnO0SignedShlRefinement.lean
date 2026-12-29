@@ -83,7 +83,8 @@ theorem sign_extend_low_bits (w : Width) (x : BitVec (bits w)) :
   apply BitVec.eq_of_getElem_eq
   intro i hi
   have hi64 := Nat.lt_of_lt_of_le hi (width_le w)
-  simp [BitVec.getElem_setWidth,BitVec.getLsbD_signExtend,hi,hi64,BitVec.getLsbD_eq_getElem hi]
+  rw [BitVec.getElem_setWidth,BitVec.getLsbD_eq_getElem hi64,BitVec.getElem_signExtend hi64]
+  simp [hi]
 
 -- Independently model the exact signed suffix, not an arbitrary cast.
 -- MOVSX AL/AX and MOVSXD EAX first read the appropriate low bits and
