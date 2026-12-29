@@ -1416,6 +1416,8 @@ mod buffer_link;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod byte_buffer;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod file_prefix_common;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use byte_buffer::{
     FileFoldArtifactReport, FileFoldReportArtifact, FilePrefixArtifactReport, build_file_fold_elf,
     build_file_prefix_elf, build_file_report_elf,

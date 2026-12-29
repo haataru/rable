@@ -2,7 +2,7 @@
 //! consumes the exact source proof and an internal candidate observation
 //! callback, not a purported Ready value or executable authority. It does
 //! not establish universal machine refinement or physical I/O correspondence.
-use super::check;
+use crate::file_prefix_common::check;
 use rable_logic::{
     file_prefix_composite::VerifiedFilePrefixComposite,
     file_prefix_composite_reference::{
