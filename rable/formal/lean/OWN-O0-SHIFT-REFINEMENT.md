@@ -272,3 +272,28 @@ emitter, hardware or surrounding program is claimed.
 
 Run `bash formal/lean/check-own-o0-unsigned-shr-bridge.sh` (pinned toolchain).
 All earlier shift and arithmetic proof gates remain mandatory.
+
+
+## Signed finite-width left shifts
+
+The full shift matrix is extended to the exact signed SHL packets for
+i8/i16/i32/i64, with lengths 36/36/35/32 bytes. Narrow packets end in
+MOVSX AL, MOVSX AX, or MOVSXD EAX; i64 needs no suffix. The independent
+proof recovers the original low bits from the canonical sign-extended
+input, commutes that low-bit truncation with the full 64-bit shift, and
+proves that the exact width-selected sign extension equals the
+canonical source result. The complete raw u64 count is compared to the
+source width before x86 masks the count. The theorem covers whole result
+and count words and actual failure/fallthrough PCs for all source words.
+
+Each model-only Rust fixture binds the original -1 left operand and
+count width-1 to the actual emitted staging and trap. Its complete
+result is the signed minimum for that width (not merely the exit byte).
+The independently admitted four retained records are each subjected to
+eleven mutations (44 total), including both wrong right-shift opcodes,
+missing or wrong signed normalization, guard bound, target, scratch and
+width. Canonical words and exact source/outer memory and PC binding
+remain assumptions, not a proof of the Rust compiler or hardware.
+
+Run `bash formal/lean/check-own-o0-signed-shl-bridge.sh` (pinned toolchain).
+All earlier shift and checked arithmetic proof gates remain mandatory.
