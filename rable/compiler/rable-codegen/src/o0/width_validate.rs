@@ -681,6 +681,133 @@ mod tests {
         }
     }
 
+    /// Unsigned logical right shifts, preserving both unsigned gates.
+    /// Each row carries the original proof-bound shape and retained bytes.
+    #[test]
+    fn exact_original_unsigned_shr_packets_data_for_lean_no_launch() {
+        for (name, ty, bits, initial) in [
+            ("u8", Ty::U8, 8, u64::from(u8::MAX)),
+            ("u16", Ty::U16, 16, u64::from(u16::MAX)),
+            ("u32", Ty::U32, 32, u64::from(u32::MAX)),
+            ("u64", Ty::U64, 64, u64::MAX),
+        ] {
+            let count = u64::from(bits - 1);
+            let source = format!(
+                "#[verified] #[total] fn main()->{name} ensures{{result==1}}{{let a:{name}={initial};let c:u64={count};return a>>c;}}"
+            );
+            let p = proof(&source);
+            let (e, elf) = candidate(&p);
+            let observed = validate_emission(&p, &elf, &e).unwrap();
+            assert_eq!((observed.exit_arg, observed.exit), (1, 1));
+            let plan = guard_witness(&p, &e).unwrap();
+            let [region] = plan.guards.as_slice() else {
+                panic!("expected exactly one original checked shift");
+            };
+            assert_eq!(
+                region.kind,
+                WidthGuardKind::Shift {
+                    bits,
+                    left: false,
+                    signed: false,
+                }
+            );
+            let [guard] = e.guards.as_slice() else {
+                panic!("expected one emitted guard");
+            };
+            assert_eq!((guard.start, guard.end), (region.start, region.end));
+            assert!(guard.machine_guard);
+            assert_eq!(region.end - region.start, 32);
+            let [f] = p.program().functions.as_slice() else {
+                panic!("expected single original closed root");
+            };
+            let site = guard.site;
+            let b = &f.blocks[site.block];
+            assert!(matches!(
+                &b.statements[site.statement],
+                Statement::Check { id, kind: CheckKind::Shift, .. } if *id == site.id
+            ));
+            assert!(p.check_proved(&f.name, site.id));
+            let value = match b.statements.get(site.statement + 1) {
+                Some(Statement::Assign { value, .. }) => value,
+                None => match &b.terminator {
+                    Terminator::Return(value) => value,
+                    _ => panic!("original checked source return absent"),
+                },
+                _ => panic!("original checked shift has no adjacent source expression"),
+            };
+            let ExprKind::Binary(BinOp::Shr, lhs, rhs) = &value.kind else {
+                panic!("original source shift differs");
+            };
+            assert_eq!((&value.ty, &lhs.ty, &rhs.ty), (&ty, &ty, &Ty::U64));
+            let (ExprKind::Local(lhs), ExprKind::Local(rhs)) = (&lhs.kind, &rhs.kind) else {
+                panic!("first packet only binds two original local operands");
+            };
+            assert_eq!(f.locals[*lhs].ty, ty);
+            assert_eq!(f.locals[*rhs].ty, Ty::U64);
+            assert_ne!(lhs, rhs);
+
+            // A top-level binary expression uses scratch zero. Its offset is
+            // derived from the exact original dense-local count, not the
+            // displacement encoded in the guard or its action metadata.
+            let disp = |index: usize| -i32::try_from((index + 1) * 8).unwrap();
+            let scratch = disp(f.locals.len());
+            let op = |opcode: u8, slot: i32| {
+                let mut bytes = vec![0x48, opcode, 0x85];
+                bytes.extend_from_slice(&slot.to_le_bytes());
+                bytes
+            };
+            let at = TEXT + region.start;
+            let mut prep = op(0x8b, disp(*lhs));
+            prep.extend(op(0x89, scratch));
+            prep.extend(op(0x8b, disp(*rhs)));
+            assert_eq!(
+                &elf[at - prep.len()..at],
+                prep.as_slice(),
+                "actual adjacent local read, scratch write, count read differ"
+            );
+            // SHR already produces the canonical zero-extended word.
+            // Check the actual initialization before the adjacent staging:
+            // the unsigned maximum must be its original full u64
+            // word, not a narrow or sign-extended substitute.
+            let init = |word: u64, slot: i32| {
+                let mut bytes = vec![0x48, 0xb8];
+                bytes.extend_from_slice(&word.to_le_bytes());
+                bytes.extend(op(0x89, slot));
+                bytes
+            };
+            let mut initial_bytes = init(initial, disp(*lhs));
+            initial_bytes.extend(init(count, disp(*rhs)));
+            assert_eq!(
+                &elf[TEXT + plan.block_offsets[site.block]..at - prep.len()],
+                initial_bytes.as_slice(),
+                "actual source-bound canonical unsigned/count initialization differs"
+            );
+            let raw = &elf[at..TEXT + region.end];
+            let trap = TEXT + plan.trap_offset.expect("checked failure target");
+            assert_eq!(&elf[trap..trap + 2], &[0x0f, 0x0b]);
+            // The envelope was independently validated above; the virtual PC
+            // uses its original fixed ELF load base. The Lean checker receives
+            // the retained raw bytes, not a reconstruction from the expected
+            // assembler packet. Source identities are diagnostic metadata.
+            let bytes = raw.iter().map(u8::to_string).collect::<Vec<_>>().join(" ");
+            println!(
+                "\nOWN_O0_UNSIGNED_SHR_BRIDGE_V1 {} {} {} {} {} {} {} {} {} {} {}",
+                bits,
+                0x400000 + at,
+                0x400000 + trap,
+                plan.frame_bytes,
+                f.locals.len(),
+                lhs,
+                rhs,
+                site.block,
+                site.statement,
+                site.id,
+                bytes,
+            );
+            assert_eq!(elf[TEXT..], e.bytes);
+        }
+    }
+
     /// Actual full-word ADD packet, authorized by the original exact source
     /// overflow proof (no dynamic guard, no truncation). Bind the typed
     /// source constants and metadata independently before exporting data.
