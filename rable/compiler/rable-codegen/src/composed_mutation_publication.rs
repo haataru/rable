@@ -3,10 +3,10 @@
 //! ordinary multi-frame graphs retain their old path and one-kind multi-frame
 //! mutation is unsupported. No generated process can follow this model gate.
 use super::*;
-use crate::{MixedMutationArtifactReport, composed_typed_compare::compare_mixed_all};
 use crate::composed_mixed_mutation_profile;
 #[cfg(test)]
 use crate::composed_mutation_profile::{Route, classify};
+use crate::{MixedMutationArtifactReport, composed_typed_compare::compare_mixed_all};
 use rable_semantics::ResourceFixtureAllocation as A;
 use std::os::unix::fs::PermissionsExt;
 
