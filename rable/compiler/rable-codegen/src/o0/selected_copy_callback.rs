@@ -245,6 +245,16 @@ impl<'p> Candidate<'p> {
             if !bound.insert(id)
                 || r.end - r.start != body.function.bytes().len()
                 || r.frame_bytes != frame.layout().frame_bytes()
+                || body.result != frame.source().ret
+                || body.guards.iter().any(|guard| {
+                    guard.start > guard.end
+                        || guard.end > body.function.bytes().len()
+                        || !emission
+                            .plan
+                            .abi
+                            .proof()
+                            .check_proved(&frame.source().name, guard.site.id)
+                })
             {
                 return Err(err("body exact frame range"));
             }
@@ -391,11 +401,35 @@ impl<'p> Candidate<'p> {
                 {
                     return Err(err("actual linked original site identity"));
                 }
+                if callee.parameters().len() != s.arguments.len() {
+                    return Err(err("actual source formal count differs"));
+                }
+                for (arg, formal) in s.arguments.iter().zip(callee.parameters()) {
+                    if arg.formal != formal.formal
+                        || arg.first_wire != formal.first_wire
+                        || arg.lanes.len() != formal.lanes.len()
+                        || arg.lanes.iter().zip(&formal.lanes).any(|(lane, ingress)| {
+                            lane.ordinal != ingress.ordinal
+                                || lane.kind != ingress.kind
+                                || lane.position != ingress.position
+                                || lane.received_in != ingress.received_in
+                                || lane.outgoing.is_some()
+                                || frame.staging(lane.ordinal) != Ok(lane.staged_in)
+                        })
+                    {
+                        return Err(err("actual original register argument roles differ"));
+                    }
+                }
                 let (hidden_slots, hidden_base) = match &s.result {
-                    SiteResult::Hidden(h) => (
-                        h.buffer.iter().map(StackSlot::displacement).collect(),
-                        Some(h.base.displacement()),
-                    ),
+                    SiteResult::Hidden(h) => {
+                        if h.pointer_spill != callee.returned_pointer()? {
+                            return Err(err("actual original hidden pointer ingress differs"));
+                        }
+                        (
+                            h.buffer.iter().map(StackSlot::displacement).collect(),
+                            Some(h.base.displacement()),
+                        )
+                    }
                     _ => (vec![], None),
                 };
                 sites.push(CopyCallModelSite {
