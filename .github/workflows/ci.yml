@@ -956,10 +956,12 @@ jobs:
 
           run_cases own-o0-resource-model own_o0_resource_model \
             'normal_nonfixture_byte_resource_graph_matches_every_complete_and_short_history' \
-            'normal_zero_reserve_uses_only_original_one_full_history'
+            'normal_zero_reserve_uses_only_original_one_full_history' \
+            'normal_linked_byte_resource_artifacts_bind_same_result_different_exact_image_and_proof'
           run_cases own-o0-resource-model lib \
             'o0::resource_reloc::tests::actual_resource_emission_retains_all_original_functions_and_exact_roles' \
-            'o0::resource_reloc::tests::actual_resource_literal_zero_reserve_uses_no_grow_import'
+            'o0::resource_reloc::tests::actual_resource_literal_zero_reserve_uses_no_grow_import' \
+            'closed_resource_fixture::graph::own_report::artifact_tests::exact_byte_resource_linked_artifact_rejects_detached_and_changed_evidence_no_launch'
           run_cases own-o0-typed-heap-map-model own_o0_typed_heap_map_model \
             'normal_typed_map_original_short_complete_and_incomplete_histories_without_launch' \
             'normal_typed_map_zero_response_and_distinct_source_values' \
@@ -1074,7 +1076,8 @@ jobs:
             'o0::typed_mutation_model::artifact_tests::exact_typed_mutation_linked_artifact_rejects_detached_and_changed_evidence_no_launch'
           run_exact own_o0_resource_model \
             'normal_nonfixture_byte_resource_graph_matches_every_complete_and_short_history' \
-            'normal_zero_reserve_uses_only_original_one_full_history'
+            'normal_zero_reserve_uses_only_original_one_full_history' \
+            'normal_linked_byte_resource_artifacts_bind_same_result_different_exact_image_and_proof'
           run_exact own_o0_typed_heap_map_model \
             'normal_typed_map_original_short_complete_and_incomplete_histories_without_launch' \
             'normal_typed_map_zero_response_and_distinct_source_values' \
@@ -1082,6 +1085,7 @@ jobs:
           run_exact lib \
             'o0::resource_reloc::tests::actual_resource_emission_retains_all_original_functions_and_exact_roles' \
             'o0::resource_reloc::tests::actual_resource_literal_zero_reserve_uses_no_grow_import' \
+            'closed_resource_fixture::graph::own_report::artifact_tests::exact_byte_resource_linked_artifact_rejects_detached_and_changed_evidence_no_launch' \
             'o0::typed_heap_map_runtime_binding::tests::exact_typed_map_slots8_runtime_correspondence_rejects_pair_and_mapping_mutations_no_launch'
 
   compiler_own_o0_no_cranelift:
@@ -1180,7 +1184,8 @@ jobs:
             'normal_library_own_mutation_publication_binds_exact_graph_route_and_preserves_no_clobber'
           run_cases "$all10" own_o0_resource_model \
             'normal_nonfixture_byte_resource_graph_matches_every_complete_and_short_history' \
-            'normal_zero_reserve_uses_only_original_one_full_history'
+            'normal_zero_reserve_uses_only_original_one_full_history' \
+            'normal_linked_byte_resource_artifacts_bind_same_result_different_exact_image_and_proof'
           run_cases "$all10" own_o0_typed_heap_map_model \
             'normal_typed_map_original_short_complete_and_incomplete_histories_without_launch' \
             'normal_typed_map_zero_response_and_distinct_source_values' \
@@ -1189,6 +1194,7 @@ jobs:
             'o0::implicit_file_owner_threshold_link::full_effects::normal::exact_standalone_utf8_file_linked_artifact_rejects_detached_and_changed_evidence_no_launch' \
             'o0::resource_reloc::tests::actual_resource_emission_retains_all_original_functions_and_exact_roles' \
             'o0::resource_reloc::tests::actual_resource_literal_zero_reserve_uses_no_grow_import' \
+            'closed_resource_fixture::graph::own_report::artifact_tests::exact_byte_resource_linked_artifact_rejects_detached_and_changed_evidence_no_launch' \
             'o0::typed_heap_map_runtime_binding::tests::exact_typed_map_slots8_runtime_correspondence_rejects_pair_and_mapping_mutations_no_launch'
           run_cases "" lib \
             'closed_resource_fixture::graph::cases::independent_resource_graph_all_schedules_match_source_role_and_decoded_traces' \

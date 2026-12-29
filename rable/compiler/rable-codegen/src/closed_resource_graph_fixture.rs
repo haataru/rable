@@ -611,6 +611,7 @@ pub(crate) use own_model::{FixedMixedModel, FixedRecordModel};
 mod own_report;
 #[cfg(feature = "own-o0-resource-model")]
 pub use own_report::{
-    OwnO0ByteResourceHistory, OwnO0ByteResourceModelReport, OwnO0ByteResourceOutcome,
+    OwnO0ByteResourceHistory, OwnO0ByteResourceLinkedArtifact, OwnO0ByteResourceModelReport,
+    OwnO0ByteResourceOutcome, compile_experimental_own_byte_resource_linked,
     validate_experimental_own_byte_resource_model,
 };

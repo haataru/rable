@@ -64,6 +64,50 @@ impl RetainedGraphImage {
         Ok(())
     }
 
+    #[cfg(feature = "own-o0-resource-model")]
+    pub(crate) fn check_private_directory(&self, directory_file: &fs::File) -> Result<(), String> {
+        use std::os::unix::fs::MetadataExt;
+        let held = directory_file.metadata().map_err(|why| why.to_string())?;
+        let named = fs::symlink_metadata(self.directory.path()).map_err(|why| why.to_string())?;
+        if !held.is_dir()
+            || !named.is_dir()
+            || held.dev() != named.dev()
+            || held.ino() != named.ino()
+            || held.mode() & 0o7777 != 0o700
+            || named.mode() != held.mode()
+        {
+            return Err("retained resource model private directory differs".into());
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "own-o0-resource-model")]
+    pub(crate) fn readback_and_close(
+        self,
+        bytes: &[u8],
+        directory_file: fs::File,
+    ) -> Result<Vec<u8>, String> {
+        use std::os::unix::fs::FileExt;
+        self.check_private_directory(&directory_file)?;
+        self.check(bytes)?;
+        let mut readback = vec![0; bytes.len()];
+        self.file
+            .read_exact_at(&mut readback, 0)
+            .map_err(|why| why.to_string())?;
+        if readback != bytes {
+            return Err("retained resource model final byte readback differs".into());
+        }
+        self.check(bytes)?;
+        self.check_private_directory(&directory_file)?;
+        let Self {
+            directory, file, ..
+        } = self;
+        drop(file);
+        drop(directory_file);
+        directory.close().map_err(|why| why.to_string())?;
+        Ok(readback)
+    }
+
     #[cfg(any(test, feature = "legacy-cranelift"))]
     pub(crate) fn change_mode(&self, bytes: &[u8], from: u32, to: u32) -> Result<(), String> {
         use std::os::unix::fs::PermissionsExt;
@@ -179,6 +223,7 @@ mod own_report;
     not(any(test, feature = "legacy-cranelift"))
 ))]
 pub use own_report::{
-    OwnO0ByteResourceHistory, OwnO0ByteResourceModelReport, OwnO0ByteResourceOutcome,
+    OwnO0ByteResourceHistory, OwnO0ByteResourceLinkedArtifact, OwnO0ByteResourceModelReport,
+    OwnO0ByteResourceOutcome, compile_experimental_own_byte_resource_linked,
     validate_experimental_own_byte_resource_model,
 };
