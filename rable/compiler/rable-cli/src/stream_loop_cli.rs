@@ -1,11 +1,14 @@
 //! Independent driver for the bounded, invariant-checked stream loop.
 //! No acyclic token or unsupported proof is allowed to authorize emission.
-use super::{Action, Invocation, NATIVE_TIMEOUT, project, report_json};
+#[cfg(feature = "legacy-cranelift")]
+use super::NATIVE_TIMEOUT;
+use super::{Action, Invocation, project, report_json};
 use rable_logic::read_prefix_rule::RuleFailure;
 use rable_logic::{StreamProofError, VerifiedStreamLoop, verify_bounded_stream};
+use std::path::Path;
+#[cfg(feature = "legacy-cranelift")]
 use std::{
     fs,
-    path::Path,
     process::{Child, Command, Stdio},
     time::{Duration, Instant},
 };
@@ -52,6 +55,7 @@ fn verify_json(path: &Path, checked: &Result<VerifiedStreamLoop, StreamProofErro
     out
 }
 
+#[cfg(feature = "legacy-cranelift")]
 fn publish(proof: &VerifiedStreamLoop, output: &Path) -> Result<(), String> {
     let parent = output
         .parent()
@@ -63,6 +67,7 @@ fn publish(proof: &VerifiedStreamLoop, output: &Path) -> Result<(), String> {
     fs::hard_link(elf, output).map_err(|e| format!("cannot publish {}: {e}", output.display()))
 }
 
+#[cfg(feature = "legacy-cranelift")]
 pub(super) fn child_exit(mut child: Child) -> Result<u8, String> {
     let start = Instant::now();
     loop {
@@ -87,6 +92,7 @@ pub(super) fn child_exit(mut child: Child) -> Result<u8, String> {
     }
 }
 
+#[cfg(feature = "legacy-cranelift")]
 fn run(proof: &VerifiedStreamLoop) -> Result<u8, String> {
     if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
         return Err("bounded stream native run requires Linux x86-64".into());
@@ -115,6 +121,7 @@ fn run(proof: &VerifiedStreamLoop) -> Result<u8, String> {
 /// descriptor shares the cursor with the child's stdin, so over-reading is
 /// observable separately from the result count. The caller's streams are
 /// never consumed by validation.
+#[cfg(feature = "legacy-cranelift")]
 pub(super) fn native_stream_case(
     exe: &Path,
     dir: &Path,
@@ -146,6 +153,7 @@ pub(super) fn native_stream_case(
     Ok((code, consumed))
 }
 
+#[cfg(feature = "legacy-cranelift")]
 fn validate(proof: &VerifiedStreamLoop) -> Result<u8, String> {
     use rable_semantics::byte_vec::{ReleaseOutcome, ReserveOutcome};
     use rable_semantics::stream_loop_reference::{ReadOutcome, Schedule, run_checked_stream};
@@ -312,15 +320,171 @@ pub(super) fn dispatch(i: &Invocation) -> Option<Result<u8, String>> {
                 );
                 Ok(0)
             }
+            #[cfg(feature = "legacy-cranelift")]
             Action::Build(output) => {
                 i.backend.require_legacy_profile("bounded scalar stream")?;
                 publish(&proof, output)?;
                 println!("built {}", output.display());
                 Ok(0)
             }
+            #[cfg(not(feature = "legacy-cranelift"))]
+            Action::Build(_) => {
+                i.backend.require_legacy_profile("bounded scalar stream")?;
+                Err(super::backend_cli::legacy_native_unavailable(
+                    "bounded scalar stream",
+                ))
+            }
+            #[cfg(feature = "legacy-cranelift")]
             Action::Run => run(&proof),
+            #[cfg(feature = "legacy-cranelift")]
             Action::Validate => validate(&proof),
+            #[cfg(not(feature = "legacy-cranelift"))]
+            Action::Run => Err(super::backend_cli::legacy_native_unavailable(
+                "bounded scalar stream run",
+            )),
+            #[cfg(not(feature = "legacy-cranelift"))]
+            Action::Validate => Err(super::backend_cli::legacy_native_unavailable(
+                "bounded scalar stream validate",
+            )),
             _ => unreachable!("action checked before dispatch"),
         }
     })())
+}
+
+#[cfg(all(test, not(feature = "legacy-cranelift")))]
+mod no_legacy_implicit_routes {
+    use super::super::{
+        Action, Backend, Invocation, OwnRoute, backend_cli, bulk_stream_cli, byte_buffer_cli,
+        file_buffer_cli, stream_loop_cli,
+    };
+    use std::{fs, path::Path};
+
+    type Route = fn(&Invocation) -> Option<Result<u8, String>>;
+    const ROUTES: [Route; 4] = [
+        file_buffer_cli::dispatch,
+        bulk_stream_cli::dispatch,
+        stream_loop_cli::dispatch,
+        byte_buffer_cli::dispatch,
+    ];
+
+    fn claimed(input: &Path, action: Action, backend: Backend) -> Option<Result<u8, String>> {
+        let i = Invocation {
+            action,
+            input: input.to_owned(),
+            backend,
+        };
+        ROUTES.iter().find_map(|route| route(&i))
+    }
+
+    #[test]
+    fn original_implicit_source_claims_keep_proof_and_refuse_native_without_legacy() {
+        let cases = [
+            (
+                include_str!("../../../examples/readonly-file/main.rb"),
+                "closed read-only file",
+            ),
+            (
+                include_str!("../../../examples/bulk-stream/main.rb"),
+                "bounded bulk stream",
+            ),
+            (
+                include_str!("../../../examples/bounded-stream/main.rb"),
+                "bounded scalar stream",
+            ),
+            (
+                include_str!("../../../examples/owned-byte-buffer/main.rb"),
+                "closed effect",
+            ),
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("claimed.rb");
+        let output = dir.path().join("missing");
+        let existing = dir.path().join("existing");
+        fs::write(&existing, b"retain existing bytes").unwrap();
+        for (source, profile) in cases {
+            fs::write(&input, source).unwrap();
+            for json in [false, true] {
+                assert_eq!(
+                    claimed(&input, Action::Verify { json, vcs: None }, Backend::Legacy),
+                    Some(Ok(0)),
+                    "{profile}"
+                );
+            }
+            // Legacy build selection is still owned by the original proved
+            // profile, not a global rejection or another producer's retry.
+            let expected = Backend::Legacy.require_legacy_profile(profile).unwrap_err();
+            for output in [&output, &existing] {
+                assert_eq!(
+                    claimed(&input, Action::Build(output.clone()), Backend::Legacy),
+                    Some(Err(expected.clone())),
+                    "{profile}"
+                );
+            }
+            let wrong = Backend::Own(OwnRoute::ClosedScalar);
+            let expected = wrong.require_legacy_profile(profile).unwrap_err();
+            assert!(expected.contains("no backend fallback"));
+            assert_eq!(
+                claimed(&input, Action::Build(output.clone()), wrong),
+                Some(Err(expected)),
+                "{profile}"
+            );
+            for (action, command) in [(Action::Run, "run"), (Action::Validate, "validate")] {
+                let expected = backend_cli::require_legacy_native(&format!("{profile} {command}"))
+                    .unwrap_err();
+                assert_eq!(
+                    claimed(&input, action, Backend::Legacy),
+                    Some(Err(expected)),
+                    "{profile}"
+                );
+            }
+            assert!(!output.exists());
+            assert_eq!(fs::read(&existing).unwrap(), b"retain existing bytes");
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+        }
+        // Ordinary non-effect sources remain unclaimed by these routes;
+        // their ordinary backend selection stays outside this boundary.
+        fs::write(
+            &input,
+            "#[verified] fn main() -> u8 ensures { result == 0 } { return 0; }",
+        )
+        .unwrap();
+        assert_eq!(
+            claimed(&input, Action::Build(output.clone()), Backend::Legacy),
+            None
+        );
+        assert!(!output.exists());
+    }
+
+    #[test]
+    fn claimed_false_effect_contract_retains_proof_failure_before_native_unavailability() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("false-effect.rb");
+        let output = dir.path().join("out");
+        let source = include_str!("../../../examples/owned-byte-buffer/main.rb")
+            .replace("result == 42 || result == 0", "result == 99");
+        fs::write(&input, source).unwrap();
+        assert_eq!(
+            claimed(
+                &input,
+                Action::Verify {
+                    json: true,
+                    vcs: None
+                },
+                Backend::Legacy
+            ),
+            Some(Ok(1))
+        );
+        for action in [Action::Build(output.clone()), Action::Run, Action::Validate] {
+            let err = claimed(&input, action, Backend::Legacy)
+                .expect("claimed effect")
+                .unwrap_err();
+            assert!(err.contains("refuted"), "{err}");
+            assert!(
+                !err.contains("enable the legacy-cranelift CLI feature"),
+                "{err}"
+            );
+        }
+        assert!(!output.exists());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
 }

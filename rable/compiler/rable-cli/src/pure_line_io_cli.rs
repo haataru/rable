@@ -245,22 +245,32 @@ pub(super) fn build(path: &Path, output: &Path) -> Result<u8, String> {
         };
         format!("{}: line stdio not admitted: {detail}", path.display())
     })?;
-    eprintln!(
-        "Validating the fixed bounded line corpus before publication (this may take several minutes)."
-    );
-    let report = rable_codegen::build_line_stdio_elf(&proof, output)?;
-    println!(
-        "built {}: {} decoded and {} controlled native cases, {} decoded actual helper calls; {} prefix read-error cases model-only",
-        output.display(),
-        report.modeled_cases,
-        report.native_cases,
-        report.modeled_helper_calls,
-        report.model_only_prefix_errors,
-    );
-    println!(
-        "One bounded line, compact exit result, no stdout. Finite translation validation only; no general host liveness or machine-code refinement theorem."
-    );
-    Ok(0)
+    #[cfg(not(feature = "legacy-cranelift"))]
+    {
+        // Consume none of the sealed proof as native admission in this mode.
+        let _ = (&proof, output);
+        super::backend_cli::require_legacy_native("build-line-stdio")?;
+        Err("build-line-stdio: native route unavailable without legacy-cranelift".into())
+    }
+    #[cfg(feature = "legacy-cranelift")]
+    {
+        eprintln!(
+            "Validating the fixed bounded line corpus before publication (this may take several minutes)."
+        );
+        let report = rable_codegen::build_line_stdio_elf(&proof, output)?;
+        println!(
+            "built {}: {} decoded and {} controlled native cases, {} decoded actual helper calls; {} prefix read-error cases model-only",
+            output.display(),
+            report.modeled_cases,
+            report.native_cases,
+            report.modeled_helper_calls,
+            report.model_only_prefix_errors,
+        );
+        println!(
+            "One bounded line, compact exit result, no stdout. Finite translation validation only; no general host liveness or machine-code refinement theorem."
+        );
+        Ok(0)
+    }
 }
 
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]

@@ -63,23 +63,33 @@ pub(super) fn build(path: &Path, output: &Path) -> Result<u8, String> {
             obligation,
         } => format!("resource proof unknown: function {function}: {obligation}"),
     })?;
-    let report = rable_codegen::build_closed_resource_elf(&proof, output)?;
-    println!(
-        "built {}: resource profile; {} modeled allocation histories (maximum {} positive reserve sites), modeled exit statuses {:?}; modeled all-available exit {}",
-        output.display(),
-        report.modeled_histories,
-        report.max_positive_reserve_sites,
-        report.modeled_exit_codes,
-        report.modeled_all_available_exit
-    );
-    println!(
-        "{} modeled events, {} allocation responses, {} retired owners, {} accepted owner returns. Bounded closed byte-owner validation only; no generated process during compilation; not a physical heap trace.",
-        report.modeled_events,
-        report.modeled_allocation_responses,
-        report.modeled_retired_owners,
-        report.modeled_return_acceptances
-    );
-    Ok(0)
+    #[cfg(not(feature = "legacy-cranelift"))]
+    {
+        // Consume none of the sealed proof as native admission in this mode.
+        let _ = (&proof, output);
+        super::backend_cli::require_legacy_native("build --profile resource")?;
+        Err("build --profile resource: native route unavailable without legacy-cranelift".into())
+    }
+    #[cfg(feature = "legacy-cranelift")]
+    {
+        let report = rable_codegen::build_closed_resource_elf(&proof, output)?;
+        println!(
+            "built {}: resource profile; {} modeled allocation histories (maximum {} positive reserve sites), modeled exit statuses {:?}; modeled all-available exit {}",
+            output.display(),
+            report.modeled_histories,
+            report.max_positive_reserve_sites,
+            report.modeled_exit_codes,
+            report.modeled_all_available_exit
+        );
+        println!(
+            "{} modeled events, {} allocation responses, {} retired owners, {} accepted owner returns. Bounded closed byte-owner validation only; no generated process during compilation; not a physical heap trace.",
+            report.modeled_events,
+            report.modeled_allocation_responses,
+            report.modeled_retired_owners,
+            report.modeled_return_acceptances
+        );
+        Ok(0)
+    }
 }
 
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]

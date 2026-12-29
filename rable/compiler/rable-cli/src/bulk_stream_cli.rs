@@ -1,11 +1,13 @@
 //! Separate driver for the invariant-checked variable-length read profile.
+#[cfg(feature = "legacy-cranelift")]
 use super::stream_loop_cli::{child_exit, native_stream_case};
 use super::{Action, Invocation, project, report_json};
 use rable_logic::bulk_prefix_rule::Failure;
 use rable_logic::{BulkStreamProofError, VerifiedBulkStreamLoop, verify_bounded_bulk_stream};
+use std::path::Path;
+#[cfg(feature = "legacy-cranelift")]
 use std::{
     fs,
-    path::Path,
     process::{Command, Stdio},
 };
 
@@ -54,6 +56,7 @@ fn verify_json(
     out
 }
 
+#[cfg(feature = "legacy-cranelift")]
 fn publish(proof: &VerifiedBulkStreamLoop, output: &Path) -> Result<(), String> {
     let parent = output
         .parent()
@@ -65,6 +68,7 @@ fn publish(proof: &VerifiedBulkStreamLoop, output: &Path) -> Result<(), String> 
     fs::hard_link(elf, output).map_err(|e| format!("cannot publish {}: {e}", output.display()))
 }
 
+#[cfg(feature = "legacy-cranelift")]
 fn run(proof: &VerifiedBulkStreamLoop) -> Result<u8, String> {
     if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
         return Err("bounded bulk stream native run requires Linux x86-64".into());
@@ -91,6 +95,7 @@ fn run(proof: &VerifiedBulkStreamLoop) -> Result<u8, String> {
     Ok(code)
 }
 
+#[cfg(feature = "legacy-cranelift")]
 fn validate(proof: &VerifiedBulkStreamLoop) -> Result<u8, String> {
     use rable_semantics::bulk_stream_reference::{
         BulkResponse, ResponseKind, Schedule, run_checked_bulk_stream,
@@ -300,14 +305,32 @@ pub(super) fn dispatch(i: &Invocation) -> Option<Result<u8, String>> {
                 );
                 Ok(0)
             }
+            #[cfg(feature = "legacy-cranelift")]
             Action::Build(output) => {
                 i.backend.require_legacy_profile("bounded bulk stream")?;
                 publish(&proof, output)?;
                 println!("built {}", output.display());
                 Ok(0)
             }
+            #[cfg(not(feature = "legacy-cranelift"))]
+            Action::Build(_) => {
+                i.backend.require_legacy_profile("bounded bulk stream")?;
+                Err(super::backend_cli::legacy_native_unavailable(
+                    "bounded bulk stream",
+                ))
+            }
+            #[cfg(feature = "legacy-cranelift")]
             Action::Run => run(&proof),
+            #[cfg(feature = "legacy-cranelift")]
             Action::Validate => validate(&proof),
+            #[cfg(not(feature = "legacy-cranelift"))]
+            Action::Run => Err(super::backend_cli::legacy_native_unavailable(
+                "bounded bulk stream run",
+            )),
+            #[cfg(not(feature = "legacy-cranelift"))]
+            Action::Validate => Err(super::backend_cli::legacy_native_unavailable(
+                "bounded bulk stream validate",
+            )),
             _ => unreachable!("action checked before dispatch"),
         }
     })())
