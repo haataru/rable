@@ -1502,6 +1502,7 @@ mod normal {
         let retained = Retained::link(&c, &runtime).unwrap();
         let bind = |bytes: &[u8]| bind_raw_file_runtime(&runtime, bytes);
         let facts = bind(&retained.bytes).unwrap();
+        eprintln!("exact raw File runtime correspondence: {facts:?}");
         assert_eq!(
             (
                 facts.functions,
