@@ -113,3 +113,31 @@ or an unexpected extra suffix in the u64 packet.
 Run `bash formal/lean/check-own-o0-wide-shift-bridge.sh` (pinned toolchain).
 The original u8 gate and scope remain unchanged. No general Rust emitter,
 hardware, signed/other shifts or whole-program correctness claim follows.
+
+## Signed arithmetic right shifts
+
+`OwnO0SignedShrRefinement.lean` covers the checked signed arithmetic
+right-shift operation for i8/i16/i32/i64. The exact emitted packet is 32
+bytes, ending in SAR RAX,CL. It deliberately has no MOVSX/MOVSXD suffix:
+the incoming operand has the canonical sign-extended representation,
+and arithmetic right shift commutes with sign extension. This is proved
+via the signed interpretation of each finite bitvector, with the full
+u64 count guard before x86's six-bit count masking. The conclusion
+compares the whole 64-bit canonical result, the count word, and the
+failure/fallthrough PC.
+
+The dedicated Rust model-only fixture binds each signed-minimum local and
+count to the original MIR shift, checks the exact canonical signed
+initialization and its adjacent staging in the retained ELF, and compares
+the complete result (-1, full word u64::MAX) through the existing
+independent model. Lean imports the four actual data records (not
+generated proof source) and checks each exact packet with its source
+frame and target descriptor. Nine mutations per packet (36 total) must
+be rejected, including a logical instead of arithmetic shift, bound or
+width change, wrong branch/scratch binding, and an added MOVSX, MOVSXD
+or NOP suffix. This proof assumes the original signed input is canonical;
+it does not prove that the entire Rust emitter always ensures that
+invariant, or the full x86 implementation or surrounding program.
+
+Run `bash formal/lean/check-own-o0-signed-shr-bridge.sh` (pinned toolchain).
+All earlier unsigned proof and bridge gates remain required.
