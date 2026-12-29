@@ -83,8 +83,9 @@ enum Candidate {
 
 /// Immutable experimental result. It retains the original sealed
 /// verification token, source-bound emission and independent observation.
-/// Bytes are read-only model evidence; this API does not write or execute
-/// the image, certify arbitrary inputs, or authorize publication.
+/// Bytes are read-only model evidence; construction does not write or
+/// execute the image or certify arbitrary inputs. The separate explicit
+/// publication API rechecks this immutable artifact and its original proof.
 #[derive(Debug)]
 pub struct OwnO0Artifact<'proof> {
     proof: &'proof VerifiedProgram,

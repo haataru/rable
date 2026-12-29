@@ -1,18 +1,21 @@
 //! Actual own x86-64 O0 caller body for the original bounded implicit
 //! byte-buffer CFG. Machine bytes plus exact runtime call placeholders and
 //! micro-step ranges only; no runtime/link/host/default or public admission.
-use super::super::implicit_byte_owner::{
-    Cell, Layout, Origin, Packet, Plan, Predicate, Runtime, Scratch, Step, Value,
-};
+use super::super::implicit_byte_owner::{Cell, Layout, Predicate, Runtime, Scratch, Step, Value};
+#[cfg(test)]
+use super::super::implicit_byte_owner::{Origin, Packet, Plan};
 use super::{AsmError, Assembler, Condition, FrameLayout, Label, Register, StackSlot};
+#[cfg(test)]
 use rable_logic::VerifiedByteBuffer;
 use rable_mir::ownership::byte_buffer::LocalType;
 use std::collections::{BTreeMap, BTreeSet};
 type R<T> = Result<T, String>;
 const A: Register = Register::Rax;
 const C: Register = Register::Rcx;
+#[cfg(test)]
 #[path = "implicit_bulk_stream_emit.rs"]
 pub(in super::super) mod bulk_stream;
+#[cfg(test)]
 #[path = "implicit_file_owner_emit.rs"]
 pub(in super::super) mod file;
 #[path = "implicit_stream_loop_emit.rs"]
@@ -299,6 +302,7 @@ impl Emit<'_> {
         });
         Ok(falls)
     }
+    #[cfg(test)]
     fn packet(&mut self, ordinal: usize, packet: &Packet<'_>) -> R<()> {
         let (block, statement) = match packet.origin {
             Origin::Op { block, index, .. } => (block, Some(index)),
@@ -322,6 +326,7 @@ impl Emit<'_> {
 /// Sealed original proof: reprepare internally, no detached plan or raw source
 /// bytecode injection. Return word remains full original scalar; no low-byte
 /// OS exit interpretation in this body. Runtime call records are placeholders.
+#[cfg(test)]
 pub(in super::super) fn emit(proof: &VerifiedByteBuffer) -> R<Emission> {
     let plan = Plan::prepare(proof)?;
     plan.check(proof)?;

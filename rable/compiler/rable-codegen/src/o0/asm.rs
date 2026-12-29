@@ -8,7 +8,7 @@ pub(super) mod heap_associative;
 #[cfg(test)]
 #[path = "heap_iterator.rs"]
 pub(super) mod heap_iterator;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-scalar-stream-model"))]
 pub(super) mod implicit_byte_owner;
 #[cfg(any(test, feature = "own-o0-effects-experimental"))]
 pub(super) mod wide_map;

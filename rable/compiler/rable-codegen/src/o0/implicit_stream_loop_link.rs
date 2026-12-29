@@ -1,17 +1,16 @@
-//! Fixed original ranked scalar-loop images only. The existing byte stream
-//! observer validates actual completed read requests and full return; its
-//! resource threshold and missing-schedule error are not a complete owner
-//! effect trace. No launch, arbitrary-sequence, or widened admission claim.
-use super::{
-    implicit_stream_loop::{Row, reference_rows},
-    implicit_stream_loop_reloc::Candidate,
-};
+//! Original ranked scalar-loop private linkage. The fixed test observer is
+//! unchanged; the explicitly feature-gated canonical model route independently
+//! checks owner snapshots for a single finite schedule. No generated process,
+//! arbitrary CFG, linked image publication, or full write-trace claim.
+#[cfg(test)]
+use super::implicit_stream_loop::{Row, reference_rows};
+use super::implicit_stream_loop_reloc::Candidate;
 use rable_semantics::{
     ElfStreamObservation, Stdin, StreamPolicy,
-    byte_vec::ReserveOutcome,
-    model_linux_stream_elf,
-    stream_loop_reference::{Completion, Incomplete, ReadOutcome},
+    stream_loop_reference::{Completion, Incomplete, ReadOutcome, Report},
 };
+#[cfg(test)]
+use rable_semantics::{byte_vec::ReserveOutcome, model_linux_stream_elf};
 use std::{
     fs::{self, File, OpenOptions},
     os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt, PermissionsExt},
@@ -206,18 +205,20 @@ fn missing_error(image: &[u8]) -> R<String> {
         "stream read schedule exhausted (inconclusive) at {pc:#x} (Syscall)"
     ))
 }
-fn compare(row: &Row, actual: &Result<ElfStreamObservation, String>, missing: &str) -> R<()> {
-    match (&row.report.completion, actual) {
+fn compare_report(
+    report: &Report,
+    actual: &Result<ElfStreamObservation, String>,
+    missing: &str,
+) -> R<()> {
+    match (&report.completion, actual) {
         (Completion::Returned(_), Ok(observed)) => {
-            let expected = row
-                .report
+            let expected = report
                 .returned_length()
                 .ok_or_else(|| err("source result absent"))?;
             if observed.elf.exit_arg != expected
                 || observed.elf.exit != expected as u8
                 || observed.reads
-                    != row
-                        .report
+                    != report
                         .reads
                         .iter()
                         .map(|r| stdin(r.response))
@@ -240,6 +241,10 @@ fn compare(row: &Row, actual: &Result<ElfStreamObservation, String>, missing: &s
         }
     }
     Ok(())
+}
+#[cfg(test)]
+fn compare(row: &Row, actual: &Result<ElfStreamObservation, String>, missing: &str) -> R<()> {
+    compare_report(&row.report, actual, missing)
 }
 #[test]
 fn actual_own_o0_original_scalar_stream_ranked_fixed_rows_no_launch() {
@@ -328,8 +333,15 @@ fn actual_own_o0_original_scalar_stream_ranked_fixed_rows_no_launch() {
     assert_eq!(total, (152, 72));
 }
 
+#[cfg(test)]
 #[path = "implicit_stream_loop_fixed_smoke.rs"]
 mod fixed_smoke;
 
 #[path = "implicit_stream_owner_cutpoints.rs"]
 mod owner_cutpoints;
+
+#[cfg(feature = "own-o0-scalar-stream-model")]
+pub use owner_cutpoints::{
+    OwnO0ScalarStreamModelReport, OwnO0ScalarStreamPolicy, OwnO0ScalarStreamReserve,
+    validate_experimental_own_scalar_stream,
+};

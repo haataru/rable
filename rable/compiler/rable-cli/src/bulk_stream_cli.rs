@@ -301,6 +301,7 @@ pub(super) fn dispatch(i: &Invocation) -> Option<Result<u8, String>> {
                 Ok(0)
             }
             Action::Build(output) => {
+                i.backend.require_legacy_profile("bounded bulk stream")?;
                 publish(&proof, output)?;
                 println!("built {}", output.display());
                 Ok(0)

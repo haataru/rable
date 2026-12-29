@@ -53,6 +53,12 @@ pub use o0::experimental_object::{
     OwnO0ObjectArtifact, OwnO0ObjectRoute, compile_experimental_own_o0_object,
 };
 #[cfg(all(
+    feature = "own-o0-experimental",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::experimental_publish::{OwnO0PublishError, publish_experimental_own_o0};
+#[cfg(all(
     feature = "own-o0-effects-experimental",
     target_os = "linux",
     target_arch = "x86_64"
@@ -60,6 +66,15 @@ pub use o0::experimental_object::{
 pub use o0::experimental_scoped::{
     OwnO0ScopedObject, OwnO0ScopedObjectRoute, OwnO0ScopedProof,
     compile_experimental_own_scoped_object,
+};
+#[cfg(all(
+    feature = "own-o0-scalar-stream-model",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::implicit_stream_loop_link::{
+    OwnO0ScalarStreamModelReport, OwnO0ScalarStreamPolicy, OwnO0ScalarStreamReserve,
+    validate_experimental_own_scalar_stream,
 };
 #[cfg(all(
     feature = "own-o0-line-model",

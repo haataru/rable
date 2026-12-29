@@ -497,6 +497,7 @@ pub(super) fn dispatch(i: &Invocation) -> Option<Result<u8, String>> {
                 Ok(0)
             }
             Action::Build(out) => {
+                i.backend.require_legacy_profile("closed effect")?;
                 publish(&proof, out)?;
                 println!("built {}", out.display());
                 Ok(0)

@@ -277,3 +277,54 @@ or execute a generated program. Existing fixed linked complete/short
 history gates and literal negative oracles remain separate and unchanged.
 No runtime replacement, public build selection or default-backend
 change is implied.
+
+
+### Explicit sealed ordinary publication (source candidate)
+
+The normal opt-in `own-o0-experimental` feature has a distinct
+`publish_experimental_own_o0(artifact, proof, route, output)` boundary for
+the nine existing ordinary model-admitted routes. It cannot consume raw
+ELF bytes or a detached proof. The caller must pass the same immutable
+artifact produced by the route-specific independent machine comparison,
+the identical original verification instance and exact selected route.
+Binding rejection precedes filesystem operations. Installation uses the
+same-parent private temporary directory and atomic hard-link policy of
+the existing ordinary CLI, preserving existing files and symlinks.
+The fresh regular file is read back in full and its extent, identity and
+executable permissions checked before installation; staging never runs a
+generated process or invokes a linker or alternate backend.
+
+This adds no source or machine admission, selected-object publication,
+effectful linked route, CLI selector or default backend switch. The new
+mandatory feature tests use temporary outputs only, compare all nine
+retained images byte-for-byte, check executable mode and no-clobber
+(including detached proof/route, dangling symlink, non-UTF-8 path and
+missing parent), and never execute a generated child. The combined
+candidate remains source-only until the guarded tests pass.
+
+
+### Explicit ordinary CLI selection (source candidate)
+
+With the non-default CLI Cargo feature `own-o0-experimental` enabled,
+the ordinary build command may select exactly one own route:
+
+```text
+rable build FILE.rb --backend own-o0 --o0-route closed-width -o OUTPUT
+```
+
+The supported explicit route names are `closed-scalar`, `closed-width`,
+`closed-scalar-direct`, `wide-direct`, `ranked-scalar-loop`,
+`fixed-copy`, `dynamic-copy`, `nominal-sum-copy`, and
+`fixed-shared-array`. The two options are required together.
+The original file/bulk-stream/scalar-stream/byte-buffer precedence and
+verification diagnostics remain unchanged. A source admitted by one of
+these implicit effect profiles is rejected by an own ordinary selection,
+not retried by a different producer. After ordinary source verification and
+the original main entry check, the selected own route independently models
+its exact image and uses the sealed publication API above. No generated
+process executes during the build. With flags absent, the old compiler
+and its output behavior remain unchanged; with the feature disabled or
+on an unavailable host, the explicit own selection returns an error.
+This does not enable own object/effect profiles, portable or linear build,
+run or validate. The guarded feature-on/off CLI tests inspect the bytes and
+filesystem outcomes of compilation only, not generated native execution.

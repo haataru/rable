@@ -7,7 +7,7 @@ use super::{
         stream::{self, StreamEmission},
     },
     implicit_byte_owner::{Cell, Step},
-    implicit_byte_owner_reloc::{call_sites, resolve},
+    implicit_microstep_catalog::{call_sites, resolve},
     implicit_stream_loop::{Origin, PacketSteps, Plan},
     reloc_object::{
         CallSite, Definition, Flavor, IMPLICIT_RUNTIMES, Import, RelocObject, RelocText, Signature,
@@ -260,13 +260,11 @@ impl<'p> Candidate<'p> {
                 return Err(err("linked extra fixed runtime mode"));
             }
         }
-        for r in [
-            super::implicit_file_owner::FileRuntime::PathValid,
-            super::implicit_file_owner::FileRuntime::OpenReadonly,
-            super::implicit_file_owner::FileRuntime::ReadInto,
-            super::implicit_file_owner::FileRuntime::Close,
-        ] {
-            if file.symbols().any(|s| s.name() == Ok(r.signature().0)) {
+        for (name, _) in crate::buffer_link::FILE_FUNCTIONS
+            .into_iter()
+            .chain([crate::buffer_link::PATH_VALID_FUNCTION])
+        {
+            if file.symbols().any(|s| s.name() == Ok(name)) {
                 return Err(err("linked File runtime outside original StreamLoop"));
             }
         }

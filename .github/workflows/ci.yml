@@ -759,6 +759,8 @@ jobs:
             'normal_library_direct_and_ranked_routes_retain_actual_full_source_chronology'
             'normal_library_copy_routes_retain_full_stage_and_selected_index_chronology'
             'normal_library_sum_and_fixed_shared_array_routes_retain_exact_source_observations'
+            'explicit_sealed_publication_preserves_all_original_modeled_artifacts'
+            'explicit_sealed_publication_rejects_detached_routes_and_preserves_existing_paths'
           )
           listed=$(cargo +1.100.1 test --locked -p rable-codegen --no-default-features --features own-o0-experimental --test own_o0_feature -- --list)
           ignored=$(cargo +1.100.1 test --locked -p rable-codegen --no-default-features --features own-o0-experimental --test own_o0_feature -- --list --ignored)
@@ -768,6 +770,12 @@ jobs:
             cargo +1.100.1 test --locked -p rable-codegen --no-default-features --features own-o0-experimental --test own_o0_feature -- "$case" --exact --test-threads=1
           done
 
+      - name: Require explicit ordinary own O0 CLI selection without generated launch
+        run: |
+          set -euo pipefail
+          cargo +1.100.1 test --locked -p rable-cli --no-default-features --test own_o0_backend --test command_help
+          cargo +1.100.1 test --locked -p rable-cli --no-default-features --features own-o0-experimental --test own_o0_backend --test command_help
+          cargo +1.100.1 clippy --locked -p rable-cli --all-targets --no-default-features --features own-o0-experimental -- -D warnings
       - name: Require actual experimental selected object library without launch
         run: |
           set -euo pipefail
@@ -854,12 +862,15 @@ jobs:
             'normal_library_models_nonfixture_proof_and_input_without_publication' \
             'normal_library_rejects_proved_but_unsupported_conditional_shape' \
             'normal_library_retains_distinct_own_images_for_same_result_and_rejects_detachment'
-      - name: Require exact corruption rejection with both features enabled without launch
+          run_cases own-o0-scalar-stream-model own_o0_scalar_stream_model \
+            'different_proved_bounded_sources_and_owned_policy_bind_exactly' \
+            'zero_bound_and_unsupported_source_or_policy_fail_closed'
+      - name: Require exact corruption rejection with all linked model features enabled without launch
         run: |
           set -euo pipefail
-          features=own-o0-line-model,own-o0-prefix-model
+          features=own-o0-line-model,own-o0-prefix-model,own-o0-scalar-stream-model
           cargo +1.100.1 check --locked --release -p rable-codegen --lib --no-default-features --features "$features"
-          cargo +1.100.1 clippy --locked -p rable-codegen --lib --test own_o0_line_model --test own_o0_prefix_model --no-default-features --features "$features" -- -D warnings
+          cargo +1.100.1 clippy --locked -p rable-codegen --lib --test own_o0_line_model --test own_o0_prefix_model --test own_o0_scalar_stream_model --no-default-features --features "$features" -- -D warnings
           cases=(
             'o0::line_exit_linked::tests::linked_line_artifact_rechecks_exact_proof_image_and_report_binding'
             'byte_buffer::file_prefix_composite_fixture::own_model::tests::exact_linked_artifact_rejects_internal_changed_bytes_even_with_same_report'

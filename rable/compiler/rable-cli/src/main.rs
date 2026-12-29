@@ -1,5 +1,6 @@
 //! Driver for the checked compiler pipeline. Only a proof-admitted module can
 //! reach native code generation; "unknown" is not a request to run unchecked.
+mod backend_cli;
 mod bulk_stream_cli;
 mod byte_buffer_cli;
 mod constant_stdout;
@@ -33,6 +34,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
+use backend_cli::{Backend, OwnRoute};
 use help::HELP;
 const MIR_FUEL: u64 = 1_000_000;
 const NATIVE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -148,6 +150,7 @@ enum Action {
 struct Invocation {
     action: Action,
     input: PathBuf,
+    backend: Backend,
 }
 
 enum CommandLine {
@@ -180,6 +183,17 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<CommandLine, S
     {
         return Err("--profile is supported only by build".into());
     }
+    if cmd != "build"
+        && supplied.iter().any(|arg| {
+            let arg = arg.to_string_lossy();
+            arg == "--backend"
+                || arg == "--o0-route"
+                || arg.starts_with("--backend=")
+                || arg.starts_with("--o0-route=")
+        })
+    {
+        return Err("--backend and --o0-route are supported only by ordinary build".into());
+    }
     let mut args = supplied.into_iter().peekable();
     if cmd == "--help" || cmd == "-h" || cmd == "help" {
         return match (args.next(), args.next()) {
@@ -206,6 +220,7 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<CommandLine, S
         return Ok(CommandLine::Execute(Invocation {
             action: Action::VerifyStreamTransition,
             input,
+            backend: Backend::Legacy,
         }));
     }
     if cmd == "interpret-stream-transition" {
@@ -214,6 +229,7 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<CommandLine, S
         return Ok(CommandLine::Execute(Invocation {
             action: Action::InterpretStreamTransition(cases),
             input,
+            backend: Backend::Legacy,
         }));
     }
     if cmd == "verify-line-output" {
@@ -224,6 +240,7 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<CommandLine, S
         return Ok(CommandLine::Execute(Invocation {
             action: Action::VerifyLineOutput,
             input,
+            backend: Backend::Legacy,
         }));
     }
     if cmd == "interpret-line-output" || cmd == "interpret-line-output-fields" {
@@ -232,6 +249,7 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<CommandLine, S
         return Ok(CommandLine::Execute(Invocation {
             action: Action::InterpretLineOutput(cases, cmd == "interpret-line-output-fields"),
             input,
+            backend: Backend::Legacy,
         }));
     }
     if cmd == "verify-line-abi" {
@@ -242,6 +260,7 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<CommandLine, S
         return Ok(CommandLine::Execute(Invocation {
             action: Action::VerifyLineAbi,
             input,
+            backend: Backend::Legacy,
         }));
     }
     if cmd == "interpret-line-stdio" {
@@ -250,6 +269,7 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<CommandLine, S
         return Ok(CommandLine::Execute(Invocation {
             action: Action::InterpretPureLineIo(cases),
             input,
+            backend: Backend::Legacy,
         }));
     }
     if cmd == "verify-resource"
@@ -280,6 +300,7 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<CommandLine, S
                 Action::VerifyResource { json }
             },
             input,
+            backend: Backend::Legacy,
         }));
     }
     if cmd == "verify" {
@@ -303,8 +324,10 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<CommandLine, S
         return Ok(CommandLine::Execute(Invocation {
             action: Action::Verify { json, vcs },
             input,
+            backend: Backend::Legacy,
         }));
     }
+    let mut backend = Backend::Legacy;
     let input = PathBuf::from(args.next().ok_or(HELP)?);
     let action = if matches!(
         cmd.to_str(),
@@ -478,10 +501,22 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<CommandLine, S
         if input.as_os_str().is_empty() || input.to_string_lossy().starts_with('-') {
             return Err("build requires an explicit source file path".into());
         }
+        let mut own_backend = false;
+        let mut own_route = None;
         let mut profile = None;
         let mut output = None;
         while let Some(arg) = args.next() {
-            if arg == "--profile" && profile.is_none() {
+            if arg == "--backend" && !own_backend {
+                let name = args.next().ok_or("missing name after --backend")?;
+                if name != "own-o0" {
+                    return Err("unsupported --backend; only explicit own-o0 is available".into());
+                }
+                own_backend = true;
+            } else if arg == "--o0-route" && own_route.is_none() {
+                own_route = Some(OwnRoute::parse(
+                    &args.next().ok_or("missing name after --o0-route")?,
+                )?);
+            } else if arg == "--profile" && profile.is_none() {
                 let name = args.next().ok_or("missing name after --profile")?;
                 profile = Some(if name == "resource" {
                     BuildProfile::Resource
@@ -516,6 +551,14 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<CommandLine, S
             } else {
                 return Err("unknown, duplicate or conflicting build arguments".into());
             }
+        }
+        match (own_backend, own_route) {
+            (false, None) => {}
+            (true, Some(route)) if profile.is_none() => backend = Backend::Own(route),
+            (true, Some(_)) => {
+                return Err("own O0 ordinary build cannot be combined with --profile".into());
+            }
+            _ => return Err("--backend own-o0 and --o0-route must be supplied together".into()),
         }
         match profile {
             Some(BuildProfile::Resource) => {
@@ -574,7 +617,11 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<CommandLine, S
     if args.next().is_some() {
         return Err(HELP.into());
     }
-    Ok(CommandLine::Execute(Invocation { action, input }))
+    Ok(CommandLine::Execute(Invocation {
+        action,
+        input,
+        backend,
+    }))
 }
 
 fn load_mir(path: &Path) -> Result<rable_mir::Program, report_json::FrontEndFailure> {
@@ -853,6 +900,7 @@ fn build_object(
 }
 
 fn dispatch(i: Invocation) -> Result<u8, String> {
+    i.backend.check_available()?;
     if let Some(result) = file_buffer_cli::dispatch(&i) {
         return result;
     }
@@ -913,8 +961,13 @@ fn dispatch(i: Invocation) -> Result<u8, String> {
         Action::CheckLinearQuery(proof) => linear_file::check_query_file(path, &proof),
         Action::Build(out) => {
             let p = checked(path)?;
-            build(&p, &out)?;
-            println!("built {}", out.display());
+            match i.backend {
+                Backend::Legacy => {
+                    build(&p, &out)?;
+                    println!("built {}", out.display());
+                }
+                Backend::Own(route) => backend_cli::build(&p, route, &out)?,
+            }
             Ok(0)
         }
         Action::BuildObject {
@@ -932,6 +985,14 @@ fn main() -> ExitCode {
         Ok(CommandLine::Execute(i)) => i,
         Ok(CommandLine::Help(text)) => {
             print!("{text}");
+            #[cfg(all(
+                feature = "own-o0-experimental",
+                target_os = "linux",
+                target_arch = "x86_64"
+            ))]
+            if text == HELP || text.starts_with("Usage: rable build FILE.rb ") {
+                print!("{}", backend_cli::HELP);
+            }
             return ExitCode::SUCCESS;
         }
         Err(e) => {

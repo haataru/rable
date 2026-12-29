@@ -1,5 +1,6 @@
 //! Private clean-room x86-64 O0 experiment. The default Cranelift route and
-//! all existing public profiles remain unchanged. No file/host launch API.
+//! all existing public profiles remain unchanged. Explicit sealed ordinary
+//! publication is separate from model construction; no host launch API.
 mod abi;
 mod advanced_artifact;
 mod asm;
@@ -48,6 +49,8 @@ pub(super) mod experimental_effect;
 pub(super) mod experimental_heap;
 #[cfg(feature = "own-o0-experimental")]
 pub(super) mod experimental_object;
+#[cfg(feature = "own-o0-experimental")]
+pub(super) mod experimental_publish;
 #[cfg(feature = "own-o0-effects-experimental")]
 pub(super) mod experimental_scoped;
 #[cfg(test)]
@@ -102,7 +105,7 @@ mod implicit_bulk_stream_link;
 mod implicit_bulk_stream_loop;
 #[cfg(test)]
 mod implicit_bulk_stream_reloc;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-scalar-stream-model"))]
 mod implicit_byte_owner;
 #[cfg(test)]
 mod implicit_byte_owner_reloc;
@@ -120,11 +123,13 @@ mod implicit_file_owner_reloc;
 mod implicit_file_owner_threshold;
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod implicit_file_owner_threshold_link;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-scalar-stream-model"))]
+mod implicit_microstep_catalog;
+#[cfg(any(test, feature = "own-o0-scalar-stream-model"))]
 mod implicit_stream_loop;
-#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
-mod implicit_stream_loop_link;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-scalar-stream-model"))]
+pub(super) mod implicit_stream_loop_link;
+#[cfg(any(test, feature = "own-o0-scalar-stream-model"))]
 mod implicit_stream_loop_reloc;
 #[cfg(any(test, feature = "own-o0-prefix-model", feature = "own-o0-line-model"))]
 mod io_abi;

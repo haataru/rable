@@ -192,31 +192,31 @@ pub(super) enum Word {
     HeapCursorPresence,
     HeapCursorEndStatus,
     // Distinct implicit byte-buffer wires; no source or typed-graph alias.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-scalar-stream-model"))]
     ImplicitCapacity,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-scalar-stream-model"))]
     ImplicitHandle,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-scalar-stream-model"))]
     ImplicitByte,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-scalar-stream-model"))]
     ImplicitIndex,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-scalar-stream-model"))]
     ImplicitCount,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-scalar-stream-model"))]
     ImplicitStart,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-scalar-stream-model"))]
     ImplicitHandleOrDenial,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-scalar-stream-model"))]
     ImplicitStatus,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-scalar-stream-model"))]
     ImplicitByteOrError,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-scalar-stream-model"))]
     ImplicitCountOrError,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-scalar-stream-model"))]
     ImplicitBoolOrError,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-scalar-stream-model"))]
     ImplicitStdinResponse,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-scalar-stream-model"))]
     ImplicitWriteResponse,
     #[cfg(test)]
     BulkStreamRemaining,
@@ -463,7 +463,7 @@ fn iterator_wire(id: usize) -> Option<Signature> {
 /// Disjoint fixed catalog; original runtime names are obtained only from the
 /// retained source-bound implicit ABI. Typed graphs and heap flavors cannot
 /// interpret these IDs. The runtime wire result is not a source scalar.
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-scalar-stream-model"))]
 pub(super) const IMPLICIT_RUNTIMES: [super::implicit_byte_owner::Runtime; 11] = {
     use super::implicit_byte_owner::Runtime::*;
     [
@@ -480,7 +480,7 @@ pub(super) const IMPLICIT_RUNTIMES: [super::implicit_byte_owner::Runtime; 11] = 
         WriteStdout,
     ]
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-scalar-stream-model"))]
 pub(super) fn implicit_id(r: super::implicit_byte_owner::Runtime) -> usize {
     90 + r as usize
 }
@@ -541,13 +541,13 @@ pub(super) fn implicit_bulk_read_signature() -> Signature {
         result: Word::BulkStreamCountOrError,
     }
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-scalar-stream-model"))]
 fn implicit_runtime(id: usize) -> Option<super::implicit_byte_owner::Runtime> {
     IMPLICIT_RUNTIMES
         .into_iter()
         .find(|r| implicit_id(*r) == id)
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-scalar-stream-model"))]
 pub(super) fn implicit_signature(r: super::implicit_byte_owner::Runtime) -> Signature {
     use super::implicit_byte_owner::Wire;
     fn word(w: Wire) -> Word {
@@ -855,7 +855,7 @@ pub(super) enum Flavor {
     ImplicitByteOwner {
         entry_id: usize,
     },
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-scalar-stream-model"))]
     ImplicitStreamLoop {
         entry_id: usize,
     },
@@ -921,7 +921,11 @@ impl Flavor {
                 Self::ImplicitStreamLoop { .. } | Self::ImplicitBulkStream { .. }
             )
         }
-        #[cfg(not(test))]
+        #[cfg(all(not(test), feature = "own-o0-scalar-stream-model"))]
+        {
+            matches!(self, Self::ImplicitStreamLoop { .. })
+        }
+        #[cfg(not(any(test, feature = "own-o0-scalar-stream-model")))]
         {
             false
         }
@@ -1013,7 +1017,7 @@ fn bounds(input: RelocText<'_>) -> Result<(), String> {
         flavor if flavor.implicit_file_owner() => 114,
         #[cfg(test)]
         Flavor::ImplicitBulkStream { .. } => 102,
-        #[cfg(test)]
+        #[cfg(any(test, feature = "own-o0-scalar-stream-model"))]
         Flavor::ImplicitStreamLoop { .. } => 101,
         flavor if flavor.implicit_byte_owner() => 101,
         flavor if flavor.text_loan() => 76,
@@ -1386,7 +1390,7 @@ fn bounds(input: RelocText<'_>) -> Result<(), String> {
                 return Err("O0 fixed borrowed iterator entry/import/site geometry differs".into());
             }
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "own-o0-scalar-stream-model"))]
         Flavor::ImplicitStreamLoop { entry_id } => {
             use super::implicit_byte_owner::Runtime;
             let roles = [
@@ -1880,8 +1884,16 @@ fn name(id: usize, global: bool, flavor: Flavor) -> String {
         }
     }
     #[cfg(test)]
-    if let Flavor::ImplicitByteOwner { entry_id } | Flavor::ImplicitStreamLoop { entry_id } = flavor
-    {
+    if let Flavor::ImplicitByteOwner { entry_id } = flavor {
+        if id == entry_id {
+            return "rable_main".into();
+        }
+        if let Some(r) = implicit_runtime(id) {
+            return r.signature().0.into();
+        }
+    }
+    #[cfg(any(test, feature = "own-o0-scalar-stream-model"))]
+    if let Flavor::ImplicitStreamLoop { entry_id } = flavor {
         if id == entry_id {
             return "rable_main".into();
         }

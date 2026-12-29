@@ -59,6 +59,26 @@ impl Watch {
         {
             return err("original stream snapshot geometry exceeds fixed envelope");
         }
+        Self::new_checked(bytes, limit, probes)
+    }
+
+    /// Separate canonical proof-route observer. The old fixed constructor
+    /// above still rejects every nonfixture bound.
+    fn canonical_scalar(
+        bytes: &[u8],
+        limit: u64,
+        probes: &[(usize, Point)],
+    ) -> Result<Self, String> {
+        if limit > byte_stdio::MAX_STREAM_READS
+            || probes.len() > 12
+            || bytes.len() > 16 * 1024 * 1024
+        {
+            return err("canonical scalar stream exceeds bounded observer envelope");
+        }
+        Self::new_checked(bytes, limit, probes)
+    }
+
+    fn new_checked(bytes: &[u8], limit: u64, probes: &[(usize, Point)]) -> Result<Self, String> {
         let ranges =
             super::closed_resource_fixture::bounded_resource_symbols(bytes, &[b"rable_main\0"], 0)?;
         let main = ranges[0];
@@ -189,7 +209,36 @@ pub fn scalar(
     if fuel > 5_000_000 {
         return err("stream instruction budget outside profile");
     }
-    let mut watch = Watch::new(bytes, policy.max_reads, probes, false)?;
+    let watch = Watch::new(bytes, policy.max_reads, probes, false)?;
+    scalar_inner(bytes, fuel, policy, watch)
+}
+
+/// Distinct bounded canonical scalar observer, for the compiler-owned
+/// source-bound model route. No expansion of the fixed test entry.
+#[doc(hidden)]
+pub fn canonical_scalar(
+    bytes: &[u8],
+    fuel: u64,
+    policy: StreamPolicy<'_>,
+    probes: &[(usize, Point)],
+) -> Result<(Result<ElfStreamObservation, String>, Vec<Snapshot>), String> {
+    if fuel > 5_000_000
+        || policy.max_reads > byte_stdio::MAX_STREAM_READS
+        || policy.reads.len() as u64 > policy.max_reads + 2
+        || !(policy.allow_mmap_at_most == 0 || policy.allow_mmap_at_most == policy.max_reads)
+    {
+        return err("canonical scalar stream policy outside original bound");
+    }
+    let watch = Watch::canonical_scalar(bytes, policy.max_reads, probes)?;
+    scalar_inner(bytes, fuel, policy, watch)
+}
+
+fn scalar_inner(
+    bytes: &[u8],
+    fuel: u64,
+    policy: StreamPolicy<'_>,
+    mut watch: Watch,
+) -> Result<(Result<ElfStreamObservation, String>, Vec<Snapshot>), String> {
     let result = model_observed(
         bytes,
         fuel,
@@ -242,4 +291,32 @@ pub fn bulk(
     });
     let snapshots = watch.finish(result.as_ref().err().map(String::as_str))?;
     Ok((result, snapshots))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn canonical_scalar_bound_is_distinct_from_old_fixed_observer() {
+        let old = StreamPolicy {
+            reads: &[],
+            max_reads: 2,
+            allow_mmap_at_most: 2,
+        };
+        assert_eq!(
+            scalar(&[], 0, old, &[]).unwrap_err(),
+            "original stream snapshot geometry exceeds fixed envelope"
+        );
+        // A nonfixture canonical bound reaches the independent ELF check;
+        // it does not admit a malformed image or broaden the old entry.
+        assert!(canonical_scalar(&[], 0, old, &[]).is_err());
+        let outside = StreamPolicy {
+            max_reads: 65,
+            ..old
+        };
+        assert_eq!(
+            canonical_scalar(&[], 0, outside, &[]).unwrap_err(),
+            "canonical scalar stream policy outside original bound"
+        );
+    }
 }

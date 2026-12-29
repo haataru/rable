@@ -3,7 +3,6 @@
 //! unchanged; no process launch, widened bound or universal schedule claim.
 use super::*;
 use rable_semantics::{
-    byte_vec::ReleaseOutcome,
     stream_loop_reference::{self as source, OwnerBoundary as E, Prefix},
     stream_machine::{self, Point as P, Snapshot},
 };
@@ -124,6 +123,8 @@ fn compare_owner(n: u64, expected: &History, actual: &[Snapshot]) -> R<()> {
     Ok(())
 }
 
+#[cfg(test)]
+use rable_semantics::byte_vec::ReleaseOutcome;
 #[test]
 fn actual_own_o0_scalar_stream_owner_cutpoints_fixed_rows() {
     const SOURCE: &str =
@@ -197,3 +198,147 @@ fn actual_own_o0_scalar_stream_owner_cutpoints_fixed_rows() {
     assert_eq!((completed, missing), (152, 72));
     assert!(mutated > 0);
 }
+
+#[cfg(feature = "own-o0-scalar-stream-model")]
+mod normal {
+    use super::*;
+    use crate::OwnO0Error;
+    use rable_logic::VerifiedStreamLoop;
+    use rable_semantics::byte_vec::{ReleaseOutcome, ReserveOutcome};
+
+    /// Only the two ordinary reservation choices of the original proof.
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    pub enum OwnO0ScalarStreamReserve {
+        Available,
+        Denied,
+    }
+
+    /// Explicit finite model replies. Bytes are abstract stdin responses,
+    /// never read from a host descriptor. The original owner release is the
+    /// normal Released outcome; absent reads are typed incomplete evidence.
+    #[derive(Clone, Debug, Eq, PartialEq)]
+    pub struct OwnO0ScalarStreamPolicy {
+        pub reserve: OwnO0ScalarStreamReserve,
+        pub reads: Vec<source::ReadOutcome>,
+    }
+
+    /// Source/decoded value correspondence for one retained response prefix.
+    /// No linked machine image, path, runtime object or launch capability
+    /// is retained or exposed. This is not a universal proof or artifact.
+    #[derive(Debug)]
+    pub struct OwnO0ScalarStreamModelReport<'proof> {
+        proof: &'proof VerifiedStreamLoop,
+        policy: OwnO0ScalarStreamPolicy,
+        source: source::Report,
+        cutpoints: usize,
+    }
+
+    impl OwnO0ScalarStreamModelReport<'_> {
+        pub fn policy(&self) -> &OwnO0ScalarStreamPolicy {
+            &self.policy
+        }
+        /// Actual decoded owner and caller cutpoints were compared to this
+        /// exact source report. A prefix on missing read is still live.
+        pub fn source_report(&self) -> &source::Report {
+            &self.source
+        }
+        pub fn compared_cutpoints(&self) -> usize {
+            self.cutpoints
+        }
+        pub fn check_binding(
+            &self,
+            proof: &VerifiedStreamLoop,
+            policy: &OwnO0ScalarStreamPolicy,
+        ) -> Result<(), OwnO0Error> {
+            if !std::ptr::eq(self.proof, proof) || &self.policy != policy {
+                return Err(OwnO0Error::BindingRejected(
+                    "original scalar stream proof or finite policy differs".into(),
+                ));
+            }
+            Ok(())
+        }
+    }
+
+    /// Validate one original canonical stream proof (N<=64) with a finite
+    /// explicit response prefix. Requires the existing compiler-owned
+    /// rustc/as/ld tooling and private temporary link storage. The resulting
+    /// image is decoded only; no generated process, caller-selected files,
+    /// alternate producer, or output publication is involved.
+    pub fn validate_experimental_own_scalar_stream<'proof>(
+        proof: &'proof VerifiedStreamLoop,
+        policy: OwnO0ScalarStreamPolicy,
+    ) -> Result<OwnO0ScalarStreamModelReport<'proof>, OwnO0Error> {
+        let n = proof.plan().limit;
+        if n > rable_mir::stream_loop::MAX_READS || policy.reads.len() as u64 > n + 2 {
+            return Err(OwnO0Error::RouteRejected(
+                "canonical scalar stream finite policy exceeds original bound".into(),
+            ));
+        }
+        let c = Candidate::build(proof).map_err(OwnO0Error::RouteRejected)?;
+        let probes = probes(&c).map_err(OwnO0Error::RouteRejected)?;
+        let reserve = match policy.reserve {
+            OwnO0ScalarStreamReserve::Available => ReserveOutcome::Available,
+            OwnO0ScalarStreamReserve::Denied => ReserveOutcome::Denied,
+        };
+        let mut expected = vec![];
+        let report = source::observe_checked_stream(
+            proof.plan(),
+            source::Schedule {
+                reserve,
+                reads: &policy.reads,
+                release: ReleaseOutcome::Released,
+            },
+            65_536,
+            &mut |event, prefix| expected.push((event, prefix.cloned())),
+        )
+        .map_err(|why| {
+            OwnO0Error::ModelRejected(format!("original stream source rejection: {why:?}"))
+        })?;
+        if !matches!(
+            report.completion,
+            source::Completion::Returned(_)
+                | source::Completion::Incomplete(source::Incomplete::MissingReadResponse)
+        ) {
+            return Err(OwnO0Error::ModelRejected(
+                "original stream source stopped outside modeled outcomes".into(),
+            ));
+        }
+        let buffer = crate::buffer_link::compile_buffer_runtime(false, false)
+            .map_err(OwnO0Error::ModelRejected)?;
+        let io = crate::io_link::compile_runtime().map_err(OwnO0Error::ModelRejected)?;
+        let retained = Retained::link(&c, &buffer, &io).map_err(OwnO0Error::ModelRejected)?;
+        retained.check().map_err(OwnO0Error::ModelRejected)?;
+        let missing = missing_error(&retained.bytes).map_err(OwnO0Error::ModelRejected)?;
+        let reads: Vec<_> = policy.reads.iter().copied().map(stdin).collect();
+        let (actual, snapshots) = stream_machine::canonical_scalar(
+            &retained.bytes,
+            FUEL,
+            StreamPolicy {
+                reads: &reads,
+                max_reads: n,
+                allow_mmap_at_most: if reserve == ReserveOutcome::Available {
+                    n
+                } else {
+                    0
+                },
+            },
+            &probes,
+        )
+        .map_err(OwnO0Error::ModelRejected)?;
+        compare_report(&report, &actual, &missing).map_err(OwnO0Error::ModelRejected)?;
+        compare_owner(n, &expected, &snapshots).map_err(OwnO0Error::ModelRejected)?;
+        retained.check().map_err(OwnO0Error::ModelRejected)?;
+        c.bind_linked_image(&retained.bytes)
+            .map_err(OwnO0Error::BindingRejected)?;
+        let answer = OwnO0ScalarStreamModelReport {
+            proof,
+            policy,
+            source: report,
+            cutpoints: snapshots.len(),
+        };
+        answer.check_binding(proof, &answer.policy)?;
+        Ok(answer)
+    }
+}
+#[cfg(feature = "own-o0-scalar-stream-model")]
+pub use normal::*;

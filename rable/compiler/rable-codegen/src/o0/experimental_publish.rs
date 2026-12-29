@@ -1,0 +1,116 @@
+//! Explicit publication of one immutable, already independently modeled
+//! ordinary own O0 artifact. A different proof, route, or byte sequence
+//! cannot be supplied at this boundary. No producer selection or launch.
+use super::experimental::{OwnO0Artifact, OwnO0Error, OwnO0Route};
+use rable_logic::VerifiedProgram;
+use std::{
+    fs::{self, OpenOptions},
+    io::{Read, Seek, SeekFrom, Write},
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    path::Path,
+};
+
+/// Publication errors are distinct from source admission or model failures.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum OwnO0PublishError {
+    BindingRejected(OwnO0Error),
+    OutputRejected(String),
+}
+
+impl std::fmt::Display for OwnO0PublishError {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::BindingRejected(why) => write!(out, "own O0 publication: {why}"),
+            Self::OutputRejected(why) => write!(out, "own O0 publication rejected: {why}"),
+        }
+    }
+}
+
+impl std::error::Error for OwnO0PublishError {}
+
+/// Atomically install an explicitly selected ordinary artifact, without
+/// replacing any existing path. The artifact can only be obtained through
+/// the proof-bound own producer and its route-specific independent model.
+/// Recheck that exact proof instance and route before creating a temporary
+/// file, and then compare every staged byte before publishing.
+///
+/// This is a new non-default, Linux x86-64-only ordinary output boundary.
+/// It neither admits a new source profile nor executes the generated image.
+/// The caller cannot supply replacement ELF bytes, a linker, or a fallback.
+pub fn publish_experimental_own_o0(
+    artifact: &OwnO0Artifact<'_>,
+    proof: &VerifiedProgram,
+    route: OwnO0Route,
+    output: &Path,
+) -> Result<(), OwnO0PublishError> {
+    use OwnO0PublishError::{BindingRejected, OutputRejected};
+    artifact
+        .check_binding(proof, route)
+        .map_err(BindingRejected)?;
+    let parent = output
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    // Match the ordinary CLI's same-parent staging and atomic hard-link
+    // policy, including dangling symlinks. No destination is opened for
+    // writing and a failed link leaves an existing path untouched.
+    let temporary = tempfile::Builder::new()
+        .prefix(".rable-own-o0-")
+        .tempdir_in(parent)
+        .map_err(|why| OutputRejected(format!("{}: {why}", parent.display())))?;
+    let path = temporary.path().join("program");
+    let mut file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .mode(0o755)
+        .open(&path)
+        .map_err(|why| OutputRejected(format!("creating staged ELF: {why}")))?;
+    let bytes = artifact.bytes();
+    file.write_all(bytes)
+        .and_then(|_| file.flush())
+        .and_then(|_| file.seek(SeekFrom::Start(0)))
+        .map_err(|why| OutputRejected(format!("staging ELF: {why}")))?;
+    let mut readback = vec![0; bytes.len()];
+    let mut trailing = [0];
+    file.read_exact(&mut readback)
+        .map_err(|why| OutputRejected(format!("reading staged ELF: {why}")))?;
+    let extra = file
+        .read(&mut trailing)
+        .map_err(|why| OutputRejected(format!("checking staged ELF extent: {why}")))?;
+    if readback.as_slice() != bytes || extra != 0 {
+        return Err(OutputRejected(
+            "staged ELF differs from exact modeled bytes".into(),
+        ));
+    }
+    let held = file
+        .metadata()
+        .map_err(|why| OutputRejected(format!("checking staged ELF: {why}")))?;
+    let named = fs::symlink_metadata(&path)
+        .map_err(|why| OutputRejected(format!("checking staged ELF path: {why}")))?;
+    let mode = held.mode();
+    if !held.is_file()
+        || !named.is_file()
+        || held.dev() != named.dev()
+        || held.ino() != named.ino()
+        || held.nlink() != 1
+        || named.nlink() != 1
+        || held.len() != bytes.len() as u64
+        || named.len() != held.len()
+        || named.mode() != mode
+        || mode & 0o500 != 0o500
+        || mode & 0o7022 != 0
+    {
+        return Err(OutputRejected(
+            "staged ELF extent, identity or executable mode differs".into(),
+        ));
+    }
+    artifact
+        .check_binding(proof, route)
+        .map_err(BindingRejected)?;
+    // No fallible operation follows successful publication. Dropping the
+    // private temporary directory only removes its own name for the inode.
+    fs::hard_link(&path, output)
+        .map_err(|why| OutputRejected(format!("cannot publish {}: {why}", output.display())))?;
+    Ok(())
+}
