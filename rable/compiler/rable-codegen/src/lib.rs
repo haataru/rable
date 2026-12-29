@@ -61,7 +61,8 @@ pub use o0::experimental_scoped::{
     target_arch = "x86_64"
 ))]
 pub use o0::typed_vector_model::{
-    OwnO0TypedVectorHistory, OwnO0TypedVectorModelReport, OwnO0TypedVectorOutcome,
+    OwnO0TypedVectorHistory, OwnO0TypedVectorLinkedArtifact, OwnO0TypedVectorModelReport,
+    OwnO0TypedVectorOutcome, compile_experimental_own_typed_vector_linked,
     validate_experimental_own_typed_vector_model,
 };
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]

@@ -1,8 +1,9 @@
 # Explicit normal-library typed Vector model report
 
-The original report was accepted at fe2c1329. The added independent runtime
-correspondence is a source-only strengthening, not yet built or model
-validated. No generated process or publication is authorized.
+The original report was accepted at fe2c1329 and the independent runtime
+correspondence at b1163e77. The immutable linked model-data artifact below
+is a new source-only candidate, not yet built or model validated.
+No generated process or publication is authorized.
 
 Opt in with own-o0-typed-vector-model on Linux x86-64, building on but
 not altering the effects experimental ET_REL feature. The caller passes
@@ -103,3 +104,46 @@ load bytes, unsupported original relocation kind, duplicate field
 and changed in-bound addend. Do not execute generated ELF or use
 broad ignored-test selection. All previous strict modes and standalone
 checks still apply.
+
+## Immutable linked Vector data (separate API, source-only candidate)
+
+The same opt-in feature now also has an explicit
+compile_experimental_own_typed_vector_linked function. It uses exactly
+one common original source/model candidate pipeline with the existing
+report-only validate function. No new proof limits, source fixtures,
+alternate lowering, runtime modes, or input arguments are admitted.
+Construction requires every old caller, startup, runtime relocation,
+initializer and complete/prefix history gate. A final held-inode
+readback must be the same whole image; the original private temporary
+directory and inode are dropped before returning. The artifact owns
+only immutable data, the borrowed original proof and its full report.
+Read-only bytes are the actual modeled image, never a separate link.
+No path, execution or publication method, NativeReady marker, or implicit
+fallback exists.
+
+The binding check verifies identity of the original prepared proof,
+route, whole-image readback, original retained runtime and full report
+seal (including all observed values, events, resource events, and exact
+incomplete diagnostics). It independently reconstructs the original
+own ET_REL caller and checks every caller/helper relocation, startup
+and original runtime-to-image correspondence again. The report-only API
+still returns only report data without any image. The artifact is
+finite model evidence, not proof for arbitrary native executions or
+for the Rust runtime compiler. The original unwind references and
+linked read-only/nonexecuted placement are checked, **not** full
+CIE/FDE metadata rewrite correspondence.
+
+Guarded acceptance: the previous two normal-library report tests plus
+the exact same-result/different-image test with changed signed source
+data; one K=3 linked report must equal the distinct report-only
+observations. Duplicate prepared proofs and wrong routes reject.
+The new private test
+o0::typed_vector_model::artifact_tests::exact_typed_vector_linked_artifact_rejects_detached_and_changed_evidence_no_launch
+must reject whole-image changes; detached original runtime and changed
+runtime code even with matching private copies; changed caller, startup,
+unused runtime text and STATE initializer even with matching image copies;
+detached report with equal status set; changed complete instruction
+observation and changed incomplete diagnostic. Then the unmodified
+artifact must bind again. Keep the existing independent runtime binder
+mutation test, all old Vector/Mutation/Text histories and strict feature
+and standalone/fmt checks. Do not select ignored physical smokes.
