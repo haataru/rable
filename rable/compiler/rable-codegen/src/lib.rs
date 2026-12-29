@@ -90,6 +90,8 @@ use native_link::START;
 use native_link::link;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 use native_link::link_file_prefix_parts;
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+use native_link::link_parts_inner;
 #[cfg(any(test, all(target_os = "linux", target_arch = "x86_64")))]
 use native_link::{link_parts, link_parts_with_helper, run};
 #[cfg(any(test, all(target_os = "linux", target_arch = "x86_64")))]

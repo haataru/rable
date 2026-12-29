@@ -79,7 +79,7 @@ pub(super) fn link_file_prefix_parts(
     )
 }
 
-fn link_parts_inner(
+pub(super) fn link_parts_inner(
     object: &[u8],
     runtime: Option<&[u8]>,
     io_runtime: Option<&[u8]>,
