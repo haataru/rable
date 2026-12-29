@@ -1,12 +1,16 @@
 //! Explicit original-proof typed HeapMap8 finite linked-model report.
 //! Actual caller, startup, tier/mode and each complete or incomplete
-//! observation are checked on one private retained image. The original
-//! compiler-owned runtime object is shape-checked, not independently
-//! relocation/initializer-bound to its entire linked image yet. No
+//! observation are checked on one private retained image. The measured
+//! compiler-owned Map runtime text/relocation, STATE initializer and loader
+//! mapping correspondence are checked before and after the histories. No
 //! immutable image, NativeReady, publication path or fallback is exposed.
 use super::{
-    experimental::OwnO0Error, experimental_heap::OwnO0HeapObjectRoute, wide_map_abi::Proof,
-    wide_map_reloc::WideMapObject, wide_map_validate::Retained,
+    experimental::OwnO0Error,
+    experimental_heap::OwnO0HeapObjectRoute,
+    typed_heap_map_runtime_binding::{RuntimeCorrespondence, bind_typed_map_runtime},
+    wide_map_abi::Proof,
+    wide_map_reloc::WideMapObject,
+    wide_map_validate::Retained,
 };
 use crate::typed_map_compare::{FUEL, compare_decoded, compare_plan};
 use rable_logic::heap_map_proof::{self, VerifiedTypedHeapMap};
@@ -42,10 +46,11 @@ impl OwnO0TypedHeapMapHistory {
 }
 
 /// Data-only, borrowed original proof-bound finite model report. The
-/// compiler-owned Slots8 runtime is trusted input: its shape and actual
-/// behavior over all original histories are checked; its complete text
-/// relocation and loader-visible private initializer correspondence remain
-/// a distinct missing gate. This type provides no executable bytes or path.
+/// compiler-owned Slots8 runtime is trusted input. Its exact measured
+/// text/relocation, full initializer and loader mapping correspondence
+/// and actual finite histories are checked; this is not an independent Rust
+/// compiler correctness or unwind CIE/FDE rewriting proof. This type
+/// provides no executable bytes or path.
 #[derive(Debug)]
 pub struct OwnO0TypedHeapMapModelReport<'p> {
     proof: &'p VerifiedTypedHeapMap,
@@ -56,6 +61,7 @@ pub struct OwnO0TypedHeapMapModelReport<'p> {
     short_incomplete: usize,
     normal: u8,
     statuses: BTreeSet<u8>,
+    runtime: RuntimeCorrespondence,
 }
 impl OwnO0TypedHeapMapModelReport<'_> {
     pub fn route(&self) -> OwnO0HeapObjectRoute {
@@ -101,6 +107,20 @@ impl OwnO0TypedHeapMapModelReport<'_> {
     pub fn checked_statuses(&self) -> &BTreeSet<u8> {
         &self.statuses
     }
+
+    /// Measured Map8 function count, PC32 text fields, ABS32 text fields,
+    /// STATE bytes and original unwind relocation count. These are exact
+    /// linked-runtime correspondence facts, not executable authority.
+    pub fn runtime_correspondence_counts(&self) -> (usize, usize, usize, u64, usize) {
+        let r = self.runtime;
+        (
+            r.functions,
+            r.relative,
+            r.absolute,
+            r.state_bytes,
+            r.unwind_relocations,
+        )
+    }
 }
 
 fn schedules(k: usize) -> impl Iterator<Item = Vec<ReserveResponse>> {
@@ -123,6 +143,7 @@ fn observe<'p>(
     candidate: &WideMapObject<'_>,
     retained: &Retained,
     proof: &'p VerifiedTypedHeapMap,
+    runtime: RuntimeCorrespondence,
 ) -> R<OwnO0TypedHeapMapModelReport<'p>> {
     let graph = proof.graph();
     if !matches!(candidate.proof(), Proof::Typed(p) if std::ptr::eq(p, proof)) {
@@ -232,6 +253,7 @@ fn observe<'p>(
         short_incomplete,
         normal: normal.ok_or_else(|| err("original full available history missing"))?,
         statuses,
+        runtime,
     })
 }
 
@@ -282,10 +304,20 @@ pub fn validate_experimental_own_typed_heap_map(
     let runtime = crate::buffer_link::compile_heap_map_runtime_tier(candidate.runtime().tier)
         .map_err(OwnO0Error::BindingRejected)?;
     let retained = Retained::link(&candidate, &runtime).map_err(OwnO0Error::BindingRejected)?;
-    let report = observe(&candidate, &retained, proof).map_err(OwnO0Error::ModelRejected)?;
+    let runtime_facts =
+        bind_typed_map_runtime(&runtime, &retained.bytes).map_err(OwnO0Error::BindingRejected)?;
+    let report =
+        observe(&candidate, &retained, proof, runtime_facts).map_err(OwnO0Error::ModelRejected)?;
     candidate
         .bind_linked_image(&retained.bytes)
         .map_err(OwnO0Error::BindingRejected)?;
+    if bind_typed_map_runtime(&runtime, &retained.bytes).map_err(OwnO0Error::BindingRejected)?
+        != runtime_facts
+    {
+        return Err(OwnO0Error::BindingRejected(err(
+            "retained Map8 runtime correspondence changed",
+        )));
+    }
     retained.finish().map_err(OwnO0Error::BindingRejected)?;
     report.check_binding(proof, route)?;
     Ok(report)

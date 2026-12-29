@@ -45,6 +45,7 @@ fn normal_typed_map_original_short_complete_and_incomplete_histories_without_lau
     assert_eq!(report.reserve_bound(), 2);
     assert_eq!(report.history_counts(), (4, 1, 2));
     assert_eq!(report.normal_status(), 1);
+    assert_eq!(report.runtime_correspondence_counts(), (6, 98, 96, 520, 6));
     assert_eq!(
         report.checked_statuses(),
         &[0u8, 1]
@@ -95,6 +96,7 @@ fn normal_typed_map_zero_response_and_distinct_source_values() {
     assert_eq!(report.history_counts(), (1, 0, 0));
     assert_eq!(report.reserve_bound(), 0);
     assert_eq!(report.normal_status(), 0);
+    assert_eq!(report.runtime_correspondence_counts(), (6, 98, 96, 520, 6));
     assert_eq!(report.histories()[0].schedule(), []);
     let q = verify_typed(&REPEAT_RESERVE.replace("cast::<i16>(-17)", "cast::<i16>(-29)")).unwrap();
     let report = validate_experimental_own_typed_heap_map(&q, Route::TypedMap).unwrap();
@@ -108,6 +110,7 @@ fn normal_typed_map_zero_response_and_distinct_source_values() {
         panic!("normal history missing")
     };
     assert_eq!(o.operations[5].result, [1, 65507]);
+    assert_eq!(report.runtime_correspondence_counts(), (6, 98, 96, 520, 6));
 }
 
 #[test]
