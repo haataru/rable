@@ -1055,6 +1055,164 @@ mod tests {
         }
     }
 
+    /// Actual full-word IMUL packet, authorized by the original exact source
+    /// overflow proof (no dynamic guard, no truncation). Bind the typed
+    /// source constants and metadata independently before exporting data.
+    #[test]
+    fn exact_original_checked_mul_packets_data_for_lean_no_launch() {
+        for (name, ty, bits, signed, min, max) in [
+            ("u8", Ty::U8, 8, false, 0, u64::from(u8::MAX)),
+            ("u16", Ty::U16, 16, false, 0, u64::from(u16::MAX)),
+            ("u32", Ty::U32, 32, false, 0, u64::from(u32::MAX)),
+            ("u64", Ty::U64, 64, false, 0, u64::MAX),
+            ("i8", Ty::I8, 8, true, i64::from(i8::MIN), i8::MAX as u64),
+            (
+                "i16",
+                Ty::I16,
+                16,
+                true,
+                i64::from(i16::MIN),
+                i16::MAX as u64,
+            ),
+            (
+                "i32",
+                Ty::I32,
+                32,
+                true,
+                i64::from(i32::MIN),
+                i32::MAX as u64,
+            ),
+            ("i64", Ty::I64, 64, true, i64::MIN, i64::MAX as u64),
+        ] {
+            let (left_text, initial, result_text, expected) = if signed {
+                (
+                    (min / 2).to_string(),
+                    (min / 2) as u64,
+                    min.to_string(),
+                    min as u64,
+                )
+            } else {
+                (
+                    (max / 2).to_string(),
+                    max / 2,
+                    (max - 1).to_string(),
+                    max - 1,
+                )
+            };
+            let source = format!(
+                "#[verified] #[total] fn main()->{name} ensures{{result=={result_text}}}{{let a:{name}={left_text};let b:{name}=2;return a*b;}}"
+            );
+            let mut bounds = vec![max.to_string()];
+            if signed {
+                bounds.push(min.to_string());
+            }
+            for bound in bounds {
+                let overflowing = format!(
+                    "#[verified] #[total] fn main()->{name} ensures{{true}}{{let a:{name}={bound};let b:{name}=2;return a*b;}}"
+                );
+                let overflow_ast = rable_syntax::parse(&overflowing).unwrap();
+                let overflow_mir = rable_mir::lower(&overflow_ast).unwrap();
+                assert!(
+                    rable_logic::verify(&overflow_mir).verified.is_none(),
+                    "multiplication overflow accepted as verified"
+                );
+            }
+            let p = proof(&source);
+            let (e, elf) = candidate(&p);
+            let observed = validate_emission(&p, &elf, &e).unwrap();
+            assert_eq!(
+                (observed.exit_arg, observed.exit),
+                (expected, expected as u8)
+            );
+            let plan = guard_witness(&p, &e).unwrap();
+            let [region] = plan.guards.as_slice() else {
+                panic!("expected exactly one original checked mul");
+            };
+            assert_eq!(region.kind, WidthGuardKind::Mul);
+            let [guard] = e.guards.as_slice() else {
+                panic!("expected one emitted arithmetic region");
+            };
+            assert_eq!((guard.start, guard.end), (region.start, region.end));
+            assert!(!guard.machine_guard);
+            assert!(plan.trap_offset.is_none());
+            assert_eq!(region.end - region.start, 14);
+            let [f] = p.program().functions.as_slice() else {
+                panic!("expected single original closed root");
+            };
+            let site = guard.site;
+            let b = &f.blocks[site.block];
+            assert!(matches!(
+                &b.statements[site.statement],
+                Statement::Check { id, kind: CheckKind::Overflow, .. } if *id == site.id
+            ));
+            assert!(p.check_proved(&f.name, site.id));
+            let value = match b.statements.get(site.statement + 1) {
+                Some(Statement::Assign { value, .. }) => value,
+                None => match &b.terminator {
+                    Terminator::Return(value) => value,
+                    _ => panic!("original checked source return absent"),
+                },
+                _ => panic!("original checked mul has no adjacent source expression"),
+            };
+            let ExprKind::Binary(BinOp::Mul, lhs, rhs) = &value.kind else {
+                panic!("original source mul differs");
+            };
+            assert_eq!((&value.ty, &lhs.ty, &rhs.ty), (&ty, &ty, &ty));
+            let (ExprKind::Local(lhs), ExprKind::Local(rhs)) = (&lhs.kind, &rhs.kind) else {
+                panic!("first packet only binds two original local operands");
+            };
+            assert_eq!(f.locals[*lhs].ty, ty);
+            assert_eq!(f.locals[*rhs].ty, ty);
+            assert_ne!(lhs, rhs);
+            let disp = |index: usize| -i32::try_from((index + 1) * 8).unwrap();
+            let scratch = disp(f.locals.len());
+            let op = |opcode: u8, slot: i32| {
+                let mut bytes = vec![0x48, opcode, 0x85];
+                bytes.extend_from_slice(&slot.to_le_bytes());
+                bytes
+            };
+            let at = TEXT + region.start;
+            let mut prep = op(0x8b, disp(*lhs));
+            prep.extend(op(0x89, scratch));
+            prep.extend(op(0x8b, disp(*rhs)));
+            assert_eq!(&elf[at - prep.len()..at], prep.as_slice());
+            let init = |word: u64, slot: i32| {
+                let mut bytes = vec![0x48, 0xb8];
+                bytes.extend_from_slice(&word.to_le_bytes());
+                bytes.extend(op(0x89, slot));
+                bytes
+            };
+            let mut initial_bytes = init(initial, disp(*lhs));
+            initial_bytes.extend(init(2, disp(*rhs)));
+            assert_eq!(
+                &elf[TEXT + plan.block_offsets[site.block]..at - prep.len()],
+                initial_bytes.as_slice(),
+                "actual source-bound canonical initialization differs"
+            );
+            let finish = TEXT + region.end;
+            let raw = &elf[at..finish];
+            let bytes = raw.iter().map(u8::to_string).collect::<Vec<_>>().join(" ");
+            println!(
+                "\nOWN_O0_CHECKED_MUL_BRIDGE_V1 {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
+                bits,
+                usize::from(signed),
+                0x400000 + at,
+                0x400000 + finish,
+                plan.frame_bytes,
+                f.locals.len(),
+                lhs,
+                rhs,
+                site.block,
+                site.statement,
+                site.id,
+                initial,
+                2,
+                bytes,
+            );
+            assert_eq!(elf[TEXT..], e.bytes);
+        }
+    }
+
     /// Actual signed full-word ADD packet, authorized by the original exact source
     /// overflow proof (no dynamic guard, no truncation). Bind the typed
     /// source constants and metadata independently before exporting data.
