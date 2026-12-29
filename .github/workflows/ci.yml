@@ -758,6 +758,7 @@ jobs:
             'experimental_selection_is_never_an_implicit_other_producer'
             'normal_library_direct_and_ranked_routes_retain_actual_full_source_chronology'
             'normal_library_copy_routes_retain_full_stage_and_selected_index_chronology'
+            'normal_library_sum_and_fixed_shared_array_routes_retain_exact_source_observations'
           )
           listed=$(cargo +1.100.1 test --locked -p rable-codegen --no-default-features --features own-o0-experimental --test own_o0_feature -- --list)
           ignored=$(cargo +1.100.1 test --locked -p rable-codegen --no-default-features --features own-o0-experimental --test own_o0_feature -- --list --ignored)

@@ -6,13 +6,28 @@ use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic as M, OpKind as K,
 use std::collections::BTreeMap;
 mod bulk_stdio;
 mod o0_copy;
+mod o0_shared_array;
+mod o0_shared_slice;
 #[doc(hidden)]
-pub use o0_copy::{CopyDynamicArm, CopyDynamicStage, model_closed_o0_dynamic_copy_elf};
+pub use o0_copy::{
+    CopyDynamicArm, CopyDynamicStage, CopySumGuard, model_closed_o0_dynamic_copy_elf,
+    model_closed_o0_sum_copy_elf,
+};
 #[doc(hidden)]
 pub use o0_copy::{
     CopyMachineBlock, CopyMachineEvent, CopyMachineFill, CopyMachineFillKind,
     CopyMachineObservation, CopyMachinePlan, CopyMachineStage, CopyMachineTail,
     model_closed_o0_copy_elf,
+};
+#[doc(hidden)]
+pub use o0_shared_array::{
+    FixedSharedArrayObservation, FixedSharedArrayOp, FixedSharedArrayPlan, FixedSharedRead,
+    model_closed_o0_fixed_shared_array,
+};
+#[doc(hidden)]
+pub use o0_shared_slice::{
+    SharedSliceLeaf, SharedSliceObservation, SharedSliceOp, SharedSlicePlan, SharedSliceRead,
+    model_closed_o0_shared_slice_elf,
 };
 mod o0_calls;
 mod o0_selected_companion;
