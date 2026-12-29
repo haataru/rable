@@ -820,6 +820,58 @@ jobs:
           run_cases own_o0_scoped_object 'exact_normal_scoped_single_object_is_bound_to_original_proof' 'exact_normal_scoped_pair_object_keeps_distinct_route_and_original_proof'
           run_cases own_o0_heap_object 'exact_normal_original_tiered_map_object_no_tier_override' 'exact_normal_typed_map_and_set_original_proofs_no_conversion'
 
+  compiler_own_o0_linked_models:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    defaults: *rable_defaults
+    env: *rable_env
+    steps:
+      - uses: actions/checkout@v4
+      - *install_host
+      - *install_z3
+      - name: Require independent normal library model and artifact features without launch
+        run: |
+          set -euo pipefail
+          run_cases() {
+            local feature="$1" target="$2"
+            shift 2
+            local listed ignored case
+            cargo +1.100.1 check --locked -p rable-codegen --lib --no-default-features --features "$feature"
+            cargo +1.100.1 clippy --locked -p rable-codegen --lib --test "$target" --no-default-features --features "$feature" -- -D warnings
+            listed=$(cargo +1.100.1 test --locked -p rable-codegen --no-default-features --features "$feature" --test "$target" -- --list)
+            ignored=$(cargo +1.100.1 test --locked -p rable-codegen --no-default-features --features "$feature" --test "$target" -- --list --ignored)
+            for case in "$@"; do
+              [[ $(grep -Fxc "$case: test" <<< "$listed") == 1 ]]
+              [[ $(grep -Fxc "$case: test" <<< "$ignored" || true) == 0 ]]
+              cargo +1.100.1 test --locked -p rable-codegen --no-default-features --features "$feature" --test "$target" -- "$case" --exact --test-threads=1
+            done
+          }
+          run_cases own-o0-line-model own_o0_line_model \
+            'normal_library_line_models_original_nonfixture_sources_without_launch' \
+            'normal_library_rejects_proved_but_unsupported_aggregate_line_shape' \
+            'normal_library_retains_distinct_linked_images_for_equal_line_semantics'
+          run_cases own-o0-prefix-model own_o0_prefix_model \
+            'normal_library_models_nonfixture_proof_and_input_without_publication' \
+            'normal_library_rejects_proved_but_unsupported_conditional_shape' \
+            'normal_library_retains_distinct_own_images_for_same_result_and_rejects_detachment'
+      - name: Require exact corruption rejection with both features enabled without launch
+        run: |
+          set -euo pipefail
+          features=own-o0-line-model,own-o0-prefix-model
+          cargo +1.100.1 check --locked --release -p rable-codegen --lib --no-default-features --features "$features"
+          cargo +1.100.1 clippy --locked -p rable-codegen --lib --test own_o0_line_model --test own_o0_prefix_model --no-default-features --features "$features" -- -D warnings
+          cases=(
+            'o0::line_exit_linked::tests::linked_line_artifact_rechecks_exact_proof_image_and_report_binding'
+            'byte_buffer::file_prefix_composite_fixture::own_model::tests::exact_linked_artifact_rejects_internal_changed_bytes_even_with_same_report'
+          )
+          listed=$(cargo +1.100.1 test --locked -p rable-codegen --lib --no-default-features --features "$features" -- --list)
+          ignored=$(cargo +1.100.1 test --locked -p rable-codegen --lib --no-default-features --features "$features" -- --list --ignored)
+          for case in "${cases[@]}"; do
+            [[ $(grep -Fxc "$case: test" <<< "$listed") == 1 ]]
+            [[ $(grep -Fxc "$case: test" <<< "$ignored" || true) == 0 ]]
+            cargo +1.100.1 test --locked -p rable-codegen --lib --no-default-features --features "$features" -- "$case" --exact --test-threads=1
+          done
+
   compiler_codegen_stream_corpus:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -1266,6 +1318,7 @@ jobs:
       - compiler_codegen_proof_corpus
       - compiler_codegen_bootstrap_corpus
       - compiler_own_o0_experimental
+      - compiler_own_o0_linked_models
       - compiler_codegen_stream_corpus
       - integration_memory
       - integration_collections
@@ -1292,6 +1345,7 @@ jobs:
           CODEGEN_PROOF_CORPUS: ${{ needs.compiler_codegen_proof_corpus.result }}
           CODEGEN_BOOTSTRAP_CORPUS: ${{ needs.compiler_codegen_bootstrap_corpus.result }}
           OWN_O0_EXPERIMENTAL: ${{ needs.compiler_own_o0_experimental.result }}
+          OWN_O0_LINKED_MODELS: ${{ needs.compiler_own_o0_linked_models.result }}
           CODEGEN_STREAM_CORPUS: ${{ needs.compiler_codegen_stream_corpus.result }}
           MEMORY: ${{ needs.integration_memory.result }}
           COLLECTIONS: ${{ needs.integration_collections.result }}
@@ -1306,7 +1360,7 @@ jobs:
           LEAN: ${{ needs.lean.result }}
         run: |
           failed=0
-          for job in STANDALONE COMPILER COMPILER_TESTS COMPILER_LOGIC_PROOFS COMPILER_ASSOCIATIVE_MODELS CLI_TESTS CODEGEN_TESTS CODEGEN_PROOF_CORPUS CODEGEN_BOOTSTRAP_CORPUS OWN_O0_EXPERIMENTAL CODEGEN_STREAM_CORPUS MEMORY COLLECTIONS TEXT APPLICATION LINE_STDIO LINE_OUTPUT_FIELDS LINE_REPORT TEMPERATURE_STREAM_STEP STREAM_REFERENCE STREAM_REPORT LEAN; do
+          for job in STANDALONE COMPILER COMPILER_TESTS COMPILER_LOGIC_PROOFS COMPILER_ASSOCIATIVE_MODELS CLI_TESTS CODEGEN_TESTS CODEGEN_PROOF_CORPUS CODEGEN_BOOTSTRAP_CORPUS OWN_O0_EXPERIMENTAL OWN_O0_LINKED_MODELS CODEGEN_STREAM_CORPUS MEMORY COLLECTIONS TEXT APPLICATION LINE_STDIO LINE_OUTPUT_FIELDS LINE_REPORT TEMPERATURE_STREAM_STEP STREAM_REFERENCE STREAM_REPORT LEAN; do
             result="${!job}"
             printf '%s: %s\n' "$job" "$result"
             if [[ "$result" != success ]]; then
