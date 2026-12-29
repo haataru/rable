@@ -272,3 +272,34 @@ emitter, hardware or surrounding program is claimed.
 
 Run `bash formal/lean/check-own-o0-unsigned-shr-bridge.sh` (pinned toolchain).
 All earlier shift and arithmetic proof gates remain mandatory.
+
+
+## Proof-authorized signed and unsigned checked multiplication
+
+The exact common 14-byte packet MOV RCX,RAX; MOV RAX,[RBP+disp32];
+IMUL RAX,RCX implements the low 64 bits for either signedness.
+The independent proof covers all eight integer types. Under the original
+source verifier's representability hypothesis, an unsigned result
+equals the exact mathematical product, or the signed canonical
+result equals the sign extension of the exact source-width product.
+The independent signed and unsigned source failure conditions and
+the actual modulo machine fallthrough outside admission are proved
+separately. No runtime overflow guard or normalization is emitted,
+and the proof does not establish the soundness of the Rust verifier.
+
+Eight model-only fixtures bind original same-typed operands to their
+exact source Overflow proof and adjacent canonical initialization and
+staging. Unsigned max/2 times 2 yields max-1; signed min/2 times 2
+yields min. The complete result is checked against the independent
+model, and twelve original sources with out-of-range products are
+rejected before emission. The Lean data gate binds the actual retained
+packets with width, signedness, original fixture operands, scratch and
+fallthrough. Eleven independently altered records per type (88 total)
+must be rejected, including a changed operation/destination, scratch,
+width/signedness and operand binding. Source signedness/width/proof
+authority are not inferred from the common IMUL opcode. No flags,
+hardware, global compiler or surrounding-program correctness claim
+is made.
+
+Run `bash formal/lean/check-own-o0-checked-mul-bridge.sh` (pinned toolchain).
+All prior shift and checked arithmetic proof gates remain mandatory.
