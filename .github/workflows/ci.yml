@@ -867,7 +867,8 @@ jobs:
             'zero_bound_and_unsupported_source_or_policy_fail_closed'
           run_cases own-o0-line-report-model own_o0_line_report_model \
             'normal_library_report_observes_partial_failures_and_exact_incomplete_schedule' \
-            'normal_library_report_uses_original_aggregate_source_and_varying_extent'
+            'normal_library_report_uses_original_aggregate_source_and_varying_extent' \
+            'normal_library_report_retains_distinct_linked_images_for_equal_line_semantics'
 
       - name: Require aggregate LineReport and all linked model feature interactions without launch
         run: |
@@ -898,7 +899,8 @@ jobs:
             'normal_library_retains_distinct_own_images_for_same_result_and_rejects_detachment'
           run_exact own_o0_line_report_model \
             'normal_library_report_observes_partial_failures_and_exact_incomplete_schedule' \
-            'normal_library_report_uses_original_aggregate_source_and_varying_extent'
+            'normal_library_report_uses_original_aggregate_source_and_varying_extent' \
+            'normal_library_report_retains_distinct_linked_images_for_equal_line_semantics'
           run_exact own_o0_scalar_stream_model \
             'different_proved_bounded_sources_and_owned_policy_bind_exactly' \
             'zero_bound_and_unsupported_source_or_policy_fail_closed'
@@ -909,6 +911,7 @@ jobs:
             'o0::line_callback_scalar::tests::aggregate_report_rejected_without_fallback' \
             'o0::line_report_linked::tests::original_raw_echo_report_caller_source_and_full_corpus_without_companion' \
             'o0::line_report_linked::tests::original_raw_echo_report_own_copy_companion_actual_linked_model_no_host' \
+            'o0::line_report_linked::tests::linked_report_artifact_rechecks_exact_proof_image_and_report_binding' \
             'o0::selected_copy_callback::tests::exact_original_report_full_sret_source_chronology' \
             'o0::selected_copy_callback::tests::exact_result_store_mutation_fails_chronology' \
             'o0::selected_copy_emit::tests::original_report_sret_exact_actual_byte_stages_and_return_slots' \
