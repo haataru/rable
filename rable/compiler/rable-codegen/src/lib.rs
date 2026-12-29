@@ -114,7 +114,8 @@ pub use o0::line_report_linked::{
     target_arch = "x86_64"
 ))]
 pub use o0::stream_model_link::{
-    OwnO0StreamReportModelReport, validate_experimental_own_stream_report,
+    OwnO0StreamReportLinkedArtifact, OwnO0StreamReportModelReport,
+    compile_experimental_own_stream_report_linked, validate_experimental_own_stream_report,
 };
 #[cfg(all(
     feature = "own-o0-typed-mutation-model",

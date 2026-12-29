@@ -370,12 +370,36 @@ impl HeldImage {
         }
         Ok(())
     }
+    #[cfg(feature = "own-o0-stream-report-model")]
+    fn finish(self) -> R<(Vec<u8>, Vec<u8>)> {
+        self.check()?;
+        let readback = read_held(&self.file)?;
+        self.check()?;
+        if readback != self.bytes {
+            return Err(err("final whole stream image readback differs"));
+        }
+        let Self {
+            directory,
+            file,
+            bytes,
+            ..
+        } = self;
+        drop(file);
+        directory
+            .close()
+            .map_err(|why| format!("own stream private model cleanup: {why}"))?;
+        Ok((bytes, readback))
+    }
 }
 /// Model-only linked candidate. Construction remains private. There is deliberately
 /// no method exposing a filesystem path or allowing executable mode.
 pub(super) struct Candidate<'p> {
     object: ObjectCandidate<'p>,
     runtime: BTreeMap<Identity, Vec<u8>>,
+    // The artifact rederives this exact symbol map from the original support
+    // object, not from either the linked image or a caller-provided runtime.
+    #[cfg(feature = "own-o0-stream-report-model")]
+    support: Vec<u8>,
     held: HeldImage,
     binding: BindingPlan,
 }
@@ -408,6 +432,8 @@ impl<'p> Candidate<'p> {
         let candidate = Self {
             object,
             runtime,
+            #[cfg(feature = "own-o0-stream-report-model")]
+            support,
             held,
             binding,
         };
@@ -570,33 +596,25 @@ pub struct OwnO0StreamReportModelReport {
     pub modeled_backedges: usize,
 }
 
-/// Explicit retained proof-bound StreamReport model-only route. The original
-/// conditional-copy caller and nested rank watcher run together on the same
-/// linked bytes. Never accepts an externally supplied image, path, input
-/// schedule, source equality fixture, scalar substitute or fallback backend.
 #[cfg(feature = "own-o0-stream-report-model")]
-pub fn validate_experimental_own_stream_report(
+fn checked_model_candidate(
     proof: &VerifiedStreamTransition,
-) -> Result<OwnO0StreamReportModelReport, super::experimental::OwnO0Error> {
+) -> Result<(Candidate<'_>, OwnO0StreamReportModelReport), super::experimental::OwnO0Error> {
     use super::experimental::OwnO0Error;
     let object = ObjectCandidate::build(proof).map_err(OwnO0Error::RouteRejected)?;
     let candidate = Candidate::link_object(object).map_err(OwnO0Error::BindingRejected)?;
     let stats = candidate
         .check_corpus()
         .map_err(OwnO0Error::ModelRejected)?;
-    // No bytes or path are exported. The held model is explicitly rechecked
-    // and closed in its private directory after the complete original corpus.
     candidate
         .check_bytes()
         .map_err(OwnO0Error::BindingRejected)?;
-    let HeldImage {
-        directory, file, ..
-    } = candidate.held;
-    drop(file);
-    directory.close().map_err(|why| {
-        OwnO0Error::BindingRejected(format!("own stream private model cleanup: {why}"))
-    })?;
-    Ok(OwnO0StreamReportModelReport {
+    if runtime_text(&candidate.support).map_err(OwnO0Error::BindingRejected)? != candidate.runtime {
+        return Err(OwnO0Error::BindingRejected(err(
+            "original held byte runtime support map differs",
+        )));
+    }
+    let report = OwnO0StreamReportModelReport {
         modeled_cases: stats.tested,
         modeled_complete_cases: stats.complete,
         modeled_write_failure_cases: stats.write_failures,
@@ -608,7 +626,158 @@ pub fn validate_experimental_own_stream_report(
         charged_model_work: stats.work,
         modeled_nested_calls: stats.nested_calls,
         modeled_backedges: stats.backedges,
-    })
+    };
+    Ok((candidate, report))
+}
+
+/// Explicit retained proof-bound StreamReport model-only route. The original
+/// conditional-copy caller and nested rank watcher run together on the same
+/// linked bytes. Never accepts an externally supplied image, path, input
+/// schedule, source equality fixture, scalar substitute or fallback backend.
+#[cfg(feature = "own-o0-stream-report-model")]
+pub fn validate_experimental_own_stream_report(
+    proof: &VerifiedStreamTransition,
+) -> Result<OwnO0StreamReportModelReport, super::experimental::OwnO0Error> {
+    let (candidate, report) = checked_model_candidate(proof)?;
+    // No bytes or path are exported from this report-only API.
+    drop(
+        candidate
+            .held
+            .finish()
+            .map_err(super::experimental::OwnO0Error::BindingRejected)?,
+    );
+    Ok(report)
+}
+
+/// Immutable same-image data from the original eight-state repeated stream
+/// proof and its exact finite source/decoded model corpus. Retains the
+/// original combined object, byte runtime support and linked binding. This
+/// is model evidence, not a pathname, NativeReady marker, publication
+/// capability or admission of arbitrary stream programs.
+#[cfg(feature = "own-o0-stream-report-model")]
+pub struct OwnO0StreamReportLinkedArtifact<'p> {
+    object: ObjectCandidate<'p>,
+    support: Box<[u8]>,
+    binding: BindingPlan,
+    bytes: Box<[u8]>,
+    readback: Box<[u8]>,
+    report: OwnO0StreamReportModelReport,
+    report_seal: OwnO0StreamReportModelReport,
+}
+
+#[cfg(feature = "own-o0-stream-report-model")]
+impl std::fmt::Debug for OwnO0StreamReportLinkedArtifact<'_> {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.debug_struct("OwnO0StreamReportLinkedArtifact")
+            .field("byte_len", &self.bytes.len())
+            .field("report", &self.report)
+            .finish_non_exhaustive()
+    }
+}
+
+#[cfg(feature = "own-o0-stream-report-model")]
+impl OwnO0StreamReportLinkedArtifact<'_> {
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    pub fn report(&self) -> &OwnO0StreamReportModelReport {
+        &self.report
+    }
+
+    /// Reconstruct the original proof/object manifest, rederive byte runtime
+    /// provenance from its retained support object, recheck all linked call
+    /// targets and exact bodies, and compare the entire readback and finite
+    /// modeled report. Does not grant new execution authority.
+    pub fn check_binding(
+        &self,
+        proof: &VerifiedStreamTransition,
+    ) -> Result<(), super::experimental::OwnO0Error> {
+        use rable_semantics::bounded_multi_line_reference::Stop;
+        let check = || -> R<()> {
+            let r = &self.report;
+            if !std::ptr::eq(self.object.proof(), proof)
+                || self.bytes != self.readback
+                || r != &self.report_seal
+            {
+                return Err(err(
+                    "retained stream proof, whole image or model report differs",
+                ));
+            }
+            self.object.recheck()?;
+            let runtime = runtime_text(&self.support)?;
+            if bind_linked(&self.bytes, self.object.manifest(), &runtime)? != self.binding {
+                return Err(err("retained stream linked function binding differs"));
+            }
+            let original = &self.object.manifest().original;
+            let mut complete = 0;
+            let mut zero_progress = 0;
+            let mut write_error = 0;
+            let mut incomplete_read = 0;
+            let mut incomplete_write = 0;
+            for row in &original.corpus.cases {
+                match row.stop {
+                    Stop::ZeroProgress => zero_progress += 1,
+                    Stop::WriteError => write_error += 1,
+                    Stop::IncompleteRead => incomplete_read += 1,
+                    Stop::IncompleteWrite => incomplete_write += 1,
+                    _ => complete += 1,
+                }
+            }
+            // Source-derived classes must remain exact. The modeled work
+            // and nested-call/backedge totals are preserved by the sealed
+            // report, not inflated by an inferred source-only estimate.
+            if r.modeled_cases != original.corpus.cases.len()
+                || !(original.bounds.original_base..=original.bounds.max_cases)
+                    .contains(&r.modeled_cases)
+                || r.modeled_complete_cases != complete
+                || r.modeled_zero_progress_cases != zero_progress
+                || r.modeled_write_error_cases != write_error
+                || r.modeled_incomplete_read_cases != incomplete_read
+                || r.modeled_incomplete_write_cases != incomplete_write
+                || r.modeled_write_failure_cases != zero_progress + write_error
+                || r.modeled_incomplete_cases != incomplete_read + incomplete_write
+                || !(1..=original.bounds.total_work).contains(&r.charged_model_work)
+            {
+                return Err(err(
+                    "retained stream report source classes or work bound differs",
+                ));
+            }
+            Ok(())
+        };
+        check().map_err(super::experimental::OwnO0Error::BindingRejected)
+    }
+}
+
+/// Return owned read-only model bytes only after the actual retained linked
+/// image completes every source-bound outer/nested observation, including
+/// the exact incomplete-prefix refusal cases. The private 0400 inode is
+/// reread, closed and destroyed before returning.
+#[cfg(feature = "own-o0-stream-report-model")]
+pub fn compile_experimental_own_stream_report_linked<'p>(
+    proof: &'p VerifiedStreamTransition,
+) -> Result<OwnO0StreamReportLinkedArtifact<'p>, super::experimental::OwnO0Error> {
+    use super::experimental::OwnO0Error;
+    let (candidate, report) = checked_model_candidate(proof)?;
+    let Candidate {
+        object,
+        support,
+        binding,
+        held,
+        ..
+    } = candidate;
+    let (bytes, readback) = held.finish().map_err(OwnO0Error::BindingRejected)?;
+    let artifact = OwnO0StreamReportLinkedArtifact {
+        object,
+        support: support.into_boxed_slice(),
+        binding,
+        bytes: bytes.into_boxed_slice(),
+        readback: readback.into_boxed_slice(),
+        report_seal: report.clone(),
+        report,
+    };
+    artifact.check_binding(proof)?;
+    Ok(artifact)
 }
 
 /// Read-only same-retained-image projection. Its constructor is private to
@@ -942,6 +1111,64 @@ mod tests {
         // witness its calls and backedges, not just match the final exit code.
         assert!(stats.work > 0 && stats.nested_calls > 0 && stats.backedges > 0);
         eprintln!("retained Stream13: {stats:?}");
+    }
+    #[cfg(feature = "own-o0-stream-report-model")]
+    #[test]
+    fn linked_stream_report_artifact_rechecks_exact_proof_image_and_report_binding() {
+        let p = super::super::stream_object::tests::proof();
+        let other = super::super::stream_object::tests::proof();
+        let mut a = compile_experimental_own_stream_report_linked(&p).unwrap();
+        assert!(a.check_binding(&p).is_ok());
+        assert!(a.check_binding(&other).is_err());
+        a.bytes[0] ^= 1;
+        assert!(a.check_binding(&p).is_err());
+        a.bytes[0] ^= 1;
+        a.report.modeled_incomplete_read_cases += 1;
+        assert!(a.check_binding(&p).is_err());
+        a.report.modeled_incomplete_read_cases -= 1;
+
+        // Pair each corruption with its readback seal. The original source
+        // caller/helper and fixed runtime/startup binder must still reject.
+        let offsets = {
+            let f = ElfFile64::<object_reader::Endianness>::parse(a.bytes.as_ref()).unwrap();
+            let offset = |name: &str| {
+                let sym = f.symbols().find(|s| s.name() == Ok(name)).unwrap();
+                let sec = f.section_by_index(sym.section_index().unwrap()).unwrap();
+                let (off, _) = sec.file_range().unwrap();
+                usize::try_from(off + sym.address() - sec.address()).unwrap()
+            };
+            let manifest = a.object.manifest();
+            let caller_reloc = manifest
+                .relocations
+                .iter()
+                .find(|r| r.owner == Identity::Caller)
+                .unwrap();
+            let helper = manifest
+                .symbols
+                .iter()
+                .find(|s| matches!(s.identity, Identity::Local(_)))
+                .unwrap();
+            [
+                offset(super::super::stream_link_plan::CALLER) + caller_reloc.opcode_in_body + 1,
+                offset(helper.name.as_str()),
+                offset(super::super::stream_link_plan::READ),
+                offset(super::super::stream_link_plan::WRITE),
+                offset("_start") + 8,
+            ]
+        };
+        for offset in offsets {
+            a.bytes[offset] ^= 1;
+            a.readback[offset] ^= 1;
+            assert!(a.check_binding(&p).is_err());
+            a.bytes[offset] ^= 1;
+            a.readback[offset] ^= 1;
+        }
+        // Even a changed provenance object may not describe the exact
+        // original linked runtime and symbol binding.
+        a.support[0] ^= 1;
+        assert!(a.check_binding(&p).is_err());
+        a.support[0] ^= 1;
+        assert!(a.check_binding(&p).is_ok());
     }
     #[test]
     fn exact_fixed_startup_direct_relocation_arithmetic_rejects_mutations() {
