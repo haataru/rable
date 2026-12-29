@@ -7,6 +7,7 @@ license.workspace = true
 default = []
 own-o0-experimental = []
 own-o0-effects-experimental = ["own-o0-experimental"]
+own-o0-typed-vector-model = ["own-o0-effects-experimental"]
 
 [dependencies]
 rable-mir = { path = "../rable-mir" }

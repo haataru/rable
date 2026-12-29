@@ -55,6 +55,15 @@ pub use o0::experimental_scoped::{
     OwnO0ScopedObject, OwnO0ScopedObjectRoute, OwnO0ScopedProof,
     compile_experimental_own_scoped_object,
 };
+#[cfg(all(
+    feature = "own-o0-typed-vector-model",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::typed_vector_model::{
+    OwnO0TypedVectorHistory, OwnO0TypedVectorModelReport, OwnO0TypedVectorOutcome,
+    validate_experimental_own_typed_vector_model,
+};
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod path_pair_start_fixture;
 mod scalar_entry;

@@ -393,7 +393,7 @@ impl<'a, 'g> TypedVectorObject<'a, 'g> {
     pub(super) fn abi(&self) -> &'a TypedResourceAbi<'g> {
         self.emission.abi()
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-typed-vector-model"))]
     pub(super) fn descriptor(&self) -> &ComposedTypedFixturePlan {
         &self.view.descriptor
     }
@@ -421,7 +421,7 @@ impl<'a, 'g> TypedVectorObject<'a, 'g> {
     /// The caller of a future fixed link must retain the actual output of
     /// compile_buffer_runtime(false,false), not authenticate arbitrary bytes
     /// by this symbol parser check.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-typed-vector-model"))]
     pub(super) fn validate_fixed_runtime(&self, runtime: &[u8]) -> R<()> {
         self.check(self.abi())?;
         let exports = crate::buffer_link::FUNCTIONS.map(|(name, _)| name).into();
@@ -431,7 +431,7 @@ impl<'a, 'g> TypedVectorObject<'a, 'g> {
     /// byte except the known 4-byte E8 relocation fields must match; each
     /// actual relative CALL must reach its exact local helper/fixed runtime
     /// symbol. This is not a machine-model or executable admission.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-typed-vector-model"))]
     pub(super) fn bind_linked_image(&self, image: &[u8]) -> R<()> {
         self.check(self.abi())?;
         bind_linked_view(&self.view, image, false)
@@ -440,7 +440,7 @@ impl<'a, 'g> TypedVectorObject<'a, 'g> {
 
 /// Shared data-only linker binding; the original flavor-specific gate must
 /// already have authenticated its own exact stored source/relocation view.
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-typed-vector-model"))]
 pub(super) fn bind_linked_view(view: &View, image: &[u8], typed_mutation: bool) -> R<()> {
     use object_reader::{
         Architecture, Object, ObjectKind, ObjectSection, ObjectSymbol, SectionKind, SymbolKind,
