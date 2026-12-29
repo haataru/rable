@@ -613,11 +613,19 @@ impl HeldImage {
     }
 }
 
-/// Explicit admitted proof-bound LineStdio model; never uses legacy lowering.
 #[cfg(feature = "own-o0-line-model")]
-pub fn validate_experimental_own_line_stdio(
+struct CheckedCandidate<'p> {
+    caller: Caller<'p>,
+    companion: Companion<'p>,
+    runtime: Vec<u8>,
+    held: HeldImage,
+    report: OwnO0LineStdioModelReport,
+}
+
+#[cfg(feature = "own-o0-line-model")]
+fn checked_model_candidate(
     proof: &LineExitProof,
-) -> Result<OwnO0LineStdioModelReport, super::experimental::OwnO0Error> {
+) -> Result<CheckedCandidate<'_>, super::experimental::OwnO0Error> {
     use super::experimental::OwnO0Error;
     let companion = Companion::build(Source::Exit(proof)).map_err(OwnO0Error::RouteRejected)?;
     let caller = Caller::build(proof, &companion).map_err(OwnO0Error::RouteRejected)?;
@@ -628,7 +636,129 @@ pub fn validate_experimental_own_line_stdio(
     let report =
         validate(proof, &caller, &companion, &held.bytes).map_err(OwnO0Error::ModelRejected)?;
     held.check().map_err(OwnO0Error::BindingRejected)?;
-    Ok(report)
+    Ok(CheckedCandidate {
+        caller,
+        companion,
+        runtime,
+        held,
+        report,
+    })
+}
+
+/// Explicit admitted proof-bound LineStdio model; never uses legacy lowering.
+#[cfg(feature = "own-o0-line-model")]
+pub fn validate_experimental_own_line_stdio(
+    proof: &LineExitProof,
+) -> Result<OwnO0LineStdioModelReport, super::experimental::OwnO0Error> {
+    Ok(checked_model_candidate(proof)?.report)
+}
+
+/// Exact immutable linked image and finite model evidence from the original
+/// sealed LineExit proof. No pathname, execution handle, NativeReady marker,
+/// public artifact publication, or implicit fallback is provided.
+#[cfg(feature = "own-o0-line-model")]
+pub struct OwnO0LineStdioLinkedArtifact<'p> {
+    proof: &'p LineExitProof,
+    caller: Caller<'p>,
+    companion: Companion<'p>,
+    runtime: Box<[u8]>,
+    bytes: Box<[u8]>,
+    readback: Box<[u8]>,
+    report: OwnO0LineStdioModelReport,
+    report_seal: OwnO0LineStdioModelReport,
+}
+#[cfg(feature = "own-o0-line-model")]
+impl std::fmt::Debug for OwnO0LineStdioLinkedArtifact<'_> {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.debug_struct("OwnO0LineStdioLinkedArtifact")
+            .field("byte_len", &self.bytes.len())
+            .field("report", &self.report)
+            .finish_non_exhaustive()
+    }
+}
+#[cfg(feature = "own-o0-line-model")]
+impl OwnO0LineStdioLinkedArtifact<'_> {
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+    pub fn report(&self) -> &OwnO0LineStdioModelReport {
+        &self.report
+    }
+    /// Reconstruct and compare the retained original caller/helper metadata,
+    /// all actual linked code/call target bytes and fixed runtime/startup.
+    /// The full report and image must match the exact retained data from
+    /// the complete model gate. This is not a new execution or proof token.
+    pub fn check_binding(
+        &self,
+        proof: &LineExitProof,
+    ) -> Result<(), super::experimental::OwnO0Error> {
+        use super::experimental::OwnO0Error;
+        let check = || -> R<()> {
+            if !std::ptr::eq(self.proof, proof)
+                || self.bytes != self.readback
+                || self.report != self.report_seal
+                || self.report.modeled_complete_cases != 1863
+                || self.report.modeled_incomplete_cases != 2
+                || self.report.modeled_callback_returns != 3726
+                || self.report.modeled_instructions == 0
+                || self.report.modeled_exit_codes.is_empty()
+            {
+                return Err(err(
+                    "retained original proof, whole image or model report differs",
+                ));
+            }
+            self.caller.bind(proof, &self.companion, &self.bytes)?;
+            bind_runtime(&self.bytes, &self.runtime)
+        };
+        check().map_err(OwnO0Error::BindingRejected)
+    }
+}
+
+/// Return the same exact linked bytes already accepted by all original
+/// bounded LineStdio model rows. The compiler-owned private 0400 file is
+/// independently read back and destroyed before returning this model data.
+#[cfg(feature = "own-o0-line-model")]
+pub fn compile_experimental_own_line_stdio_linked<'p>(
+    proof: &'p LineExitProof,
+) -> Result<OwnO0LineStdioLinkedArtifact<'p>, super::experimental::OwnO0Error> {
+    use super::experimental::OwnO0Error;
+    let CheckedCandidate {
+        caller,
+        companion,
+        runtime,
+        held,
+        report,
+    } = checked_model_candidate(proof)?;
+    held.check().map_err(OwnO0Error::BindingRejected)?;
+    let readback = read_held(&held.file).map_err(OwnO0Error::BindingRejected)?;
+    held.check().map_err(OwnO0Error::BindingRejected)?;
+    if readback != held.bytes {
+        return Err(OwnO0Error::BindingRejected(err(
+            "final whole image readback differs",
+        )));
+    }
+    let HeldImage {
+        directory,
+        file,
+        bytes,
+        ..
+    } = held;
+    drop(file);
+    directory
+        .close()
+        .map_err(|why| OwnO0Error::BindingRejected(format!("own line private cleanup: {why}")))?;
+    let artifact = OwnO0LineStdioLinkedArtifact {
+        proof,
+        caller,
+        companion,
+        runtime: runtime.into_boxed_slice(),
+        bytes: bytes.into_boxed_slice(),
+        readback: readback.into_boxed_slice(),
+        report_seal: report.clone(),
+        report,
+    };
+    artifact.check_binding(proof)?;
+    Ok(artifact)
 }
 #[cfg(test)]
 mod tests {
@@ -683,6 +813,36 @@ mod tests {
     fn actual_linked_own_scalar_line_exit_all_original_schedules_no_host() {
         checked(SOURCE);
         checked(&comparison_source());
+    }
+    #[cfg(feature = "own-o0-line-model")]
+    #[test]
+    fn linked_line_artifact_rechecks_exact_proof_image_and_report_binding() {
+        let p = proof(SOURCE);
+        let other = proof(SOURCE);
+        let mut a = compile_experimental_own_line_stdio_linked(&p).unwrap();
+        assert!(a.check_binding(&p).is_ok());
+        assert!(a.check_binding(&other).is_err());
+        a.bytes[0] ^= 1;
+        assert!(a.check_binding(&p).is_err());
+        a.bytes[0] ^= 1;
+        a.report.modeled_instructions += 1;
+        assert!(a.check_binding(&p).is_err());
+        a.report.modeled_instructions -= 1;
+
+        let file = ElfFile64::<object_reader::Endianness>::parse(a.bytes.as_ref()).unwrap();
+        let main = file.symbols().find(|s| s.name() == Ok(MAIN)).unwrap();
+        let section = file
+            .section_by_index(main.section_index().unwrap())
+            .unwrap();
+        let (off, _) = section.file_range().unwrap();
+        let start = usize::try_from(off + main.address() - section.address()).unwrap();
+        let displacement = start + a.caller.projection.calls[0].opcode_offset + 1;
+        // Even a jointly corrupted readback copy cannot admit a modified
+        // original linked call. The independent source/relocation binder
+        // must reject that same-image target substitution.
+        a.bytes[displacement] ^= 1;
+        a.readback[displacement] ^= 1;
+        assert!(a.check_binding(&p).is_err());
     }
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     mod fixed_smoke {

@@ -3,7 +3,9 @@
     target_os = "linux",
     target_arch = "x86_64"
 ))]
-use rable_codegen::{OwnO0Error, validate_experimental_own_line_stdio};
+use rable_codegen::{
+    OwnO0Error, compile_experimental_own_line_stdio_linked, validate_experimental_own_line_stdio,
+};
 use rable_logic::LineExitProof;
 use rable_mir::RawModuleUnit;
 
@@ -63,4 +65,65 @@ fn normal_library_rejects_proved_but_unsupported_aggregate_line_shape() {
         validate_experimental_own_line_stdio(&checked),
         Err(OwnO0Error::RouteRejected(_))
     ));
+}
+
+#[test]
+fn normal_library_retains_distinct_linked_images_for_equal_line_semantics() {
+    use rable_semantics::bounded_line_reference::ReadOutcome;
+    let a = proof(ROOT);
+    let alternative = format!(
+        "{}\n{}",
+        "#[verified] #[total] fn score(a:u64)->u64 requires{a<=16} ensures{result<=16}{return a;}",
+        ROOT.replace("return used;", "return score(used);")
+    );
+    let b = proof(&alternative);
+    let detached = proof(ROOT);
+    let aa = compile_experimental_own_line_stdio_linked(&a).unwrap();
+    let bb = compile_experimental_own_line_stdio_linked(&b).unwrap();
+    aa.check_binding(&a).unwrap();
+    bb.check_binding(&b).unwrap();
+    assert!(matches!(
+        aa.check_binding(&detached),
+        Err(OwnO0Error::BindingRejected(_))
+    ));
+    assert!(matches!(
+        aa.check_binding(&b),
+        Err(OwnO0Error::BindingRejected(_))
+    ));
+    assert_eq!(aa.bytes().get(..4), Some(b"\x7fELF".as_slice()));
+    assert_eq!(bb.bytes().get(..4), Some(b"\x7fELF".as_slice()));
+    assert!(
+        aa.bytes() != bb.bytes(),
+        "distinct original helper graph must not be a constant byte replacement"
+    );
+    for report in [aa.report(), bb.report()] {
+        assert_eq!(report.modeled_complete_cases, 1863);
+        assert_eq!(report.modeled_incomplete_cases, 2);
+        assert_eq!(report.modeled_callback_returns, 3726);
+    }
+    assert_eq!(
+        aa.report().modeled_exit_codes,
+        bb.report().modeled_exit_codes
+    );
+    // Compare the original source semantics row for row, not just exit-set
+    // equality, then keep the independently validated distinct machine data.
+    let mut count = 0;
+    for row in include_str!("../src/line_schedules.tsv").lines() {
+        let (hex, end) = row.split_once('\t').unwrap();
+        let mut reads = (0..hex.len())
+            .step_by(2)
+            .map(|i| ReadOutcome::Byte(u8::from_str_radix(&hex[i..i + 2], 16).unwrap()))
+            .collect::<Vec<_>>();
+        reads.push(match end {
+            "eof" => ReadOutcome::Eof,
+            "error" => ReadOutcome::Error,
+            _ => panic!("invalid original row"),
+        });
+        let first = a.source().interpret(&reads).unwrap();
+        let second = b.source().interpret(&reads).unwrap();
+        assert_eq!(first.observation, second.observation);
+        assert_eq!(first.result, second.result);
+        count += 1;
+    }
+    assert_eq!(count, 1863);
 }
