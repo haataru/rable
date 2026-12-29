@@ -7,7 +7,9 @@
 //! No fixture text, host path input or generated process.
 use rable_codegen::{
     OwnO0Error, OwnO0FileBufferModelPolicy, compile_experimental_own_raw_file_buffer_linked,
-    validate_experimental_own_file_buffer, validate_experimental_own_raw_file_buffer_runtime,
+    validate_experimental_own_file_buffer,
+    validate_experimental_own_path_valid_file_buffer_runtime,
+    validate_experimental_own_raw_file_buffer_runtime,
 };
 use rable_logic::VerifiedFileBuffer;
 use rable_semantics::{
@@ -445,4 +447,93 @@ fn normal_library_raw_file_linked_artifact_preserves_exact_source_and_typed_pend
             .raw_runtime_correspondence()
             .is_none()
     );
+}
+
+#[test]
+fn normal_library_path_valid_runtime_report_is_exact_and_never_raw_fallback() {
+    use ResourceFixtureAllocation::Available;
+    let strict = proof(b"q7", 4);
+    let response = full(FileReadPolicy::Data(255), FileClosePolicy::Closed);
+    let report =
+        validate_experimental_own_path_valid_file_buffer_runtime(&strict, response.clone())
+            .unwrap();
+    let facts = report.path_valid_runtime_correspondence().unwrap();
+    assert!(report.raw_runtime_correspondence().is_none());
+    assert_eq!(
+        (
+            facts.functions,
+            facts.relative_text,
+            facts.absolute_text,
+            facts.signed_absolute_text
+        ),
+        (12, 230, 67, 29)
+    );
+    assert_eq!(
+        (
+            facts.state_bytes,
+            facts.files_bytes,
+            facts.original_string_bytes,
+            facts.original_unwind_references
+        ),
+        (520, 392, 15, 12)
+    );
+    assert_eq!((facts.table_bytes, facts.linked_rodata_bytes), (63, 79));
+    assert!(matches!(facts.linked_string_bytes, 14 | 15));
+    assert_eq!(
+        facts.alignment_padding_bytes + facts.linked_string_bytes,
+        16
+    );
+    let ordinary = validate_experimental_own_file_buffer(&strict, response.clone()).unwrap();
+    assert_eq!(ordinary.source_history(), report.source_history());
+    assert!(ordinary.raw_runtime_correspondence().is_none());
+    assert!(ordinary.path_valid_runtime_correspondence().is_none());
+    assert!(report.check_binding(&strict, &response).is_ok());
+    assert!(report.check_binding(&strict.clone(), &response).is_err());
+    let Completion::Returned(observation) = &report.source_history().completion else {
+        panic!("expected ordinary File completion")
+    };
+    assert_eq!(observation.return_value, Value::U8(0));
+    assert_eq!(observation.read.as_ref().unwrap().prefix_after, [17, 255]);
+
+    let pending = OwnO0FileBufferModelPolicy {
+        allocations: vec![Available],
+        ..Default::default()
+    };
+    let incomplete =
+        validate_experimental_own_path_valid_file_buffer_runtime(&strict, pending.clone()).unwrap();
+    assert_eq!(incomplete.path_valid_runtime_correspondence(), Some(facts));
+    assert!(matches!(
+        incomplete.source_history().completion,
+        Completion::Missing {
+            need: Need::Open,
+            ..
+        }
+    ));
+    assert!(incomplete.check_binding(&strict, &pending).is_ok());
+
+    // Invalid UTF-8 bytes are an abstract source literal in the already
+    // supported local path-valid test; no open is invented.
+    let rejected = proof(&[255], 4);
+    let invalid =
+        validate_experimental_own_path_valid_file_buffer_runtime(&rejected, pending).unwrap();
+    assert_eq!(invalid.path_valid_runtime_correspondence(), Some(facts));
+    let Completion::Returned(observation) = &invalid.source_history().completion else {
+        panic!("expected local path-validation rejection")
+    };
+    assert_eq!(observation.return_value, Value::U8(6));
+    assert!(observation.open.is_none());
+
+    let raw = proof_source(&raw_text(b"q7", 4));
+    assert!(matches!(
+        validate_experimental_own_path_valid_file_buffer_runtime(&raw, response.clone()),
+        Err(OwnO0Error::RouteRejected(_))
+    ));
+    assert!(matches!(
+        validate_experimental_own_raw_file_buffer_runtime(&strict, response.clone()),
+        Err(OwnO0Error::RouteRejected(_))
+    ));
+    assert!(matches!(
+        compile_experimental_own_raw_file_buffer_linked(&strict, response),
+        Err(OwnO0Error::RouteRejected(_))
+    ));
 }

@@ -1,7 +1,6 @@
-//! Exact original raw FileBuffer runtime correspondence. Only the
-//! compiler-owned (utf8=false, bulk=false, path_valid=false) mode is
-//! admitted; observed optional modes have no authority here. No runtime
-//! byte selection, user path, execution or artifact publication API.
+//! Exact original raw and path-valid FileBuffer runtime correspondence.
+//! Only compiler-owned modes000 and001, with separate closed inventories.
+//! No external runtime selection, user path, execution or publication.
 use super::fixed_runtime_image::{
     Load, bind_startup, bytes_at, elf_flags, loads, mapped, section_anchor,
     validate_unwind_and_inventory,
@@ -24,7 +23,7 @@ const ABS32: u32 = 10;
 const ABS32S: u32 = 11;
 
 fn err(reason: &str) -> String {
-    format!("own O0 fixed raw File runtime correspondence: {reason}")
+    format!("own O0 fixed File runtime correspondence: {reason}")
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -32,11 +31,40 @@ enum Anchor {
     State,
     Files,
     Strings,
+    Table0,
+    Table1,
+    Table2,
 }
 type Site = (usize, u32, Anchor, i64, [u8; 3], u8);
 type FunctionSites = (&'static str, usize, &'static [Site]);
 #[path = "implicit_file_raw_sites.rs"]
 mod sites;
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Mode {
+    Raw,
+    PathValid,
+}
+impl Mode {
+    fn path_valid(self) -> bool {
+        self == Self::PathValid
+    }
+    fn text_count(self) -> usize {
+        sites::RAW.len() + usize::from(self.path_valid())
+    }
+    fn reloc_counts(self) -> (usize, usize, usize) {
+        match self {
+            Self::Raw => (214, 67, 24),
+            Self::PathValid => (230, 67, 29),
+        }
+    }
+    fn unwind_extent(self) -> u64 {
+        match self {
+            Self::Raw => 384,
+            Self::PathValid => 400,
+        }
+    }
+}
 
 /// Observed fixed runtime correspondence counts. This data is not a
 /// certificate of arbitrary runtime semantics or executable admission.
@@ -53,6 +81,31 @@ pub struct OwnO0RawFileRuntimeCorrespondence {
     pub original_unwind_references: usize,
 }
 
+/// Mode001 adds three separate immutable source table roles. Only the
+/// original compiler-owned path-valid runtime can produce these facts.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct OwnO0PathValidFileRuntimeCorrespondence {
+    pub functions: usize,
+    pub relative_text: usize,
+    pub absolute_text: usize,
+    pub signed_absolute_text: usize,
+    pub state_bytes: u64,
+    pub files_bytes: u64,
+    pub original_string_bytes: usize,
+    pub linked_string_bytes: usize,
+    pub original_unwind_references: usize,
+    pub table_bytes: usize,
+    pub linked_rodata_bytes: usize,
+    pub alignment_padding_bytes: usize,
+}
+
+struct FixedCorrespondence {
+    common: OwnO0RawFileRuntimeCorrespondence,
+    table_bytes: usize,
+    linked_rodata_bytes: usize,
+    alignment_padding_bytes: usize,
+}
+
 struct Data<'a> {
     name: &'a str,
     section: SectionIndex,
@@ -65,10 +118,11 @@ struct Text<'a> {
     sites: &'static [Site],
 }
 
-struct RawRuntime<'a> {
+struct FixedRuntime<'a> {
     state: Data<'a>,
     files: Data<'a>,
     strings: &'a [u8],
+    tables: Vec<Table<'a>>,
     text: BTreeMap<&'static str, Text<'a>>,
 }
 
@@ -120,9 +174,71 @@ fn original_data<'a>(
     })
 }
 
-fn original_runtime(bytes: &[u8]) -> R<RawRuntime<'_>> {
+struct Table<'a> {
+    section: SectionIndex,
+    original: &'a [u8],
+}
+
+const TABLES: [(&str, u64, [u8; 21]); 3] = [
+    (
+        ".rodata..Lswitch.table.rable_file_path_valid",
+        8,
+        [
+            2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 3, 0, 0, 0, 3,
+        ],
+    ),
+    (
+        ".rodata..Lswitch.table.rable_file_path_valid.1",
+        1,
+        [
+            160, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 128, 0, 0, 144, 0, 0, 0, 128,
+        ],
+    ),
+    (
+        ".rodata..Lswitch.table.rable_file_path_valid.2",
+        1,
+        [
+            191, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 159, 0, 0, 191, 0, 0, 0, 143,
+        ],
+    ),
+];
+
+fn original_tables<'a>(file: &Elf<'a>, mode: Mode) -> R<Vec<Table<'a>>> {
+    if !mode.path_valid() {
+        return Ok(vec![]);
+    }
+    let mut tables = Vec::new();
+    for (name, align, expected) in TABLES {
+        let sec = file
+            .section_by_name(name)
+            .ok_or_else(|| err("original fixed path table absent"))?;
+        let original = sec.data().map_err(|why| why.to_string())?;
+        if sec.kind() != SectionKind::ReadOnlyData
+            || !elf_flags(sec.flags(), 2)
+            || sec.address() != 0
+            || sec.align() != align
+            || sec.size() != 21
+            || original != expected
+            || sec.relocations().next().is_some()
+        {
+            return Err(err(
+                "original fixed path table initializer/identity differs",
+            ));
+        }
+        tables.push(Table {
+            section: sec.index(),
+            original,
+        });
+    }
+    Ok(tables)
+}
+
+fn original_runtime(bytes: &[u8], mode: Mode) -> R<FixedRuntime<'_>> {
     let mut names: BTreeSet<_> = crate::buffer_link::FUNCTIONS.map(|(n, _)| n).into();
     names.extend(crate::buffer_link::FILE_FUNCTIONS.map(|(n, _)| n));
+    if mode.path_valid() {
+        names.insert(crate::buffer_link::PATH_VALID_FUNCTION.0);
+    }
     crate::buffer_link::validate_object(bytes, &BTreeSet::new(), &names)?;
     let file = Elf::parse(bytes).map_err(|why| why.to_string())?;
     if file.kind() != ObjectKind::Relocatable
@@ -139,7 +255,7 @@ fn original_runtime(bytes: &[u8]) -> R<RawRuntime<'_>> {
             .symbols()
             .filter(|s| s.kind() == SymbolKind::Text && s.is_definition())
             .count()
-            != sites::RAW.len()
+            != mode.text_count()
     {
         return Err(err("original raw File object inventory differs"));
     }
@@ -165,8 +281,17 @@ fn original_runtime(bytes: &[u8]) -> R<RawRuntime<'_>> {
     let a_state = section_anchor(&file, state.section)?;
     let a_files = section_anchor(&file, files.section)?;
     let a_strings = section_anchor(&file, string_section.index())?;
+    let tables = original_tables(&file, mode)?;
+    let table_anchors = tables
+        .iter()
+        .zip([Anchor::Table0, Anchor::Table1, Anchor::Table2])
+        .map(|(table, role)| Ok((section_anchor(&file, table.section)?, role)))
+        .collect::<R<Vec<_>>>()?;
     let mut text = BTreeMap::new();
-    for &(name, len, expected) in sites::RAW {
+    for &(name, len, expected) in sites::RAW
+        .iter()
+        .chain(mode.path_valid().then_some(&sites::PATH_VALID))
+    {
         let mut found = file.symbols().filter(|s| s.name() == Ok(name));
         let s = found
             .next()
@@ -214,8 +339,10 @@ fn original_runtime(bytes: &[u8]) -> R<RawRuntime<'_>> {
                 Anchor::Files
             } else if anchor == a_strings {
                 Anchor::Strings
+            } else if let Some((_, role)) = table_anchors.iter().find(|(id, _)| *id == anchor) {
+                *role
             } else {
-                return Err(err("unexpected original raw File target"));
+                return Err(err("unexpected original fixed File target"));
             };
             if !matches!(r_type, PC32 | ABS32 | ABS32S)
                 || r.has_implicit_addend()
@@ -223,6 +350,8 @@ fn original_runtime(bytes: &[u8]) -> R<RawRuntime<'_>> {
                 || bytes_at(original, off, 4)? != [0; 4]
                 || !(at..end).all(|n| occupied.insert(n))
                 || (anchor == Anchor::Strings && (r_type != ABS32 || !matches!(r.addend(), 0 | 1)))
+                || (matches!(anchor, Anchor::Table0 | Anchor::Table1 | Anchor::Table2)
+                    && (!mode.path_valid() || r_type != ABS32S || r.addend() != 0))
             {
                 return Err(err("unsupported or overlapping raw File relocation"));
             }
@@ -262,19 +391,22 @@ fn original_runtime(bytes: &[u8]) -> R<RawRuntime<'_>> {
     }
     if file
         .section_by_name(".eh_frame")
-        .is_none_or(|s| s.size() != 384)
+        .is_none_or(|s| s.size() != mode.unwind_extent())
     {
         return Err(err("original raw File unwind extent differs"));
     }
+    let mut data_sections = vec![state.section, files.section, string_section.index()];
+    data_sections.extend(tables.iter().map(|t| t.section));
     validate_unwind_and_inventory(
         &file,
         &text.values().map(|t| t.section).collect::<Vec<_>>(),
-        &[state.section, files.section, string_section.index()],
+        &data_sections,
     )?;
-    Ok(RawRuntime {
+    Ok(FixedRuntime {
         state,
         files,
         strings,
+        tables,
         text,
     })
 }
@@ -332,13 +464,135 @@ fn relocation_word(kind: u32, anchor: u64, addend: i64, place: u64) -> R<[u8; 4]
     }
 }
 
+struct ReadOnlyBinding {
+    empty: u64,
+    nonempty: u64,
+    strings_len: usize,
+    table_bases: [Option<u64>; 3],
+    table_bytes: usize,
+    alignment_padding_bytes: usize,
+}
+
+// Original mergeable strings are independently bound by byte identity.
+// Mode001 additionally requires a closed composition of the three exact
+// original readonly tables; only the compiler-owned original order,
+// alignments and zero padding, no arbitrary relocation-supplied pointer.
+fn bind_readonly(
+    mode: Mode,
+    raw: &FixedRuntime<'_>,
+    base: u64,
+    string_data: &[u8],
+) -> R<ReadOnlyBinding> {
+    if !mode.path_valid() {
+        let (empty, nonempty) = if string_data == raw.strings {
+            (
+                base,
+                base.checked_add(1)
+                    .ok_or_else(|| err("nonempty string offset"))?,
+            )
+        } else if string_data == &raw.strings[1..] {
+            (
+                base.checked_add(string_data.len() as u64 - 1)
+                    .ok_or_else(|| err("merged empty string offset"))?,
+                base,
+            )
+        } else {
+            return Err(err("linked fixed string initializer differs"));
+        };
+        return Ok(ReadOnlyBinding {
+            empty,
+            nonempty,
+            strings_len: string_data.len(),
+            table_bases: [None; 3],
+            table_bytes: 0,
+            alignment_padding_bytes: 0,
+        });
+    }
+    let (empty_offset, nonempty_offset, strings_len) = if string_data.starts_with(raw.strings) {
+        (0, 1, raw.strings.len())
+    } else if string_data.starts_with(&raw.strings[1..]) {
+        (raw.strings.len() - 2, 0, raw.strings.len() - 1)
+    } else {
+        return Err(err("linked path-valid string initializer differs"));
+    };
+    let mut end = strings_len;
+    let mut padding = 0;
+    let mut table_bases = [None; 3];
+    for (i, (table, (_, align, _))) in raw.tables.iter().zip(TABLES).enumerate() {
+        let align = usize::try_from(align).map_err(|_| err("path table alignment"))?;
+        let start = end
+            .checked_next_multiple_of(align)
+            .ok_or_else(|| err("path table alignment overflow"))?;
+        let stop = start
+            .checked_add(table.original.len())
+            .ok_or_else(|| err("path table extent overflow"))?;
+        let address = base
+            .checked_add(start as u64)
+            .ok_or_else(|| err("path table address overflow"))?;
+        if !address.is_multiple_of(align as u64)
+            || string_data
+                .get(end..start)
+                .is_none_or(|gap| gap.iter().any(|b| *b != 0))
+            || string_data.get(start..stop) != Some(table.original)
+        {
+            return Err(err("linked original path table bytes/order/padding differ"));
+        }
+        table_bases[i] = Some(address);
+        padding += start - end;
+        end = stop;
+    }
+    if raw.tables.len() != 3 || end != string_data.len() || table_bases.iter().any(Option::is_none)
+    {
+        return Err(err("linked path-valid readonly inventory differs"));
+    }
+    Ok(ReadOnlyBinding {
+        empty: base
+            .checked_add(empty_offset as u64)
+            .ok_or_else(|| err("empty string offset"))?,
+        nonempty: base
+            .checked_add(nonempty_offset as u64)
+            .ok_or_else(|| err("nonempty string offset"))?,
+        strings_len,
+        table_bases,
+        table_bytes: raw.tables.iter().map(|t| t.original.len()).sum(),
+        alignment_padding_bytes: padding,
+    })
+}
+
 /// Only the existing exact compiler-created mode000 object, independently
 /// checked closed original site catalog and retained linked image.
 pub(super) fn bind_raw_file_runtime(
     runtime: &[u8],
     image: &[u8],
 ) -> R<OwnO0RawFileRuntimeCorrespondence> {
-    let raw = original_runtime(runtime)?;
+    Ok(bind_fixed_file_runtime(runtime, image, Mode::Raw)?.common)
+}
+
+/// Separate explicit compiler-created mode001 object only. No raw fallback.
+pub(super) fn bind_path_valid_file_runtime(
+    runtime: &[u8],
+    image: &[u8],
+) -> R<OwnO0PathValidFileRuntimeCorrespondence> {
+    let facts = bind_fixed_file_runtime(runtime, image, Mode::PathValid)?;
+    let r = facts.common;
+    Ok(OwnO0PathValidFileRuntimeCorrespondence {
+        functions: r.functions,
+        relative_text: r.relative_text,
+        absolute_text: r.absolute_text,
+        signed_absolute_text: r.signed_absolute_text,
+        state_bytes: r.state_bytes,
+        files_bytes: r.files_bytes,
+        original_string_bytes: r.original_string_bytes,
+        linked_string_bytes: r.linked_string_bytes,
+        original_unwind_references: r.original_unwind_references,
+        table_bytes: facts.table_bytes,
+        linked_rodata_bytes: facts.linked_rodata_bytes,
+        alignment_padding_bytes: facts.alignment_padding_bytes,
+    })
+}
+
+fn bind_fixed_file_runtime(runtime: &[u8], image: &[u8], mode: Mode) -> R<FixedCorrespondence> {
+    let raw = original_runtime(runtime, mode)?;
     bind_startup(image)?;
     let file = Elf::parse(image).map_err(|why| why.to_string())?;
     let loads = loads(image)?;
@@ -381,40 +635,26 @@ pub(super) fn bind_raw_file_runtime(
         .section_by_name(".rodata")
         .ok_or_else(|| err("linked string data absent"))?;
     let string_data = strings.data().map_err(|why| why.to_string())?;
-    if !matches!(strings.flags(), SectionFlags::Elf { sh_flags: 2 | 50 })
-        || !matches!(
-            strings.kind(),
-            SectionKind::ReadOnlyData | SectionKind::ReadOnlyString
-        )
+    let valid_rodata_shape = if mode.path_valid() {
+        elf_flags(strings.flags(), 2)
+            && strings.kind() == SectionKind::ReadOnlyData
+            && strings.align() == 8
+            && strings.address().is_multiple_of(8)
+    } else {
+        matches!(strings.flags(), SectionFlags::Elf { sh_flags: 2 | 50 })
+            && matches!(
+                strings.kind(),
+                SectionKind::ReadOnlyData | SectionKind::ReadOnlyString
+            )
+            && strings.align() == 1
+    };
+    if !valid_rodata_shape
         || strings.size() != string_data.len() as u64
-        || strings.align() != 1
         || mapped(image, &loads, strings.address(), strings.size(), 4)? != string_data
     {
-        return Err(err("linked raw string permissions/extent differ"));
+        return Err(err("linked fixed string/table permissions/extent differ"));
     }
-    // ELF SHF_MERGE|SHF_STRINGS may coalesce the original empty string
-    // into the trailing NUL of the nonempty one. Admit only the exact
-    // byte layouts and separately derive each original string address;
-    // a generic section-base plus addend would be incorrect when merged.
-    let (empty, nonempty) = if string_data == raw.strings {
-        (
-            strings.address(),
-            strings
-                .address()
-                .checked_add(1)
-                .ok_or_else(|| err("nonempty string offset"))?,
-        )
-    } else if string_data == &raw.strings[1..] {
-        (
-            strings
-                .address()
-                .checked_add(strings.size() - 1)
-                .ok_or_else(|| err("merged empty string offset"))?,
-            strings.address(),
-        )
-    } else {
-        return Err(err("linked fixed string initializer differs"));
-    };
+    let readonly = bind_readonly(mode, &raw, strings.address(), string_data)?;
     let text = file
         .section_by_name(".text")
         .ok_or_else(|| err("linked text absent"))?;
@@ -442,7 +682,7 @@ pub(super) fn bind_raw_file_runtime(
         state_bytes: STATE_LEN,
         files_bytes: FILES_LEN,
         original_string_bytes: raw.strings.len(),
-        linked_string_bytes: string_data.len(),
+        linked_string_bytes: readonly.strings_len,
         original_unwind_references: raw.text.len(),
     };
     for s in file
@@ -481,10 +721,26 @@ pub(super) fn bind_raw_file_runtime(
                     Anchor::State => (state, addend),
                     Anchor::Files => (files, addend),
                     Anchor::Strings => match addend {
-                        0 => (empty, 0),
-                        1 => (nonempty, 0),
+                        0 => (readonly.empty, 0),
+                        1 => (readonly.nonempty, 0),
                         _ => return Err(err("original string role differs")),
                     },
+                    Anchor::Table0 | Anchor::Table1 | Anchor::Table2 => {
+                        let index = match role {
+                            Anchor::Table0 => 0,
+                            Anchor::Table1 => 1,
+                            Anchor::Table2 => 2,
+                            _ => unreachable!(),
+                        };
+                        if kind != ABS32S || addend != 0 {
+                            return Err(err("original path table relocation differs"));
+                        }
+                        (
+                            readonly.table_bases[index]
+                                .ok_or_else(|| err("linked path table base absent"))?,
+                            0,
+                        )
+                    }
                 };
                 let place = address
                     .checked_add(at as u64)
@@ -514,7 +770,7 @@ pub(super) fn bind_raw_file_runtime(
             facts.relative_text,
             facts.absolute_text,
             facts.signed_absolute_text,
-        ) != (214, 67, 24)
+        ) != mode.reloc_counts()
     {
         return Err(err(
             "linked raw File runtime/startup/caller inventory differs",
@@ -539,5 +795,10 @@ pub(super) fn bind_raw_file_runtime(
             return Err(err("unexpected linked raw File allocated section"));
         }
     }
-    Ok(facts)
+    Ok(FixedCorrespondence {
+        common: facts,
+        table_bytes: readonly.table_bytes,
+        linked_rodata_bytes: string_data.len(),
+        alignment_padding_bytes: readonly.alignment_padding_bytes,
+    })
 }
