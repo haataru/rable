@@ -3,7 +3,10 @@
     target_os = "linux",
     target_arch = "x86_64"
 ))]
-use rable_codegen::verify_experimental_own_file_prefix_model;
+use rable_codegen::{
+    OwnO0Error, compile_experimental_own_file_prefix_linked,
+    verify_experimental_own_file_prefix_model,
+};
 use rable_logic::file_prefix_composite::{
     VerifiedFilePrefixComposite, verify_file_prefix_composite,
 };
@@ -70,4 +73,37 @@ fn normal_library_rejects_proved_but_unsupported_conditional_shape() {
         error.contains("source precondition outside first conditional file scalar subset"),
         "{error}"
     );
+}
+
+#[test]
+fn normal_library_retains_distinct_own_images_for_same_result_and_rejects_detachment() {
+    // The alternate helper differs on its high-lane branch, not the
+    // supplied AB input. Matching observable status alone may not
+    // substitute another source or its linked bytes.
+    let a = prove(HELPER);
+    let b = prove(&HELPER.replace("return 6;", "return 5;"));
+    let first = compile_experimental_own_file_prefix_linked(&a, Some(b"AB")).unwrap();
+    let second = compile_experimental_own_file_prefix_linked(&b, Some(b"AB")).unwrap();
+    for artifact in [&first, &second] {
+        assert_eq!(artifact.report().input_exit(), 7);
+        assert_eq!(artifact.report().input_partitions(), 2);
+        assert_eq!(artifact.report().negative_cases(), 7);
+        assert_eq!(artifact.report().covered_terminals(), 16);
+        assert!(artifact.bytes().starts_with(b"\x7fELF"));
+    }
+    assert_ne!(first.bytes(), second.bytes());
+    assert!(first.check_binding(&a).is_ok());
+    assert!(second.check_binding(&b).is_ok());
+    assert!(matches!(
+        first.check_binding(&b),
+        Err(OwnO0Error::BindingRejected(_))
+    ));
+    assert!(matches!(
+        compile_experimental_own_file_prefix_linked(&a, Some(&[0; 18])),
+        Err(OwnO0Error::RouteRejected(_))
+    ));
+    // A modeled transport status is still a valid finite artifact result.
+    let missing = compile_experimental_own_file_prefix_linked(&a, None).unwrap();
+    assert_eq!(missing.report().input_exit(), 131);
+    assert!(missing.check_binding(&a).is_ok());
 }

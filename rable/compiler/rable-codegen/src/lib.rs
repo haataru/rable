@@ -66,7 +66,10 @@ pub use o0::experimental_scoped::{
     target_os = "linux",
     target_arch = "x86_64"
 ))]
-pub use o0::line_exit_linked::{OwnO0LineStdioModelReport, validate_experimental_own_line_stdio};
+pub use o0::line_exit_linked::{
+    OwnO0LineStdioLinkedArtifact, OwnO0LineStdioModelReport,
+    compile_experimental_own_line_stdio_linked, validate_experimental_own_line_stdio,
+};
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod path_pair_start_fixture;
 mod scalar_entry;
@@ -1422,7 +1425,10 @@ pub use byte_buffer::{
     target_os = "linux",
     target_arch = "x86_64"
 ))]
-pub use byte_buffer::{OwnO0FilePrefixModelReport, verify_experimental_own_file_prefix_model};
+pub use byte_buffer::{
+    OwnO0FilePrefixLinkedArtifact, OwnO0FilePrefixModelReport,
+    compile_experimental_own_file_prefix_linked, verify_experimental_own_file_prefix_model,
+};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod io_link;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
