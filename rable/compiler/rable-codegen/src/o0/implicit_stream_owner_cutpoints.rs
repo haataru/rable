@@ -203,6 +203,9 @@ fn actual_own_o0_scalar_stream_owner_cutpoints_fixed_rows() {
 mod normal {
     use super::*;
     use crate::OwnO0Error;
+    use crate::o0::typed_vector_runtime_binding::{
+        RuntimeCorrespondence, bind_scalar_stream_runtime, bind_startup,
+    };
     use rable_logic::VerifiedStreamLoop;
     use rable_semantics::byte_vec::{ReleaseOutcome, ReserveOutcome};
 
@@ -231,6 +234,7 @@ mod normal {
         policy: OwnO0ScalarStreamPolicy,
         source: source::Report,
         cutpoints: usize,
+        runtime: RuntimeCorrespondence,
     }
 
     impl OwnO0ScalarStreamModelReport<'_> {
@@ -244,6 +248,21 @@ mod normal {
         }
         pub fn compared_cutpoints(&self) -> usize {
             self.cutpoints
+        }
+        /// Exact correspondence of original compiler-owned runtime object
+        /// text/relocations and loaded STATE. Order: functions, PC32 text,
+        /// absolute32, signed absolute32, STATE bytes, original unwind
+        /// references (linked unwind rewriting is not claimed).
+        pub fn runtime_correspondence_counts(&self) -> (usize, usize, usize, usize, u64, usize) {
+            let r = self.runtime;
+            (
+                r.functions,
+                r.relative,
+                r.absolute,
+                r.signed_absolute,
+                r.state_bytes,
+                r.unwind_relocations,
+            )
         }
         pub fn check_binding(
             &self,
@@ -308,6 +327,12 @@ mod normal {
         let io = crate::io_link::compile_runtime().map_err(OwnO0Error::ModelRejected)?;
         let retained = Retained::link(&c, &buffer, &io).map_err(OwnO0Error::ModelRejected)?;
         retained.check().map_err(OwnO0Error::ModelRejected)?;
+        // Exactly the same buffer object compiled and linked on this
+        // scalar route, with identical embedded source/config to Vector.
+        // The extra fixed byte-IO body is bound independently as well.
+        bind_startup(&retained.bytes).map_err(OwnO0Error::BindingRejected)?;
+        let runtime = bind_scalar_stream_runtime(&buffer, &io, &retained.bytes)
+            .map_err(OwnO0Error::BindingRejected)?;
         let missing = missing_error(&retained.bytes).map_err(OwnO0Error::ModelRejected)?;
         let reads: Vec<_> = policy.reads.iter().copied().map(stdin).collect();
         let (actual, snapshots) = stream_machine::canonical_scalar(
@@ -330,14 +355,147 @@ mod normal {
         retained.check().map_err(OwnO0Error::ModelRejected)?;
         c.bind_linked_image(&retained.bytes)
             .map_err(OwnO0Error::BindingRejected)?;
+        bind_startup(&retained.bytes).map_err(OwnO0Error::BindingRejected)?;
+        if bind_scalar_stream_runtime(&buffer, &io, &retained.bytes)
+            .map_err(OwnO0Error::BindingRejected)?
+            != runtime
+        {
+            return Err(OwnO0Error::BindingRejected(
+                "original scalar stream runtime correspondence changed".into(),
+            ));
+        }
         let answer = OwnO0ScalarStreamModelReport {
             proof,
             policy,
             source: report,
             cutpoints: snapshots.len(),
+            runtime,
         };
         answer.check_binding(proof, &answer.policy)?;
         Ok(answer)
+    }
+
+    #[test]
+    fn exact_scalar_plain_buffer_and_byte_io_runtime_correspondence_no_launch() {
+        use object_reader::{
+            Object, ObjectSection, ObjectSymbol, RelocationFlags, read::elf::ElfFile64,
+        };
+        // Compile the actual same original configuration invoked by the
+        // accepted Vector route; check full ET_REL byte identity, not merely
+        // its relocation counts or exported names.
+        let buffer = crate::buffer_link::compile_buffer_runtime(false, false).unwrap();
+        let vector_config = crate::buffer_link::compile_buffer_runtime(false, false).unwrap();
+        assert_eq!(buffer, vector_config);
+        let io = crate::io_link::compile_runtime().unwrap();
+        let plan = rable_mir::stream_loop::StreamLoopPlan::canonical(2).unwrap();
+        let proof = rable_logic::verify_bounded_stream(&plan).unwrap();
+        let c = Candidate::build(&proof).unwrap();
+        let retained = Retained::link(&c, &buffer, &io).unwrap();
+        let bind = |bytes: &[u8]| bind_scalar_stream_runtime(&buffer, &io, bytes);
+        bind_startup(&retained.bytes).unwrap();
+        let facts = bind(&retained.bytes).unwrap();
+        assert_eq!(
+            facts,
+            RuntimeCorrespondence {
+                functions: 10,
+                relative: 131,
+                absolute: 16,
+                signed_absolute: 18,
+                state_bytes: 520,
+                unwind_relocations: 10,
+            }
+        );
+
+        let image = ElfFile64::<object_reader::Endianness>::parse(&*retained.bytes).unwrap();
+        let symbol = |name: &str| {
+            let s = image.symbols().find(|s| s.name() == Ok(name)).unwrap();
+            let sec = image.section_by_index(s.section_index().unwrap()).unwrap();
+            usize::try_from(sec.file_range().unwrap().0 + s.address() - sec.address()).unwrap()
+        };
+        let obj = ElfFile64::<object_reader::Endianness>::parse(&*buffer).unwrap();
+        let state = obj
+            .symbols()
+            .find(|s| s.name().is_ok_and(|n| n.ends_with("STATE")))
+            .unwrap();
+        let state_at = symbol(state.name().unwrap());
+        for where_in_image in [
+            state_at + 512,
+            symbol("rable_io_read_byte"),
+            symbol("rable_io_write_byte"),
+            symbol("rable_buffer_write"),
+        ] {
+            let mut changed = retained.bytes.clone();
+            changed[where_in_image] ^= 1;
+            assert!(bind(&changed).is_err());
+        }
+        // Every admitted STATE relocation equation is exercised by changing
+        // one actual linked field while retaining caller bindings.
+        for kind in [2, 10, 11] {
+            let (name, offset) = crate::buffer_link::FUNCTIONS
+                .iter()
+                .find_map(|(name, _)| {
+                    let sec = obj.section_by_name(&format!(".text.{name}")).unwrap();
+                    sec.relocations()
+                        .find(|(_, r)| r.flags() == (RelocationFlags::Elf { r_type: kind }))
+                        .map(|(off, _)| (*name, usize::try_from(off).unwrap()))
+                })
+                .unwrap();
+            let mut changed = retained.bytes.clone();
+            changed[symbol(name) + offset] ^= 1;
+            assert!(bind(&changed).is_err());
+        }
+        let mut changed = retained.bytes.clone();
+        changed[symbol("_start") + 1] ^= 1;
+        assert!(bind_startup(&changed).is_err());
+        let mut changed = retained.bytes.clone();
+        changed[symbol("rable_main")] ^= 1;
+        assert!(c.bind_linked_image(&changed).is_err());
+
+        // Independent loader-visible correspondence, not section metadata alone.
+        let phoff = u64::from_le_bytes(retained.bytes[32..40].try_into().unwrap()) as usize;
+        let phnum = u16::from_le_bytes(retained.bytes[56..58].try_into().unwrap()) as usize;
+        let writable = (0..phnum)
+            .map(|i| phoff + i * 56)
+            .find(|&at| retained.bytes[at..at + 8] == [1, 0, 0, 0, 6, 0, 0, 0])
+            .unwrap();
+        let mut changed = retained.bytes.clone();
+        changed[writable + 4] = 7;
+        assert!(bind(&changed).is_err());
+        let mut changed = retained.bytes.clone();
+        let memsz = u64::from_le_bytes(changed[writable + 40..writable + 48].try_into().unwrap());
+        changed[writable + 40..writable + 48].copy_from_slice(&(memsz + 8).to_le_bytes());
+        assert!(bind(&changed).is_err());
+
+        // On the independent original I/O object the only two actual
+        // relocation records are PC32 unwind references, not masked text.
+        let original_io = ElfFile64::<object_reader::Endianness>::parse(&*io).unwrap();
+        let rela_at = original_io
+            .section_by_name(".rela.eh_frame")
+            .unwrap()
+            .file_range()
+            .unwrap()
+            .0 as usize;
+        let mut changed = io.clone();
+        changed[rela_at + 8..rela_at + 12].copy_from_slice(&10u32.to_le_bytes());
+        assert!(bind_scalar_stream_runtime(&buffer, &changed, &retained.bytes).is_err());
+        let mut changed = io.clone();
+        changed[rela_at + 16] ^= 1;
+        assert!(bind_scalar_stream_runtime(&buffer, &changed, &retained.bytes).is_err());
+        let mut changed = io.clone();
+        let text_at = original_io
+            .section_by_name(".text.rable_io_write_byte")
+            .unwrap()
+            .file_range()
+            .unwrap()
+            .0 as usize;
+        changed[text_at] ^= 1;
+        assert!(bind_scalar_stream_runtime(&buffer, &changed, &retained.bytes).is_err());
+        // Different runtime configuration is not made equivalent by a
+        // coincidentally matching or unused result.
+        let file_runtime =
+            crate::buffer_link::compile_buffer_runtime_config(false, false, true, false).unwrap();
+        assert!(bind_scalar_stream_runtime(&file_runtime, &io, &retained.bytes).is_err());
+        retained.check().unwrap();
     }
 }
 #[cfg(feature = "own-o0-scalar-stream-model")]

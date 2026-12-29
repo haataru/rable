@@ -87,6 +87,10 @@ fn different_proved_bounded_sources_and_owned_policy_bind_exactly() {
     assert_eq!(result.source_report().reads.len(), 2);
     assert!(!result.source_report().owner_live);
     assert!(result.compared_cutpoints() > 8);
+    assert_eq!(
+        result.runtime_correspondence_counts(),
+        (10, 131, 16, 18, 520, 10)
+    );
     assert!(result.check_binding(&p, &replies).is_ok());
     assert!(matches!(
         result.check_binding(&p.clone(), &replies),
@@ -130,6 +134,10 @@ fn different_proved_bounded_sources_and_owned_policy_bind_exactly() {
         [0, 255]
     );
     assert!(result.source_report().owner_live);
+    assert_eq!(
+        result.runtime_correspondence_counts(),
+        (10, 131, 16, 18, 520, 10)
+    );
     let terminal =
         validate_experimental_own_scalar_stream(&p, policy(Available, vec![Error, Byte(255)]))
             .unwrap();

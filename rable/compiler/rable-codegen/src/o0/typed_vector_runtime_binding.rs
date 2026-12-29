@@ -1,4 +1,6 @@
-//! Exact relocation correspondence for the compiler-owned fixed Vector runtime.
+//! Exact relocation correspondence for the single compiler-owned plain ByteVec
+//! runtime supporting typed Vector and scalar StreamLoop. Scalar StreamLoop
+//! additionally binds the distinct fixed byte-I/O object.
 //! This is not a verifier of arbitrary objects or the Rust compiler. The
 //! original ET_REL is retained from the existing fixed compile mode, and
 //! no linked byte is authorized by its eventual result alone.
@@ -18,7 +20,7 @@ const ABS32: u32 = 10;
 const ABS32S: u32 = 11;
 
 fn err(reason: &str) -> String {
-    format!("own O0 fixed Vector runtime correspondence: {reason}")
+    format!("own O0 plain buffer runtime correspondence: {reason}")
 }
 
 fn bytes_at(bytes: &[u8], at: u64, len: u64) -> R<&[u8]> {
@@ -179,6 +181,70 @@ fn section_anchor(file: &Elf<'_>, section: SectionIndex) -> R<SymbolIndex> {
     Ok(s.index())
 }
 
+fn function<'a>(image: &Elf<'a>, name: &str) -> R<(u64, &'a [u8])> {
+    let mut symbols = image.symbols().filter(|s| s.name() == Ok(name));
+    let s = symbols
+        .next()
+        .ok_or_else(|| err("linked function missing"))?;
+    if symbols.next().is_some()
+        || !s.is_definition()
+        || !s.is_global()
+        || s.is_weak()
+        || s.kind() != SymbolKind::Text
+        || s.size() == 0
+    {
+        return Err(err("linked function symbol identity differs"));
+    }
+    let section = image
+        .section_by_index(
+            s.section_index()
+                .ok_or_else(|| err("text section absent"))?,
+        )
+        .map_err(|why| why.to_string())?;
+    if section.kind() != SectionKind::Text {
+        return Err(err("linked function outside text"));
+    }
+    let body = section
+        .data_range(s.address(), s.size())
+        .map_err(|why| why.to_string())?
+        .ok_or_else(|| err("linked function bytes absent"))?;
+    Ok((s.address(), body))
+}
+
+pub(super) fn bind_startup(image: &[u8]) -> R<()> {
+    let file = Elf::parse(image).map_err(|why| why.to_string())?;
+    if file.kind() != ObjectKind::Executable
+        || file.architecture() != Architecture::X86_64
+        || !file.is_64()
+        || !file.is_little_endian()
+        || file.dynamic_symbols().next().is_some()
+        || [".interp", ".dynamic", ".dynsym", ".dynstr"]
+            .iter()
+            .any(|name| file.section_by_name(name).is_some())
+        || file.sections().any(|s| s.relocations().next().is_some())
+    {
+        return Err(err("linked static ELF envelope differs"));
+    }
+    let (entry, startup) = function(&file, "_start")?;
+    let (main, _) = function(&file, "rable_main")?;
+    let delta = i32::try_from(i128::from(main) - i128::from(entry) - 5)
+        .map_err(|_| err("startup call span"))?;
+    let mut expected = [
+        0xe8, 0, 0, 0, 0, 0x48, 0x89, 0xc7, 0xb8, 0x3c, 0, 0, 0, 0x0f, 0x05, 0x0f, 0x0b,
+    ];
+    expected[1..5].copy_from_slice(&delta.to_le_bytes());
+    if entry != file.entry() || startup != expected {
+        return Err(err("actual fixed startup or exact main target differs"));
+    }
+    // Require the complete original runtime export inventory in the held
+    // image; the separate runtime binder additionally checks all text bytes,
+    // exact relocations and the loader-visible private STATE initializer.
+    for (name, _) in crate::buffer_link::FUNCTIONS {
+        function(&file, name)?;
+    }
+    Ok(())
+}
+
 fn runtime_object(bytes: &[u8]) -> R<Runtime<'_>> {
     let file = Elf::parse(bytes).map_err(|why| why.to_string())?;
     if file.kind() != ObjectKind::Relocatable
@@ -332,6 +398,20 @@ fn runtime_object(bytes: &[u8]) -> R<Runtime<'_>> {
     if defs.len() != text.len() + 1 {
         return Err(err("unexpected original code or data definition"));
     }
+    validate_unwind_and_inventory(&file, &text, Some(state_index))?;
+    Ok(Runtime {
+        state_name,
+        state,
+        unwind_relocations: text.len(),
+        text,
+    })
+}
+
+fn validate_unwind_and_inventory(
+    file: &Elf<'_>,
+    text: &BTreeMap<&str, Text<'_>>,
+    state_index: Option<SectionIndex>,
+) -> R<()> {
     // The pinned Rust panic-abort object has unwind metadata only. Validate
     // the original metadata reference inventory but do not claim independent
     // linker rewriting of CIE/FDE records.
@@ -343,7 +423,7 @@ fn runtime_object(bytes: &[u8]) -> R<Runtime<'_>> {
     }
     let mut unwind_anchors = text
         .values()
-        .map(|t| section_anchor(&file, t.section).map(|id| id.0))
+        .map(|t| section_anchor(file, t.section).map(|id| id.0))
         .collect::<R<BTreeSet<_>>>()?;
     let mut occupied = BTreeSet::new();
     for (off, r) in unwind.relocations() {
@@ -368,7 +448,7 @@ fn runtime_object(bytes: &[u8]) -> R<Runtime<'_>> {
         if let SectionFlags::Elf { sh_flags } = sec.flags()
             && sh_flags & 2 != 0
             && sec.size() != 0
-            && sec.index() != state_index
+            && Some(sec.index()) != state_index
             && sec.index() != unwind.index()
             && !text.values().any(|t| t.section == sec.index())
         {
@@ -381,12 +461,72 @@ fn runtime_object(bytes: &[u8]) -> R<Runtime<'_>> {
             return Err(err("unexpected original relocation section"));
         }
     }
-    Ok(Runtime {
-        state_name,
-        state,
-        unwind_relocations: text.len(),
-        text,
-    })
+    Ok(())
+}
+
+#[cfg(feature = "own-o0-scalar-stream-model")]
+fn io_text(bytes: &[u8]) -> R<BTreeMap<&str, Text<'_>>> {
+    let names = crate::io_link::IO_FUNCTIONS.map(|(name, _)| name).into();
+    crate::buffer_link::validate_object(bytes, &BTreeSet::new(), &names)?;
+    let file = Elf::parse(bytes).map_err(|why| why.to_string())?;
+    let defs = file
+        .symbols()
+        .filter(|s| s.is_definition() && matches!(s.kind(), SymbolKind::Text | SymbolKind::Data))
+        .collect::<Vec<_>>();
+    let mut text = BTreeMap::new();
+    for (name, _) in crate::io_link::IO_FUNCTIONS {
+        let mut found = defs.iter().filter(|s| s.name() == Ok(name));
+        let s = found
+            .next()
+            .ok_or_else(|| err("fixed byte-IO body absent"))?;
+        let index = s
+            .section_index()
+            .ok_or_else(|| err("fixed byte-IO section absent"))?;
+        let section = file
+            .section_by_index(index)
+            .map_err(|why| why.to_string())?;
+        let original = section.data().map_err(|why| why.to_string())?;
+        if found.next().is_some()
+            || s.kind() != SymbolKind::Text
+            || !s.is_global()
+            || s.is_weak()
+            || s.address() != 0
+            || s.size() == 0
+            || s.size() > 4096
+            || section.kind() != SectionKind::Text
+            || !elf_flags(section.flags(), 6)
+            || section.name() != Ok(format!(".text.{name}").as_str())
+            || section.address() != 0
+            || section.size() != s.size()
+            || original.len() as u64 != s.size()
+            || section.relocations().next().is_some()
+        {
+            return Err(err(
+                "fixed byte-IO identity or relocation-free text differs",
+            ));
+        }
+        if text
+            .insert(
+                name,
+                Text {
+                    original,
+                    section: index,
+                    relocs: vec![],
+                },
+            )
+            .is_some()
+        {
+            return Err(err("duplicate byte-IO function"));
+        }
+    }
+    if defs.len() != text.len() {
+        return Err(err("unexpected original byte-IO code or data"));
+    }
+    // The actual two PC32 records are in nonexecuted unwind metadata only.
+    // The exact same independent reference/every-section inventory checker
+    // excludes additional allocated objects or other relocation sections.
+    validate_unwind_and_inventory(&file, &text, None)?;
+    Ok(text)
 }
 
 fn relocate(r: Reloc, state: u64, text: u64) -> R<[u8; 4]> {
@@ -407,8 +547,36 @@ fn relocate(r: Reloc, state: u64, text: u64) -> R<[u8; 4]> {
 
 /// Compare the exact compiler-owned object with the exact retained image.
 /// Private: the proof-bound model is the only normal-library caller.
+#[cfg(feature = "own-o0-typed-vector-model")]
 pub(super) fn bind_fixed_runtime(runtime: &[u8], image: &[u8]) -> R<RuntimeCorrespondence> {
-    let runtime = runtime_object(runtime)?;
+    bind_runtime(runtime_object(runtime)?, false, image)
+}
+
+/// Only called on exact plain support compiled by the same embedded
+/// compile_buffer_runtime(false, false) route as Vector, together with the
+/// original compiler-owned byte-IO object. No File or bulk mode is admitted.
+#[cfg(feature = "own-o0-scalar-stream-model")]
+pub(super) fn bind_scalar_stream_runtime(
+    buffer: &[u8],
+    io: &[u8],
+    image: &[u8],
+) -> R<RuntimeCorrespondence> {
+    let mut buffer = runtime_object(buffer)?;
+    let io = io_text(io)?;
+    buffer.unwind_relocations += io.len();
+    for (name, text) in io {
+        if buffer.text.insert(name, text).is_some() {
+            return Err(err("overlapping plain buffer and byte-IO symbol"));
+        }
+    }
+    bind_runtime(buffer, true, image)
+}
+
+fn bind_runtime(
+    runtime: Runtime<'_>,
+    scalar_stream: bool,
+    image: &[u8],
+) -> R<RuntimeCorrespondence> {
     let file = Elf::parse(image).map_err(|why| why.to_string())?;
     if file.kind() != ObjectKind::Executable
         || file.architecture() != Architecture::X86_64
@@ -549,7 +717,7 @@ pub(super) fn bind_fixed_runtime(runtime: &[u8], image: &[u8]) -> R<RuntimeCorre
             facts.functions += 1;
         } else if name != "_start"
             && name != "rable_main"
-            && !name.starts_with("rable_resource_fn_")
+            && (scalar_stream || !name.starts_with("rable_resource_fn_"))
         {
             return Err(err("unexpected linked executable function"));
         }
@@ -586,7 +754,7 @@ pub(super) fn bind_fixed_runtime(runtime: &[u8], image: &[u8]) -> R<RuntimeCorre
     Ok(facts)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "own-o0-typed-vector-model"))]
 mod tests {
     use super::*;
     use crate::o0::{
@@ -615,7 +783,7 @@ mod tests {
         candidate.validate_fixed_runtime(&runtime).unwrap();
         let retained = Retained::link(candidate.object(), &runtime).unwrap();
         candidate.bind_linked_image(&retained.bytes).unwrap();
-        super::super::typed_vector_model::bind_startup(&retained.bytes).unwrap();
+        bind_startup(&retained.bytes).unwrap();
         let facts = bind_fixed_runtime(&runtime, &retained.bytes).unwrap();
         assert_eq!(
             facts,
@@ -659,7 +827,7 @@ mod tests {
 
         let mut changed = retained.bytes.clone();
         changed[linked_offset("_start") + 1] ^= 1;
-        assert!(super::super::typed_vector_model::bind_startup(&changed).is_err());
+        assert!(bind_startup(&changed).is_err());
         let mut changed = retained.bytes.clone();
         changed[linked_offset("rable_main")] ^= 1;
         assert!(candidate.bind_linked_image(&changed).is_err());

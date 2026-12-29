@@ -8,13 +8,9 @@ use super::{
     typed_resource_abi::{TypedProfile, TypedResourceAbi},
     typed_vector_reloc::TypedVectorObject,
     typed_vector_retained::Retained,
-    typed_vector_runtime_binding::{RuntimeCorrespondence, bind_fixed_runtime},
+    typed_vector_runtime_binding::{RuntimeCorrespondence, bind_fixed_runtime, bind_startup},
 };
 use crate::composed_typed_compare as compare;
-use object_reader::{
-    Architecture, Object, ObjectKind, ObjectSection, ObjectSymbol, SectionKind, SymbolKind,
-    read::elf::ElfFile64,
-};
 use rable_logic::PreparedComposedTypedMachineLayout;
 use rable_semantics::{ComposedTypedObservation, ResourceFixtureAllocation as A};
 use std::collections::BTreeSet;
@@ -112,74 +108,6 @@ impl OwnO0TypedVectorModelReport<'_> {
     pub fn checked_statuses(&self) -> &BTreeSet<u8> {
         &self.statuses
     }
-}
-
-fn function<'a>(
-    image: &ElfFile64<'a, object_reader::Endianness>,
-    name: &str,
-) -> R<(u64, &'a [u8])> {
-    let mut symbols = image.symbols().filter(|s| s.name() == Ok(name));
-    let s = symbols
-        .next()
-        .ok_or_else(|| err("linked function missing"))?;
-    if symbols.next().is_some()
-        || !s.is_definition()
-        || !s.is_global()
-        || s.is_weak()
-        || s.kind() != SymbolKind::Text
-        || s.size() == 0
-    {
-        return Err(err("linked function symbol identity differs"));
-    }
-    let section = image
-        .section_by_index(
-            s.section_index()
-                .ok_or_else(|| err("text section absent"))?,
-        )
-        .map_err(|why| why.to_string())?;
-    if section.kind() != SectionKind::Text {
-        return Err(err("linked function outside text"));
-    }
-    let body = section
-        .data_range(s.address(), s.size())
-        .map_err(|why| why.to_string())?
-        .ok_or_else(|| err("linked function bytes absent"))?;
-    Ok((s.address(), body))
-}
-
-pub(super) fn bind_startup(image: &[u8]) -> R<()> {
-    let file =
-        ElfFile64::<object_reader::Endianness>::parse(image).map_err(|why| why.to_string())?;
-    if file.kind() != ObjectKind::Executable
-        || file.architecture() != Architecture::X86_64
-        || !file.is_64()
-        || !file.is_little_endian()
-        || file.dynamic_symbols().next().is_some()
-        || [".interp", ".dynamic", ".dynsym", ".dynstr"]
-            .iter()
-            .any(|name| file.section_by_name(name).is_some())
-        || file.sections().any(|s| s.relocations().next().is_some())
-    {
-        return Err(err("linked static ELF envelope differs"));
-    }
-    let (entry, startup) = function(&file, "_start")?;
-    let (main, _) = function(&file, "rable_main")?;
-    let delta = i32::try_from(i128::from(main) - i128::from(entry) - 5)
-        .map_err(|_| err("startup call span"))?;
-    let mut expected = [
-        0xe8, 0, 0, 0, 0, 0x48, 0x89, 0xc7, 0xb8, 0x3c, 0, 0, 0, 0x0f, 0x05, 0x0f, 0x0b,
-    ];
-    expected[1..5].copy_from_slice(&delta.to_le_bytes());
-    if entry != file.entry() || startup != expected {
-        return Err(err("actual fixed startup or exact main target differs"));
-    }
-    // Require the complete original runtime export inventory in the held
-    // image; the separate runtime binder additionally checks all text bytes,
-    // exact relocations and the loader-visible private STATE initializer.
-    for (name, _) in crate::buffer_link::FUNCTIONS {
-        function(&file, name)?;
-    }
-    Ok(())
 }
 
 /// Verify the finite exact original typed Vector graph using an own ET_REL
