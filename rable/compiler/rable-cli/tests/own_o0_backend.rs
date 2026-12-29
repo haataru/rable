@@ -188,7 +188,16 @@ mod enabled {
         // unchanged legacy default cannot produce an ELF this way.
         let legacy = cli(dir.path(), &["build", "source.rb", "-o", "legacy"]);
         assert_eq!(legacy.status.code(), Some(1), "{}", stderr(&legacy));
+        #[cfg(feature = "legacy-cranelift")]
         assert!(stderr(&legacy).contains("codegen:"));
+        #[cfg(not(feature = "legacy-cranelift"))]
+        assert!(
+            stderr(&legacy).contains(
+                "legacy native build unavailable: enable the legacy-cranelift CLI feature"
+            ),
+            "{}",
+            stderr(&legacy)
+        );
         assert!(!dir.path().join("legacy").exists());
         let out = own(dir.path(), "source.rb", "closed-width", "own");
         assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));

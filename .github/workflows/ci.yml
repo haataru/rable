@@ -1142,6 +1142,100 @@ jobs:
             'pure_byte_io::tests::decoder_rejects_a_different_compiler_produced_helper_under_same_symbol' \
             'o0::byte_stdio_model::tests::actual_linked_own_byte_stdio_all_source_paths_no_launch'
 
+  compiler_own_only_cli:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    defaults: *rable_defaults
+    env: *rable_env
+    steps:
+      - uses: actions/checkout@v4
+      - *install_host
+      - *install_z3
+      - name: Require actual default and own-only CLI normal and build graph boundary
+        run: |
+          set -euo pipefail
+          target=x86_64-unknown-linux-gnu
+          default_cli=$(cargo +1.100.1 tree --locked -p rable-cli --target "$target" -e normal,build --prefix none --format '{p}')
+          for crate in cranelift-codegen cranelift-frontend cranelift-module cranelift-object; do
+            grep -E "^${crate} v0\.116\.1([[:space:]]|$)" <<< "$default_cli"
+          done
+          for mode in proof own; do
+            args=(--no-default-features)
+            if [[ "$mode" == own ]]; then args+=(--features own-o0-experimental); fi
+            graph=$(cargo +1.100.1 tree --locked -p rable-cli --target "$target" -e normal,build "${args[@]}" --prefix none --format '{p}')
+            if grep -E '^cranelift-' <<< "$graph"; then exit 1; fi
+            grep -E '^rable-cli v' <<< "$graph"
+            grep -E '^rable-codegen v' <<< "$graph"
+            printf 'Zero Cranelift normal/build dependencies in CLI: %s\n' "$mode"
+          done
+          # Actual package-scoped release binaries, no workspace or dev graph.
+          cargo +1.100.1 build --locked --release --target "$target" -p rable-cli --bin rable
+          cargo +1.100.1 build --locked --release --target "$target" -p rable-cli --bin rable --no-default-features
+          cargo +1.100.1 build --locked --release --target "$target" -p rable-cli --bin rable --no-default-features --features own-o0-experimental
+          # Compile all targets strictly but never execute the legacy native corpus.
+          cargo +1.100.1 clippy --locked -p rable-cli --all-targets -- -D warnings
+          cargo +1.100.1 clippy --locked -p rable-cli --all-targets --features own-o0-experimental -- -D warnings
+          cargo +1.100.1 clippy --locked -p rable-cli --all-targets --no-default-features -- -D warnings
+          cargo +1.100.1 clippy --locked -p rable-cli --all-targets --no-default-features --features own-o0-experimental -- -D warnings
+      - name: Require exact compiler-only default and own-only CLI boundary tests
+        run: |
+          set -euo pipefail
+          run_cases() {
+            local mode="$1" target="$2"
+            shift 2
+            local args=(--test "$target") features=() listed ignored case
+            if [[ "$target" == bin ]]; then args=(--bin rable); fi
+            case "$mode" in
+              legacy) ;;
+              dual) features=(--features own-o0-experimental) ;;
+              proof) features=(--no-default-features) ;;
+              own) features=(--no-default-features --features own-o0-experimental) ;;
+              *) exit 1 ;;
+            esac
+            listed=$(cargo +1.100.1 test --locked -p rable-cli "${features[@]}" "${args[@]}" -- --list)
+            ignored=$(cargo +1.100.1 test --locked -p rable-cli "${features[@]}" "${args[@]}" -- --list --ignored)
+            for case in "$@"; do
+              [[ $(grep -Fxc "$case: test" <<< "$listed") == 1 ]]
+              [[ $(grep -Fxc "$case: test" <<< "$ignored" || true) == 0 ]]
+              cargo +1.100.1 test --locked -p rable-cli "${features[@]}" "${args[@]}" -- "$case" --exact --test-threads=1
+            done
+          }
+          run_cases legacy own_only_cli_boundary \
+            'default_legacy_native_build_is_preserved_without_running_generated_elf'
+          run_cases legacy own_o0_backend \
+            'backend_flags_are_reserved_and_require_explicit_paired_route' \
+            'explicit_own_backend_is_unavailable_without_feature'
+          for mode in dual own; do
+            run_cases "$mode" own_o0_backend \
+              'backend_flags_are_reserved_and_require_explicit_paired_route' \
+              'enabled::explicit_own_build_is_exact_and_never_uses_legacy_linker' \
+              'enabled::explicit_own_build_failures_preserve_proof_and_output' \
+              'enabled::explicit_own_build_claimed_effect_profiles_never_fall_through'
+          done
+          run_cases proof own_o0_backend \
+            'backend_flags_are_reserved_and_require_explicit_paired_route' \
+            'explicit_own_backend_is_unavailable_without_feature'
+          for mode in proof own; do
+            run_cases "$mode" own_only_cli_boundary \
+              'own_only_non_native_proofs_and_replay_stay_live_legacy_native_stays_closed' \
+              'own_only_standalone_build_profiles_refuse_native_and_preserve_outputs'
+            run_cases "$mode" bin \
+              'stream_loop_cli::no_legacy_implicit_routes::original_implicit_source_claims_keep_proof_and_refuse_native_without_legacy' \
+              'stream_loop_cli::no_legacy_implicit_routes::claimed_false_effect_contract_retains_proof_failure_before_native_unavailability' \
+              'sequence_module_cli::tests::own_only_sequence_builds_check_original_proof_and_never_publish'
+            run_cases "$mode" verification_summary \
+              'human_summary_matches_recorded_findings_and_admission' \
+              'front_end_errors_do_not_report_zero_proof_findings_as_success'
+            run_cases "$mode" pure_line_io \
+              'all_five_completed_statuses_are_possible_and_class_constraints_are_proved'
+            run_cases "$mode" pure_line_output \
+              'exact_record_is_interpreted_and_keeps_original_mutable_local_bindings'
+            run_cases "$mode" pure_stream_transition \
+              'source_initializer_and_transition_are_verified_and_interpreted_only'
+            run_cases "$mode" portable_proof_commands \
+              'generation_and_independent_replay_bind_exact_fresh_module_mir'
+          done
+
   compiler_codegen_stream_corpus:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -1612,6 +1706,7 @@ jobs:
       - compiler_own_o0_linked_models
       - compiler_own_o0_linked_models_joint
       - compiler_own_o0_no_cranelift
+      - compiler_own_only_cli
       - compiler_codegen_stream_corpus
       - integration_memory
       - integration_collections
@@ -1641,6 +1736,7 @@ jobs:
           OWN_O0_LINKED_MODELS: ${{ needs.compiler_own_o0_linked_models.result }}
           OWN_O0_LINKED_MODELS_JOINT: ${{ needs.compiler_own_o0_linked_models_joint.result }}
           OWN_O0_NO_CRANELIFT: ${{ needs.compiler_own_o0_no_cranelift.result }}
+          OWN_ONLY_CLI: ${{ needs.compiler_own_only_cli.result }}
           CODEGEN_STREAM_CORPUS: ${{ needs.compiler_codegen_stream_corpus.result }}
           MEMORY: ${{ needs.integration_memory.result }}
           COLLECTIONS: ${{ needs.integration_collections.result }}
@@ -1655,7 +1751,7 @@ jobs:
           LEAN: ${{ needs.lean.result }}
         run: |
           failed=0
-          for job in STANDALONE COMPILER COMPILER_TESTS COMPILER_LOGIC_PROOFS COMPILER_ASSOCIATIVE_MODELS CLI_TESTS CODEGEN_TESTS CODEGEN_PROOF_CORPUS CODEGEN_BOOTSTRAP_CORPUS OWN_O0_EXPERIMENTAL OWN_O0_LINKED_MODELS OWN_O0_LINKED_MODELS_JOINT OWN_O0_NO_CRANELIFT CODEGEN_STREAM_CORPUS MEMORY COLLECTIONS TEXT APPLICATION LINE_STDIO LINE_OUTPUT_FIELDS LINE_REPORT TEMPERATURE_STREAM_STEP STREAM_REFERENCE STREAM_REPORT LEAN; do
+          for job in STANDALONE COMPILER COMPILER_TESTS COMPILER_LOGIC_PROOFS COMPILER_ASSOCIATIVE_MODELS CLI_TESTS CODEGEN_TESTS CODEGEN_PROOF_CORPUS CODEGEN_BOOTSTRAP_CORPUS OWN_O0_EXPERIMENTAL OWN_O0_LINKED_MODELS OWN_O0_LINKED_MODELS_JOINT OWN_O0_NO_CRANELIFT OWN_ONLY_CLI CODEGEN_STREAM_CORPUS MEMORY COLLECTIONS TEXT APPLICATION LINE_STDIO LINE_OUTPUT_FIELDS LINE_REPORT TEMPERATURE_STREAM_STEP STREAM_REFERENCE STREAM_REPORT LEAN; do
             result="${!job}"
             printf '%s: %s\n' "$job" "$result"
             if [[ "$result" != success ]]; then
