@@ -61,7 +61,8 @@ pub use o0::experimental_scoped::{
     target_arch = "x86_64"
 ))]
 pub use o0::implicit_file_owner_threshold_link::{
-    OwnO0FileBufferModelPolicy, OwnO0FileBufferModelReport, OwnO0RawFileRuntimeCorrespondence,
+    OwnO0FileBufferModelPolicy, OwnO0FileBufferModelReport, OwnO0RawFileBufferLinkedArtifact,
+    OwnO0RawFileRuntimeCorrespondence, compile_experimental_own_raw_file_buffer_linked,
     validate_experimental_own_file_buffer, validate_experimental_own_raw_file_buffer_runtime,
 };
 #[cfg(all(

@@ -7,8 +7,8 @@ report route is limited to the compiler-owned original mode
 proof and finite abstract reply history as the original FileBuffer model.
 A proof selecting any other runtime configuration is rejected before
 linkage. There is no implicit fallback. No arbitrary runtime object,
-actual user path, file contents, generated execution, output image,
-NativeReady marker or artifact publication is exposed.
+actual user path, file contents, generated execution, NativeReady marker
+or artifact publication is exposed by either report.
 
 The exact original mode000 diagnostic was guarded at 094458b5, 10 original
 configuration objects, 3,865 lines in the complete diagnostic. This
@@ -33,8 +33,9 @@ relocated addresses. The only possible admitted linked layouts are the
 full original 15 bytes or 14 bytes with the empty string coalesced into
 the nonempty string's final NUL. The source relocation sites for each
 role remain separately checked; no generic section base masks are used.
-Actual support for either layout remains to be demonstrated at the
-guarded run; unknown layouts fail closed.
+The guarded original d131d93a run demonstrated the merged 14-byte
+layout (the empty string resolves to the trailing NUL). Unknown layouts
+fail closed.
 
 The binder computes actual PC32 / ABS32 / signed ABS32S field values
 from each exact original role, addend and linked place. Every runtime
@@ -47,7 +48,7 @@ and exact call targets are independently checked in the existing File
 candidate before and after the selected decoded history. This does
 not prove arbitrary runtime semantics or the Rust compiler; linked
 nonexecuted unwind rewrite/padding are not independently certified.
-The report remains data-only and no bytes are exposed.
+The report remains data-only and no bytes are exposed by either report.
 
 The normal regression covers a real nonfixture abstract basename and
 nonempty destination, a complete selected reply schedule with exact
@@ -60,10 +61,52 @@ caller, original relocation kind/offset/anchor/addend, loader permissions
 and extent. The original File, scalar, bulk and Vector model gates
 and their feature isolation remain unchanged.
 
+## Immutable linked raw File model data
+
+The same explicit `own-o0-file-buffer-model` feature supports
+`compile_experimental_own_raw_file_buffer_linked(proof, policy)`, returning
+`OwnO0RawFileBufferLinkedArtifact`. It reuses the exact checked model
+candidate of the raw runtime report; unsupported runtime configurations
+reject this linked route rather than entering the observation-only gate.
+The original abstract basename/source history envelope and policy remain
+unchanged. One privately linked mode-0400 inode is decoded, checked,
+independently read back in full, checked again and removed before data
+can leave. No relinked substitute image, pathname, runtime-input selector,
+generated process, NativeReady token or publication method is provided.
+
+The immutable image is accompanied by its original borrowed proof identity,
+distinct retained policy, exact runtime source object bytes and seal,
+whole original linked bytes and independent readback, full source
+report / event counts / runtime correspondence and complete decoded
+observation with its seal. The data getter conveys only immutable model
+bytes; this is not authorization for native execution or a different
+reply policy. A missing allocation/open/read/close response remains a
+typed incomplete prefix, not an ordinary returned result.
+
+The artifact's `check_binding` rederives the exact source proof-bound
+caller and all allowed source histories, selected source replay and
+abstract basename, rechecks the full stored decoded source/owner/descriptor/
+storage/call correspondence and compares independent exact raw runtime
+and loaded state/string/startup binding on the same image. All complete
+and pending machine observations are from the single construction gate;
+no new generated process or linker image is invoked during this check.
+
+Normal tests independently parse distinct source local names yielding
+the same linked bytes and source behavior but reject detached proof
+identity; two different abstract basenames give different code with
+the same status, and a pending-open policy on the same source retains
+identical linked bytes with typed incomplete evidence. The unit test
+mutates both image copies, both original runtime copies, both report
+copies and both decoded observations (including pending need and call
+arguments) and validates fail-closed exact correspondence. All substituted
+buffers remain private in-memory data. Existing report-only routes and
+other File modes do not acquire linked artifact authority.
+
 Exact no-launch guarded tests, never all ignored tests:
 
 ```sh
 cargo +1.100.1 test --locked -p rable-codegen --features own-o0-file-buffer-model --lib -- o0::implicit_file_owner_threshold_link::full_effects::normal::exact_raw_file_buffer_runtime_correspondence_rejects_mutations_no_launch --exact --nocapture --test-threads=1
+cargo +1.100.1 test --locked -p rable-codegen --features own-o0-file-buffer-model --lib -- o0::implicit_file_owner_threshold_link::full_effects::normal::exact_raw_file_linked_artifact_rejects_detached_and_changed_evidence_no_launch --exact --nocapture --test-threads=1
 cargo +1.100.1 test --locked -p rable-codegen --features own-o0-file-buffer-model --test own_o0_file_buffer_model
 ```
 
