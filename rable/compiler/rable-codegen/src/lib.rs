@@ -155,7 +155,7 @@ mod scalar_entry;
     all(
         target_os = "linux",
         target_arch = "x86_64",
-        any(feature = "own-o0-experimental")
+        feature = "own-o0-experimental"
     )
 ))]
 mod shared_ref;
