@@ -528,6 +528,7 @@ pub use own_model::{
     compile_experimental_own_file_prefix_linked, verify_experimental_own_file_prefix_model,
 };
 
+#[cfg(test)]
 #[path = "file_prefix_composite_compare.rs"]
 mod compare;
 
@@ -537,6 +538,7 @@ mod cases;
 
 #[path = "file_prefix_composite_build.rs"]
 mod build;
+#[cfg(test)]
 #[path = "file_prefix_composite_corpus.rs"]
 mod corpus;
 pub use build::{FilePrefixArtifactReport, build_file_prefix_elf};

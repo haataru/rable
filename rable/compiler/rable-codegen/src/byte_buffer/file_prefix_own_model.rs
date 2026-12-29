@@ -2,7 +2,6 @@
 //! Internal to file_prefix_composite_fixture. The
 //! old comparator, corpus, runtime and startup remain authoritative. No
 //! host process, native-ready marker or public build route is produced.
-use super::{compare, corpus};
 use crate::o0::{
     file_prefix_companion::Candidate as CheckedCompanion, file_prefix_reloc::caller_part,
 };
@@ -11,7 +10,7 @@ use crate::{OwnO0Error, o0::file_prefix_reloc::CallerPart};
 use crate::{
     buffer_link,
     file_prefix_common::{FUEL, bind_text, capture_text, check, read_image},
-    link_file_prefix_parts,
+    file_prefix_compare as compare, file_prefix_corpus as corpus, link_file_prefix_parts,
 };
 use rable_logic::{
     file_prefix_composite::{CompositeReturn, VerifiedFilePrefixComposite},

@@ -2,12 +2,12 @@
 //! exact linked bytes, all representative reference/decoded comparisons,
 //! controlled scratch process checks and no-clobber publication are separate
 //! stages. This is finite evidence, not an arbitrary-host security guarantee.
-use super::{
-    compare::{self, CompareFailure, Matched},
-    corpus::{self, Case, Negative},
-    link_fixture,
+use super::link_fixture;
+use crate::{
+    file_prefix_common::{FUEL, check, read_image},
+    file_prefix_compare::{self as compare, CompareFailure, Matched},
+    file_prefix_corpus::{self as corpus, Case, Negative},
 };
-use crate::file_prefix_common::{FUEL, check, read_image};
 use rable_logic::{
     file_prefix_composite::{CompositeReturn, VerifiedFilePrefixComposite},
     file_prefix_composite_reference::CompositeCompletion,
