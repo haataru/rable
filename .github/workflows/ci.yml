@@ -926,20 +926,24 @@ jobs:
 
           run_cases own-o0-stream-report-model own_o0_stream_report_model \
             'normal_library_models_distinct_eight_state_ranked_stream_report_without_launch' \
-            'normal_library_refuses_proved_smaller_stream_shape_without_fallback'
+            'normal_library_refuses_proved_smaller_stream_shape_without_fallback' \
+            'normal_library_stream_report_retains_distinct_linked_images_for_equal_semantics'
           run_cases own-o0-stream-report-model lib \
             'o0::stream_model_link::tests::exact_original_repeated_stream13_linked_full_corpus' \
             'o0::stream_model_link::tests::exact_fixed_startup_direct_relocation_arithmetic_rejects_mutations' \
-            'o0::stream_model_link::tests::same_held_private_scratch_file_mode_and_bytes_fail_closed'
+            'o0::stream_model_link::tests::same_held_private_scratch_file_mode_and_bytes_fail_closed' \
+            'o0::stream_model_link::tests::linked_stream_report_artifact_rechecks_exact_proof_image_and_report_binding'
           run_cases own-o0-typed-mutation-model own_o0_typed_mutation_model \
             'normal_library_models_nonfixture_typed_mutation_nominal_peer_and_full_histories' \
-            'normal_library_models_nonfixture_mutation_adjacent_element_and_precise_tail_extent'
+            'normal_library_models_nonfixture_mutation_adjacent_element_and_precise_tail_extent' \
+            'normal_library_linked_mutation_artifacts_bind_same_result_different_exact_image_and_proof'
           run_cases own-o0-typed-mutation-model lib \
             'o0::typed_mutation_validate::actual_own_typed_mutation_all_full_and_short_histories_no_launch' \
             'o0::typed_mutation_validate::actual_own_typed_mutation_preserves_adjacent_element_no_launch' \
             'o0::typed_text_actual_validate::actual_own_o0_text_and_append_all_original_histories_no_launch' \
             'o0::typed_vector_validate::exact_own_typed_vector_paths_compare_original_machine_and_all_allocation_histories' \
-            'o0::typed_vector_runtime_binding::tests::exact_typed_tail_runtime_binding_rejects_tail_relocation_state_and_mode_changes_no_launch'
+            'o0::typed_vector_runtime_binding::tests::exact_typed_tail_runtime_binding_rejects_tail_relocation_state_and_mode_changes_no_launch' \
+            'o0::typed_mutation_model::artifact_tests::exact_typed_mutation_linked_artifact_rejects_detached_and_changed_evidence_no_launch'
 
   compiler_own_o0_linked_models_joint:
     runs-on: ubuntu-24.04
@@ -998,10 +1002,12 @@ jobs:
             'normal_library_path_valid_runtime_report_is_exact_and_never_raw_fallback'
           run_exact own_o0_stream_report_model \
             'normal_library_models_distinct_eight_state_ranked_stream_report_without_launch' \
-            'normal_library_refuses_proved_smaller_stream_shape_without_fallback'
+            'normal_library_refuses_proved_smaller_stream_shape_without_fallback' \
+            'normal_library_stream_report_retains_distinct_linked_images_for_equal_semantics'
           run_exact own_o0_typed_mutation_model \
             'normal_library_models_nonfixture_typed_mutation_nominal_peer_and_full_histories' \
-            'normal_library_models_nonfixture_mutation_adjacent_element_and_precise_tail_extent'
+            'normal_library_models_nonfixture_mutation_adjacent_element_and_precise_tail_extent' \
+            'normal_library_linked_mutation_artifacts_bind_same_result_different_exact_image_and_proof'
           run_exact lib \
             'o0::line_exit_linked::tests::linked_line_artifact_rechecks_exact_proof_image_and_report_binding' \
             'byte_buffer::file_prefix_composite_fixture::own_model::tests::exact_linked_artifact_rejects_internal_changed_bytes_even_with_same_report' \
@@ -1028,11 +1034,13 @@ jobs:
             'o0::stream_model_link::tests::exact_original_repeated_stream13_linked_full_corpus' \
             'o0::stream_model_link::tests::exact_fixed_startup_direct_relocation_arithmetic_rejects_mutations' \
             'o0::stream_model_link::tests::same_held_private_scratch_file_mode_and_bytes_fail_closed' \
+            'o0::stream_model_link::tests::linked_stream_report_artifact_rechecks_exact_proof_image_and_report_binding' \
             'o0::typed_mutation_validate::actual_own_typed_mutation_all_full_and_short_histories_no_launch' \
             'o0::typed_mutation_validate::actual_own_typed_mutation_preserves_adjacent_element_no_launch' \
             'o0::typed_text_actual_validate::actual_own_o0_text_and_append_all_original_histories_no_launch' \
             'o0::typed_vector_validate::exact_own_typed_vector_paths_compare_original_machine_and_all_allocation_histories' \
-            'o0::typed_vector_runtime_binding::tests::exact_typed_tail_runtime_binding_rejects_tail_relocation_state_and_mode_changes_no_launch'
+            'o0::typed_vector_runtime_binding::tests::exact_typed_tail_runtime_binding_rejects_tail_relocation_state_and_mode_changes_no_launch' \
+            'o0::typed_mutation_model::artifact_tests::exact_typed_mutation_linked_artifact_rejects_detached_and_changed_evidence_no_launch'
 
   compiler_codegen_stream_corpus:
     runs-on: ubuntu-24.04
