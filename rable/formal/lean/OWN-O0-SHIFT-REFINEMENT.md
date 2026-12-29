@@ -87,3 +87,29 @@ Run `bash formal/lean/check-own-o0-shift-refinement.sh` from the rable
 workspace (pinned Lean 4.19.0). It is Lean-only, uses the existing
 source-level bitwise model, checks the exact axiom report, and does not
 run any generated program.
+
+## Wider unsigned left shifts
+
+The separate `OwnO0WideShiftRefinement.lean` checker extends the local
+refinement to u16, u32 and u64, without altering the existing u8 checker.
+The proof treats the actual 64-bit shift's masked count and modulo
+arithmetic separately from the source width, and proves the correct
+canonical whole-register result: MOVZX from AX for u16, the zero upper
+32 bits after MOV EAX,EAX for u32, and no normalization instruction for
+u64. The exact accepted packets are respectively 36, 34 and 32 bytes.
+Count validity and trap/fallthrough PCs are independently bound.
+
+The additional Rust gate validates three retained original ELF packets
+with the same independent MIR/decoded machine-model envelope, original
+local-operand staging and trap binding as the u8 gate. The Lean data
+checker derives exact displacements and width-dependent suffix from the
+bounded versioned record. Its universal theorem covers every operand
+word and u64 count for each of those three widths, under the same local
+source-binding assumptions. The script admits the three retained
+records and requires rejection of nine actual byte/binding alterations
+per width (27 total), including a wrong width and missing normalization,
+or an unexpected extra suffix in the u64 packet.
+
+Run `bash formal/lean/check-own-o0-wide-shift-bridge.sh` (pinned toolchain).
+The original u8 gate and scope remain unchanged. No general Rust emitter,
+hardware, signed/other shifts or whole-program correctness claim follows.
