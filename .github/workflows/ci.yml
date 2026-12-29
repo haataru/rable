@@ -800,7 +800,7 @@ jobs:
           [[ $(grep -Fxc "$case: test" <<< "$ignored" || true) == 0 ]]
           cargo +1.100.1 test --locked -p rable-codegen --no-default-features --features own-o0-effects-experimental --test own_o0_effect_object -- "$case" --exact --test-threads=1
 
-      - name: Require exact typed Vector linked model and immutable artifact without launch
+      - name: Require exact typed Vector and scalar Stream linked model artifacts without launch
         run: |
           set -euo pipefail
           feature=own-o0-typed-vector-model
@@ -831,6 +831,18 @@ jobs:
           run_cases lib \
             'o0::typed_vector_runtime_binding::tests::exact_fixed_vector_runtime_binding_rejects_relocation_and_state_differences_no_launch' \
             'o0::typed_vector_model::artifact_tests::exact_typed_vector_linked_artifact_rejects_detached_and_changed_evidence_no_launch'
+
+          feature=own-o0-scalar-stream-model
+          cargo +1.100.1 check --locked -p rable-codegen --lib --no-default-features --features "$feature"
+          cargo +1.100.1 check --locked --release -p rable-codegen --lib --no-default-features --features "$feature"
+          cargo +1.100.1 clippy --locked -p rable-codegen --all-targets --no-default-features --features "$feature" -- -D warnings
+          run_cases own_o0_scalar_stream_model \
+            'different_proved_bounded_sources_and_owned_policy_bind_exactly' \
+            'zero_bound_and_unsupported_source_or_policy_fail_closed' \
+            'normal_linked_scalar_artifact_preserves_exact_source_policy_and_typed_pending'
+          run_cases lib \
+            'o0::implicit_stream_loop_link::owner_cutpoints::normal::exact_scalar_plain_buffer_and_byte_io_runtime_correspondence_no_launch' \
+            'o0::implicit_stream_loop_link::owner_cutpoints::normal::exact_scalar_stream_linked_artifact_rejects_detached_and_changed_evidence_no_launch'
 
       - name: Require experimental mutation, scoped and heap objects without launch
         run: |
