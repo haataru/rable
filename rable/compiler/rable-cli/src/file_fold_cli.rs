@@ -35,22 +35,32 @@ pub(super) fn build(path: &Path, output: &Path) -> Result<u8, String> {
         }
         other => format!("{}: file-fold rejected: {other:?}", path.display()),
     })?;
-    let report = rable_codegen::build_file_fold_elf(&proof, output)?;
-    println!(
-        "built {}: file-fold profile; fixed input.txt, capacity {} bytes; {} complete modeled representative cases ({} application, {} transport), {} negative checks; modeled exits {:?}",
-        output.display(),
-        report.limit,
-        report.modeled_application_cases + report.modeled_transport_cases,
-        report.modeled_application_cases,
-        report.modeled_transport_cases,
-        report.modeled_negative_cases,
-        report.modeled_exit_codes
-    );
-    println!(
-        "{} complete-case decoded instructions; finite sampled translation validation, not exhaustive inputs or host traces. No generated process or runtime input access during compilation. Runtime opens fixed relative input.txt in a trusted working directory. Not a sandbox.",
-        report.modeled_instructions
-    );
-    Ok(0)
+    #[cfg(not(feature = "legacy-cranelift"))]
+    {
+        // Consume none of the sealed proof as native admission in this mode.
+        let _ = (&proof, output);
+        super::backend_cli::require_legacy_native("build --profile file-fold")?;
+        Err("build --profile file-fold: native route unavailable without legacy-cranelift".into())
+    }
+    #[cfg(feature = "legacy-cranelift")]
+    {
+        let report = rable_codegen::build_file_fold_elf(&proof, output)?;
+        println!(
+            "built {}: file-fold profile; fixed input.txt, capacity {} bytes; {} complete modeled representative cases ({} application, {} transport), {} negative checks; modeled exits {:?}",
+            output.display(),
+            report.limit,
+            report.modeled_application_cases + report.modeled_transport_cases,
+            report.modeled_application_cases,
+            report.modeled_transport_cases,
+            report.modeled_negative_cases,
+            report.modeled_exit_codes
+        );
+        println!(
+            "{} complete-case decoded instructions; finite sampled translation validation, not exhaustive inputs or host traces. No generated process or runtime input access during compilation. Runtime opens fixed relative input.txt in a trusted working directory. Not a sandbox.",
+            report.modeled_instructions
+        );
+        Ok(0)
+    }
 }
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 pub(super) fn build(_path: &Path, _output: &Path) -> Result<u8, String> {
@@ -94,23 +104,33 @@ pub(super) fn build_report(path: &Path, output: &Path) -> Result<u8, String> {
         }
         other => format!("{}: file-report rejected: {other:?}", path.display()),
     })?;
-    let report = rable_codegen::build_file_report_elf(&proof, output)?;
-    println!(
-        "built {}: file-report profile; fixed input.txt, capacity {} bytes; {} modeled application cases, {} transport cases, {} output failure cases, {} negative checks; maximum sampled output {} bytes; modeled exits {:?}",
-        output.display(),
-        report.limit,
-        report.modeled_application_cases,
-        report.modeled_transport_cases,
-        report.modeled_write_failure_cases,
-        report.modeled_negative_cases,
-        report.max_observed_output_bytes,
-        report.modeled_exit_codes
-    );
-    println!(
-        "{} complete-case decoded instructions; finite sampled translation validation, not exhaustive inputs or host traces. No generated process or runtime input access during compilation. Runtime opens fixed relative input.txt and writes up to 16 bytes to stdout in a trusted working directory. Not a sandbox.",
-        report.modeled_instructions
-    );
-    Ok(0)
+    #[cfg(not(feature = "legacy-cranelift"))]
+    {
+        // Consume none of the sealed proof as native admission in this mode.
+        let _ = (&proof, output);
+        super::backend_cli::require_legacy_native("build --profile file-report")?;
+        Err("build --profile file-report: native route unavailable without legacy-cranelift".into())
+    }
+    #[cfg(feature = "legacy-cranelift")]
+    {
+        let report = rable_codegen::build_file_report_elf(&proof, output)?;
+        println!(
+            "built {}: file-report profile; fixed input.txt, capacity {} bytes; {} modeled application cases, {} transport cases, {} output failure cases, {} negative checks; maximum sampled output {} bytes; modeled exits {:?}",
+            output.display(),
+            report.limit,
+            report.modeled_application_cases,
+            report.modeled_transport_cases,
+            report.modeled_write_failure_cases,
+            report.modeled_negative_cases,
+            report.max_observed_output_bytes,
+            report.modeled_exit_codes
+        );
+        println!(
+            "{} complete-case decoded instructions; finite sampled translation validation, not exhaustive inputs or host traces. No generated process or runtime input access during compilation. Runtime opens fixed relative input.txt and writes up to 16 bytes to stdout in a trusted working directory. Not a sandbox.",
+            report.modeled_instructions
+        );
+        Ok(0)
+    }
 }
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 pub(super) fn build_report(_path: &Path, _output: &Path) -> Result<u8, String> {

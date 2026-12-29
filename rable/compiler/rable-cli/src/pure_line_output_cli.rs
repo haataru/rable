@@ -153,25 +153,35 @@ pub(super) fn build(path: &Path, output: &Path) -> Result<u8, String> {
         format!("{}: line report not admitted: {reason}", path.display())
     })?;
     proof.checked_ordinary()?;
-    eprintln!(
-        "Validating the fixed bounded line report corpus before publication (this may take several minutes)."
-    );
-    let report = rable_codegen::build_line_report_elf(&proof, output)?;
-    println!(
-        "built {}: {} decoded completed reports, {} modeled write failures, {} modeled incomplete write schedules, {} decoded actual helper calls; {} controlled native completed reports, {} controlled initial write errors; {} prefix read-error cases model-only",
-        output.display(),
-        report.modeled_complete_cases,
-        report.modeled_write_failures,
-        report.modeled_incomplete_writes,
-        report.modeled_helper_calls,
-        report.native_complete_cases,
-        report.native_initial_write_errors,
-        report.model_only_prefix_errors,
-    );
-    println!(
-        "One LF-framed line, at most 16 stored input bytes and 16 output bytes; successful output retains the source status, write failure returns 255. Finite translation validation only; no general host liveness or machine-code refinement theorem."
-    );
-    Ok(0)
+    #[cfg(not(feature = "legacy-cranelift"))]
+    {
+        // Consume none of the sealed proof as native admission in this mode.
+        let _ = (&proof, output);
+        super::backend_cli::require_legacy_native("build-line-report")?;
+        Err("build-line-report: native route unavailable without legacy-cranelift".into())
+    }
+    #[cfg(feature = "legacy-cranelift")]
+    {
+        eprintln!(
+            "Validating the fixed bounded line report corpus before publication (this may take several minutes)."
+        );
+        let report = rable_codegen::build_line_report_elf(&proof, output)?;
+        println!(
+            "built {}: {} decoded completed reports, {} modeled write failures, {} modeled incomplete write schedules, {} decoded actual helper calls; {} controlled native completed reports, {} controlled initial write errors; {} prefix read-error cases model-only",
+            output.display(),
+            report.modeled_complete_cases,
+            report.modeled_write_failures,
+            report.modeled_incomplete_writes,
+            report.modeled_helper_calls,
+            report.native_complete_cases,
+            report.native_initial_write_errors,
+            report.model_only_prefix_errors,
+        );
+        println!(
+            "One LF-framed line, at most 16 stored input bytes and 16 output bytes; successful output retains the source status, write failure returns 255. Finite translation validation only; no general host liveness or machine-code refinement theorem."
+        );
+        Ok(0)
+    }
 }
 
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]

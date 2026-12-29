@@ -137,19 +137,29 @@ pub(super) fn verify(path: &Path, json: bool) -> Result<u8, String> {
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub(super) fn build(path: &Path, output: &Path) -> Result<u8, String> {
     let proof = checked(path).map_err(|error| error.describe(path))?;
-    let report = rable_codegen::build_pure_byte_stdio_elf(&proof, output)?;
-    println!(
-        "built {}: {} decoded and {} controlled native cases, {} decoded actual helper calls; {} distinct modeled observations agreed",
-        output.display(),
-        report.modeled_cases,
-        report.native_cases,
-        report.modeled_helper_calls,
-        report.distinct_observations
-    );
-    println!(
-        "Bounded ordinary cases only; no general host liveness or machine-code refinement theorem."
-    );
-    Ok(0)
+    #[cfg(not(feature = "legacy-cranelift"))]
+    {
+        // Consume none of the sealed proof as native admission in this mode.
+        let _ = (&proof, output);
+        super::backend_cli::require_legacy_native("build-byte-stdio")?;
+        Err("build-byte-stdio: native route unavailable without legacy-cranelift".into())
+    }
+    #[cfg(feature = "legacy-cranelift")]
+    {
+        let report = rable_codegen::build_pure_byte_stdio_elf(&proof, output)?;
+        println!(
+            "built {}: {} decoded and {} controlled native cases, {} decoded actual helper calls; {} distinct modeled observations agreed",
+            output.display(),
+            report.modeled_cases,
+            report.native_cases,
+            report.modeled_helper_calls,
+            report.distinct_observations
+        );
+        println!(
+            "Bounded ordinary cases only; no general host liveness or machine-code refinement theorem."
+        );
+        Ok(0)
+    }
 }
 
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
