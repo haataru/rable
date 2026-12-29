@@ -170,3 +170,27 @@ is claimed.
 
 Run `bash formal/lean/check-own-o0-unsigned-add-bridge.sh` (pinned toolchain).
 All earlier shift proof/bridge scripts remain mandatory.
+
+
+## Proof-authorized unsigned checked subtraction
+
+As with addition, the admitted SUB region has no runtime overflow guard.
+The source proof must establish that rhs is at most lhs. For every
+canonical unsigned input word of width 8/16/32/64, the independent local
+machine model gives the exact canonical mathematical difference under
+that hypothesis. The separate theorem for underflow proves source
+failure and the actual wrapped full machine value (noncanonical at
+narrow widths). The exact 13-byte packet differs from checked addition
+at the SUB opcode and has separately bound scratch and fallthrough.
+
+The model-only fixture binds exact original typed operands max and max-1
+and their source Overflow proof, compares the full retained ELF model
+result (1), and requires rejection of original 0-1 source proofs.
+Independent Lean data admission checks four actual packets and ten
+mutations per record, including ADD instead of SUB, changed destination,
+scratch, extent and operand/width bindings. Type and proof authority come
+from the original source verifier, not from the width-independent opcode.
+No proof of the Rust verifier, CPU, flags, or whole program is claimed.
+
+Run `bash formal/lean/check-own-o0-unsigned-sub-bridge.sh` (pinned toolchain).
+Prior shift and checked-add proof gates remain mandatory.
