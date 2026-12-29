@@ -44,11 +44,17 @@ pub(crate) use mixed::{
 #[path = "closed_resource_nested_mixed_fixture.rs"]
 mod nested_mixed;
 pub use graph::{ClosedResourceArtifactReport, build_closed_resource_elf};
+#[cfg(feature = "own-o0-resource-model")]
+pub use graph::{
+    OwnO0ByteResourceHistory, OwnO0ByteResourceModelReport, OwnO0ByteResourceOutcome,
+    validate_experimental_own_byte_resource_model,
+};
 
 const TRAP: TrapCode = TrapCode::unwrap_user(1);
 const CAPACITY: u64 = 64;
 const FRAME_LIMIT: u32 = 64 * 1024;
-const FUEL: u64 = 5_000_000;
+#[cfg(test)]
+use crate::closed_resource_graph_common::FUEL;
 #[cfg(test)]
 const JOURNAL: &str =
     include_str!("../../../tests/spec/resource-record-builder/future-main.rb.txt");
@@ -1419,31 +1425,8 @@ struct PreparedFixture<'p, 'proof> {
     path: std::path::PathBuf,
 }
 
-fn read_fixture_image(path: &Path) -> Result<Vec<u8>, String> {
-    // Bound every read independently of compiler output. Reject symlinks
-    // and nonregular files, and check the actual complete byte count.
-    use std::io::Read;
-    const MAX_IMAGE: u64 = 16 * 1024 * 1024;
-    if !fs::symlink_metadata(path)
-        .map_err(|e| e.to_string())?
-        .is_file()
-    {
-        return Err("private resource fixture is not a regular file".into());
-    }
-    let file = fs::File::open(path).map_err(|e| e.to_string())?;
-    let meta = file.metadata().map_err(|e| e.to_string())?;
-    if !meta.is_file() || meta.len() > MAX_IMAGE {
-        return Err("private resource fixture image outside budget".into());
-    }
-    let mut bytes = Vec::new();
-    file.take(MAX_IMAGE + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| e.to_string())?;
-    if bytes.len() as u64 != meta.len() || bytes.len() as u64 > MAX_IMAGE {
-        return Err("private resource fixture image outside budget or changed length".into());
-    }
-    Ok(bytes)
-}
+#[cfg(test)]
+use crate::closed_resource_graph_common::read_fixture_image;
 
 #[cfg(test)]
 fn prepare_fixture<'p, 'proof>(

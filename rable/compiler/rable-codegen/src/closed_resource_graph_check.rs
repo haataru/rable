@@ -738,6 +738,7 @@ pub(super) fn check_history(
 /// complete allocator-response histories of this finite closed profile,
 /// possibly with unused suffixes. A failed/incomplete/unknown run aborts the
 /// whole preparation; no deduplication by exit status or helper name.
+#[cfg(any(test, feature = "legacy-cranelift"))]
 pub(super) fn all_histories(
     fixture: &PreparedGraphFixture<'_, '_, '_>,
 ) -> Result<Vec<CheckedHistory>, String> {

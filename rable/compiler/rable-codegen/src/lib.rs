@@ -1483,6 +1483,32 @@ mod closed_resource_fixture;
     target_arch = "x86_64"
 ))]
 pub use closed_resource_fixture::{ClosedResourceArtifactReport, build_closed_resource_elf};
+#[cfg(all(
+    any(test, feature = "legacy-cranelift", feature = "own-o0-resource-model"),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+mod closed_resource_graph_common;
+#[cfg(all(
+    any(test, feature = "legacy-cranelift"),
+    feature = "own-o0-resource-model",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use closed_resource_fixture::{
+    OwnO0ByteResourceHistory, OwnO0ByteResourceModelReport, OwnO0ByteResourceOutcome,
+    validate_experimental_own_byte_resource_model,
+};
+#[cfg(all(
+    not(any(test, feature = "legacy-cranelift")),
+    feature = "own-o0-resource-model",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use closed_resource_graph_common::{
+    OwnO0ByteResourceHistory, OwnO0ByteResourceModelReport, OwnO0ByteResourceOutcome,
+    validate_experimental_own_byte_resource_model,
+};
 
 #[cfg(all(
     any(

@@ -351,6 +351,48 @@ impl<'g, 'p, 'proof> Candidate<'g, 'p, 'proof> {
             &["rable_main"].into(),
         )
     }
+    #[cfg(feature = "own-o0-resource-model")]
+    pub(crate) fn bind_fixed_runtime_image(
+        &self,
+        runtime: &[u8],
+        image: &[u8],
+    ) -> Result<(usize, usize, usize, usize, u64, usize), String> {
+        use super::fixed_runtime_image::{bind_startup, loads, mapped};
+        use object_reader::{Object, ObjectSection, ObjectSymbol, read::elf::ElfFile64};
+        self.validate_fixed_runtime(runtime)?;
+        self.bind_linked_image(image)?;
+        bind_startup(image)?;
+        let file =
+            ElfFile64::<object_reader::Endianness>::parse(image).map_err(|why| why.to_string())?;
+        let mappings = loads(image)?;
+        // Every source caller body must also be exactly the loader-visible RX
+        // range, not just a section-header view of the same symbol.
+        for name in self.view.names.values() {
+            let symbol = file
+                .symbols()
+                .find(|s| s.name() == Ok(name.as_str()))
+                .ok_or("own resource caller symbol absent")?;
+            let section = file
+                .section_by_index(symbol.section_index().ok_or("source section absent")?)
+                .map_err(|why| why.to_string())?;
+            let data = section
+                .data_range(symbol.address(), symbol.size())
+                .map_err(|why| why.to_string())?
+                .ok_or("own resource caller bytes absent")?;
+            if data != mapped(image, &mappings, symbol.address(), symbol.size(), 5)? {
+                return Err("own resource caller loader bytes differ".into());
+            }
+        }
+        let r = super::typed_vector_runtime_binding::bind_fixed_runtime(runtime, image)?;
+        Ok((
+            r.functions,
+            r.relative,
+            r.absolute,
+            r.signed_absolute,
+            r.state_bytes,
+            r.unwind_relocations,
+        ))
+    }
     pub(crate) fn object(&self) -> &[u8] {
         self.object.bytes()
     }
