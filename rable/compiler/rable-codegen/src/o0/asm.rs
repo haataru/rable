@@ -195,9 +195,9 @@ impl RelocatableFunction {
     pub(super) fn identity(&self) -> FunctionId {
         self.identity
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-line-model", feature = "own-o0-prefix-model"))]
     pub(super) fn bytes(&self) -> &[u8] {
-        &self.text
+        self.raw_text()
     }
     pub(super) fn frame(&self) -> FrameLayout {
         self.frame
