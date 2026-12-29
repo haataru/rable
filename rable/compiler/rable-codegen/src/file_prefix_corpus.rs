@@ -229,6 +229,7 @@ pub(super) fn negatives(n: u64) -> Result<Vec<(Negative, Case)>, String> {
 /// Only test-owned literal scratch contents, never the caller's runtime
 /// file. The physical expected application status is obtained separately
 /// from the exact sealed source/reference/decoded checked row.
+#[cfg(any(test, feature = "legacy-cranelift"))]
 pub(super) fn physical(n: u64) -> Result<Vec<Option<Vec<u8>>>, String> {
     if n > 16 {
         return Err("file prefix physical corpus bound outside profile".into());

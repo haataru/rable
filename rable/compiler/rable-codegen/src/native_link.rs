@@ -33,10 +33,19 @@ pub(super) fn run(cmd: &mut Command) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(any(test, feature = "legacy-cranelift"))]
 pub(super) fn link(object: &[u8], output: &Path) -> Result<(), String> {
     link_parts(object, None, None, output)
 }
 
+#[cfg(any(
+    test,
+    feature = "legacy-cranelift",
+    feature = "own-o0-scalar-stream-model",
+    feature = "own-o0-stream-report-model",
+    feature = "own-o0-file-buffer-model",
+    feature = "own-o0-typed-vector-model"
+))]
 pub(super) fn link_parts(
     object: &[u8],
     runtime: Option<&[u8]>,
@@ -46,6 +55,15 @@ pub(super) fn link_parts(
     link_parts_with_helper(object, runtime, io_runtime, None, output)
 }
 
+#[cfg(any(
+    test,
+    feature = "legacy-cranelift",
+    feature = "own-o0-line-model",
+    feature = "own-o0-scalar-stream-model",
+    feature = "own-o0-stream-report-model",
+    feature = "own-o0-file-buffer-model",
+    feature = "own-o0-typed-vector-model"
+))]
 pub(super) fn link_parts_with_helper(
     object: &[u8],
     runtime: Option<&[u8]>,
@@ -63,7 +81,11 @@ pub(super) fn link_parts_with_helper(
 // companion are independently bound to one exact composed proof, and its
 // runtime is the existing fixed read-only file/buffer object. Do not relax
 // the stdio helper guard or expose a general mixed-runtime entry point.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(
+    any(test, feature = "legacy-cranelift", feature = "own-o0-prefix-model"),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
 pub(super) fn link_file_prefix_parts(
     object: &[u8],
     file_runtime: &[u8],

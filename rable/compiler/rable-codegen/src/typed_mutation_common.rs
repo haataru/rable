@@ -1,17 +1,37 @@
 //! Shared exact typed-mutation observer mappings and fixed runtime object.
 //! Neither mapping nor runtime preparation selects a code generator or
 //! confers publication, linked-model, or execution authority.
+#[cfg(any(
+    test,
+    feature = "legacy-cranelift",
+    feature = "own-o0-typed-mutation-model"
+))]
 use crate::{buffer_link, native_link::run};
+#[cfg(any(
+    test,
+    feature = "legacy-cranelift",
+    feature = "own-o0-typed-mutation-model"
+))]
+use rable_logic::TypedMutationProfile as Profile;
 use rable_logic::{
     TypedMutationCallGuard as Guard, TypedMutationExitKind as Kind,
     TypedMutationExitOperation as Operation, TypedMutationMachineSite as Site,
     TypedMutationMarkerOutcome as Outcome, TypedMutationPrimitive as P,
-    TypedMutationProfile as Profile,
 };
 use rable_semantics::{self as model, TypedMutationExitSite};
+#[cfg(any(
+    test,
+    feature = "legacy-cranelift",
+    feature = "own-o0-typed-mutation-model"
+))]
 use std::{collections::BTreeSet, fs, process::Command};
 
 // Private closed ABI only: legacy byte table remains unchanged.
+#[cfg(any(
+    test,
+    feature = "legacy-cranelift",
+    feature = "own-o0-typed-mutation-model"
+))]
 pub(super) const PRIMITIVES: [(P, &str, usize); 9] = [
     (P::New, "rable_buffer_new", 1),
     (P::Cap, "rable_buffer_cap", 1),
@@ -88,6 +108,11 @@ pub(super) fn exit_descriptor(e: rable_logic::TypedMutationExitSite) -> TypedMut
 
 // Only this separate mutation gate may request the exact tail runtime.
 // The legacy byte runtime link path and its imports are unchanged.
+#[cfg(any(
+    test,
+    feature = "legacy-cranelift",
+    feature = "own-o0-typed-mutation-model"
+))]
 pub(super) fn compile_mutation_runtime(profile: Profile) -> Result<Vec<u8>, String> {
     if profile == Profile::Replace {
         return buffer_link::compile_buffer_runtime(false, false);

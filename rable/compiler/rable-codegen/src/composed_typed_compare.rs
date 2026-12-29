@@ -55,8 +55,13 @@ macro_rules! same {
 }
 #[path = "composed_mutation_compare.rs"]
 mod mutation;
-#[cfg(any(test, feature = "own-o0-effects-experimental"))]
+#[cfg(test)]
 pub(crate) use crate::typed_descriptor_common::check_descriptor_mixed;
+#[cfg(any(
+    test,
+    feature = "legacy-cranelift",
+    feature = "own-o0-typed-mutation-model"
+))]
 pub(super) use mutation::compare_mixed_all;
 fn identity(n: u64) -> Result<u64> {
     n.checked_add(1)
@@ -721,6 +726,7 @@ impl Group<'_, '_> {
 // Scoped holders use the same physical local byte ABI as owners. This
 // separate bridge shares the exact per-lane correspondence without
 // admitting a scoped source through the old composed owner profile.
+#[cfg(any(test, feature = "legacy-cranelift"))]
 pub(super) fn compare_scoped_local_group<'a>(
     module: &ir::SequenceModule,
     prior: &[ComposedByteOwner],

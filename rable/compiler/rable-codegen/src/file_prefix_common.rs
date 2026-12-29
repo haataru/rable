@@ -50,6 +50,7 @@ pub(super) struct TextBinding {
     calls: Vec<CallBinding>,
 }
 impl TextBinding {
+    #[cfg(any(test, feature = "legacy-cranelift"))]
     pub(super) fn call_count(&self, symbol: &str) -> usize {
         self.calls
             .iter()

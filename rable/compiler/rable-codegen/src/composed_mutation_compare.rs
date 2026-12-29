@@ -1,7 +1,17 @@
 //! Exact source/reference/byte/decoder correspondence for composed mutations.
 //! This path has no process or publication authority.
 use super::*;
+#[cfg(any(
+    test,
+    feature = "legacy-cranelift",
+    feature = "own-o0-typed-mutation-model"
+))]
 use crate::typed_descriptor_common::check_descriptor_mixed;
+#[cfg(any(
+    test,
+    feature = "legacy-cranelift",
+    feature = "own-o0-typed-mutation-model"
+))]
 use rable_semantics::ComposedMutationObservation;
 use rable_semantics::{
     ComposedMutationFixtureFrame, TypedMutationCallGuard as G, TypedMutationExitKind,
@@ -263,6 +273,11 @@ pub(super) fn compare_group(
 // Bind shorter complete and incomplete histories to *every* continuation
 // of the same response prefix. Machine decoder reports only an exact
 // exhaustion error, never a partial trace.
+#[cfg(any(
+    test,
+    feature = "legacy-cranelift",
+    feature = "own-o0-typed-mutation-model"
+))]
 fn shorter_prefix(
     plan: &rable_logic::PreparedComposedMutationMachineLayout<'_>,
     logical: &[R],
@@ -333,6 +348,11 @@ fn shorter_prefix(
     Ok(())
 }
 
+#[cfg(any(
+    test,
+    feature = "legacy-cranelift",
+    feature = "own-o0-typed-mutation-model"
+))]
 pub(crate) fn compare_mixed_all(
     plan: &rable_logic::PreparedComposedMutationMachineLayout<'_>,
     desc: &ComposedMutationFixturePlan,

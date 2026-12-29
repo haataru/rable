@@ -2,7 +2,17 @@
 //!
 //! Linux images have a parameterless `main`; freestanding objects export one
 //! selected closed function. See the crate README for both ABI boundaries.
+#[cfg(any(
+    test,
+    feature = "legacy-cranelift",
+    all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        any(feature = "own-o0-prefix-model", feature = "own-o0-line-model")
+    )
+))]
 mod freestanding;
+#[cfg(any(test, feature = "legacy-cranelift"))]
 mod lower;
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod mini_compiler_fixture;
@@ -137,18 +147,50 @@ pub use o0::typed_vector_model::{
 };
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod path_pair_start_fixture;
+#[cfg(any(test, feature = "legacy-cranelift"))]
 mod scalar_entry;
+#[cfg(any(
+    test,
+    feature = "legacy-cranelift",
+    all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        any(feature = "own-o0-experimental")
+    )
+))]
 mod shared_ref;
 
+#[cfg(any(test, feature = "legacy-cranelift"))]
 use cranelift_codegen::{ir, isa, settings};
+#[cfg(any(test, feature = "legacy-cranelift"))]
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
+#[cfg(any(test, feature = "legacy-cranelift"))]
 use cranelift_module::{Linkage, Module, default_libcall_names};
+#[cfg(any(test, feature = "legacy-cranelift"))]
 use cranelift_object::{ObjectBuilder, ObjectModule};
+#[cfg(any(test, feature = "legacy-cranelift"))]
 use rable_logic::VerifiedProgram;
+#[cfg(any(test, feature = "legacy-cranelift"))]
 use rable_mir::{Expr, ExprKind, Function, Place, Program, Statement, Terminator, Ty};
+#[cfg(any(test, feature = "legacy-cranelift"))]
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 // Retain the old crate-private helper names for existing callers.
 // They are not additional producer, publication, or proof authorities.
+#[cfg(any(
+    test,
+    feature = "legacy-cranelift",
+    all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        any(
+            feature = "own-o0-line-model",
+            feature = "own-o0-prefix-model",
+            feature = "own-o0-scalar-stream-model",
+            feature = "own-o0-file-buffer-model",
+            feature = "own-o0-typed-vector-model"
+        )
+    )
+))]
 mod native_link;
 #[cfg(all(
     any(test, feature = "own-o0-stream-report-model"),
@@ -156,22 +198,74 @@ mod native_link;
     target_arch = "x86_64"
 ))]
 use native_link::START;
+#[cfg(any(test, feature = "legacy-cranelift"))]
 use native_link::link;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(
+    any(test, feature = "legacy-cranelift"),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
 use native_link::link_file_prefix_parts;
+#[cfg(any(
+    test,
+    all(
+        any(
+            feature = "legacy-cranelift",
+            feature = "own-o0-scalar-stream-model",
+            feature = "own-o0-stream-report-model",
+            feature = "own-o0-file-buffer-model",
+            feature = "own-o0-typed-vector-model"
+        ),
+        target_os = "linux",
+        target_arch = "x86_64"
+    )
+))]
+use native_link::link_parts;
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 use native_link::link_parts_inner;
-#[cfg(any(test, all(target_os = "linux", target_arch = "x86_64")))]
-use native_link::{link_parts, link_parts_with_helper, run};
-#[cfg(any(test, all(target_os = "linux", target_arch = "x86_64")))]
+#[cfg(any(
+    test,
+    all(
+        any(feature = "legacy-cranelift", feature = "own-o0-line-model"),
+        target_os = "linux",
+        target_arch = "x86_64"
+    )
+))]
+use native_link::link_parts_with_helper;
+#[cfg(any(
+    test,
+    all(
+        feature = "legacy-cranelift",
+        target_os = "linux",
+        target_arch = "x86_64"
+    )
+))]
+use native_link::run;
+#[cfg(any(
+    test,
+    all(
+        feature = "legacy-cranelift",
+        target_os = "linux",
+        target_arch = "x86_64"
+    )
+))]
 use std::fs;
+#[cfg(any(test, feature = "legacy-cranelift"))]
 use std::path::Path;
-#[cfg(any(test, all(target_os = "linux", target_arch = "x86_64")))]
+#[cfg(any(
+    test,
+    all(
+        feature = "legacy-cranelift",
+        target_os = "linux",
+        target_arch = "x86_64"
+    )
+))]
 use std::process::Command;
 
 /// Lower admitted MIR, assemble the fixed Linux entry stub and atomically
 /// install a static x86-64 ELF at `output`. Failure leaves the previous file
 /// untouched. No source text is interpolated into commands or assembler.
+#[cfg(any(test, feature = "legacy-cranelift"))]
 pub fn emit_elf(program: &VerifiedProgram, output: &Path) -> Result<(), String> {
     let p = program.program();
     let object = object_for_graph(
@@ -184,6 +278,7 @@ pub fn emit_elf(program: &VerifiedProgram, output: &Path) -> Result<(), String> 
     link(&object, output)
 }
 
+#[cfg(any(test, feature = "legacy-cranelift"))]
 fn entry(program: &Program) -> Result<&Function, String> {
     let mut mains = program.functions.iter().filter(|f| f.name == "main");
     let main = mains.next().ok_or("missing main function")?;
@@ -205,15 +300,19 @@ fn entry(program: &Program) -> Result<&Function, String> {
     Ok(main)
 }
 
+#[cfg(any(test, feature = "legacy-cranelift"))]
 fn field_scalar(t: &Ty) -> bool {
     t.is_integer() || *t == Ty::Bool
 }
+#[cfg(any(test, feature = "legacy-cranelift"))]
 fn call_scalar(t: &Ty) -> bool {
     field_scalar(t) || matches!(t, Ty::Enum { .. })
 }
 
+#[cfg(any(test, feature = "legacy-cranelift"))]
 const MAX_ABI_WORDS: usize = 32;
 
+#[cfg(any(test, feature = "legacy-cranelift"))]
 fn identifier(name: &str) -> bool {
     let mut bytes = name.bytes();
     bytes
@@ -222,6 +321,7 @@ fn identifier(name: &str) -> bool {
         && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
+#[cfg(any(test, feature = "legacy-cranelift"))]
 fn record_fields(ty: &Ty) -> Result<&[(String, Ty)], String> {
     let Ty::Record { fields, .. } = ty else {
         return Err("native record type expected".into());
@@ -230,17 +330,20 @@ fn record_fields(ty: &Ty) -> Result<&[(String, Ty)], String> {
     Ok(fields)
 }
 
+#[cfg(any(test, feature = "legacy-cranelift"))]
 fn record_layout(ty: &Ty) -> Result<rable_mir::RecordLayout, String> {
     ty.record_layout()
         .ok_or("unsupported native bounded record layout".into())
 }
 
+#[cfg(any(test, feature = "legacy-cranelift"))]
 fn record_words(ty: &Ty) -> Result<usize, String> {
     Ok(record_layout(ty)?.words)
 }
 
 /// Width of a legal owned record field. Zero-width arrays are
 /// genuine values, but the enclosing record itself always has storage.
+#[cfg(any(test, feature = "legacy-cranelift"))]
 fn record_field_words(ty: &Ty) -> Result<usize, String> {
     match ty {
         t if field_scalar(t) => Ok(1),
@@ -258,6 +361,7 @@ fn record_field_words(ty: &Ty) -> Result<usize, String> {
 /// Exact number of stored words for an owned array. Scalar arrays retain
 /// their existing context-specific length caps; record arrays have a shared
 /// finite layout and a nonzero stride even at length zero.
+#[cfg(any(test, feature = "legacy-cranelift"))]
 fn owned_array_words(ty: &Ty) -> Result<usize, String> {
     match ty {
         Ty::Array(element, len) if field_scalar(element) => Ok(*len),
@@ -269,18 +373,22 @@ fn owned_array_words(ty: &Ty) -> Result<usize, String> {
     }
 }
 
+#[cfg(any(test, feature = "legacy-cranelift"))]
 fn record_array(ty: &Ty) -> bool {
     matches!(ty, Ty::Array(element, _) if matches!(element.as_ref(), Ty::Record { .. }))
 }
 
+#[cfg(any(test, feature = "legacy-cranelift"))]
 fn record_or_array(ty: &Ty) -> bool {
     matches!(ty, Ty::Record { .. }) || record_array(ty)
 }
 
+#[cfg(any(test, feature = "legacy-cranelift"))]
 fn nominal_aggregate(ty: &Ty) -> bool {
     record_or_array(ty) || matches!(ty, Ty::Sum { .. })
 }
 
+#[cfg(any(test, feature = "legacy-cranelift"))]
 fn record_field(ty: &Ty, index: usize) -> Result<(usize, usize, &Ty), String> {
     let layout = record_layout(ty)?;
     let fields = record_fields(ty)?;
@@ -305,6 +413,7 @@ fn record_field(ty: &Ty, index: usize) -> Result<(usize, usize, &Ty), String> {
 
 /// Validate an owned write place independently of reachability and proof
 /// admission; the layout helper confers no ownership or mutation permission.
+#[cfg(any(test, feature = "legacy-cranelift"))]
 fn record_field_place(
     f: &Function,
     local: usize,
@@ -335,6 +444,7 @@ fn record_field_place(
 
 /// Resolve an indexed field to an owned array interval. The index guard
 /// must use this array's relative length, not the enclosing record size.
+#[cfg(any(test, feature = "legacy-cranelift"))]
 fn record_field_index_place(
     f: &Function,
     local: usize,
@@ -366,6 +476,7 @@ fn record_field_index_place(
     Ok((offset, *len))
 }
 
+#[cfg(any(test, feature = "legacy-cranelift"))]
 fn enum_variants(ty: &Ty) -> Result<&[String], String> {
     let Ty::Enum { name, variants } = ty else {
         return Err("native enum type expected".into());
@@ -380,10 +491,12 @@ fn enum_variants(ty: &Ty) -> Result<&[String], String> {
     Ok(variants)
 }
 
+#[cfg(any(test, feature = "legacy-cranelift"))]
 fn sum_layout(ty: &Ty) -> Result<rable_mir::SumLayout, String> {
     ty.sum_layout()
         .ok_or("unsupported native bounded owned sum layout".into())
 }
+#[cfg(any(test, feature = "legacy-cranelift"))]
 fn sum_variants(ty: &Ty) -> Result<&[(String, Vec<Ty>)], String> {
     let Ty::Sum { variants, .. } = ty else {
         return Err("native sum type expected".into());
@@ -391,17 +504,20 @@ fn sum_variants(ty: &Ty) -> Result<&[(String, Vec<Ty>)], String> {
     sum_layout(ty)?;
     Ok(variants)
 }
+#[cfg(any(test, feature = "legacy-cranelift"))]
 fn sum_words(ty: &Ty) -> Result<usize, String> {
     Ok(sum_layout(ty)?.words)
 }
 /// Only an immediate sum payload may itself be a sum; record fields and
 /// arrays keep their existing element profiles.
+#[cfg(any(test, feature = "legacy-cranelift"))]
 fn sum_payload_words(ty: &Ty) -> Result<usize, String> {
     match ty {
         Ty::Sum { .. } => sum_words(ty),
         _ => record_field_words(ty),
     }
 }
+#[cfg(any(test, feature = "legacy-cranelift"))]
 fn sum_field(ty: &Ty, variant: usize, field: usize) -> Result<(usize, usize, &Ty), String> {
     let layout = sum_layout(ty)?;
     let variants = sum_variants(ty)?;
@@ -428,6 +544,7 @@ fn sum_field(ty: &Ty, variant: usize, field: usize) -> Result<(usize, usize, &Ty
 }
 
 /// Source-level argument shape, not a pointer ABI.
+#[cfg(any(test, feature = "legacy-cranelift"))]
 fn argument_words(t: &Ty) -> Result<usize, String> {
     match t {
         t if field_scalar(t) => Ok(1),
@@ -447,6 +564,7 @@ fn argument_words(t: &Ty) -> Result<usize, String> {
 
 /// None is the scalar RAX result convention (zero sentinel for Unit). Some(n) is a private
 /// caller-owned result pointer, including Some(0) for an empty array.
+#[cfg(any(test, feature = "legacy-cranelift"))]
 fn aggregate_result_words(t: &Ty) -> Result<Option<usize>, String> {
     match t {
         t if call_scalar(t) => {
@@ -459,6 +577,7 @@ fn aggregate_result_words(t: &Ty) -> Result<Option<usize>, String> {
     }
 }
 
+#[cfg(any(test, feature = "legacy-cranelift"))]
 fn signature_words(f: &Function) -> Result<usize, String> {
     let mut total = usize::from(aggregate_result_words(&f.ret)?.is_some());
     for n in &f.params {
@@ -477,10 +596,12 @@ fn signature_words(f: &Function) -> Result<usize, String> {
 /// MIR annotates every typed occurrence with its nominal layout, including
 /// constructor-only expressions. Reject inconsistent layouts even if a type
 /// only occurs in an untaken branch or a contract.
+#[cfg(any(test, feature = "legacy-cranelift"))]
 fn validate_nominals(p: &Program, names: &BTreeMap<&str, usize>) -> Result<(), String> {
     validate_nominals_with_type_budget(p, names, 4_000_000)
 }
 
+#[cfg(any(test, feature = "legacy-cranelift"))]
 fn validate_nominals_with_type_budget<'p>(
     p: &'p Program,
     names: &BTreeMap<&str, usize>,
@@ -928,6 +1049,7 @@ fn validate_nominals_with_type_budget<'p>(
     Ok(())
 }
 
+#[cfg(any(test, feature = "legacy-cranelift"))]
 struct Graph {
     entry: usize,
     edges: Vec<BTreeSet<usize>>,
@@ -936,10 +1058,12 @@ struct Graph {
     reachable: BTreeSet<usize>,
 }
 
+#[cfg(any(test, feature = "legacy-cranelift"))]
 fn graph(p: &Program) -> Result<Graph, String> {
     graph_for_entry(p, entry(p)?, false)
 }
 
+#[cfg(any(test, feature = "legacy-cranelift"))]
 fn graph_for_entry(
     p: &Program,
     selected: &Function,
@@ -1074,6 +1198,7 @@ fn object(f: &Function, proved: impl Fn(u32) -> bool) -> Result<Vec<u8>, String>
     )
 }
 
+#[cfg(any(test, feature = "legacy-cranelift"))]
 enum NativeTarget {
     Linux,
     Freestanding,
@@ -1084,6 +1209,7 @@ enum NativeTarget {
         word: usize,
     },
 }
+#[cfg(any(test, feature = "legacy-cranelift"))]
 impl NativeTarget {
     fn triple(&self) -> &'static str {
         match self {
@@ -1113,6 +1239,7 @@ fn object_program(p: &Program, proved: impl Fn(&str, u32) -> bool) -> Result<Vec
 type FrameObserver<'a> = dyn FnMut(&Function, &ir::Function, &cranelift_codegen::CompiledCode) -> Result<(), String>
     + 'a;
 
+#[cfg(any(test, feature = "legacy-cranelift"))]
 fn object_for_graph(
     p: &Program,
     graph: Graph,
@@ -1136,6 +1263,7 @@ fn object_for_graph(
 // A test-only observation can retain the original CLIF and inspect its
 // compiled metadata. Production callers and code emission are unchanged;
 // there is no callback or extra IR clone in production builds.
+#[cfg(any(test, feature = "legacy-cranelift"))]
 fn object_for_graph_impl(
     p: &Program,
     graph: Graph,
@@ -1304,11 +1432,27 @@ fn object_for_graph_impl(
         .map_err(|e| format!("writing object: {e}"))
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(
+    any(
+        test,
+        feature = "legacy-cranelift",
+        feature = "own-o0-stream-report-model"
+    ),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
 mod private_stream_model_compare;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(
+    any(test, feature = "legacy-cranelift"),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
 mod pure_line_exit;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(
+    any(test, feature = "legacy-cranelift"),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
 pub use pure_line_exit::{
     LineExitArtifactReport, LineReportArtifactReport, StreamReportArtifactReport,
     build_line_report_elf, build_line_stdio_elf, build_stream_report_elf,
@@ -1323,65 +1467,181 @@ mod canonical_mixed_native;
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod private_stream_fixture;
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(
+    any(test, feature = "legacy-cranelift"),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
 mod closed_resource_fixture;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(
+    any(test, feature = "legacy-cranelift"),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
 pub use closed_resource_fixture::{ClosedResourceArtifactReport, build_closed_resource_elf};
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(
+    any(
+        test,
+        feature = "legacy-cranelift",
+        feature = "own-o0-typed-vector-model"
+    ),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
 mod composed_typed_compare;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(
+    any(
+        test,
+        feature = "legacy-cranelift",
+        feature = "own-o0-effects-experimental"
+    ),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
 mod typed_descriptor_common;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(
+    any(test, feature = "legacy-cranelift"),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
 mod typed_graph_compare;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(
+    any(test, feature = "legacy-cranelift"),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
 mod typed_sequence;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(
+    any(test, feature = "legacy-cranelift"),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
 mod typed_sequence_kernel;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(
+    any(test, feature = "legacy-cranelift"),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
 pub use typed_sequence::{TypedSequenceArtifactReport, build_typed_sequence_elf};
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(
+    any(test, feature = "legacy-cranelift"),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
 pub use typed_sequence_kernel::{ScopedLoanArtifactReport, build_scoped_loan_elf};
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(
+    any(test, feature = "legacy-cranelift"),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
 pub use typed_sequence_kernel::{TextArtifactReport, build_text_elf};
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(
+    any(test, feature = "legacy-cranelift"),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
 pub use typed_sequence_kernel::{
     build_composed_mixed_mutation_elf, composed_mixed_mutation_profile,
 };
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(
+    any(
+        test,
+        feature = "legacy-cranelift",
+        feature = "own-o0-effects-experimental"
+    ),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
 mod typed_mutation_common;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(
+    any(test, feature = "legacy-cranelift"),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
 mod typed_mutation_fixture;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(
+    any(test, feature = "legacy-cranelift"),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
 pub use typed_mutation_fixture::{
     MixedMutationArtifactReport, TypedMutationArtifactReport, build_mixed_mutation_elf,
     build_typed_mutation_elf, typed_mutation_profile,
 };
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(
+    any(test, feature = "legacy-cranelift"),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
 mod heap_map_gate;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(
+    any(test, feature = "legacy-cranelift"),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
 mod heap_set_gate;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(
+    any(test, feature = "legacy-cranelift"),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
 pub use heap_set_gate::{HeapSetArtifactReport, build_heap_set_elf};
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(
+    any(test, feature = "legacy-cranelift"),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
 mod typed_heap_map_gate;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(
+    any(test, feature = "legacy-cranelift"),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
 pub use heap_map_gate::{HeapMapArtifactReport, build_heap_map_elf};
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod typed_sample_fixture;
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(
+    any(
+        test,
+        feature = "legacy-cranelift",
+        feature = "own-o0-effects-experimental"
+    ),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
 mod buffer_link;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(
+    any(test, feature = "legacy-cranelift"),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
 mod byte_buffer;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(
+    any(test, feature = "legacy-cranelift", feature = "own-o0-prefix-model"),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
 mod file_prefix_common;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(
+    any(test, feature = "legacy-cranelift", feature = "own-o0-prefix-model"),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
 mod file_prefix_compare;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(
+    any(test, feature = "legacy-cranelift", feature = "own-o0-prefix-model"),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
 mod file_prefix_corpus;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(
+    any(test, feature = "legacy-cranelift"),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
 pub use byte_buffer::{
     FileFoldArtifactReport, FileFoldReportArtifact, FilePrefixArtifactReport, build_file_fold_elf,
     build_file_prefix_elf, build_file_report_elf,
@@ -1417,18 +1677,40 @@ pub use file_prefix_own_model::{
     OwnO0FilePrefixLinkedArtifact, OwnO0FilePrefixModelReport,
     compile_experimental_own_file_prefix_linked, verify_experimental_own_file_prefix_model,
 };
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(
+    any(
+        test,
+        feature = "legacy-cranelift",
+        feature = "own-o0-line-model",
+        feature = "own-o0-scalar-stream-model"
+    ),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
 mod io_link;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(
+    any(test, feature = "legacy-cranelift", feature = "own-o0-line-model"),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
 mod native_helper_symbol;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(
+    any(test, feature = "legacy-cranelift"),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
 mod pure_byte_io;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(
+    any(test, feature = "legacy-cranelift"),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
 pub use pure_byte_io::{PureByteIoArtifactReport, build_pure_byte_stdio_elf};
 
 /// Emit one independently admitted closed entry as a freestanding x86-64
 /// ELF relocatable object. No process wrapper, linker, or runtime is added.
 /// The output is installed atomically and never clobbers an existing path.
+#[cfg(any(test, feature = "legacy-cranelift"))]
 pub fn emit_freestanding_object(
     program: &VerifiedProgram,
     entry: &str,
@@ -1452,6 +1734,7 @@ pub fn emit_freestanding_object(
 /// On success the two return words are status 0 and the canonical result;
 /// invalid input returns status 1 and zero without entering the verified body.
 /// No process wrapper, external pointers, linker or runtime are introduced.
+#[cfg(any(test, feature = "legacy-cranelift"))]
 pub fn build_scalar_object(
     program: &VerifiedProgram,
     entry: &str,
@@ -1473,6 +1756,7 @@ pub fn build_scalar_object(
 /// Emit a statically linked Linux executable from the distinct closed
 /// byte-buffer admission token. No general MIR or raw CFG is accepted here.
 /// Requires the pinned Rust target compiler to build the private runtime.
+#[cfg(any(test, feature = "legacy-cranelift"))]
 pub fn emit_byte_buffer_elf(
     verified: &rable_logic::VerifiedByteBuffer,
     output: &Path,
@@ -1490,6 +1774,7 @@ pub fn emit_byte_buffer_elf(
 
 /// Emit the separately admitted, closed read-only file resource profile.
 /// No ordinary byte-buffer token or raw CFG can enable the hosted file ABI.
+#[cfg(any(test, feature = "legacy-cranelift"))]
 pub fn emit_file_buffer_elf(
     verified: &rable_logic::VerifiedFileBuffer,
     output: &Path,
@@ -1508,6 +1793,7 @@ pub fn emit_file_buffer_elf(
 /// real native back edge. Requires Linux x86-64 and the private scalar
 /// byte-buffer/I/O support objects. No raw or ordinary acyclic CFG token
 /// can enter this separate backend.
+#[cfg(any(test, feature = "legacy-cranelift"))]
 pub fn emit_stream_loop_elf(
     verified: &rable_logic::VerifiedStreamLoop,
     output: &Path,
@@ -1526,6 +1812,7 @@ pub fn emit_stream_loop_elf(
 /// Emit the separately verified canonical bounded bulk stream loop.
 /// Only the exact checked bulk-loop token can enter this native backend;
 /// no general MIR or scalar-loop admission token is accepted.
+#[cfg(any(test, feature = "legacy-cranelift"))]
 pub fn emit_bulk_stream_loop_elf(
     verified: &rable_logic::VerifiedBulkStreamLoop,
     output: &Path,

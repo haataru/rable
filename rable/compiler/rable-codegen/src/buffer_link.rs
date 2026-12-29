@@ -6,6 +6,15 @@ pub(super) mod path_pair_link;
 mod path_pair_preparation;
 #[cfg(test)]
 use super::*;
+#[cfg(any(
+    test,
+    feature = "legacy-cranelift",
+    feature = "own-o0-line-model",
+    feature = "own-o0-prefix-model",
+    feature = "own-o0-scalar-stream-model",
+    feature = "own-o0-file-buffer-model",
+    feature = "own-o0-typed-vector-model"
+))]
 use crate::native_link::run;
 #[cfg(test)]
 use cranelift_codegen::ir::{InstBuilder, condcodes::IntCC};
@@ -13,8 +22,26 @@ use object_reader::{
     Architecture, Object, ObjectKind, ObjectSection, ObjectSymbol, SectionKind, SymbolKind,
     read::elf::ElfFile64,
 };
-use std::{collections::BTreeSet, fs, process::Command};
+use std::collections::BTreeSet;
+#[cfg(any(
+    test,
+    feature = "legacy-cranelift",
+    feature = "own-o0-line-model",
+    feature = "own-o0-prefix-model",
+    feature = "own-o0-scalar-stream-model",
+    feature = "own-o0-file-buffer-model",
+    feature = "own-o0-typed-vector-model"
+))]
+use std::{fs, process::Command};
 
+#[cfg(any(
+    test,
+    feature = "legacy-cranelift",
+    feature = "own-o0-prefix-model",
+    feature = "own-o0-scalar-stream-model",
+    feature = "own-o0-file-buffer-model",
+    feature = "own-o0-typed-vector-model"
+))]
 const RUNTIME_SOURCE: &str = include_str!("../../rable-runtime/native/linux-buffer.rs");
 
 pub(super) const FUNCTIONS: [(&str, usize); 8] = [
@@ -48,6 +75,7 @@ fn validate_object_kind(
 // inferred from exports. Legacy callers retain the original validator API.
 enum ObjectMode {
     MapOrBuffer(Option<u64>),
+    #[cfg(any(test, feature = "legacy-cranelift"))]
     Set,
     #[cfg(test)]
     PathPair,
@@ -76,6 +104,7 @@ fn validate_object_mode(
                 map_tier.filter(|&n| n != 8).map(|n| ("rable_map_tier", n)),
             )
         }
+        #[cfg(any(test, feature = "legacy-cranelift"))]
         ObjectMode::Set => (true, false, Some(("rable_set_mode", 1u64))),
         #[cfg(test)]
         ObjectMode::PathPair => (false, false, None),
@@ -261,6 +290,7 @@ pub(super) enum HeapMapRuntimeTier {
     Slots256,
     Slots4096,
 }
+#[cfg(any(test, feature = "legacy-cranelift"))]
 impl HeapMapRuntimeTier {
     fn slots(self) -> u64 {
         match self {
@@ -302,14 +332,17 @@ pub(super) fn validate_tier_heap_runtime(
     validate_object_kind(bytes, &BTreeSet::new(), &map_exports(), Some(tier.slots()))
 }
 
+#[cfg(any(test, feature = "legacy-cranelift"))]
 pub(super) fn compile_heap_map_runtime() -> Result<Vec<u8>, String> {
     compile_heap_map_runtime_tier(HeapMapRuntimeTier::Slots8)
 }
+#[cfg(any(test, feature = "legacy-cranelift"))]
 pub(super) fn compile_heap_map_runtime_tier(tier: HeapMapRuntimeTier) -> Result<Vec<u8>, String> {
     let bytes = compile_collection_runtime_object(tier.cfg(), tier.cfg().is_some())?;
     validate_object_kind(&bytes, &BTreeSet::new(), &map_exports(), Some(tier.slots()))?;
     Ok(bytes)
 }
+#[cfg(any(test, feature = "legacy-cranelift"))]
 fn compile_collection_runtime_object(
     optional_cfg: Option<&str>,
     direct_control: bool,
@@ -348,6 +381,7 @@ fn compile_collection_runtime_object(
     run(command.args(["runtime.rs", "-o", "runtime.o"]))?;
     fs::read(tmp.path().join("runtime.o")).map_err(|e| e.to_string())
 }
+#[cfg(any(test, feature = "legacy-cranelift"))]
 fn map_exports() -> BTreeSet<&'static str> {
     [
         "rable_map_create",
@@ -360,6 +394,7 @@ fn map_exports() -> BTreeSet<&'static str> {
     .into()
 }
 
+#[cfg(any(test, feature = "legacy-cranelift"))]
 fn set_exports() -> BTreeSet<&'static str> {
     [
         "rable_map_create",
@@ -372,6 +407,7 @@ fn set_exports() -> BTreeSet<&'static str> {
     .into()
 }
 
+#[cfg(any(test, feature = "legacy-cranelift"))]
 pub(super) fn compile_heap_set_runtime() -> Result<Vec<u8>, String> {
     let bytes = compile_collection_runtime_object(Some("rable_buffer_heap_set"), false)?;
     validate_object_mode(&bytes, &BTreeSet::new(), &set_exports(), ObjectMode::Set)?;
@@ -788,19 +824,50 @@ fn compile_runtime() -> Result<Vec<u8>, String> {
 
 pub(super) const UTF8_FUNCTION: (&str, usize) = ("rable_buffer_utf8_valid", 1);
 pub(super) const APPEND_FUNCTION: (&str, usize) = ("rable_buffer_append_from", 4);
+#[cfg(any(test, feature = "legacy-cranelift"))]
 pub(super) const STREAM_READ_FUNCTION: (&str, usize) = ("rable_buffer_read_stdin", 2);
 
+#[cfg(any(
+    test,
+    feature = "legacy-cranelift",
+    feature = "own-o0-prefix-model",
+    feature = "own-o0-scalar-stream-model",
+    feature = "own-o0-file-buffer-model",
+    feature = "own-o0-typed-vector-model"
+))]
 pub(super) const FILE_FUNCTIONS: [(&str, usize); 3] = [
     ("rable_file_open_readonly", 1),
     ("rable_file_read_into", 3),
     ("rable_file_close", 1),
 ];
+#[cfg(any(
+    test,
+    feature = "legacy-cranelift",
+    feature = "own-o0-prefix-model",
+    feature = "own-o0-scalar-stream-model",
+    feature = "own-o0-file-buffer-model",
+    feature = "own-o0-typed-vector-model"
+))]
 pub(super) const PATH_VALID_FUNCTION: (&str, usize) = ("rable_file_path_valid", 1);
 
+#[cfg(any(
+    test,
+    feature = "legacy-cranelift",
+    feature = "own-o0-scalar-stream-model",
+    feature = "own-o0-typed-vector-model"
+))]
 pub(super) fn compile_buffer_runtime(utf8: bool, bulk: bool) -> Result<Vec<u8>, String> {
     compile_buffer_runtime_config(utf8, bulk, false, false)
 }
 
+#[cfg(any(
+    test,
+    feature = "legacy-cranelift",
+    feature = "own-o0-prefix-model",
+    feature = "own-o0-scalar-stream-model",
+    feature = "own-o0-file-buffer-model",
+    feature = "own-o0-typed-vector-model"
+))]
 pub(super) fn compile_buffer_runtime_config(
     utf8: bool,
     bulk: bool,
@@ -832,12 +899,19 @@ pub(super) fn compile_buffer_runtime_config(
     )
 }
 
+#[cfg(any(test, feature = "legacy-cranelift"))]
 pub(super) fn compile_stream_runtime() -> Result<Vec<u8>, String> {
     let mut exports: BTreeSet<_> = FUNCTIONS.map(|(name, _)| name).into();
     exports.insert(STREAM_READ_FUNCTION.0);
     exports.insert("rable_buffer_write_stdout");
     compile_support_object_configured(RUNTIME_SOURCE, &exports, false, false, true, false, false)
 }
+#[cfg(any(
+    test,
+    feature = "legacy-cranelift",
+    feature = "own-o0-line-model",
+    feature = "own-o0-scalar-stream-model"
+))]
 pub(super) fn compile_support_object(
     source: &str,
     exports: &BTreeSet<&str>,
@@ -845,6 +919,15 @@ pub(super) fn compile_support_object(
     compile_support_object_configured(source, exports, false, false, false, false, false)
 }
 
+#[cfg(any(
+    test,
+    feature = "legacy-cranelift",
+    feature = "own-o0-line-model",
+    feature = "own-o0-prefix-model",
+    feature = "own-o0-scalar-stream-model",
+    feature = "own-o0-file-buffer-model",
+    feature = "own-o0-typed-vector-model"
+))]
 fn compile_support_object_configured(
     source: &str,
     exports: &BTreeSet<&str>,
