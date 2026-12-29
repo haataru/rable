@@ -885,15 +885,16 @@ jobs:
           run_cases() {
             local feature="$1" target="$2"
             shift 2
-            local listed ignored case
+            local args=(--test "$target") strict_args=(--lib --test "$target") listed ignored case
+            if [[ "$target" == lib ]]; then args=(--lib); strict_args=(--all-targets); fi
             cargo +1.100.1 check --locked -p rable-codegen --lib --no-default-features --features "$feature"
-            cargo +1.100.1 clippy --locked -p rable-codegen --lib --test "$target" --no-default-features --features "$feature" -- -D warnings
-            listed=$(cargo +1.100.1 test --locked -p rable-codegen --no-default-features --features "$feature" --test "$target" -- --list)
-            ignored=$(cargo +1.100.1 test --locked -p rable-codegen --no-default-features --features "$feature" --test "$target" -- --list --ignored)
+            cargo +1.100.1 clippy --locked -p rable-codegen "${strict_args[@]}" --no-default-features --features "$feature" -- -D warnings
+            listed=$(cargo +1.100.1 test --locked -p rable-codegen --no-default-features --features "$feature" "${args[@]}" -- --list)
+            ignored=$(cargo +1.100.1 test --locked -p rable-codegen --no-default-features --features "$feature" "${args[@]}" -- --list --ignored)
             for case in "$@"; do
               [[ $(grep -Fxc "$case: test" <<< "$listed") == 1 ]]
               [[ $(grep -Fxc "$case: test" <<< "$ignored" || true) == 0 ]]
-              cargo +1.100.1 test --locked -p rable-codegen --no-default-features --features "$feature" --test "$target" -- "$case" --exact --test-threads=1
+              cargo +1.100.1 test --locked -p rable-codegen --no-default-features --features "$feature" "${args[@]}" -- "$case" --exact --test-threads=1
             done
           }
           run_cases own-o0-line-model own_o0_line_model \
@@ -914,7 +915,12 @@ jobs:
           run_cases own-o0-file-buffer-model own_o0_file_buffer_model \
             'normal_library_source_basename_and_nonempty_destination_are_exact' \
             'normal_library_file_missing_and_denied_boundaries_are_not_returns' \
-            'normal_library_file_model_rejects_outside_bounds_and_unconsumed_replies'
+            'normal_library_file_model_rejects_outside_bounds_and_unconsumed_replies' \
+            'normal_library_explicit_raw_file_runtime_correspondence_is_not_fallback' \
+            'normal_library_raw_file_linked_artifact_preserves_exact_source_and_typed_pending'
+          run_cases own-o0-file-buffer-model lib \
+            'o0::implicit_file_owner_threshold_link::full_effects::normal::exact_raw_file_buffer_runtime_correspondence_rejects_mutations_no_launch' \
+            'o0::implicit_file_owner_threshold_link::full_effects::normal::exact_raw_file_linked_artifact_rejects_detached_and_changed_evidence_no_launch'
 
       - name: Require aggregate LineReport and all linked model feature interactions without launch
         run: |
@@ -958,7 +964,9 @@ jobs:
           run_exact own_o0_file_buffer_model \
             'normal_library_source_basename_and_nonempty_destination_are_exact' \
             'normal_library_file_missing_and_denied_boundaries_are_not_returns' \
-            'normal_library_file_model_rejects_outside_bounds_and_unconsumed_replies'
+            'normal_library_file_model_rejects_outside_bounds_and_unconsumed_replies' \
+            'normal_library_explicit_raw_file_runtime_correspondence_is_not_fallback' \
+            'normal_library_raw_file_linked_artifact_preserves_exact_source_and_typed_pending'
           run_exact lib \
             'o0::line_exit_linked::tests::linked_line_artifact_rechecks_exact_proof_image_and_report_binding' \
             'byte_buffer::file_prefix_composite_fixture::own_model::tests::exact_linked_artifact_rejects_internal_changed_bytes_even_with_same_report' \
@@ -978,7 +986,9 @@ jobs:
             'o0::typed_vector_runtime_binding::tests::exact_fixed_vector_runtime_binding_rejects_relocation_and_state_differences_no_launch' \
             'o0::typed_vector_model::artifact_tests::exact_typed_vector_linked_artifact_rejects_detached_and_changed_evidence_no_launch' \
             'o0::implicit_stream_loop_link::owner_cutpoints::normal::exact_scalar_plain_buffer_and_byte_io_runtime_correspondence_no_launch' \
-            'o0::implicit_stream_loop_link::owner_cutpoints::normal::exact_scalar_stream_linked_artifact_rejects_detached_and_changed_evidence_no_launch'
+            'o0::implicit_stream_loop_link::owner_cutpoints::normal::exact_scalar_stream_linked_artifact_rejects_detached_and_changed_evidence_no_launch' \
+            'o0::implicit_file_owner_threshold_link::full_effects::normal::exact_raw_file_buffer_runtime_correspondence_rejects_mutations_no_launch' \
+            'o0::implicit_file_owner_threshold_link::full_effects::normal::exact_raw_file_linked_artifact_rejects_detached_and_changed_evidence_no_launch'
 
   compiler_codegen_stream_corpus:
     runs-on: ubuntu-24.04
