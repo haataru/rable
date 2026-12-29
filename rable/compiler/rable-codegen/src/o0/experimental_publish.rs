@@ -48,6 +48,21 @@ pub fn publish_experimental_own_o0(
     })
 }
 
+/// Atomically install an explicitly selected immutable composed typed
+/// mutation artifact. Rebind the original prepared proof and exact route
+/// before any staging I/O and again immediately before the no-clobber link.
+/// No caller bytes, different mode, execution or fallback may enter.
+#[cfg(feature = "own-o0-typed-mutation-model")]
+pub fn publish_experimental_own_typed_mutation_linked(
+    artifact: &super::typed_mutation_model::OwnO0TypedMutationLinkedArtifact<'_>,
+    proof: &rable_logic::PreparedComposedMutationMachineLayout<'_>,
+    route: super::experimental_effect::OwnO0EffectObjectRoute,
+    output: &Path,
+) -> Result<(), OwnO0PublishError> {
+    publish_checked(artifact.bytes(), output, || {
+        artifact.check_binding(proof, route)
+    })
+}
 // Keep this staging operation private to the typed publication wrappers in
 // this module. Only immutable bytes from an existing proof-bound artifact
 // and that same artifact's exact binding check may enter it. There is no

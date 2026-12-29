@@ -1220,3 +1220,63 @@ mod tests {
         );
     }
 }
+
+/// Explicit own O0 route only, after the existing implicit claims have
+/// either rejected or declined. Reuse the original closed-main sequence
+/// proof and exact composed mixed mutation classifier. No ordinary or
+/// other sequence producer may retry rejected proof or model evidence.
+#[cfg(all(
+    feature = "own-o0-typed-mutation-experimental",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub(super) fn build_own_typed_mutation(path: &Path, output: &Path) -> Result<u8, String> {
+    use rable_codegen::{
+        OwnO0EffectObjectRoute, compile_experimental_own_typed_mutation_linked,
+        publish_experimental_own_typed_mutation_linked,
+    };
+    use rable_logic::{prepare_composed_mutation_graph, prepare_composed_mutation_machine_layout};
+    let proof = checked(path).map_err(|why| match why {
+        Failure::Source(error) => error.human(path),
+        Failure::Proof(failure) => format!(
+            "{}: {}: {}",
+            path.display(),
+            failure.status(),
+            failure.describe()
+        ),
+    })?;
+    if proof.module().functions.len() < 2
+        || !rable_codegen::composed_mixed_mutation_profile(&proof)?
+    {
+        return Err(
+            "own O0 typed-mutation requires a composed mixed mutation graph; no backend fallback"
+                .into(),
+        );
+    }
+    let graph = prepare_composed_mutation_graph(&proof)
+        .map_err(|why| format!("composed mutation graph: {why:?}"))?;
+    let plan = prepare_composed_mutation_machine_layout(&graph)
+        .map_err(|why| format!("composed mutation machine preparation: {why:?}"))?;
+    let route = OwnO0EffectObjectRoute::TypedMutation;
+    let artifact = compile_experimental_own_typed_mutation_linked(&plan, route)
+        .map_err(|why| format!("codegen: {why}"))?;
+    publish_experimental_own_typed_mutation_linked(&artifact, &plan, route, output)
+        .map_err(|why| format!("codegen: {why}"))?;
+    let (full, short) = artifact.report().history_counts();
+    println!(
+        "built {} with explicit own O0 route typed-mutation ({full} full and {short} shorter modeled allocation histories, modeled statuses {:?}; no generated process)",
+        output.display(),
+        artifact.report().checked_statuses()
+    );
+    Ok(0)
+}
+
+#[cfg(not(all(
+    feature = "own-o0-typed-mutation-experimental",
+    target_os = "linux",
+    target_arch = "x86_64"
+)))]
+pub(super) fn build_own_typed_mutation(_path: &Path, _output: &Path) -> Result<u8, String> {
+    super::Backend::Own(super::OwnRoute::TypedMutation).check_available()?;
+    Err("own O0 typed-mutation unavailable".into())
+}

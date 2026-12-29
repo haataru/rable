@@ -291,3 +291,63 @@ fn normal_library_linked_mutation_artifacts_bind_same_result_different_exact_ima
         Err(OwnO0Error::RouteRejected(_))
     ));
 }
+
+#[test]
+fn normal_library_own_mutation_publication_binds_exact_graph_route_and_preserves_no_clobber() {
+    use OwnO0EffectObjectRoute::{TypedMutation, TypedVector};
+    use rable_codegen::{OwnO0PublishError, publish_experimental_own_typed_mutation_linked};
+    use std::{
+        fs,
+        os::unix::fs::{MetadataExt, symlink},
+    };
+    let source = proof(&SOURCE.replace("41", "49").replace("-32768", "-1234"));
+    let graph = prepare_composed_mutation_graph(&source).unwrap();
+    let plan = prepare_composed_mutation_machine_layout(&graph).unwrap();
+    let detached = prepare_composed_mutation_machine_layout(&graph).unwrap();
+    let artifact = compile_experimental_own_typed_mutation_linked(&plan, TypedMutation).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("out");
+    for (proof, route) in [(&detached, TypedMutation), (&plan, TypedVector)] {
+        assert!(matches!(
+            publish_experimental_own_typed_mutation_linked(&artifact, proof, route, &output),
+            Err(OwnO0PublishError::BindingRejected(_))
+        ));
+    }
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    let existing = dir.path().join("existing");
+    fs::write(&existing, b"keep this").unwrap();
+    let meta = fs::symlink_metadata(&existing).unwrap();
+    let missing = dir.path().join("missing");
+    let dangling = dir.path().join("dangling");
+    symlink(&missing, &dangling).unwrap();
+    for path in [&existing, &dangling, &missing.join("child")] {
+        assert!(matches!(
+            publish_experimental_own_typed_mutation_linked(&artifact, &plan, TypedMutation, path),
+            Err(OwnO0PublishError::OutputRejected(_))
+        ));
+    }
+    assert_eq!(fs::read(&existing).unwrap(), b"keep this");
+    let now = fs::symlink_metadata(&existing).unwrap();
+    assert_eq!(
+        (now.dev(), now.ino(), now.mode()),
+        (meta.dev(), meta.ino(), meta.mode())
+    );
+    assert_eq!(fs::read_link(&dangling).unwrap(), missing);
+    assert!(!missing.exists());
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+    publish_experimental_own_typed_mutation_linked(&artifact, &plan, TypedMutation, &output)
+        .unwrap();
+    assert_eq!(fs::read(&output).unwrap(), artifact.bytes());
+    let meta = fs::symlink_metadata(&output).unwrap();
+    assert!(meta.is_file());
+    assert_eq!(meta.nlink(), 1);
+    assert_eq!(meta.mode() & 0o500, 0o500);
+    assert_eq!(meta.mode() & 0o7022, 0);
+    assert!(matches!(
+        publish_experimental_own_typed_mutation_linked(&artifact, &plan, TypedMutation, &output),
+        Err(OwnO0PublishError::OutputRejected(_))
+    ));
+    assert_eq!(fs::read(&output).unwrap(), artifact.bytes());
+    assert_eq!(fs::symlink_metadata(&output).unwrap().ino(), meta.ino());
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 3);
+}
