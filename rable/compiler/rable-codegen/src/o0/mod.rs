@@ -13,7 +13,7 @@ mod byte_stdio_lower;
 #[cfg(test)]
 mod byte_stdio_model;
 mod call_lower;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-line-report-model"))]
 mod checked_copy_companion;
 #[cfg(any(test, feature = "own-o0-line-model"))]
 mod checked_scalar_wrapper;
@@ -23,7 +23,7 @@ mod conditional_copy_project;
 mod copy_abi;
 #[cfg(any(test, feature = "own-o0-experimental"))]
 mod copy_artifact;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-line-report-model"))]
 mod copy_call_abi;
 #[cfg(any(test, feature = "own-o0-experimental"))]
 mod copy_emit;
@@ -141,8 +141,8 @@ mod line_callback_scalar;
 mod line_contract_emit;
 #[cfg(any(test, feature = "own-o0-line-model"))]
 pub(super) mod line_exit_linked;
-#[cfg(test)]
-mod line_report_linked;
+#[cfg(any(test, feature = "own-o0-line-report-model"))]
+pub(super) mod line_report_linked;
 mod loop_artifact;
 #[cfg(test)]
 mod loop_fixed_smoke;
@@ -184,9 +184,9 @@ mod scalar_object;
 mod scalar_wide_object;
 #[cfg(test)]
 mod selected_companion;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-line-report-model"))]
 mod selected_copy_callback;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-line-report-model"))]
 mod selected_copy_emit;
 #[cfg(test)]
 mod shared_slice;

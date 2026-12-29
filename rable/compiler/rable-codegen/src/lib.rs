@@ -85,6 +85,14 @@ pub use o0::line_exit_linked::{
     OwnO0LineStdioLinkedArtifact, OwnO0LineStdioModelReport,
     compile_experimental_own_line_stdio_linked, validate_experimental_own_line_stdio,
 };
+#[cfg(all(
+    feature = "own-o0-line-report-model",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::line_report_linked::{
+    OwnO0LineReportModelReport, validate_experimental_own_line_report,
+};
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod path_pair_start_fixture;
 mod scalar_entry;

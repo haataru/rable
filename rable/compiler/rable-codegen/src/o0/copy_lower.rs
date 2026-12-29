@@ -1,7 +1,7 @@
 //! Private source-only planner for fixed Copy records and arrays. All
 //! executable regions are whole canonical scalar lanes. No raw cells,
 //! pointers, allocation, aggregate calls, dynamic indices, or public gate.
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-line-report-model"))]
 use super::copy_abi::SelectedLocals;
 use super::copy_abi::{CopyFrame, CopyRegion, CopyShape, Projection};
 use super::width_lower::{Action, GuardSite, plan_projection_free_scalar};
@@ -13,7 +13,7 @@ use rable_mir::{
 use std::collections::{BTreeSet, VecDeque};
 
 pub(super) mod dynamic;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-line-report-model"))]
 pub(super) mod selected;
 
 const MAX_BLOCKS: usize = 256;
@@ -195,7 +195,7 @@ impl<'p> LogicalLocals<'p> for CopyFrame<'p> {
         self.local(id)
     }
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-line-report-model"))]
 impl<'p> LogicalLocals<'p> for SelectedLocals<'p> {
     fn local(&self, id: usize) -> Result<&CopyRegion<'p>, String> {
         self.local(id)

@@ -4,14 +4,20 @@
 //! returns. This module keeps that convention without exposing pointers as
 //! source values. It produces no instructions and authorizes no native file.
 use super::asm::{FrameLayout, StackSlot};
+#[cfg(test)]
 pub(super) mod fold;
+#[cfg(test)]
 pub(super) mod stack_packet;
+#[cfg(test)]
 pub(super) mod stream;
 use super::copy_abi::CopyShape;
+#[cfg(test)]
 use super::width_abi::TransportWord;
 use super::word_width::WordKind;
 use rable_logic::VerifiedProgram;
-use rable_mir::{Expr, ExprKind, Function, Program, Statement, Ty};
+#[cfg(test)]
+use rable_mir::Program;
+use rable_mir::{Expr, ExprKind, Function, Statement, Ty};
 use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_WORDS: usize = 32;
@@ -141,6 +147,7 @@ struct Signature<'p> {
     wire_words: usize,
 }
 impl<'p> Signature<'p> {
+    #[cfg(test)]
     fn new(source: &'p Function) -> Result<Self, String> {
         Self::derive(source, false)
     }
@@ -396,6 +403,7 @@ pub(super) struct Lane {
     pub(super) outgoing: Option<StackSlot>,
     pub(super) received_in: StackSlot,
 }
+#[cfg(test)]
 impl Lane {
     /// Independent validator supplies actual staged/transport/ingress words.
     /// No implicit width normalization, and no inferred observations.
@@ -420,6 +428,7 @@ pub(super) struct Argument<'p> {
     pub(super) shape: CopyShape<'p>,
     pub(super) lanes: Vec<Lane>,
 }
+#[cfg(test)]
 impl Argument<'_> {
     /// Even a zero-length value retains a source expression and exact
     /// formal ID. Source initialization is checked by MIR lowering.
@@ -455,6 +464,7 @@ pub(super) struct HiddenResult<'p> {
     pub(super) capture: Vec<StackSlot>,
     pub(super) destination: Vec<StackSlot>,
 }
+#[cfg(test)]
 impl HiddenResult<'_> {
     pub(super) fn pointer_at(&self, caller_rbp: u64) -> Result<u64, String> {
         if !caller_rbp.is_multiple_of(16) {
@@ -516,6 +526,7 @@ pub(super) enum SiteResult<'p> {
     },
     Hidden(HiddenResult<'p>),
 }
+#[cfg(test)]
 impl SiteResult<'_> {
     pub(super) fn observe_scalar(
         &self,
@@ -640,6 +651,7 @@ fn build_site<'p>(
     })
 }
 
+#[cfg(test)]
 fn visit(
     id: usize,
     edges: &[BTreeSet<usize>],
@@ -672,6 +684,7 @@ fn visit(
     Ok((depth, bytes))
 }
 
+#[cfg(test)]
 #[derive(Debug)]
 struct Catalog<'p> {
     entry: usize,
@@ -680,6 +693,7 @@ struct Catalog<'p> {
     depth: usize,
     chain_bytes: usize,
 }
+#[cfg(test)]
 fn catalog<'p>(program: &'p Program, scratch: &[usize]) -> Result<Catalog<'p>, String> {
     let functions = &program.functions;
     if functions.is_empty() || functions.len() > MAX_FUNCTIONS || scratch.len() != functions.len() {
@@ -754,11 +768,13 @@ fn catalog<'p>(program: &'p Program, scratch: &[usize]) -> Result<Catalog<'p>, S
     })
 }
 
+#[cfg(test)]
 #[derive(Debug)]
 pub(super) struct CopyCallPlan<'p> {
     proof: &'p VerifiedProgram,
     catalog: Catalog<'p>,
 }
+#[cfg(test)]
 impl<'p> CopyCallPlan<'p> {
     pub(super) fn from_proof(
         proof: &'p VerifiedProgram,

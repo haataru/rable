@@ -380,12 +380,12 @@ impl<'p> CopyFrame<'p> {
 /// parameters/calls or a scalar result. The later exact ABI frame supplies
 /// the sole physical layout; only relative local positions are used here.
 #[derive(Debug)]
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-line-report-model"))]
 pub(super) struct SelectedLocals<'p> {
     locals: Vec<CopyRegion<'p>>,
     words: usize,
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-line-report-model"))]
 impl<'p> SelectedLocals<'p> {
     pub(super) fn new(source: &'p Function) -> Result<Self, String> {
         if !source.verified || !source.total || source.locals.len() > MAX_FRAME_WORDS {

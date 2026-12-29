@@ -14,7 +14,7 @@ use super::{
     byte_stdio_lower::{ByteStdioPlan, EffectSite},
     file_prefix_lower::{self as prefix, Action, ReadRole, ReadyBinding},
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-line-report-model"))]
 use rable_logic::LineReportStatusProof;
 #[cfg(any(test, feature = "own-o0-line-model"))]
 use rable_logic::{LineExitProof, REPORT_WRITE_FAILED, VerifiedProgram};
@@ -422,7 +422,7 @@ pub(super) fn close_file(before: u64, raw: u64, after: u64) -> R<bool> {
 #[derive(Clone, Copy, Debug)]
 pub(super) enum LineProfile<'p> {
     Exit(&'p LineExitProof),
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-line-report-model"))]
     Report(&'p LineReportStatusProof),
 }
 #[cfg(any(test, feature = "own-o0-line-model"))]
@@ -441,7 +441,7 @@ pub(super) struct LineAbi<'p> {
 pub(super) fn plan_line<'p>(proof: LineProfile<'p>) -> R<LineAbi<'p>> {
     let (ordinary, report) = match proof {
         LineProfile::Exit(p) => (p.checked_ordinary()?, false),
-        #[cfg(test)]
+        #[cfg(any(test, feature = "own-o0-line-report-model"))]
         LineProfile::Report(p) => (p.checked_ordinary()?, true),
     };
     let entry = rable_mir::freestanding_scalar_entry(ordinary.program(), "main")?;
@@ -545,7 +545,7 @@ pub(super) fn check_line_tuple(words: [u64; 4]) -> R<()> {
 /// A successful report write uses exactly the active extent; a failed write
 /// is terminal and never authorizes emitting later bytes. This returns the
 /// next selected byte and leaves scheduling to the existing model/caller.
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-line-report-model"))]
 pub(super) fn report_byte(words: [u64; 4], offset: usize) -> R<Option<u8>> {
     let [lo, hi, extent, status] = words;
     if extent > 16 || status >= u64::from(REPORT_WRITE_FAILED) || offset > extent as usize {
