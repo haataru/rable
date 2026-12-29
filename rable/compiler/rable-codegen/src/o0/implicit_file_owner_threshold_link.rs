@@ -248,10 +248,10 @@ mod full_effects;
 
 #[cfg(feature = "own-o0-file-buffer-model")]
 pub use full_effects::{
-    OwnO0FileBufferModelPolicy, OwnO0FileBufferModelReport,
+    OwnO0FileBufferModelPolicy, OwnO0FileBufferModelReport, OwnO0PathValidFileBufferLinkedArtifact,
     OwnO0PathValidFileRuntimeCorrespondence, OwnO0RawFileBufferLinkedArtifact,
-    OwnO0RawFileRuntimeCorrespondence, compile_experimental_own_raw_file_buffer_linked,
-    validate_experimental_own_file_buffer,
+    OwnO0RawFileRuntimeCorrespondence, compile_experimental_own_path_valid_file_buffer_linked,
+    compile_experimental_own_raw_file_buffer_linked, validate_experimental_own_file_buffer,
     validate_experimental_own_path_valid_file_buffer_runtime,
     validate_experimental_own_raw_file_buffer_runtime,
 };
