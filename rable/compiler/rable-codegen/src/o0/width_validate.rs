@@ -797,6 +797,125 @@ mod tests {
         }
     }
 
+    /// Actual signed full-word ADD packet, authorized by the original exact source
+    /// overflow proof (no dynamic guard, no truncation). Bind the typed
+    /// source constants and metadata independently before exporting data.
+    #[test]
+    fn exact_original_signed_add_packets_data_for_lean_no_launch() {
+        for (name, ty, bits, min, max) in [
+            ("i8", Ty::I8, 8, i64::from(i8::MIN), i64::from(i8::MAX)),
+            ("i16", Ty::I16, 16, i64::from(i16::MIN), i64::from(i16::MAX)),
+            ("i32", Ty::I32, 32, i64::from(i32::MIN), i64::from(i32::MAX)),
+            ("i64", Ty::I64, 64, i64::MIN, i64::MAX),
+        ] {
+            let initial = min as u64;
+            let right = max as u64;
+            let source = format!(
+                "#[verified] #[total] fn main()->{name} ensures{{result==-1}}{{let a:{name}={min};let b:{name}={max};return a+b;}}"
+            );
+            for (bound, delta) in [(max, 1), (min, -1)] {
+                let overflowing = format!(
+                    "#[verified] #[total] fn main()->{name} ensures{{true}}{{let a:{name}={bound};let b:{name}={delta};return a+b;}}"
+                );
+                let overflow_ast = rable_syntax::parse(&overflowing).unwrap();
+                let overflow_mir = rable_mir::lower(&overflow_ast).unwrap();
+                assert!(
+                    rable_logic::verify(&overflow_mir).verified.is_none(),
+                    "signed overflow accepted as verified"
+                );
+            }
+            let p = proof(&source);
+            let (e, elf) = candidate(&p);
+            let observed = validate_emission(&p, &elf, &e).unwrap();
+            assert_eq!((observed.exit_arg, observed.exit), (u64::MAX, 255));
+            let plan = guard_witness(&p, &e).unwrap();
+            let [region] = plan.guards.as_slice() else {
+                panic!("expected exactly one original checked add");
+            };
+            assert_eq!(region.kind, WidthGuardKind::Add);
+            let [guard] = e.guards.as_slice() else {
+                panic!("expected one emitted arithmetic region");
+            };
+            assert_eq!((guard.start, guard.end), (region.start, region.end));
+            assert!(!guard.machine_guard);
+            assert!(plan.trap_offset.is_none());
+            assert_eq!(region.end - region.start, 13);
+            let [f] = p.program().functions.as_slice() else {
+                panic!("expected single original closed root");
+            };
+            let site = guard.site;
+            let b = &f.blocks[site.block];
+            assert!(matches!(
+                &b.statements[site.statement],
+                Statement::Check { id, kind: CheckKind::Overflow, .. } if *id == site.id
+            ));
+            assert!(p.check_proved(&f.name, site.id));
+            let value = match b.statements.get(site.statement + 1) {
+                Some(Statement::Assign { value, .. }) => value,
+                None => match &b.terminator {
+                    Terminator::Return(value) => value,
+                    _ => panic!("original checked source return absent"),
+                },
+                _ => panic!("original checked add has no adjacent source expression"),
+            };
+            let ExprKind::Binary(BinOp::Add, lhs, rhs) = &value.kind else {
+                panic!("original source add differs");
+            };
+            assert_eq!((&value.ty, &lhs.ty, &rhs.ty), (&ty, &ty, &ty));
+            let (ExprKind::Local(lhs), ExprKind::Local(rhs)) = (&lhs.kind, &rhs.kind) else {
+                panic!("first packet only binds two original local operands");
+            };
+            assert_eq!(f.locals[*lhs].ty, ty);
+            assert_eq!(f.locals[*rhs].ty, ty);
+            assert_ne!(lhs, rhs);
+            let disp = |index: usize| -i32::try_from((index + 1) * 8).unwrap();
+            let scratch = disp(f.locals.len());
+            let op = |opcode: u8, slot: i32| {
+                let mut bytes = vec![0x48, opcode, 0x85];
+                bytes.extend_from_slice(&slot.to_le_bytes());
+                bytes
+            };
+            let at = TEXT + region.start;
+            let mut prep = op(0x8b, disp(*lhs));
+            prep.extend(op(0x89, scratch));
+            prep.extend(op(0x8b, disp(*rhs)));
+            assert_eq!(&elf[at - prep.len()..at], prep.as_slice());
+            let init = |word: u64, slot: i32| {
+                let mut bytes = vec![0x48, 0xb8];
+                bytes.extend_from_slice(&word.to_le_bytes());
+                bytes.extend(op(0x89, slot));
+                bytes
+            };
+            let mut initial_bytes = init(initial, disp(*lhs));
+            initial_bytes.extend(init(right, disp(*rhs)));
+            assert_eq!(
+                &elf[TEXT + plan.block_offsets[site.block]..at - prep.len()],
+                initial_bytes.as_slice(),
+                "actual source-bound signed initialization differs"
+            );
+            let finish = TEXT + region.end;
+            let raw = &elf[at..finish];
+            let bytes = raw.iter().map(u8::to_string).collect::<Vec<_>>().join(" ");
+            println!(
+                "\nOWN_O0_SIGNED_ADD_BRIDGE_V1 {} {} {} {} {} {} {} {} {} {} {} {} {}",
+                bits,
+                0x400000 + at,
+                0x400000 + finish,
+                plan.frame_bytes,
+                f.locals.len(),
+                lhs,
+                rhs,
+                site.block,
+                site.statement,
+                site.id,
+                initial,
+                right,
+                bytes,
+            );
+            assert_eq!(elf[TEXT..], e.bytes);
+        }
+    }
+
     /// Actual full-word SUB packet, authorized by the original exact source
     /// overflow proof (no dynamic guard, no truncation). Bind the typed
     /// source constants and metadata independently before exporting data.

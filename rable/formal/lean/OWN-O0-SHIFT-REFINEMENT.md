@@ -194,3 +194,31 @@ No proof of the Rust verifier, CPU, flags, or whole program is claimed.
 
 Run `bash formal/lean/check-own-o0-unsigned-sub-bridge.sh` (pinned toolchain).
 Prior shift and checked-add proof gates remain mandatory.
+
+
+## Proof-authorized signed checked addition
+
+The same full-word ADD packet is used for signed inputs, still without
+runtime overflow checking. The independent proof assumes each source
+value enters as a canonical 64-bit sign extension. For all i8/i16/i32/i64
+operand pairs, it proves that the machine's modulo-2^64 sum equals
+encoding their mathematical signed sum. Under the original source
+representability condition, that word equals the sign extension of the
+exact source-width result, whose signed interpretation is the mathematical
+sum. Outside admission, source failure and the machine's falling-through
+modulo word are separately characterized. The source verifier soundness,
+other registers, flags, CPU behavior and entire backend are not claimed.
+
+The model-only fixture binds exact original signed minimum and maximum
+operands (both initialized as canonical words) to the original Overflow
+proof, and compares the full result -1 (u64::MAX) through the independent
+model. Both positive and negative signed overflow examples at every
+width are rejected by source verification. The Lean data gate binds the
+same exact 13-byte ADD packet with the signed fixture operand descriptor,
+scratch, and fallthrough. Ten independently altered records per width
+(40 total) must be rejected. Neither signedness nor proof authority is
+inferred from the width-neutral machine opcode.
+
+Run `bash formal/lean/check-own-o0-signed-add-bridge.sh` (pinned toolchain).
+All earlier shift and checked unsigned arithmetic proof gates remain
+mandatory.
