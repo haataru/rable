@@ -787,6 +787,22 @@ pub(super) fn verify(path: &Path, json: bool) -> Result<u8, String> {
     }
 }
 
+// Own-only builds still perform the original source checks and obtain the
+// original proof, but these explicit legacy native routes have no alternate
+// producer. A proof token is not permission to publish an executable.
+#[cfg(all(
+    not(feature = "legacy-cranelift"),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+fn reject_legacy_native(
+    command: &str,
+    _proof: VerifiedSequenceModule,
+    _output: &Path,
+) -> Result<u8, String> {
+    Err(super::backend_cli::legacy_native_unavailable(command))
+}
+
 /// Explicit build route only. Use the same parsed, lowered and proved module
 /// as verification; no reload, proof bypass or fallback to another profile.
 /// Backend eligibility and executable publication are separate checks.
@@ -806,6 +822,22 @@ pub(super) fn build(path: &Path, output: &Path) -> Result<u8, String> {
             failure.describe()
         ),
     })?;
+    #[cfg(feature = "legacy-cranelift")]
+    {
+        build_legacy_typed_sequence(proof, output)
+    }
+    #[cfg(not(feature = "legacy-cranelift"))]
+    {
+        reject_legacy_native("build --profile typed-sequence", proof, output)
+    }
+}
+
+#[cfg(all(
+    feature = "legacy-cranelift",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+fn build_legacy_typed_sequence(proof: VerifiedSequenceModule, output: &Path) -> Result<u8, String> {
     // Multi-function mutation is selected only from the authenticated stored
     // exits. No mutation retains the ordinary composed route; one-kind
     // composed mutation is rejected, and both kinds use model-only publication.
@@ -902,6 +934,22 @@ pub(super) fn build_text(path: &Path, output: &Path) -> Result<u8, String> {
             failure.describe()
         ),
     })?;
+    #[cfg(feature = "legacy-cranelift")]
+    {
+        build_legacy_text(proof, output)
+    }
+    #[cfg(not(feature = "legacy-cranelift"))]
+    {
+        reject_legacy_native("build --profile text", proof, output)
+    }
+}
+
+#[cfg(all(
+    feature = "legacy-cranelift",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+fn build_legacy_text(proof: VerifiedSequenceModule, output: &Path) -> Result<u8, String> {
     let report = rable_codegen::build_text_elf(&proof, output)?;
     println!(
         "built {}: bounded closed text profile; {} complete modeled allocation histories (maximum {} positive growth responses), {} short completed and {} short exhausted histories; modeled ordinary exit {}",
@@ -941,6 +989,22 @@ pub(super) fn build_scoped_loan(path: &Path, output: &Path) -> Result<u8, String
             failure.describe()
         ),
     })?;
+    #[cfg(feature = "legacy-cranelift")]
+    {
+        build_legacy_scoped_loan(proof, output)
+    }
+    #[cfg(not(feature = "legacy-cranelift"))]
+    {
+        reject_legacy_native("build --profile scoped-loan", proof, output)
+    }
+}
+
+#[cfg(all(
+    feature = "legacy-cranelift",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+fn build_legacy_scoped_loan(proof: VerifiedSequenceModule, output: &Path) -> Result<u8, String> {
     let report = rable_codegen::build_scoped_loan_elf(&proof, output)?;
     println!(
         "built {}: scoped-loan profile; {} complete and {} shorter modeled allocation histories (maximum {} positive growth responses); modeled ordinary exit {}",
@@ -968,6 +1032,96 @@ mod tests {
         Block, CallArg, CallDest, CapacityTerm, Effect, Exit, LocalDecl, Op, Operand, OwnerOrigin,
         OwnerRelation, OwnerState, OwnerType, PrefixTerm, ReturnRelation, SequenceFunction,
     };
+
+    #[cfg(all(
+        not(feature = "legacy-cranelift"),
+        target_os = "linux",
+        target_arch = "x86_64"
+    ))]
+    #[test]
+    fn own_only_sequence_builds_check_original_proof_and_never_publish() {
+        type Build = fn(&Path, &Path) -> Result<u8, String>;
+        let vector = r#"
+            #[verified] fn main()->u8 effects [Alloc] ensures{result==157}
+            {let v:Vec<i32>=vec_empty::<i32>();vec_drop(v);return 157;}
+        "#;
+        let text = r#"
+            #[verified] fn main()->u8 effects [Alloc] ensures{result==20 || result==42 || result==43} {
+              let mut v:Vec<u8>=vec_empty::<u8>();
+              let ready:bool=vec_try_reserve(&mut v,2);if ready{}else{vec_drop(v);return 20;}
+              let p0:bool=vec_try_push(&mut v,194);
+              let p1:bool=vec_try_push(&mut v,128);
+              match string_try_from_utf8(v) {
+                Result::<String,Vec<u8>>::Ok(t)=>{let n:u64=string_byte_len(&t);string_drop(t);return 42;},
+                Result::<String,Vec<u8>>::Err(raw)=>{vec_drop(raw);return 43;},
+              }
+            }
+        "#;
+        let loan = r#"
+            #[verified] fn inspect(v:&Vec<u8>) effects [Alloc] ensures{true} {let n:u64=vec_len(v);return;}
+            #[verified] fn main()->u8 effects [Alloc] ensures{result==91}
+            {let values:Vec<u8>=vec_empty::<u8>();inspect(&values);vec_drop(values);return 91;}
+        "#;
+        let routes: [(Build, &str, String, bool); 3] = [
+            (
+                build,
+                vector,
+                vector.replace("result==157", "result==158"),
+                true,
+            ),
+            (
+                build_text,
+                text,
+                text.replace("result==20 || result==42 || result==43", "result==43"),
+                false,
+            ),
+            (
+                build_scoped_loan,
+                loan,
+                loan.replace("result==91", "result==90"),
+                true,
+            ),
+        ];
+        for (compile, source, wrong, checks_output_first) in routes {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("main.rb");
+            let output = dir.path().join("out");
+            std::fs::write(&path, source).unwrap();
+            let result = checked(&path);
+            assert!(result.is_ok());
+            let report = json_report(&path, &result);
+            assert!(report.contains("\"proof_verified\":true"));
+            assert!(report.contains("\"admitted\":false"));
+            let unavailable = compile(&path, &output).unwrap_err();
+            assert!(unavailable.contains("legacy-cranelift"), "{unavailable}");
+            assert!(std::fs::symlink_metadata(&output).is_err());
+
+            std::fs::write(&path, wrong).unwrap();
+            let error = compile(&path, &output).unwrap_err();
+            assert!(error.contains(": refuted:"), "{error}");
+            assert!(!error.contains("legacy-cranelift"), "{error}");
+            assert!(std::fs::symlink_metadata(&output).is_err());
+
+            // Match the existing route's proof/output-check precedence.
+            std::fs::write(&output, b"preserve").unwrap();
+            let error = compile(&path, &output).unwrap_err();
+            if checks_output_first {
+                assert!(error.contains("output already exists"), "{error}");
+            } else {
+                assert!(error.contains(": refuted:"), "{error}");
+            }
+            assert_eq!(std::fs::read(&output).unwrap(), b"preserve");
+
+            std::fs::write(&path, source).unwrap();
+            let error = compile(&path, &output).unwrap_err();
+            if checks_output_first {
+                assert!(error.contains("output already exists"), "{error}");
+            } else {
+                assert!(error.contains("legacy-cranelift"), "{error}");
+            }
+            assert_eq!(std::fs::read(&output).unwrap(), b"preserve");
+        }
+    }
 
     #[test]
     fn loan_profile_identifies_proof_only_result_and_preserves_no_execution() {
