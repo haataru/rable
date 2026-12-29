@@ -61,6 +61,65 @@ caller, original relocation kind/offset/anchor/addend, loader permissions
 and extent. The original File, scalar, bulk and Vector model gates
 and their feature isolation remain unchanged.
 
+## Separate path-valid runtime report (mode001)
+
+The explicit `validate_experimental_own_path_valid_file_buffer_runtime`
+report is a separate closed mode for proof-derived path-valid operations
+with no standalone UTF-8 or bulk operation. It checks the original
+source bounds and abstract basename/finite reply policy. Raw mode000,
+UTF-8 modes and bulk modes reject this entry; no observation-only or raw
+fallback. The existing report APIs retain their respective authorities:
+observation-only has neither runtime fact, explicit raw returns only raw
+facts, explicit path-valid only path-valid facts. There is still no
+path-valid linked artifact or native admission. Raw linked data remains
+limited to the accepted raw mode000.
+
+The original guarded metadata diagnostic 094458b5 showed that all eleven
+normalized raw text relocation site tuples in mode001 exactly equal the
+mode000 site tuples (function, width, offset, kind, section role, addend and
+adjacent original encoded bytes). Every actual site is independently
+checked again. A separate twelfth path-valid body has 21 exact additional
+sites: 16 relative STATE, 2 signed absolute STATE, and 3 signed absolute
+table-role references with zero addends. Mode001 therefore has 326 text
+relocations (230 PC32 / 67 ABS32 / 29 signed ABS32S), twelve functions
+and twelve original unwind references. Mode000 continues to require
+its unchanged closed eleven-function/305-site inventory, no tables.
+
+Three distinct, separately anchored, original read-only switch tables
+are exactly 21 bytes each (63 bytes total), aligned 8/1/1, with exact
+initializer identities from the diagnostic. They must be present in their
+original named sections, have no relocations, and each actual signed
+absolute table site must refer to its original unique section anchor.
+The candidate independently requires the linked read-only section to
+contain the exact original fixed string bytes (14 merged or 15 unmerged)
+followed by checked zero padding to alignment 8 and the three original
+table initializers in their exact original order. Table addresses are
+derived from these distinct bound extents, not imported from the linked
+relocation fields. The entire expected read-only composition is 79 bytes
+(14/15 strings + 2/1 zero padding + 63 tables); the loaded bytes and
+read-only permissions must correspond. Unknown layouts fail closed.
+This strict layout must still be verified in the assigned guarded run;
+metadata alone does not establish linked behavior. STATE/FILES, caller,
+startup, complete runtime instructions and original unwind references
+retain the same exact independent checks. No proof of arbitrary runtime
+semantics or nonexecuted unwind rewrite.
+
+The new ordinary report regression exercises both completed and typed
+missing-open histories on the independent path-valid source and the
+original abstract locally rejected invalid UTF-8 path; no open is invented
+for the latter. It checks explicit raw/path-valid mode rejection and raw
+linked artifact rejection for the path-valid proof. The exact unit
+regression substitutes only in-memory table bytes, table order, padding,
+all three actual table displacement fields, original RELA fields and
+loader permissions, original startup/caller and cross-mode objects.
+No actual user path, release artifact or generated execution is involved.
+
+Exact new guarded no-launch test:
+
+```sh
+cargo +1.100.1 test --locked -p rable-codegen --features own-o0-file-buffer-model --lib -- o0::implicit_file_owner_threshold_link::full_effects::normal::exact_path_valid_file_runtime_correspondence_rejects_table_and_relocation_mutations_no_launch --exact --nocapture --test-threads=1
+```
+
 ## Immutable linked raw File model data
 
 The same explicit `own-o0-file-buffer-model` feature supports
