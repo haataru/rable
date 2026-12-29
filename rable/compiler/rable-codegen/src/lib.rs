@@ -130,6 +130,15 @@ pub use o0::typed_mutation_model::{
     validate_experimental_own_typed_mutation_model,
 };
 #[cfg(all(
+    feature = "own-o0-typed-text-model",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::typed_text_model::{
+    OwnO0TypedTextHistory, OwnO0TypedTextModelReport, OwnO0TypedTextOutcome,
+    validate_experimental_own_typed_text_model,
+};
+#[cfg(all(
     feature = "own-o0-typed-vector-model",
     target_os = "linux",
     target_arch = "x86_64"
@@ -1332,6 +1341,8 @@ mod closed_resource_fixture;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use closed_resource_fixture::{ClosedResourceArtifactReport, build_closed_resource_elf};
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod composed_text_model;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod composed_typed_compare;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]

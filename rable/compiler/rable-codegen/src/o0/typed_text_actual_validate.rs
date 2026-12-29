@@ -3,30 +3,37 @@
 //! runtime, public compiler route, or child execution.
 use super::{
     asm::typed_resource::Target,
-    typed_resource_abi::{
-        FrameEvidence, Phase, TypedAbi, TypedPrimitive as P, TypedProfile, TypedResourceAbi,
-    },
+    typed_resource_abi::{FrameEvidence, Phase, TypedAbi, TypedPrimitive as P, TypedProfile},
     typed_text_loan_emit::{Kind, Operand, Symbol, When},
     typed_text_loan_reloc::Candidate,
-    typed_vector_retained::Retained,
 };
+#[cfg(test)]
+use super::{typed_resource_abi::TypedResourceAbi, typed_vector_retained::Retained};
+use rable_logic::TextMachineConversion;
+#[cfg(test)]
 use rable_logic::{
-    TextMachineConversion, prepare_composed_text_append_layout, prepare_composed_text_graph,
+    prepare_composed_text_append_layout, prepare_composed_text_graph,
     prepare_composed_text_machine_layout, verify_sequence_module,
 };
+#[cfg(test)]
+use rable_mir::owned_sequence as ir;
 use rable_mir::{
     Ty,
-    owned_sequence::{self as ir, LocalKind, OwnerFlavor},
+    owned_sequence::{LocalKind, OwnerFlavor},
 };
 use rable_semantics::{
-    ComposedTypedCallSite, ResourceFixtureAllocation as A, ResourceFixturePrimitive as M,
-    TextAppendAllocation, TextAppendCallSite, TextAppendLinkedSite, TextAppendRoute, TextTypedAbi,
-    TextTypedAppendDecodedObservation, TextTypedAppendFixturePlan, TextTypedConversion,
-    TextTypedConversionSite, TextTypedEvent, TextTypedFixtureFrame, TextTypedFixturePlan,
-    TextTypedFlavor, TextTypedMarkerSite, TextTypedOwner, TextTypedPhase, TextTypedUtf8CallSite,
-    TypedSampleCallSite, TypedSampleCopy, model_closed_text_append_elf,
+    ComposedTypedCallSite, ResourceFixturePrimitive as M, TextAppendCallSite, TextAppendLinkedSite,
+    TextTypedAbi, TextTypedAppendFixturePlan, TextTypedConversion, TextTypedConversionSite,
+    TextTypedFixtureFrame, TextTypedFixturePlan, TextTypedFlavor, TextTypedMarkerSite,
+    TextTypedOwner, TextTypedPhase, TextTypedUtf8CallSite, TypedSampleCallSite, TypedSampleCopy,
+};
+#[cfg(test)]
+use rable_semantics::{
+    ResourceFixtureAllocation as A, TextAppendAllocation, TextAppendRoute,
+    TextTypedAppendDecodedObservation, TextTypedEvent, model_closed_text_append_elf,
     model_closed_text_typed_elf,
 };
+#[cfg(test)]
 const FUEL: u64 = 5_000_000;
 type R<T> = Result<T, String>;
 fn err(s: &str) -> String {
@@ -99,7 +106,7 @@ fn ordinary(p: P) -> R<M> {
 
 /// Bind original exact source conversion metadata, packed owner roles and all
 /// actual emitted offsets. TextAppend uses separate linked call sidecar.
-fn descriptor(c: &Candidate<'_, '_>) -> R<TextTypedAppendFixturePlan> {
+pub(super) fn descriptor(c: &Candidate<'_, '_>) -> R<TextTypedAppendFixturePlan> {
     let abi = c.abi();
     c.check(abi)?;
     let (entry, growth, events, depth, activations) = match abi.profile() {
@@ -378,6 +385,7 @@ fn descriptor(c: &Candidate<'_, '_>) -> R<TextTypedAppendFixturePlan> {
 /// Fixed independently known append outcomes, actual source/dest bytes,
 /// boundary refusal without runtime, no-growth and allocation denial preserve
 /// prior data, source and all unrelated peer allocations.
+#[cfg(test)]
 fn append_literal(case: usize, s: &[A], actual: &TextTypedAppendDecodedObservation) -> R<()> {
     let normal = if case == 2 { 44 } else { 42 };
     let status = match s {
@@ -627,5 +635,6 @@ fn actual_own_o0_text_and_append_all_original_histories_no_launch() {
     assert_eq!(count, 66);
 }
 
+#[cfg(test)]
 #[path = "typed_text_fixed_smoke.rs"]
 mod fixed_smoke;
