@@ -48,8 +48,8 @@ def decode (raw : List Nat) (b : AddBinding) : Option AddBinding :=
 theorem decode_sound (raw : List Nat) (b : AddBinding)
     (h : decode raw b = some b) : raw = packetBytes b ∧ b.valid := by
   by_cases good : raw = packetBytes b ∧ b.valid
-  BUL≤T exact good
-  BUL≤T simp [decode,good] at h
+  · exact good
+  · simp [decode,good] at h
 
 theorem decode_length (raw : List Nat) (b : AddBinding)
     (h : decode raw b = some b) : raw.length = packetLength := by
@@ -61,7 +61,7 @@ theorem width_modulus_le (w : Width) : 2^bits w ≤ (2^64 : Nat) := by
 
 -- Independent exact mathematical checked source operation.
 def sourceAdd (w : Width) (x y : BitVec (bits w)) : Option Int :=
-  FixedBitwiseModel.checkedUnsignedAdd (bits w) (Int.ofNat x.toNat) (Int.ofNat y.toNat)
+  FixedBitwiseModel.checkedUnsignedAdd (bits w) ((x.toNat : Int)) ((y.toNat : Int))
 
 theorem narrow_modulus_le (w : Width) (narrow : bits w < 64) :
     2^bits w ≤ (2^32 : Nat) := by
@@ -69,23 +69,23 @@ theorem narrow_modulus_le (w : Width) (narrow : bits w < 64) :
 
 theorem source_add_exact (w : Width) (x y : BitVec (bits w)) :
     sourceAdd w x y =
-      if x.toNat+y.toNat < 2^bits w then some (Int.ofNat (x.toNat+y.toNat)) else none := by
+      if x.toNat+y.toNat < 2^bits w then some (((x.toNat+y.toNat : Nat) : Int)) else none := by
   have hx := FixedBitwiseModel.unsigned_range x
   have hy := FixedBitwiseModel.unsigned_range y
-  have hs : FixedBitwiseModel.FitsUnsigned (bits w) (Int.ofNat x.toNat + Int.ofNat y.toNat) ↔
+  have hs : FixedBitwiseModel.FitsUnsigned (bits w) ((x.toNat : Int) + (y.toNat : Int)) ↔
       x.toNat+y.toNat < 2^bits w := by
     unfold FixedBitwiseModel.FitsUnsigned
     omega
-  change FixedBitwiseModel.FitsUnsigned (bits w) (Int.ofNat x.toNat) at hx
-  change FixedBitwiseModel.FitsUnsigned (bits w) (Int.ofNat y.toNat) at hy
-  simp [sourceAdd,FixedBitwiseModel.checkedUnsignedAdd,hx,hy,hs,Int.natCast_add]
+  change FixedBitwiseModel.FitsUnsigned (bits w) ((x.toNat : Int)) at hx
+  change FixedBitwiseModel.FitsUnsigned (bits w) ((y.toNat : Int)) at hy
+  simp only [sourceAdd,FixedBitwiseModel.checkedUnsignedAdd,hx,hy,hs,Int.natCast_add,true_and]
 
 theorem overflow_not_admitted (w : Width) (x y : BitVec (bits w)) :
     sourceAdd w x y = none ↔ 2^bits w ≤ x.toNat+y.toNat := by
   rw [source_add_exact]
   by_cases h : x.toNat+y.toNat < 2^bits w
-  BUL≤T simp [h]; omega
-  BUL≤T simp [h]; omega
+  · simp [h] <;> omega
+  · simp [h] <;> omega
 
 -- ADD r64,r64 returns the low 64 bits, regardless of source width.
 -- No flags, other registers, or subsequent control flow are claimed.
@@ -104,14 +104,14 @@ theorem machine_exact (b : AddBinding) (x y : BitVec (bits b.width)) (oldRcx : N
 -- full machine word is the exact sum, with no truncation/repair needed.
 theorem admitted_refines (b : AddBinding) (x y : BitVec (bits b.width)) (oldRcx : Nat)
     (h : x.toNat+y.toNat < 2^bits b.width) :
-    sourceAdd b.width x y = some (Int.ofNat (x.toNat+y.toNat)) ∧
+    sourceAdd b.width x y = some (((x.toNat+y.toNat : Nat) : Int)) ∧
     runMicro b y.toNat oldRcx x.toNat =
       .next b.finish ⟨x.toNat+y.toNat,y.toNat⟩ := by
   have bound := width_modulus_le b.width
   have h64 : x.toNat+y.toNat < (2^64 : Nat) := Nat.lt_of_lt_of_le h bound
   constructor
-  BUL≤T simp [source_add_exact,h]
-  BUL≤T rw [machine_exact,Nat.mod_eq_of_lt h64]
+  · simp [source_add_exact,h]
+  · rw [machine_exact,Nat.mod_eq_of_lt h64]
 
 -- Overflow is a SOURCE failure, not a machine branch. For narrow words,
 -- the unrestricted machine result can even be noncanonical.
@@ -135,17 +135,17 @@ theorem full_overflow_wrap (b : AddBinding) (x y : BitVec (bits b.width))
       .next b.finish ⟨x.toNat+y.toNat-2^64,y.toNat⟩ := by
   have hx := x.isLt
   have hy := y.isLt
-  rw [full] at hx hy h
+  have bound : 2^bits b.width = (2^64 : Nat) := congrArg (fun n : Nat => 2^n) full
   have upper : x.toNat+y.toNat-2^64 < 2^64 := by omega
   have sum : x.toNat+y.toNat = (x.toNat+y.toNat-2^64)+2^64 := by omega
   constructor
-  BUL≤T apply (overflow_not_admitted b.width x y).2
-    simpa [full] using h
-  BUL≤T rw [machine_exact]
-    congr 2
-    calc
-      (x.toNat+y.toNat)%2^64 = ((x.toNat+y.toNat-2^64)+2^64)%2^64 := congrArg (fun n => n%2^64) sum
-      _ = x.toNat+y.toNat-2^64 := by simp [Nat.add_mod,Nat.mod_eq_of_lt upper]
+  · apply (overflow_not_admitted b.width x y).2
+    exact h
+  · have wrap : (x.toNat+y.toNat)%2^64 = x.toNat+y.toNat-2^64 := by
+      calc
+        (x.toNat+y.toNat)%2^64 = ((x.toNat+y.toNat-2^64)+2^64)%2^64 := congrArg (fun n => n%2^64) sum
+        _ = x.toNat+y.toNat-2^64 := by rw [Nat.add_mod_right,Nat.mod_eq_of_lt upper]
+    rw [machine_exact,wrap]
 
 def runBytes (raw : List Nat) (b : AddBinding) (x y : BitVec (bits b.width)) (oldRcx : Nat) : Option Outcome :=
   if (decode raw b).isSome then some (runMicro b y.toNat oldRcx x.toNat) else none
@@ -153,7 +153,7 @@ def runBytes (raw : List Nat) (b : AddBinding) (x y : BitVec (bits b.width)) (ol
 theorem decoded_packet_refines_source (raw : List Nat) (b : AddBinding)
     (decoded : decode raw b = some b) (x y : BitVec (bits b.width)) (oldRcx : Nat)
     (admitted : x.toNat+y.toNat < 2^bits b.width) :
-    sourceAdd b.width x y = some (Int.ofNat (x.toNat+y.toNat)) ∧
+    sourceAdd b.width x y = some (((x.toNat+y.toNat : Nat) : Int)) ∧
     runBytes raw b x y oldRcx = some (.next b.finish ⟨x.toNat+y.toNat,y.toNat⟩) := by
   have localProof := admitted_refines b x y oldRcx admitted
   exact ⟨localProof.1,by simp [runBytes,decoded,localProof.2]⟩
@@ -171,7 +171,7 @@ def dispAt (raw : List Nat) (i : Nat) : Option Disp32 := do
 def parseRecord (input : String) : Option (List Nat × AddBinding) := do
   if input.length > 512 then none else
     match input.trim.splitOn " " with
-    | "OWN_O0_UNSIG≠D_ADD_BRIDGE_V1" :: fields =>
+    | "OWN_O0_UNSIGNED_ADD_BRIDGE_V1" :: fields =>
       let numbers <- fields.mapM String.toNat?
       match numbers with
       | width :: start :: finish :: frame :: locals :: lhs :: rhs :: block :: statement :: checkId :: leftWord :: rightWord :: raw =>
@@ -182,8 +182,14 @@ def parseRecord (input : String) : Option (List Nat × AddBinding) := do
             block < 256 ∧ statement < 16384 ∧ checkId < 4294967296 ∧
             leftWord+2 = 2^bits w ∧ rightWord = 1 then
           let scratchDisp <- dispAt raw 6
-          pure (raw, { width := w, start := Int.ofNat start, finish := Int.ofNat finish,
-            scratch := -(Int.ofNat ((locals+1)*8)), frameBytes := Int.ofNat frame, scratchDisp })
+          pure (raw, {
+            width := w
+            start := Int.ofNat start
+            finish := Int.ofNat finish
+            scratch := -(Int.ofNat ((locals+1)*8))
+            frameBytes := Int.ofNat frame
+            scratchDisp
+          })
         else none
       | _ => none
     | _ => none
@@ -197,13 +203,13 @@ theorem accepted_record_refines (input : String) (raw : List Nat) (b : AddBindin
     (parsed : parseRecord input = some (raw,b)) (accepted : acceptRecord input = true)
     (x y : BitVec (bits b.width)) (oldRcx : Nat)
     (admitted : x.toNat+y.toNat < 2^bits b.width) :
-    sourceAdd b.width x y = some (Int.ofNat (x.toNat+y.toNat)) ∧
+    sourceAdd b.width x y = some (((x.toNat+y.toNat : Nat) : Int)) ∧
     runBytes raw b x y oldRcx = some (.next b.finish ⟨x.toNat+y.toNat,y.toNat⟩) := by
   have a : (decode raw b).isSome = true := by simpa [acceptRecord,parsed] using accepted
   have h : decode raw b = some b := by
     by_cases good : raw = packetBytes b ∧ b.valid
-    BUL≤T simp [decode,good]
-    BUL≤T simp [decode,good] at a
+    · simp [decode,good]
+    · simp [decode,good] at a
   exact decoded_packet_refines_source raw b h x y oldRcx admitted
 
 end OwnO0UnsignedAddRefinement
