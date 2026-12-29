@@ -449,106 +449,108 @@ impl<'p> Candidate<'p> {
     }
     pub(super) fn model_view(&self) -> R<ModelView<'_, 'p>> {
         self.check_bytes()?;
-        Ok(ModelView { candidate: self })
-    }
-    fn check_corpus(&self) -> R<ModelCounts> {
-        let view = self.model_view()?;
-        let ranges = view
-            .binding()
-            .functions
-            .iter()
-            .filter_map(|(&identity, range)| match identity {
-                Identity::Local(id) => Some((id, (range.start, range.end))),
-                _ => None,
-            })
-            .collect::<BTreeMap<_, _>>();
-        let mut budget = ModelBudget::new(&view)?;
-        let mut nested_calls = 0usize;
-        let mut backedges = 0usize;
-        let mut read_exhaustions = 0usize;
-        let mut write_exhaustions = 0usize;
-        let mut zero_progress = 0usize;
-        let mut write_errors = 0usize;
-        use rable_semantics::bounded_multi_line_reference::Stop;
-        for index in 0..view.cases().len() {
-            let case = view.case(index)?;
-            let fuel = budget.before(&case)?;
-            let row = case.source();
-            let proof = case.view().proof();
-            let original = case.view().manifest();
-            let source = super::stream_source_trace::observe(
-                proof,
-                &row.schedule.reads,
-                &row.schedule.writes,
-            )?;
-            let (closure, stack) = super::conditional_copy_project::project_stream(
-                &original.companion,
-                &source,
-                &ranges,
-            )?;
-            // One model CPU, exact linked bytes. On schedule exhaustion the
-            // nested checker must already have finished every preceding
-            // source activity before the outer typed error may be classified.
-            let actual = rable_semantics::model_repeated_own_stream_copy_elf(
-                case.view().bytes(),
-                fuel,
-                original.original.observer.clone(),
-                case.reads(),
-                case.writes(),
-                &closure,
-                &stack,
-            );
-            let outer = actual.as_ref().map(|a| &a.stream);
-            let accepted = case.compare_outer(outer).map_err(|why| {
-                format!(
-                    "original Stream13 row {} ({}): {why}",
-                    case.index(),
-                    row.name
-                )
-            })?;
-            if let Ok(ref value) = actual {
-                if value.closure.roots != source.roots.len() {
-                    return Err(err("actual callback count differs from source"));
-                }
-                nested_calls = nested_calls
-                    .checked_add(value.closure.nested_calls)
-                    .ok_or_else(|| err("actual nested count overflow"))?;
-                backedges = backedges
-                    .checked_add(value.closure.backedges)
-                    .ok_or_else(|| err("actual backedge count overflow"))?;
-            }
-            budget.account(&case, accepted)?;
-            // Each class is recorded only after the actual retained model and
-            // exact source prefix have passed the original comparator.
-            match row.stop {
-                Stop::IncompleteRead => read_exhaustions += 1,
-                Stop::IncompleteWrite => write_exhaustions += 1,
-                Stop::ZeroProgress => zero_progress += 1,
-                Stop::WriteError => write_errors += 1,
-                _ => {}
-            }
-        }
-        budget.finish(&view)?;
-        let (tested, work, complete, write_failures, incomplete) = budget.totals();
-        if incomplete != read_exhaustions + write_exhaustions
-            || write_failures != zero_progress + write_errors
-        {
-            return Err(err("exact source/model completion classes differ"));
-        }
-        Ok(ModelCounts {
-            tested,
-            work,
-            complete,
-            write_failures,
-            incomplete,
-            nested_calls,
-            backedges,
-            read_exhaustions,
-            write_exhaustions,
-            zero_progress,
-            write_errors,
+        Ok(ModelView {
+            origin: ModelOrigin::Retained(self),
         })
     }
+    fn check_corpus(&self) -> R<ModelCounts> {
+        check_corpus(&self.model_view()?)
+    }
+}
+
+// One exact corpus comparator shared by the retained-file gate and the
+// sealed in-memory replay. Both views bind the same original proof, exact
+// immutable caller/runtime bytes and source-derived schedule inventory.
+fn check_corpus(view: &ModelView<'_, '_>) -> R<ModelCounts> {
+    let ranges = view
+        .binding()
+        .functions
+        .iter()
+        .filter_map(|(&identity, range)| match identity {
+            Identity::Local(id) => Some((id, (range.start, range.end))),
+            _ => None,
+        })
+        .collect::<BTreeMap<_, _>>();
+    let mut budget = ModelBudget::new(view)?;
+    let mut nested_calls = 0usize;
+    let mut backedges = 0usize;
+    let mut read_exhaustions = 0usize;
+    let mut write_exhaustions = 0usize;
+    let mut zero_progress = 0usize;
+    let mut write_errors = 0usize;
+    use rable_semantics::bounded_multi_line_reference::Stop;
+    for index in 0..view.cases().len() {
+        let case = view.case(index)?;
+        let fuel = budget.before(&case)?;
+        let row = case.source();
+        let proof = case.view().proof();
+        let original = case.view().manifest();
+        let source =
+            super::stream_source_trace::observe(proof, &row.schedule.reads, &row.schedule.writes)?;
+        let (closure, stack) =
+            super::conditional_copy_project::project_stream(&original.companion, &source, &ranges)?;
+        // One model CPU, exact linked bytes. On schedule exhaustion the
+        // nested checker must already have finished every preceding
+        // source activity before the outer typed error may be classified.
+        let actual = rable_semantics::model_repeated_own_stream_copy_elf(
+            case.view().bytes(),
+            fuel,
+            original.original.observer.clone(),
+            case.reads(),
+            case.writes(),
+            &closure,
+            &stack,
+        );
+        let outer = actual.as_ref().map(|a| &a.stream);
+        let accepted = case.compare_outer(outer).map_err(|why| {
+            format!(
+                "original Stream13 row {} ({}): {why}",
+                case.index(),
+                row.name
+            )
+        })?;
+        if let Ok(ref value) = actual {
+            if value.closure.roots != source.roots.len() {
+                return Err(err("actual callback count differs from source"));
+            }
+            nested_calls = nested_calls
+                .checked_add(value.closure.nested_calls)
+                .ok_or_else(|| err("actual nested count overflow"))?;
+            backedges = backedges
+                .checked_add(value.closure.backedges)
+                .ok_or_else(|| err("actual backedge count overflow"))?;
+        }
+        budget.account(&case, accepted)?;
+        // Each class is recorded only after the actual retained model and
+        // exact source prefix have passed the original comparator.
+        match row.stop {
+            Stop::IncompleteRead => read_exhaustions += 1,
+            Stop::IncompleteWrite => write_exhaustions += 1,
+            Stop::ZeroProgress => zero_progress += 1,
+            Stop::WriteError => write_errors += 1,
+            _ => {}
+        }
+    }
+    budget.finish(view)?;
+    let (tested, work, complete, write_failures, incomplete) = budget.totals();
+    if incomplete != read_exhaustions + write_exhaustions
+        || write_failures != zero_progress + write_errors
+    {
+        return Err(err("exact source/model completion classes differ"));
+    }
+    Ok(ModelCounts {
+        tested,
+        work,
+        complete,
+        write_failures,
+        incomplete,
+        nested_calls,
+        backedges,
+        read_exhaustions,
+        write_exhaustions,
+        zero_progress,
+        write_errors,
+    })
 }
 
 /// Model evidence only, never a native executable capability.
@@ -614,7 +616,13 @@ fn checked_model_candidate(
             "original held byte runtime support map differs",
         )));
     }
-    let report = OwnO0StreamReportModelReport {
+    let report = report_from_counts(stats);
+    Ok((candidate, report))
+}
+
+#[cfg(feature = "own-o0-stream-report-model")]
+fn report_from_counts(stats: ModelCounts) -> OwnO0StreamReportModelReport {
+    OwnO0StreamReportModelReport {
         modeled_cases: stats.tested,
         modeled_complete_cases: stats.complete,
         modeled_write_failure_cases: stats.write_failures,
@@ -626,8 +634,7 @@ fn checked_model_candidate(
         charged_model_work: stats.work,
         modeled_nested_calls: stats.nested_calls,
         modeled_backedges: stats.backedges,
-    };
-    Ok((candidate, report))
+    }
 }
 
 /// Explicit retained proof-bound StreamReport model-only route. The original
@@ -688,7 +695,8 @@ impl OwnO0StreamReportLinkedArtifact<'_> {
     /// Reconstruct the original proof/object manifest, rederive byte runtime
     /// provenance from its retained support object, recheck all linked call
     /// targets and exact bodies, and compare the entire readback and finite
-    /// modeled report. Does not grant new execution authority.
+    /// modeled report by independent replay of the exact full corpus. No
+    /// relink or new execution authority is granted.
     pub fn check_binding(
         &self,
         proof: &VerifiedStreamTransition,
@@ -704,7 +712,7 @@ impl OwnO0StreamReportLinkedArtifact<'_> {
                     "retained stream proof, whole image or model report differs",
                 ));
             }
-            self.object.recheck()?;
+            let fresh = self.object.rechecked_manifest()?;
             let runtime = runtime_text(&self.support)?;
             if bind_linked(&self.bytes, self.object.manifest(), &runtime)? != self.binding {
                 return Err(err("retained stream linked function binding differs"));
@@ -725,8 +733,8 @@ impl OwnO0StreamReportLinkedArtifact<'_> {
                 }
             }
             // Source-derived classes must remain exact. The modeled work
-            // and nested-call/backedge totals are preserved by the sealed
-            // report, not inflated by an inferred source-only estimate.
+            // and nested-call/backedge totals must additionally match
+            // independent decoded replay below, not a seal or estimate.
             if r.modeled_cases != original.corpus.cases.len()
                 || !(original.bounds.original_base..=original.bounds.max_cases)
                     .contains(&r.modeled_cases)
@@ -741,6 +749,23 @@ impl OwnO0StreamReportLinkedArtifact<'_> {
             {
                 return Err(err(
                     "retained stream report source classes or work bound differs",
+                ));
+            }
+            // Reuse the freshly reconstructed original manifest (including
+            // the unchanged per-case/work/deadline limits) to replay every
+            // actual source/decoded row on the exact sealed bytes. A new
+            // time window belongs only to this independent complete check;
+            // no budget is reset between its individual rows.
+            let replay = SealedReplay {
+                manifest: fresh,
+                runtime,
+                binding: self.binding.clone(),
+                bytes: &self.bytes,
+            };
+            let replayed = report_from_counts(check_corpus(&ModelView::replay(&replay))?);
+            if &replayed != r {
+                return Err(err(
+                    "retained stream full decoded report differs from replay",
                 ));
             }
             Ok(())
@@ -780,27 +805,86 @@ pub fn compile_experimental_own_stream_report_linked<'p>(
     Ok(artifact)
 }
 
-/// Read-only same-retained-image projection. Its constructor is private to
-/// the held candidate, so the source-to-PC adapter cannot accept an
-/// arbitrary ELF, proof or substitute range. No path or execution handle.
+/// Private in-memory replay from the existing artifact, never an externally
+/// provided object, schedule, runtime or path. The reconstructed manifest
+/// has passed the same original proof/object audit.
+#[cfg(feature = "own-o0-stream-report-model")]
+struct SealedReplay<'a, 'p> {
+    manifest: Manifest<'p>,
+    runtime: BTreeMap<Identity, Vec<u8>>,
+    binding: BindingPlan,
+    bytes: &'a [u8],
+}
+#[cfg(feature = "own-o0-stream-report-model")]
+impl<'a, 'p> ModelView<'a, 'p> {
+    fn replay(replay: &'a SealedReplay<'a, 'p>) -> Self {
+        Self {
+            origin: ModelOrigin::Replay(replay),
+        }
+    }
+}
+#[derive(Clone, Copy)]
+enum ModelOrigin<'a, 'p> {
+    Retained(&'a Candidate<'p>),
+    #[cfg(feature = "own-o0-stream-report-model")]
+    Replay(&'a SealedReplay<'a, 'p>),
+}
+impl ModelOrigin<'_, '_> {
+    fn same(&self, other: &ModelOrigin<'_, '_>) -> bool {
+        match (self, other) {
+            (Self::Retained(a), ModelOrigin::Retained(b)) => std::ptr::eq(*a, *b),
+            #[cfg(feature = "own-o0-stream-report-model")]
+            (Self::Replay(a), ModelOrigin::Replay(b)) => std::ptr::eq(*a, *b),
+            #[cfg(feature = "own-o0-stream-report-model")]
+            _ => false,
+        }
+    }
+}
+/// Read-only original source/image projection. Its two private constructors
+/// preserve origin identity in every case and accounting operation. Neither
+/// exposes a path or execution handle.
 pub(super) struct ModelView<'a, 'p> {
-    candidate: &'a Candidate<'p>,
+    origin: ModelOrigin<'a, 'p>,
 }
 impl<'a, 'p> ModelView<'a, 'p> {
     pub(super) fn proof(&self) -> &'p VerifiedStreamTransition {
-        self.candidate.object.proof()
+        match self.origin {
+            ModelOrigin::Retained(candidate) => candidate.object.proof(),
+            #[cfg(feature = "own-o0-stream-report-model")]
+            ModelOrigin::Replay(replay) => replay.manifest.original.proof,
+        }
     }
     pub(super) fn manifest(&self) -> &'a Manifest<'p> {
-        self.candidate.object.manifest()
+        match self.origin {
+            ModelOrigin::Retained(candidate) => candidate.object.manifest(),
+            #[cfg(feature = "own-o0-stream-report-model")]
+            ModelOrigin::Replay(replay) => &replay.manifest,
+        }
     }
     pub(super) fn binding(&self) -> &'a BindingPlan {
-        &self.candidate.binding
+        match self.origin {
+            ModelOrigin::Retained(candidate) => &candidate.binding,
+            #[cfg(feature = "own-o0-stream-report-model")]
+            ModelOrigin::Replay(replay) => &replay.binding,
+        }
     }
     pub(super) fn bytes(&self) -> &'a [u8] {
-        &self.candidate.held.bytes
+        match self.origin {
+            ModelOrigin::Retained(candidate) => &candidate.held.bytes,
+            #[cfg(feature = "own-o0-stream-report-model")]
+            ModelOrigin::Replay(replay) => replay.bytes,
+        }
     }
     pub(super) fn check(&self) -> R<()> {
-        self.candidate.check_bytes()?;
+        match self.origin {
+            ModelOrigin::Retained(candidate) => candidate.check_bytes()?,
+            #[cfg(feature = "own-o0-stream-report-model")]
+            ModelOrigin::Replay(replay) => {
+                if bind_linked(replay.bytes, &replay.manifest, &replay.runtime)? != replay.binding {
+                    return Err(err("sealed replay linked function binding differs"));
+                }
+            }
+        }
         if self.manifest().original.bounds.deadline_secs
             != super::stream_model_corpus::VALIDATION_SECONDS
         {
@@ -843,7 +927,7 @@ impl<'a, 'p> ModelView<'a, 'p> {
             .collect::<R<Vec<_>>>()?;
         Ok(CaseView {
             view: ModelView {
-                candidate: self.candidate,
+                origin: self.origin,
             },
             index,
             source,
@@ -869,7 +953,7 @@ pub(super) enum CaseKind {
     Incomplete,
 }
 pub(super) struct CaseAccounting<'a, 'p> {
-    candidate: &'a Candidate<'p>,
+    origin: ModelOrigin<'a, 'p>,
     index: usize,
     kind: CaseKind,
     work: u64,
@@ -956,7 +1040,7 @@ impl<'a, 'p> CaseView<'a, 'p> {
                     prefix,
                 )?;
                 CaseAccounting {
-                    candidate: self.view.candidate,
+                    origin: self.view.origin,
                     index: self.index,
                     kind: CaseKind::Incomplete,
                     work: bounds.per_case_fuel,
@@ -981,7 +1065,7 @@ impl<'a, 'p> CaseView<'a, 'p> {
                     actual,
                 )?;
                 CaseAccounting {
-                    candidate: self.view.candidate,
+                    origin: self.view.origin,
                     index: self.index,
                     kind: if matches!(stop, Stop::ZeroProgress | Stop::WriteError) {
                         CaseKind::WriteFailure
@@ -1002,7 +1086,7 @@ impl<'a, 'p> CaseView<'a, 'p> {
 /// Accounting only; cannot grant linked/native success. Retain the original
 /// per-case, total-work and deadline budgets and exact corpus order.
 pub(super) struct ModelBudget<'a, 'p> {
-    candidate: &'a Candidate<'p>,
+    origin: ModelOrigin<'a, 'p>,
     tested: usize,
     work: u64,
     complete: usize,
@@ -1013,7 +1097,7 @@ impl<'a, 'p> ModelBudget<'a, 'p> {
     pub(super) fn new(view: &ModelView<'a, 'p>) -> R<Self> {
         view.check()?;
         Ok(Self {
-            candidate: view.candidate,
+            origin: view.origin,
             tested: 0,
             work: 0,
             complete: 0,
@@ -1033,7 +1117,7 @@ impl<'a, 'p> ModelBudget<'a, 'p> {
     pub(super) fn before(&self, case: &CaseView<'_, '_>) -> R<u64> {
         case.view.check()?;
         let bounds = case.view.manifest().original.bounds;
-        if !std::ptr::eq(case.view.candidate, self.candidate)
+        if !case.view.origin.same(&self.origin)
             || case.index != self.tested
             || self.tested >= bounds.max_cases
             || self
@@ -1053,7 +1137,7 @@ impl<'a, 'p> ModelBudget<'a, 'p> {
         accounting: CaseAccounting<'a, 'p>,
     ) -> R<()> {
         let per_case = self.before(case)?;
-        if !std::ptr::eq(accounting.candidate, self.candidate)
+        if !accounting.origin.same(&self.origin)
             || accounting.index != case.index
             || accounting.work > per_case
             || accounting.kind == CaseKind::Incomplete && accounting.work != per_case
@@ -1072,7 +1156,7 @@ impl<'a, 'p> ModelBudget<'a, 'p> {
     pub(super) fn finish(&self, view: &ModelView<'_, '_>) -> R<()> {
         view.check()?;
         let bounds = view.manifest().original.bounds;
-        if !std::ptr::eq(view.candidate, self.candidate)
+        if !view.origin.same(&self.origin)
             || self.tested != view.cases().len()
             || self.tested != self.complete + self.failures + self.incomplete
             || self.tested < bounds.original_base
@@ -1168,6 +1252,72 @@ mod tests {
         a.support[0] ^= 1;
         assert!(a.check_binding(&p).is_err());
         a.support[0] ^= 1;
+        assert!(a.check_binding(&p).is_ok());
+
+        // The previous source-count-only seal could not independently
+        // authenticate these telemetry totals. Both private report copies
+        // now agree, the original source classification is untouched, and
+        // binding must reject specifically because decoded replay differs.
+        let original = a.report.clone();
+        a.report.modeled_nested_calls += 1;
+        a.report.modeled_backedges += 1;
+        if a.report.charged_model_work < super::super::stream_model_corpus::TOTAL_MODEL_WORK {
+            a.report.charged_model_work += 1;
+        } else {
+            a.report.charged_model_work -= 1;
+        }
+        a.report_seal = a.report.clone();
+        assert!(
+            matches!(a.check_binding(&p), Err(super::super::experimental::OwnO0Error::BindingRejected(why)) if why.contains("full decoded report differs from replay"))
+        );
+        a.report = original.clone();
+        a.report_seal = original.clone();
+
+        // Make the stored source row and both report classifications agree
+        // on a false incomplete-read outcome. The fresh original source
+        // catalogue must reject even these mutually agreeing copies.
+        use rable_semantics::bounded_multi_line_reference::Stop;
+        let index = a
+            .object
+            .manifest()
+            .original
+            .corpus
+            .cases
+            .iter()
+            .position(|row| row.stop == Stop::EmptyEof)
+            .unwrap();
+        let old_stop = a
+            .object
+            .test_replace_source_stop(index, Stop::IncompleteRead);
+        for report in [&mut a.report, &mut a.report_seal] {
+            report.modeled_complete_cases -= 1;
+            report.modeled_incomplete_cases += 1;
+            report.modeled_incomplete_read_cases += 1;
+        }
+        assert!(
+            matches!(a.check_binding(&p), Err(super::super::experimental::OwnO0Error::BindingRejected(why)) if why.contains("manifest differs from fresh original"))
+        );
+        a.object.test_replace_source_stop(index, old_stop);
+        a.report = original.clone();
+        a.report_seal = original;
+
+        // Exercise the new exact in-memory view itself with a locally
+        // corrupted row while the linked byte image is unchanged. The
+        // original row interpreter in the shared corpus replay (not merely
+        // the retained object comparison) must refuse this source evidence.
+        let mut fresh = a.object.rechecked_manifest().unwrap();
+        fresh.original.corpus.cases[index].stop = Stop::IncompleteRead;
+        let replay = SealedReplay {
+            manifest: fresh,
+            runtime: runtime_text(&a.support).unwrap(),
+            binding: a.binding.clone(),
+            bytes: &a.bytes,
+        };
+        assert!(
+            check_corpus(&ModelView::replay(&replay))
+                .unwrap_err()
+                .contains("source corpus reference differs")
+        );
         assert!(a.check_binding(&p).is_ok());
     }
     #[test]

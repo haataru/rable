@@ -82,6 +82,12 @@ impl<'p> Candidate<'p> {
         self.recipe
     }
     pub(super) fn recheck(&self) -> R<()> {
+        self.rechecked_manifest().map(|_| ())
+    }
+    // Fresh original manifest with a fresh original finite validation
+    // deadline. Every old source row and encoded object field is still
+    // checked exactly; the timestamp itself is not evidence.
+    pub(super) fn rechecked_manifest(&self) -> R<Manifest<'p>> {
         let fresh = manifest::prepare(self.proof())?;
         let original = &self.manifest;
         if !std::ptr::eq(fresh.original.proof, original.original.proof)
@@ -111,7 +117,16 @@ impl<'p> Candidate<'p> {
                 "retained source/object manifest differs from fresh original",
             ));
         }
-        audit_object(&self.object, &fresh)
+        audit_object(&self.object, &fresh)?;
+        Ok(fresh)
+    }
+    #[cfg(all(test, feature = "own-o0-stream-report-model"))]
+    pub(super) fn test_replace_source_stop(
+        &mut self,
+        index: usize,
+        stop: rable_semantics::bounded_multi_line_reference::Stop,
+    ) -> rable_semantics::bounded_multi_line_reference::Stop {
+        std::mem::replace(&mut self.manifest.original.corpus.cases[index].stop, stop)
     }
     #[cfg(test)]
     pub(super) fn require_linked_model(&self) -> R<()> {
