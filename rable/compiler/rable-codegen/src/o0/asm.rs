@@ -177,11 +177,11 @@ pub(super) struct RelocatableFunction {
     frame: FrameLayout,
     calls: Vec<CallSite>,
 }
-#[cfg(test)]
 impl RelocatableFunction {
     pub(super) fn identity(&self) -> FunctionId {
         self.identity
     }
+    #[cfg(test)]
     pub(super) fn bytes(&self) -> &[u8] {
         &self.text
     }
