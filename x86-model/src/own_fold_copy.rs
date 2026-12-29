@@ -603,17 +603,16 @@ impl<'p> Watch<'p> {
                     }
                     _ => {}
                 }
-                if let Some(d) = f.local_writes.get(&off) {
-                    if i.mnemonic() != M::Mov
+                if let Some(d) = f.local_writes.get(&off)
+                    && (i.mnemonic() != M::Mov
                         || i.op0_kind() != K::Memory
                         || i.op1_kind() != K::Register
                         || i.memory_base() != R::RBP
                         || i.memory_index() != R::None
                         || i.memory_displacement64() as i64 != i64::from(*d)
-                        || Cpu::width(&i, 0)? != 8
-                    {
-                        return err("own fold Copy static local write differs");
-                    }
+                        || Cpu::width(&i, 0)? != 8)
+                {
+                    return err("own fold Copy static local write differs");
                 }
                 if f.hidden_stores.contains_key(&off)
                     && (i.mnemonic() != M::Mov
