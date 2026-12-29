@@ -388,8 +388,8 @@ fn caller_object(plan: &FilePrefixPlan) -> Result<(Vec<u8>, Vec<TextBinding>), S
     buffer_link::validate_object(&bytes, &imports, &["rable_main"].into())?;
     let targets = imports.into_iter().map(str::to_owned).collect();
     let text = capture_text(&bytes, &[("rable_main".to_owned(), true)].into(), &targets)?;
-    let calls = &text.first().ok_or("missing captured prefix caller")?.calls;
-    let count = |symbol| calls.iter().filter(|call| call.target == symbol).count();
+    let binding = text.first().ok_or("missing captured prefix caller")?;
+    let count = |symbol| binding.call_count(symbol);
     let reads = count(runtime_function(FILE_READ).0);
     if count(HELPER) != 1
         || count(runtime_function(READ).0) != plan.limit as usize

@@ -49,6 +49,14 @@ pub(super) struct TextBinding {
     bytes: Vec<u8>,
     calls: Vec<CallBinding>,
 }
+impl TextBinding {
+    pub(super) fn call_count(&self, symbol: &str) -> usize {
+        self.calls
+            .iter()
+            .filter(|call| call.target == symbol)
+            .count()
+    }
+}
 
 pub(super) fn capture_text(
     object: &[u8],
