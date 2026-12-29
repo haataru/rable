@@ -291,7 +291,7 @@ pub(super) fn validate_narrow_heap_runtime(bytes: &[u8], set: bool) -> Result<()
 
 /// Reuse the exact original fixed-tier validator; there is no new runtime
 /// implementation or user-selected marker. Call only with a sealed source tier.
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-typed-heap-map-model"))]
 pub(super) fn validate_tier_heap_runtime(
     bytes: &[u8],
     tier: HeapMapRuntimeTier,

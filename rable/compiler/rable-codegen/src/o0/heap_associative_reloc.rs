@@ -275,12 +275,12 @@ impl<'p> HeapAssociativeObject<'p> {
 
 /// The exact original runtime mode marker expected by a sealed caller.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-typed-heap-map-model"))]
 pub(super) enum RuntimeMarker {
     Map(Option<u64>),
     Set,
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-typed-heap-map-model"))]
 pub(super) fn bind_fixed_heap_caller(
     image: &[u8],
     text: &[u8],
@@ -300,6 +300,10 @@ pub(super) fn bind_fixed_heap_caller(
         || !file.is_64()
         || !file.is_little_endian()
         || file.dynamic_symbols().next().is_some()
+        || [".interp", ".dynamic", ".dynsym", ".dynstr"]
+            .iter()
+            .any(|name| file.section_by_name(name).is_some())
+        || file.sections().any(|s| s.relocations().next().is_some())
     {
         return Err(err("linked static ELF container differs"));
     }
@@ -307,7 +311,7 @@ pub(super) fn bind_fixed_heap_caller(
     // Map versus Set has a disjoint insertion symbol and marker.
     let mut ranges = BTreeMap::new();
     let mut symbols = BTreeMap::new();
-    let mut names = BTreeSet::from(["rable_main"]);
+    let mut names = BTreeSet::from(["_start", "rable_main"]);
     for h in H::ALL {
         if h.signature(set).is_some() {
             names.insert(h.name());
@@ -399,6 +403,16 @@ pub(super) fn bind_fixed_heap_caller(
         _ => return Err(err("linked collection mode marker inventory differs")),
     }
     let (base, actual) = symbols["rable_main"];
+    let (entry, startup) = symbols["_start"];
+    let displacement = i32::try_from(i128::from(base) - i128::from(entry) - 5)
+        .map_err(|_| err("fixed startup call span differs"))?;
+    let mut expected_startup = [
+        0xe8, 0, 0, 0, 0, 0x48, 0x89, 0xc7, 0xb8, 0x3c, 0, 0, 0, 0x0f, 0x05, 0x0f, 0x0b,
+    ];
+    expected_startup[1..5].copy_from_slice(&displacement.to_le_bytes());
+    if entry != file.entry() || startup != expected_startup {
+        return Err(err("linked original startup bytes or entry differs"));
+    }
     let mut expected = text.to_vec();
     if actual.len() != expected.len() {
         return Err(err("linked exact caller extent differs"));

@@ -15,6 +15,7 @@ own-o0-scalar-stream-model = ["own-o0-effects-experimental"]
 own-o0-file-buffer-model = ["own-o0-effects-experimental"]
 own-o0-typed-vector-model = ["own-o0-effects-experimental"]
 own-o0-typed-mutation-model = ["own-o0-typed-vector-model"]
+own-o0-typed-heap-map-model = ["own-o0-effects-experimental"]
 
 [dependencies]
 rable-mir = { path = "../rable-mir" }

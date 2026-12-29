@@ -1,11 +1,16 @@
-//! Linked own O0 Map fixture gate. Only original fixed corpus, compiler-owned
+//! Linked own O0 Map private retained image. Original source, compiler-owned
 //! tier-matched runtime, one retained non-executable inode across all source
 //! proof and independent actual x86 model histories. Never launch an ELF.
-use super::{wide_map_abi::Proof, wide_map_reloc::WideMapObject};
+#[cfg(test)]
+use super::wide_map_abi::Proof;
+use super::wide_map_reloc::WideMapObject;
+#[cfg(test)]
 use crate::buffer_link::{
     HeapMapRuntimeTier as Runtime, compile_heap_map_runtime_tier, compile_heap_set_runtime,
 };
+#[cfg(test)]
 use object_reader::{Object, ObjectSection, ObjectSymbol, read::elf::ElfFile64};
+#[cfg(test)]
 use rable_logic::heap_map_proof;
 use std::{
     fs::{self, File, OpenOptions},
@@ -14,7 +19,7 @@ use std::{
 };
 type R<T> = Result<T, String>;
 fn err(s: &str) -> String {
-    format!("own O0 fixed wide Map actual: {s}")
+    format!("own O0 retained Map actual: {s}")
 }
 fn io(e: std::io::Error) -> String {
     e.to_string()
@@ -22,17 +27,17 @@ fn io(e: std::io::Error) -> String {
 const O_NOFOLLOW: i32 = 0o400000;
 const O_DIRECTORY: i32 = 0o200000;
 const IMAGE_LIMIT: u64 = 16 * 1024 * 1024;
-struct Retained {
+pub(super) struct Retained {
     directory: tempfile::TempDir,
     dir: File,
     path: PathBuf,
     file: File,
-    bytes: Vec<u8>,
+    pub(super) bytes: Vec<u8>,
     id: (u64, u64, u32),
     dir_id: (u64, u64, u32),
 }
 impl Retained {
-    fn link(c: &WideMapObject<'_>, runtime: &[u8]) -> R<Self> {
+    pub(super) fn link(c: &WideMapObject<'_>, runtime: &[u8]) -> R<Self> {
         c.validate_fixed_runtime(runtime)?;
         let directory = tempfile::Builder::new()
             .permissions(fs::Permissions::from_mode(0o700))
@@ -79,7 +84,7 @@ impl Retained {
         a.check()?;
         Ok(a)
     }
-    fn check(&self) -> R<()> {
+    pub(super) fn check(&self) -> R<()> {
         let named_dir = fs::symlink_metadata(self.directory.path()).map_err(io)?;
         let held_dir = self.dir.metadata().map_err(io)?;
         let named = fs::symlink_metadata(&self.path).map_err(io)?;
@@ -108,6 +113,20 @@ impl Retained {
         }
         Ok(())
     }
+    #[cfg(feature = "own-o0-typed-heap-map-model")]
+    pub(super) fn finish(self) -> R<()> {
+        self.check()?;
+        let Self {
+            directory,
+            file,
+            dir,
+            ..
+        } = self;
+        drop(file);
+        drop(dir);
+        directory.close().map_err(io)
+    }
+    #[cfg(test)]
     fn check_mutations(&self, c: &WideMapObject<'_>) -> R<()> {
         let file = ElfFile64::<object_reader::Endianness>::parse(self.bytes.as_slice())
             .map_err(|why| err(&why.to_string()))?;
@@ -158,7 +177,8 @@ impl Retained {
         if field >= end {
             return Err(err("mutated call outside caller"));
         }
-        let mut indices = vec![start, field];
+        let (startup, _) = symbol_range("_start")?;
+        let mut indices = vec![start, field, startup + 8];
         if let Some(marker) = c.runtime().marker {
             let (a, b) = symbol_range("rable_map_tier")?;
             if b - a != 8 || self.bytes[a..b] != marker.to_le_bytes() {
@@ -263,6 +283,6 @@ fn exact_own_o0_wide_map_all_original_tiered_and_typed_linked_histories_without_
     );
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 #[path = "wide_map_fixed_smoke.rs"]
 mod fixed_smoke;
