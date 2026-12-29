@@ -9,6 +9,8 @@ use super::{
 use crate::o0::{
     file_prefix_companion::Candidate as CheckedCompanion, file_prefix_reloc::caller_part,
 };
+#[cfg(feature = "own-o0-prefix-model")]
+use crate::{OwnO0Error, o0::file_prefix_reloc::CallerPart};
 use rable_logic::{
     file_prefix_composite::{CompositeReturn, VerifiedFilePrefixComposite},
     file_prefix_composite_reference::CompositeCompletion,
@@ -42,6 +44,10 @@ struct Candidate<'p> {
     path: PathBuf,
     device: u64,
     inode: u64,
+    #[cfg(feature = "own-o0-prefix-model")]
+    caller: CallerPart<'p>,
+    #[cfg(feature = "own-o0-prefix-model")]
+    helper: CheckedCompanion<'p>,
 }
 impl<'p> Candidate<'p> {
     fn new(proof: &'p VerifiedFilePrefixComposite) -> R<Self> {
@@ -87,6 +93,10 @@ impl<'p> Candidate<'p> {
             path,
             device: meta.dev(),
             inode: meta.ino(),
+            #[cfg(feature = "own-o0-prefix-model")]
+            caller,
+            #[cfg(feature = "own-o0-prefix-model")]
+            helper,
         };
         result.check_bytes()?;
         Ok(result)
@@ -453,6 +463,47 @@ impl OwnO0FilePrefixModelReport<'_> {
     }
 }
 
+/// Shared full model gate: never link, decode or account for a second
+/// image to construct the report/artifact. The input is only model data.
+#[cfg(feature = "own-o0-prefix-model")]
+fn checked_model_candidate<'p>(
+    proof: &'p VerifiedFilePrefixComposite,
+    input: Option<&[u8]>,
+) -> Result<(Candidate<'p>, OwnO0FilePrefixModelReport<'p>), OwnO0Error> {
+    let n = check(proof).map_err(OwnO0Error::RouteRejected)?.limit;
+    let rows = corpus::for_scratch(n, input).map_err(OwnO0Error::RouteRejected)?;
+    let candidate = Candidate::new(proof).map_err(OwnO0Error::RouteRejected)?;
+    let mut accounting = preflight(&candidate)
+        .map_err(OwnO0Error::ModelRejected)?
+        .accounting;
+    let mut expected = None;
+    for case in &rows {
+        let matched = accounting
+            .complete(&candidate, case)
+            .map_err(OwnO0Error::ModelRejected)?;
+        if expected.is_some_and(|prior| prior != matched.exit) {
+            return Err(OwnO0Error::ModelRejected(err(
+                "supplied input partition status differs",
+            )));
+        }
+        expected = Some(matched.exit);
+    }
+    candidate
+        .check_bytes()
+        .map_err(OwnO0Error::BindingRejected)?;
+    let result = OwnO0FilePrefixModelReport {
+        proof,
+        accounting,
+        input_exit: expected
+            .ok_or_else(|| OwnO0Error::ModelRejected(err("missing supplied input observation")))?,
+        input_partitions: rows.len(),
+    };
+    result
+        .check_binding(proof)
+        .map_err(OwnO0Error::BindingRejected)?;
+    Ok((candidate, result))
+}
+
 /// Model-only explicit own backend route. The input is simulated
 /// `input.txt` contents (None means missing), never a filesystem path.
 /// Complete original proof rows, negative policies and fixed scratch rows
@@ -463,28 +514,125 @@ pub fn verify_experimental_own_file_prefix_model<'p>(
     proof: &'p VerifiedFilePrefixComposite,
     input: Option<&[u8]>,
 ) -> R<OwnO0FilePrefixModelReport<'p>> {
-    let n = check(proof)?.limit;
-    // Reject unsupported data before constructing private candidate.
-    let rows = corpus::for_scratch(n, input)?;
-    let candidate = Candidate::new(proof)?;
-    let mut accounting = preflight(&candidate)?.accounting;
-    let mut expected = None;
-    for case in &rows {
-        let matched = accounting.complete(&candidate, case)?;
-        if expected.is_some_and(|prior| prior != matched.exit) {
-            return Err(err("supplied input partition status differs"));
-        }
-        expected = Some(matched.exit);
+    // Preserve the existing report-only signature and diagnostic strings.
+    checked_model_candidate(proof, input)
+        .map(|(_, report)| report)
+        .map_err(|why| match why {
+            OwnO0Error::RouteRejected(s)
+            | OwnO0Error::ModelRejected(s)
+            | OwnO0Error::BindingRejected(s) => s,
+        })
+}
+
+/// Immutable, finite-model-checked linked image. This is data only: it is
+/// neither a NativeReady marker nor permission to publish or execute.
+/// The actual input is not embedded in code, and the reported observations
+/// do not claim equivalence for all possible byte values or I/O schedules.
+#[cfg(feature = "own-o0-prefix-model")]
+pub struct OwnO0FilePrefixLinkedArtifact<'p> {
+    report: OwnO0FilePrefixModelReport<'p>,
+    caller: CallerPart<'p>,
+    helper: CheckedCompanion<'p>,
+    bytes: Box<[u8]>,
+    // Exact independent whole-file readback after all model observations.
+    // Keep a bounded byte-for-byte seal, not a collision-prone fingerprint.
+    readback: Box<[u8]>,
+}
+#[cfg(feature = "own-o0-prefix-model")]
+impl std::fmt::Debug for OwnO0FilePrefixLinkedArtifact<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OwnO0FilePrefixLinkedArtifact")
+            .field("byte_len", &self.bytes.len())
+            .field("complete_cases", &self.report.complete_cases())
+            .field("input_exit", &self.report.input_exit())
+            .finish_non_exhaustive()
     }
-    candidate.check_bytes()?;
-    let result = OwnO0FilePrefixModelReport {
-        proof,
-        accounting,
-        input_exit: expected.ok_or_else(|| err("missing supplied input observation"))?,
-        input_partitions: rows.len(),
+}
+#[cfg(feature = "own-o0-prefix-model")]
+impl<'p> OwnO0FilePrefixLinkedArtifact<'p> {
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+    pub fn report(&self) -> &OwnO0FilePrefixModelReport<'p> {
+        &self.report
+    }
+    /// Recheck the retained source-bound caller, companion and exact linked
+    /// image. No filesystem path, runtime input or detached proof is accepted.
+    pub fn check_binding(&self, proof: &VerifiedFilePrefixComposite) -> Result<(), OwnO0Error> {
+        let check = || -> R<()> {
+            self.report.check_binding(proof)?;
+            if self.bytes != self.readback
+                || !std::ptr::eq(self.caller.proof(), proof)
+                || self.caller.selected() != self.helper.selected()
+            {
+                return Err(err(
+                    "retained whole image or original object binding differs",
+                ));
+            }
+            self.caller.recheck()?;
+            let targets = self
+                .caller
+                .imports()
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect();
+            let captures = capture_text(
+                self.caller.object(),
+                &[("rable_main".to_owned(), true)].into(),
+                &targets,
+            )?;
+            bind_text(&self.bytes, &captures)?;
+            self.helper.audit_linked_image(proof, &self.bytes)?;
+            Ok(())
+        };
+        check().map_err(OwnO0Error::BindingRejected)
+    }
+}
+
+/// Produce the same linked image validated by the complete original model
+/// gate, all negative rows and the supplied simulated input partitions.
+/// The existing fixed runtime and startup linker are used, not Cranelift
+/// caller/helper generation. No fallback or public output path is offered.
+#[cfg(feature = "own-o0-prefix-model")]
+pub fn compile_experimental_own_file_prefix_linked<'p>(
+    proof: &'p VerifiedFilePrefixComposite,
+    input: Option<&[u8]>,
+) -> Result<OwnO0FilePrefixLinkedArtifact<'p>, OwnO0Error> {
+    let (candidate, report) = checked_model_candidate(proof, input)?;
+    // Compare the final original 0400 image independently, then consume
+    // the private temporary directory. Never return a path or a handle that
+    // could be converted into a NativeReady marker.
+    candidate
+        .check_bytes()
+        .map_err(OwnO0Error::BindingRejected)?;
+    let readback = read_image(&candidate.path).map_err(OwnO0Error::BindingRejected)?;
+    candidate
+        .check_bytes()
+        .map_err(OwnO0Error::BindingRejected)?;
+    if readback != candidate.bytes {
+        return Err(OwnO0Error::BindingRejected(err(
+            "final whole image readback differs",
+        )));
+    }
+    let Candidate {
+        caller,
+        helper,
+        bytes,
+        directory,
+        ..
+    } = candidate;
+    directory
+        .close()
+        .map_err(|why| OwnO0Error::BindingRejected(format!("own prefix private cleanup: {why}")))?;
+    let artifact = OwnO0FilePrefixLinkedArtifact {
+        report,
+        caller,
+        helper,
+        bytes: bytes.into_boxed_slice(),
+        readback: readback.into_boxed_slice(),
     };
-    result.check_binding(proof)?;
-    Ok(result)
+    artifact.check_binding(proof)?;
+    Ok(artifact)
 }
 
 #[cfg(test)]
@@ -538,5 +686,48 @@ mod tests {
         }
         assert!(exact_decoder_error("read at 0x1234 (Syscall)", "read"));
         assert!(!exact_decoder_error("fuel exhausted", "read"));
+    }
+    #[cfg(feature = "own-o0-prefix-model")]
+    #[test]
+    fn exact_linked_artifact_rejects_internal_changed_bytes_even_with_same_report() {
+        let a = include_str!(
+            "../../../rable-mir/tests/fixtures/file-prefix/acquire-prefix-draft.rb.txt"
+        );
+        let b = include_str!(
+            "../../../rable-mir/tests/fixtures/file-prefix/composite-entry-draft.rb.txt"
+        );
+        let original =
+            check_file_prefix_composite_source(&rable_syntax::parse(&format!("{a}\n{b}")).unwrap())
+                .unwrap();
+        let proof = verify_file_prefix_composite(&original).unwrap();
+        let mut artifact =
+            compile_experimental_own_file_prefix_linked(&proof, Some(b"AB")).unwrap();
+        assert!(artifact.check_binding(&proof).is_ok());
+        let last = artifact.bytes.len() - 1;
+        artifact.bytes[last] ^= 1;
+        assert!(matches!(
+            artifact.check_binding(&proof),
+            Err(OwnO0Error::BindingRejected(_))
+        ));
+        artifact.bytes[last] ^= 1;
+        assert!(artifact.check_binding(&proof).is_ok());
+        // Even a coordinated byte/readback substitution cannot alter the
+        // admitted linked caller text and survive independent object audit.
+        use object_reader::{Object, ObjectSection, ObjectSymbol, read::elf::ElfFile64};
+        let elf = ElfFile64::<object_reader::Endianness>::parse(artifact.bytes()).unwrap();
+        let main = elf
+            .symbols()
+            .find(|f| f.name() == Ok("rable_main"))
+            .unwrap();
+        let section = elf.section_by_index(main.section_index().unwrap()).unwrap();
+        let at =
+            usize::try_from(section.file_range().unwrap().0 + main.address() - section.address())
+                .unwrap();
+        artifact.bytes[at] ^= 1;
+        artifact.readback[at] ^= 1;
+        assert!(matches!(
+            artifact.check_binding(&proof),
+            Err(OwnO0Error::BindingRejected(_))
+        ));
     }
 }

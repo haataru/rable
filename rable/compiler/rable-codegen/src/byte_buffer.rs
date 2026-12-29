@@ -15,7 +15,8 @@ mod file_prefix_composite_fixture;
 pub use file_prefix_composite_fixture::{FilePrefixArtifactReport, build_file_prefix_elf};
 #[cfg(feature = "own-o0-prefix-model")]
 pub use file_prefix_composite_fixture::{
-    OwnO0FilePrefixModelReport, verify_experimental_own_file_prefix_model,
+    OwnO0FilePrefixLinkedArtifact, OwnO0FilePrefixModelReport,
+    compile_experimental_own_file_prefix_linked, verify_experimental_own_file_prefix_model,
 };
 mod file_fold_fixture;
 pub use file_fold_fixture::{

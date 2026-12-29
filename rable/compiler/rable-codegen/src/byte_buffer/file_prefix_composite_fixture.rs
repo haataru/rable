@@ -738,7 +738,10 @@ impl PreparedFixture<'_> {
 #[path = "file_prefix_own_model.rs"]
 mod own_model;
 #[cfg(feature = "own-o0-prefix-model")]
-pub use own_model::{OwnO0FilePrefixModelReport, verify_experimental_own_file_prefix_model};
+pub use own_model::{
+    OwnO0FilePrefixLinkedArtifact, OwnO0FilePrefixModelReport,
+    compile_experimental_own_file_prefix_linked, verify_experimental_own_file_prefix_model,
+};
 
 #[path = "file_prefix_composite_compare.rs"]
 mod compare;
