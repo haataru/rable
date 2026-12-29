@@ -364,3 +364,6 @@ fn actual_own_o0_original_bulk_stream_fixed_rows_no_launch() {
 
 #[path = "implicit_bulk_stream_fixed_smoke.rs"]
 mod fixed_smoke;
+
+#[path = "implicit_bulk_owner_cutpoints.rs"]
+mod owner_cutpoints;
