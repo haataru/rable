@@ -435,7 +435,7 @@ pub(super) fn compare_linked_data(
     image: &[u8],
 ) -> R<Counts> {
     caller.bind_caller_only(proof, image)?;
-    let entry = crate::pure_byte_io::helper_entry(image)?;
+    let entry = crate::native_helper_symbol::helper_entry(image)?;
     let plan = prepare(Source::Report(proof))?;
     let abi = plan_line(LineProfile::Report(proof))?;
     let (cases, want) = corpus(&plan)?;
