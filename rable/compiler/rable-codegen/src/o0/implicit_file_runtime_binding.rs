@@ -1,5 +1,5 @@
-//! Exact original raw and path-valid FileBuffer runtime correspondence.
-//! Only compiler-owned modes000 and001, with separate closed inventories.
+//! Exact original raw, path-valid and standalone UTF-8 FileBuffer runtime correspondence.
+//! Only compiler-owned modes000,001,100, with separate closed inventories.
 //! No external runtime selection, user path, execution or publication.
 use super::fixed_runtime_image::{
     Load, bind_startup, bytes_at, elf_flags, loads, mapped, section_anchor,
@@ -44,24 +44,33 @@ mod sites;
 enum Mode {
     Raw,
     PathValid,
+    Utf8Valid,
 }
 impl Mode {
-    fn path_valid(self) -> bool {
-        self == Self::PathValid
+    fn has_tables(self) -> bool {
+        self != Self::Raw
+    }
+    fn extra(self) -> Option<&'static FunctionSites> {
+        match self {
+            Self::Raw => None,
+            Self::PathValid => Some(&sites::PATH_VALID),
+            Self::Utf8Valid => Some(&sites::UTF8_VALID),
+        }
     }
     fn text_count(self) -> usize {
-        sites::RAW.len() + usize::from(self.path_valid())
+        sites::RAW.len() + usize::from(self.has_tables())
     }
     fn reloc_counts(self) -> (usize, usize, usize) {
         match self {
             Self::Raw => (214, 67, 24),
-            Self::PathValid => (230, 67, 29),
+            Self::PathValid | Self::Utf8Valid => (230, 67, 29),
         }
     }
     fn unwind_extent(self) -> u64 {
         match self {
             Self::Raw => 384,
             Self::PathValid => 400,
+            Self::Utf8Valid => 424,
         }
     }
 }
@@ -85,6 +94,24 @@ pub struct OwnO0RawFileRuntimeCorrespondence {
 /// original compiler-owned path-valid runtime can produce these facts.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct OwnO0PathValidFileRuntimeCorrespondence {
+    pub functions: usize,
+    pub relative_text: usize,
+    pub absolute_text: usize,
+    pub signed_absolute_text: usize,
+    pub state_bytes: u64,
+    pub files_bytes: u64,
+    pub original_string_bytes: usize,
+    pub linked_string_bytes: usize,
+    pub original_unwind_references: usize,
+    pub table_bytes: usize,
+    pub linked_rodata_bytes: usize,
+    pub alignment_padding_bytes: usize,
+}
+
+/// Mode100 adds standalone UTF-8 validation with its own immutable table
+/// roles and distinct original text/relocation catalog.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct OwnO0Utf8FileRuntimeCorrespondence {
     pub functions: usize,
     pub relative_text: usize,
     pub absolute_text: usize,
@@ -204,13 +231,20 @@ const TABLES: [(&str, u64, [u8; 21]); 3] = [
 ];
 
 fn original_tables<'a>(file: &Elf<'a>, mode: Mode) -> R<Vec<Table<'a>>> {
-    if !mode.path_valid() {
+    if !mode.has_tables() {
         return Ok(vec![]);
     }
     let mut tables = Vec::new();
-    for (name, align, expected) in TABLES {
+    for (path_name, align, expected) in TABLES {
+        let name = match mode {
+            Mode::PathValid => path_name.to_owned(),
+            Mode::Utf8Valid => {
+                path_name.replace("rable_file_path_valid", "rable_buffer_utf8_valid")
+            }
+            Mode::Raw => return Err(err("unexpected raw readonly table role")),
+        };
         let sec = file
-            .section_by_name(name)
+            .section_by_name(&name)
             .ok_or_else(|| err("original fixed path table absent"))?;
         let original = sec.data().map_err(|why| why.to_string())?;
         if sec.kind() != SectionKind::ReadOnlyData
@@ -236,8 +270,8 @@ fn original_tables<'a>(file: &Elf<'a>, mode: Mode) -> R<Vec<Table<'a>>> {
 fn original_runtime(bytes: &[u8], mode: Mode) -> R<FixedRuntime<'_>> {
     let mut names: BTreeSet<_> = crate::buffer_link::FUNCTIONS.map(|(n, _)| n).into();
     names.extend(crate::buffer_link::FILE_FUNCTIONS.map(|(n, _)| n));
-    if mode.path_valid() {
-        names.insert(crate::buffer_link::PATH_VALID_FUNCTION.0);
+    if let Some(extra) = mode.extra() {
+        names.insert(extra.0);
     }
     crate::buffer_link::validate_object(bytes, &BTreeSet::new(), &names)?;
     let file = Elf::parse(bytes).map_err(|why| why.to_string())?;
@@ -288,10 +322,7 @@ fn original_runtime(bytes: &[u8], mode: Mode) -> R<FixedRuntime<'_>> {
         .map(|(table, role)| Ok((section_anchor(&file, table.section)?, role)))
         .collect::<R<Vec<_>>>()?;
     let mut text = BTreeMap::new();
-    for &(name, len, expected) in sites::RAW
-        .iter()
-        .chain(mode.path_valid().then_some(&sites::PATH_VALID))
-    {
+    for &(name, len, expected) in sites::RAW.iter().chain(mode.extra()) {
         let mut found = file.symbols().filter(|s| s.name() == Ok(name));
         let s = found
             .next()
@@ -351,7 +382,7 @@ fn original_runtime(bytes: &[u8], mode: Mode) -> R<FixedRuntime<'_>> {
                 || !(at..end).all(|n| occupied.insert(n))
                 || (anchor == Anchor::Strings && (r_type != ABS32 || !matches!(r.addend(), 0 | 1)))
                 || (matches!(anchor, Anchor::Table0 | Anchor::Table1 | Anchor::Table2)
-                    && (!mode.path_valid() || r_type != ABS32S || r.addend() != 0))
+                    && (!mode.has_tables() || r_type != ABS32S || r.addend() != 0))
             {
                 return Err(err("unsupported or overlapping raw File relocation"));
             }
@@ -474,7 +505,7 @@ struct ReadOnlyBinding {
 }
 
 // Original mergeable strings are independently bound by byte identity.
-// Mode001 additionally requires a closed composition of the three exact
+// Modes001/100 additionally requires a closed composition of the three exact
 // original readonly tables; only the compiler-owned original order,
 // alignments and zero padding, no arbitrary relocation-supplied pointer.
 fn bind_readonly(
@@ -483,7 +514,7 @@ fn bind_readonly(
     base: u64,
     string_data: &[u8],
 ) -> R<ReadOnlyBinding> {
-    if !mode.path_valid() {
+    if !mode.has_tables() {
         let (empty, nonempty) = if string_data == raw.strings {
             (
                 base,
@@ -591,6 +622,29 @@ pub(super) fn bind_path_valid_file_runtime(
     })
 }
 
+/// Separate explicit compiler-created mode100 object only. No raw fallback.
+pub(super) fn bind_utf8_file_runtime(
+    runtime: &[u8],
+    image: &[u8],
+) -> R<OwnO0Utf8FileRuntimeCorrespondence> {
+    let facts = bind_fixed_file_runtime(runtime, image, Mode::Utf8Valid)?;
+    let r = facts.common;
+    Ok(OwnO0Utf8FileRuntimeCorrespondence {
+        functions: r.functions,
+        relative_text: r.relative_text,
+        absolute_text: r.absolute_text,
+        signed_absolute_text: r.signed_absolute_text,
+        state_bytes: r.state_bytes,
+        files_bytes: r.files_bytes,
+        original_string_bytes: r.original_string_bytes,
+        linked_string_bytes: r.linked_string_bytes,
+        original_unwind_references: r.original_unwind_references,
+        table_bytes: facts.table_bytes,
+        linked_rodata_bytes: facts.linked_rodata_bytes,
+        alignment_padding_bytes: facts.alignment_padding_bytes,
+    })
+}
+
 fn bind_fixed_file_runtime(runtime: &[u8], image: &[u8], mode: Mode) -> R<FixedCorrespondence> {
     let raw = original_runtime(runtime, mode)?;
     bind_startup(image)?;
@@ -635,7 +689,7 @@ fn bind_fixed_file_runtime(runtime: &[u8], image: &[u8], mode: Mode) -> R<FixedC
         .section_by_name(".rodata")
         .ok_or_else(|| err("linked string data absent"))?;
     let string_data = strings.data().map_err(|why| why.to_string())?;
-    let valid_rodata_shape = if mode.path_valid() {
+    let valid_rodata_shape = if mode.has_tables() {
         elf_flags(strings.flags(), 2)
             && strings.kind() == SectionKind::ReadOnlyData
             && strings.align() == 8

@@ -6,10 +6,11 @@
 //! Normal-library proof binding and source-derived abstract basename role.
 //! No fixture text, host path input or generated process.
 use rable_codegen::{
-    OwnO0Error, OwnO0FileBufferModelPolicy, compile_experimental_own_raw_file_buffer_linked,
-    validate_experimental_own_file_buffer,
+    OwnO0Error, OwnO0FileBufferModelPolicy, compile_experimental_own_path_valid_file_buffer_linked,
+    compile_experimental_own_raw_file_buffer_linked, validate_experimental_own_file_buffer,
     validate_experimental_own_path_valid_file_buffer_runtime,
     validate_experimental_own_raw_file_buffer_runtime,
+    validate_experimental_own_utf8_file_buffer_runtime,
 };
 use rable_logic::VerifiedFileBuffer;
 use rable_semantics::{
@@ -536,4 +537,403 @@ fn normal_library_path_valid_runtime_report_is_exact_and_never_raw_fallback() {
         compile_experimental_own_raw_file_buffer_linked(&strict, response),
         Err(OwnO0Error::RouteRejected(_))
     ));
+}
+
+#[test]
+fn normal_library_path_valid_file_linked_artifact_preserves_exact_source_and_typed_pending() {
+    use ResourceFixtureAllocation::Available;
+    let first = proof(b"q7", 4);
+    let second = proof(b"r8", 4);
+    let response = full(FileReadPolicy::Data(255), FileClosePolicy::Closed);
+    let a =
+        compile_experimental_own_path_valid_file_buffer_linked(&first, response.clone()).unwrap();
+    let b =
+        compile_experimental_own_path_valid_file_buffer_linked(&second, response.clone()).unwrap();
+    assert_eq!(&a.bytes()[..4], b"\x7fELF");
+    assert_eq!(&b.bytes()[..4], b"\x7fELF");
+    assert_ne!(a.bytes(), b.bytes());
+    a.check_binding(&first, &response).unwrap();
+    b.check_binding(&second, &response).unwrap();
+    assert!(a.check_binding(&first.clone(), &response).is_err());
+    assert!(a.check_binding(&second, &response).is_err());
+    assert!(
+        a.check_binding(
+            &first,
+            &full(FileReadPolicy::Data(0), FileClosePolicy::Closed)
+        )
+        .is_err()
+    );
+
+    let ordinary =
+        validate_experimental_own_path_valid_file_buffer_runtime(&first, response.clone()).unwrap();
+    assert_eq!(a.report().source_history(), ordinary.source_history());
+    assert_eq!(a.report().compared_events(), ordinary.compared_events());
+    assert_eq!(
+        a.report().path_valid_runtime_correspondence(),
+        ordinary.path_valid_runtime_correspondence()
+    );
+    let facts = a.report().path_valid_runtime_correspondence().unwrap();
+    assert_eq!(
+        (
+            facts.functions,
+            facts.relative_text,
+            facts.absolute_text,
+            facts.signed_absolute_text
+        ),
+        (12, 230, 67, 29)
+    );
+    assert_eq!(
+        (
+            facts.state_bytes,
+            facts.files_bytes,
+            facts.table_bytes,
+            facts.linked_rodata_bytes
+        ),
+        (520, 392, 63, 79)
+    );
+    assert_eq!(
+        facts.alignment_padding_bytes + facts.linked_string_bytes,
+        16
+    );
+    for (art, basename) in [(&a, b"q7".as_slice()), (&b, b"r8".as_slice())] {
+        assert!(art.report().raw_runtime_correspondence().is_none());
+        assert!(art.report().utf8_runtime_correspondence().is_none());
+        assert_eq!(
+            art.report().path_valid_runtime_correspondence(),
+            Some(facts)
+        );
+        let Completion::Returned(observation) = &art.report().source_history().completion else {
+            panic!("expected ordinary File completion");
+        };
+        assert_eq!(observation.return_value, Value::U8(0));
+        assert_eq!(observation.open.as_ref().unwrap().path, basename);
+        assert_eq!(observation.read.as_ref().unwrap().prefix_after, [17, 255]);
+    }
+
+    // Same exact proof/caller, different abstract policy. Missing open
+    // remains its original typed prefix instead of fabricating a return.
+    let pending = OwnO0FileBufferModelPolicy {
+        allocations: vec![Available],
+        ..Default::default()
+    };
+    let incomplete =
+        compile_experimental_own_path_valid_file_buffer_linked(&first, pending.clone()).unwrap();
+    assert_eq!(a.bytes(), incomplete.bytes());
+    assert_eq!(
+        incomplete.report().path_valid_runtime_correspondence(),
+        Some(facts)
+    );
+    assert!(matches!(
+        incomplete.report().source_history().completion,
+        Completion::Missing {
+            need: Need::Open,
+            ..
+        }
+    ));
+    incomplete.check_binding(&first, &pending).unwrap();
+    assert!(incomplete.check_binding(&first, &response).is_err());
+
+    // Invalid source literal is rejected locally, no abstract open response
+    // or pathname is introduced by this artifact API.
+    let invalid_proof = proof(&[255], 4);
+    let invalid =
+        compile_experimental_own_path_valid_file_buffer_linked(&invalid_proof, pending.clone())
+            .unwrap();
+    assert_eq!(
+        invalid.report().path_valid_runtime_correspondence(),
+        Some(facts)
+    );
+    let Completion::Returned(observation) = &invalid.report().source_history().completion else {
+        panic!("expected local path-validation rejection");
+    };
+    assert_eq!(observation.return_value, Value::U8(6));
+    assert!(observation.open.is_none());
+    invalid.check_binding(&invalid_proof, &pending).unwrap();
+
+    let raw = proof_source(&raw_text(b"q7", 4));
+    assert!(matches!(
+        compile_experimental_own_path_valid_file_buffer_linked(&raw, response.clone()),
+        Err(OwnO0Error::RouteRejected(_))
+    ));
+    assert!(matches!(
+        compile_experimental_own_raw_file_buffer_linked(&first, response.clone()),
+        Err(OwnO0Error::RouteRejected(_))
+    ));
+    // Valid source graphs in distinct standalone UTF-8 configurations
+    // remain rejected, both with and without a separate path-valid call.
+    for source in [raw_text(b"q7", 4), text(b"q7", 4)] {
+        let other = source.replace("let opened: Result<File,u8>", "let utf8: bool = vec_utf8_valid(&name); let not_utf8: bool = utf8 == false; if not_utf8 { vec_drop(name); return 6; } let opened: Result<File,u8>");
+        let other = proof_source(&other);
+        assert!(matches!(
+            compile_experimental_own_path_valid_file_buffer_linked(&other, response.clone()),
+            Err(OwnO0Error::RouteRejected(_))
+        ));
+        assert!(matches!(
+            compile_experimental_own_raw_file_buffer_linked(&other, response.clone()),
+            Err(OwnO0Error::RouteRejected(_))
+        ));
+    }
+}
+
+fn standalone_utf8_text(path: &[u8], capacity: u64) -> String {
+    raw_text(path, capacity)
+        .replace("result == 7 }", "result == 7 || result == 8 }")
+        .replace(
+            "vec_drop(output);\n            if closed { return status; } else { return 7; }",
+            "let valid: bool = vec_utf8_valid(&output);\n            let data: bool = status == 0;\n            vec_drop(output);\n            if closed { if data { if valid { return 0; } else { return 8; } } return status; } else { return 7; }",
+        )
+}
+
+#[test]
+fn normal_library_standalone_utf8_file_exact_owner_and_finite_histories() {
+    use FileClosePolicy::{Closed, Error as CloseError};
+    use FileReadPolicy::{Data, Eof, Error as ReadError};
+    use rable_mir::ownership::{byte_buffer::Op, cfg::Location};
+    let p = proof_source(&standalone_utf8_text(b"utf", 4));
+    for (reply, close, expected, bytes, valid) in [
+        (Data(0), Closed, 0, vec![17, 0], true),
+        (Data(127), Closed, 0, vec![17, 127], true),
+        (Data(128), Closed, 8, vec![17, 128], false),
+        (Data(255), Closed, 8, vec![17, 255], false),
+        (Eof, Closed, 1, vec![17], true),
+        (ReadError, Closed, 2, vec![17], true),
+        (Data(255), CloseError, 7, vec![17, 255], false),
+    ] {
+        let policy = full(reply, close);
+        let report =
+            validate_experimental_own_utf8_file_buffer_runtime(&p, policy.clone()).unwrap();
+        let facts = report.utf8_runtime_correspondence().unwrap();
+        assert_eq!(
+            (
+                facts.functions,
+                facts.relative_text,
+                facts.absolute_text,
+                facts.signed_absolute_text
+            ),
+            (12, 230, 67, 29)
+        );
+        assert_eq!(
+            (
+                facts.state_bytes,
+                facts.files_bytes,
+                facts.original_string_bytes,
+                facts.original_unwind_references
+            ),
+            (520, 392, 15, 12)
+        );
+        assert_eq!((facts.table_bytes, facts.linked_rodata_bytes), (63, 79));
+        assert!(matches!(facts.linked_string_bytes, 14 | 15));
+        assert_eq!(
+            facts.alignment_padding_bytes + facts.linked_string_bytes,
+            16
+        );
+        assert!(report.raw_runtime_correspondence().is_none());
+        assert!(report.path_valid_runtime_correspondence().is_none());
+        assert!(report.check_binding(&p, &policy).is_ok());
+        let h = report.source_history();
+        let Completion::Returned(observation) = &h.completion else {
+            panic!("expected File UTF-8 return")
+        };
+        assert_eq!(observation.return_value, Value::U8(expected));
+        assert_eq!(observation.open.as_ref().unwrap().path, b"utf");
+        assert_eq!(observation.read.as_ref().unwrap().prefix_after, bytes);
+        assert_eq!(observation.close, Some(close == Closed));
+        let mut utf8_events = 0;
+        for event in &h.events {
+            let Location::Event { block, index } = event.location else {
+                continue;
+            };
+            let Op::Utf8Valid { owner, dest } = p.function().blocks[block].ops[index] else {
+                continue;
+            };
+            let before = event
+                .before
+                .bytes
+                .live_owners
+                .iter()
+                .find(|o| o.local == owner)
+                .unwrap();
+            let after = event
+                .after
+                .bytes
+                .live_owners
+                .iter()
+                .find(|o| o.local == owner)
+                .unwrap();
+            assert_eq!(before, after);
+            assert_eq!(before.initial, bytes);
+            assert_eq!(event.after.bytes.scalars[dest], Some(Value::Bool(valid)));
+            assert!(matches!(
+                event.effect,
+                rable_semantics::byte_buffer_cfg::implicit_file_trace::Effect::None
+            ));
+            utf8_events += 1;
+        }
+        assert_eq!(utf8_events, 1);
+    }
+}
+
+#[test]
+fn normal_library_standalone_utf8_file_valid_multibyte_and_truncated_prefix() {
+    // Independently valid two-byte prefix versus incomplete sequence from
+    // the same source, not a byte-only ASCII assumption.
+    let source = standalone_utf8_text(b"ut", 4).replace(
+        "vec_try_push(&mut output, 17)",
+        "vec_try_push(&mut output, 194)",
+    );
+    let p = proof_source(&source);
+    for (reply, expected, bytes) in [
+        (FileReadPolicy::Data(128), 0, vec![194, 128]),
+        (FileReadPolicy::Data(65), 8, vec![194, 65]),
+        (FileReadPolicy::Eof, 1, vec![194]),
+    ] {
+        let report = validate_experimental_own_utf8_file_buffer_runtime(
+            &p,
+            full(reply, FileClosePolicy::Closed),
+        )
+        .unwrap();
+        assert!(report.utf8_runtime_correspondence().is_some());
+        let Completion::Returned(observation) = &report.source_history().completion else {
+            panic!("expected File UTF-8 return")
+        };
+        assert_eq!(observation.return_value, Value::U8(expected));
+        assert_eq!(observation.read.as_ref().unwrap().prefix_after, bytes);
+    }
+    // Three-byte sequences enter the separate compiler-owned table branch.
+    for (middle, expected) in [(160, 0), (159, 8)] {
+        let source = standalone_utf8_text(b"ut", 4).replace(
+            "let prefixed: bool = vec_try_push(&mut output, 17);",
+            &format!("let first: bool = vec_try_push(&mut output, 224); let prefixed: bool = vec_try_push(&mut output, {middle});"),
+        );
+        let p = proof_source(&source);
+        let report = validate_experimental_own_utf8_file_buffer_runtime(
+            &p,
+            full(FileReadPolicy::Data(128), FileClosePolicy::Closed),
+        )
+        .unwrap();
+        let Completion::Returned(observation) = &report.source_history().completion else {
+            panic!("expected File UTF-8 return")
+        };
+        assert_eq!(observation.return_value, Value::U8(expected));
+        assert_eq!(
+            observation.read.as_ref().unwrap().prefix_after,
+            [224, middle, 128]
+        );
+    }
+}
+
+#[test]
+fn normal_library_standalone_utf8_file_typed_pending_refusal_and_mode_separation() {
+    use ResourceFixtureAllocation::{Available, Denied};
+    let source = standalone_utf8_text(b"utf", 4);
+    let p = proof_source(&source);
+    for (policy, expected) in [
+        (
+            OwnO0FileBufferModelPolicy {
+                allocations: vec![Denied],
+                ..Default::default()
+            },
+            Some(5),
+        ),
+        (
+            OwnO0FileBufferModelPolicy {
+                allocations: vec![Available, Denied],
+                open: Some(FileOpenPolicy::Opened),
+                close: Some(FileClosePolicy::Closed),
+                ..Default::default()
+            },
+            Some(5),
+        ),
+        (
+            OwnO0FileBufferModelPolicy {
+                allocations: vec![Available, Available],
+                open: Some(FileOpenPolicy::Opened),
+                ..Default::default()
+            },
+            None,
+        ),
+    ] {
+        let report =
+            validate_experimental_own_utf8_file_buffer_runtime(&p, policy.clone()).unwrap();
+        assert!(report.utf8_runtime_correspondence().is_some());
+        match (&report.source_history().completion, expected) {
+            (Completion::Returned(o), Some(status)) => {
+                assert_eq!(o.return_value, Value::U8(status));
+                assert!(o.read.is_none());
+            }
+            (
+                Completion::Missing {
+                    need: Need::Read,
+                    state,
+                    ..
+                },
+                None,
+            ) => {
+                assert!(matches!(state.file, FileSlot::Live { .. }));
+                assert!(state.read.is_none() && state.close.is_none());
+                assert!(state.bytes.live_owners.iter().any(|o| o.initial == [17]));
+            }
+            _ => panic!("typed missing read/refusal differs"),
+        }
+        assert!(report.check_binding(&p, &policy).is_ok());
+    }
+    let reply = full(FileReadPolicy::Data(255), FileClosePolicy::Closed);
+    let report = validate_experimental_own_file_buffer(&p, reply.clone()).unwrap();
+    assert!(report.utf8_runtime_correspondence().is_none());
+    assert!(report.raw_runtime_correspondence().is_none());
+    assert!(report.path_valid_runtime_correspondence().is_none());
+    assert!(matches!(
+        validate_experimental_own_raw_file_buffer_runtime(&p, reply.clone()),
+        Err(OwnO0Error::RouteRejected(_))
+    ));
+    assert!(matches!(
+        validate_experimental_own_path_valid_file_buffer_runtime(&p, reply.clone()),
+        Err(OwnO0Error::RouteRejected(_))
+    ));
+    assert!(matches!(
+        compile_experimental_own_path_valid_file_buffer_linked(&p, reply.clone()),
+        Err(OwnO0Error::RouteRejected(_))
+    ));
+    assert!(matches!(
+        compile_experimental_own_raw_file_buffer_linked(&p, reply),
+        Err(OwnO0Error::RouteRejected(_))
+    ));
+    // Mixed path-valid and repeated UTF-8 graphs reject even when the
+    // selected policy would never reach either operation.
+    let strict_utf8 = source.replace("let opened: Result<File,u8>", "let valid_path: bool = file_path_valid(&name); let no_valid: bool = valid_path == false; if no_valid { vec_drop(name); return 6; } let opened: Result<File,u8>");
+    let mixed = proof_source(&strict_utf8);
+    let early_deny = OwnO0FileBufferModelPolicy {
+        allocations: vec![Denied],
+        ..Default::default()
+    };
+    assert!(matches!(
+        compile_experimental_own_raw_file_buffer_linked(&mixed, early_deny.clone()),
+        Err(OwnO0Error::RouteRejected(_))
+    ));
+    assert!(matches!(
+        compile_experimental_own_path_valid_file_buffer_linked(&mixed, early_deny),
+        Err(OwnO0Error::RouteRejected(_))
+    ));
+    let repeated_utf8 = source.replace(
+        "let valid: bool = vec_utf8_valid(&output);",
+        "let other: bool = vec_utf8_valid(&output); let valid: bool = vec_utf8_valid(&output);",
+    );
+    for source in [
+        raw_text(b"utf", 4),
+        text(b"utf", 4),
+        strict_utf8,
+        repeated_utf8,
+    ] {
+        let other = proof_source(&source);
+        assert!(matches!(
+            validate_experimental_own_utf8_file_buffer_runtime(
+                &other,
+                OwnO0FileBufferModelPolicy {
+                    allocations: vec![Denied],
+                    ..Default::default()
+                }
+            ),
+            Err(OwnO0Error::RouteRejected(_))
+        ));
+    }
 }
