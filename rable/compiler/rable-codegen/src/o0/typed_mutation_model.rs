@@ -179,7 +179,7 @@ pub fn validate_experimental_own_typed_mutation_model<'p>(
     // Do not substitute the plain Vector runtime; the distinct exact
     // typed-tail correspondence binder requires its measured catalog.
     let runtime =
-        crate::typed_mutation_fixture::compile_mutation_runtime(TypedMutationProfile::Mixed)
+        crate::typed_mutation_common::compile_mutation_runtime(TypedMutationProfile::Mixed)
             .map_err(OwnO0Error::BindingRejected)?;
     candidate
         .validate_fixed_runtime(&runtime)

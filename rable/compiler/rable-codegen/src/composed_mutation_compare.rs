@@ -263,9 +263,7 @@ pub(crate) fn check_descriptor_mixed(
     plan: &rable_logic::PreparedComposedMutationMachineLayout<'_>,
     desc: &ComposedMutationFixturePlan,
 ) -> Result<()> {
-    use crate::typed_mutation_fixture::{
-        exit_descriptor, model_guard, model_primitive, model_site,
-    };
+    use crate::typed_mutation_common::{exit_descriptor, model_guard, model_primitive, model_site};
     let bodies = plan.graph().frames();
     descriptor_inner(
         DescriptorInputs {

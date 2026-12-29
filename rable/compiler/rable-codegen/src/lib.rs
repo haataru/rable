@@ -1348,6 +1348,8 @@ pub use typed_sequence_kernel::{
 };
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod typed_mutation_common;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod typed_mutation_fixture;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use typed_mutation_fixture::{
