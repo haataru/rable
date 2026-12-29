@@ -11,7 +11,8 @@ use crate::{OwnO0Error, o0::file_prefix_reloc::CallerPart};
 use crate::{
     buffer_link,
     file_prefix_common::{FUEL, bind_text, capture_text, check, read_image},
-    file_prefix_compare as compare, file_prefix_corpus as corpus, link_file_prefix_parts,
+    file_prefix_compare as compare, file_prefix_corpus as corpus,
+    native_link::link_file_prefix_parts,
 };
 use rable_logic::{
     file_prefix_composite::{CompositeReturn, VerifiedFilePrefixComposite},

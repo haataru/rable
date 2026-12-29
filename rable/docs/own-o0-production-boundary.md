@@ -8,6 +8,27 @@ policy is part of this design. See own-o0-cranelift-parity.md for the full
 replacement acceptance matrix. This is the implementation path, not a
 substitute for that matrix.
 
+## Neutral linkage boundary (source-only refactor)
+
+The normal opt-in FilePrefix producer is independent of the legacy
+byte-buffer lowering module. Its source admission, exact text/readback
+checks, independent comparator and finite corpus are shared neutral modules.
+The fixed startup and external assembler/linker support now also reside
+in a neutral private module, reusing the original commands, object
+inventory, staging and separate stdio/file-helper checks unchanged.
+This is not a standalone linker or permission to launch an ELF.
+
+The default and normal library still declare the four pinned Cranelift
+dependencies (`cranelift-codegen`, `cranelift-frontend`,
+`cranelift-module`, `cranelift-object`). The fixed resource runtime still
+uses the existing Rust object compiler where required, and the linked
+route still uses external assembler/linker tools. The neutral-module
+work is preparation for optional legacy backend dependency separation,
+not evidence of an own-only release or complete backend parity.
+Keep the legacy default and full functional acceptance matrix until
+the independently selected own-only compiler admits and validates the
+same verified programs, with no silent fallback.
+
 ## 1. Why the current boundary cannot simply be turned on
 
 rable-codegen/src/lib.rs currently declares o0 only under
