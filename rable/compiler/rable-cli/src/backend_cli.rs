@@ -75,6 +75,21 @@ impl OwnRoute {
     }
 }
 
+/// Native capability boundary only, not a parser or proof-admission check.
+/// The Legacy marker is also the default of non-native commands; those
+/// commands never require this capability.
+pub(super) fn legacy_native_unavailable(command: &str) -> String {
+    format!("legacy native {command} unavailable: enable the legacy-cranelift CLI feature")
+}
+
+pub(super) fn require_legacy_native(command: &str) -> Result<(), String> {
+    if cfg!(feature = "legacy-cranelift") {
+        Ok(())
+    } else {
+        Err(legacy_native_unavailable(command))
+    }
+}
+
 impl Backend {
     pub(super) fn check_available(self) -> Result<(), String> {
         if let Self::Own(route) = self
@@ -97,7 +112,7 @@ impl Backend {
     /// and allowing a different producer or proof to retry the source.
     pub(super) fn require_legacy_profile(self, profile: &str) -> Result<(), String> {
         match self {
-            Self::Legacy => Ok(()),
+            Self::Legacy => require_legacy_native(profile),
             Self::Own(route) => Err(format!(
                 "own O0 ordinary route {} does not admit the {profile} profile; no backend fallback",
                 route.name()
@@ -145,4 +160,11 @@ pub(super) fn build(_p: &VerifiedProgram, route: OwnRoute, _output: &Path) -> Re
 pub(super) const HELP: &str = "
 Experimental ordinary build: rable build FILE.rb --backend own-o0 --o0-route ROUTE [-o OUTPUT]
 Routes: closed-scalar, closed-width, closed-scalar-direct, wide-direct, ranked-scalar-loop, fixed-copy, dynamic-copy, nominal-sum-copy, fixed-shared-array. Explicit selection only; no profiles, retry, fallback, run or validate.
+";
+
+#[cfg(not(feature = "legacy-cranelift"))]
+pub(super) const LEGACY_DISABLED_HELP: &str = "
+This CLI was built without legacy-cranelift. Legacy native build/run/validate,
+object and native proof-artifact publication routes are disabled; verification
+and interpretation remain available. No automatic backend replacement.
 ";

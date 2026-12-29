@@ -24,6 +24,7 @@ mod sequence_cli;
 mod sequence_module_cli;
 mod stream_loop_cli;
 use rable_logic::{Verdict, VerifiedProgram};
+#[cfg(feature = "legacy-cranelift")]
 use rable_semantics::{Outcome, Value};
 use std::env;
 use std::ffi::OsString;
@@ -31,12 +32,17 @@ use std::fmt::Write as _;
 use std::fs;
 use std::io::Write as IoWrite;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
+use std::process::ExitCode;
+#[cfg(feature = "legacy-cranelift")]
+use std::process::{Command, Stdio};
+#[cfg(feature = "legacy-cranelift")]
 use std::time::{Duration, Instant};
 
 use backend_cli::{Backend, OwnRoute};
 use help::HELP;
+#[cfg(feature = "legacy-cranelift")]
 const MIR_FUEL: u64 = 1_000_000;
+#[cfg(feature = "legacy-cranelift")]
 const NATIVE_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy)]
@@ -44,6 +50,7 @@ enum ObjectAbi {
     Closed,
     Scalar,
 }
+#[cfg(feature = "legacy-cranelift")]
 impl ObjectAbi {
     fn emit(self, program: &VerifiedProgram, entry: &str, output: &Path) -> Result<(), String> {
         match self {
@@ -668,6 +675,14 @@ fn checked_report(path: &Path, report: rable_logic::Report) -> Result<VerifiedPr
 }
 
 // A standalone ELF has no caller to establish the main function's entry contract.
+#[cfg(any(
+    feature = "legacy-cranelift",
+    all(
+        feature = "own-o0-experimental",
+        target_os = "linux",
+        target_arch = "x86_64"
+    )
+))]
 fn check_entry(p: &VerifiedProgram) -> Result<(), String> {
     let f = p
         .program()
@@ -691,6 +706,7 @@ fn check_entry(p: &VerifiedProgram) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(feature = "legacy-cranelift")]
 fn build(p: &VerifiedProgram, output: &Path) -> Result<(), String> {
     check_entry(p)?;
     let parent = output
@@ -704,6 +720,7 @@ fn build(p: &VerifiedProgram, output: &Path) -> Result<(), String> {
     fs::hard_link(elf, output).map_err(|e| format!("cannot publish {}: {e}", output.display()))
 }
 
+#[cfg(feature = "legacy-cranelift")]
 fn run(p: &VerifiedProgram, validate: bool) -> Result<u8, String> {
     if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
         return Err("native run needs Linux x86-64 (including x86-64 WSL2)".into());
@@ -849,9 +866,16 @@ fn certify_program(path: &Path, artifact: Option<&Path>, out: Option<&Path>) -> 
     let mir = load_mir(path).map_err(|e| e.human(path))?;
     let certified =
         rable_logic::certify_linear(&mir).map_err(|e| format!("{}: {e}", path.display()))?;
+    // Pure certification is always available. If this invocation requests
+    // a native result, reject before publishing *any* artifact when the
+    // legacy producer is not present.
+    if out.is_some() {
+        backend_cli::require_legacy_native("build-linear")?;
+    }
     if let Some(output) = artifact {
         write_artifact(output, linear_file::export_program(path, &certified))?;
     }
+    #[cfg(feature = "legacy-cranelift")]
     if let Some(output) = out {
         build(certified.verified(), output)?;
         println!("built certified linear {}", output.display());
@@ -865,6 +889,7 @@ fn certify_program(path: &Path, artifact: Option<&Path>, out: Option<&Path>) -> 
     Ok(0)
 }
 
+#[cfg(feature = "legacy-cranelift")]
 fn build_object(
     path: &Path,
     entry: &str,
@@ -963,8 +988,15 @@ fn dispatch(i: Invocation) -> Result<u8, String> {
             let p = checked(path)?;
             match i.backend {
                 Backend::Legacy => {
-                    build(&p, &out)?;
-                    println!("built {}", out.display());
+                    #[cfg(feature = "legacy-cranelift")]
+                    {
+                        build(&p, &out)?;
+                        println!("built {}", out.display());
+                    }
+                    #[cfg(not(feature = "legacy-cranelift"))]
+                    {
+                        return Err(backend_cli::legacy_native_unavailable("build"));
+                    }
                 }
                 Backend::Own(route) => backend_cli::build(&p, route, &out)?,
             }
@@ -975,9 +1007,48 @@ fn dispatch(i: Invocation) -> Result<u8, String> {
             output,
             linear,
             abi,
-        } => build_object(path, &entry, &output, linear, abi),
-        Action::Run => run(&checked(path)?, false),
-        Action::Validate => run(&checked(path)?, true),
+        } => {
+            #[cfg(feature = "legacy-cranelift")]
+            {
+                build_object(path, &entry, &output, linear, abi)
+            }
+            #[cfg(not(feature = "legacy-cranelift"))]
+            {
+                // Retain original ordinary/linear proof selection even
+                // when the final native publication is unavailable.
+                if linear {
+                    let mir = load_mir(path).map_err(|e| e.human(path))?;
+                    let _ = rable_logic::certify_linear(&mir)
+                        .map_err(|e| format!("{}: {e}", path.display()))?;
+                } else {
+                    let _ = checked(path)?;
+                }
+                let _ = (entry, output, abi);
+                Err(backend_cli::legacy_native_unavailable("build-object"))
+            }
+        }
+        Action::Run => {
+            #[cfg(feature = "legacy-cranelift")]
+            {
+                run(&checked(path)?, false)
+            }
+            #[cfg(not(feature = "legacy-cranelift"))]
+            {
+                let _ = checked(path)?;
+                Err(backend_cli::legacy_native_unavailable("run"))
+            }
+        }
+        Action::Validate => {
+            #[cfg(feature = "legacy-cranelift")]
+            {
+                run(&checked(path)?, true)
+            }
+            #[cfg(not(feature = "legacy-cranelift"))]
+            {
+                let _ = checked(path)?;
+                Err(backend_cli::legacy_native_unavailable("validate"))
+            }
+        }
     }
 }
 fn main() -> ExitCode {
@@ -992,6 +1063,10 @@ fn main() -> ExitCode {
             ))]
             if text == HELP || text.starts_with("Usage: rable build FILE.rb ") {
                 print!("{}", backend_cli::HELP);
+            }
+            #[cfg(not(feature = "legacy-cranelift"))]
+            if text == HELP || text.starts_with("Usage: rable build FILE.rb ") {
+                print!("{}", backend_cli::LEGACY_DISABLED_HELP);
             }
             return ExitCode::SUCCESS;
         }

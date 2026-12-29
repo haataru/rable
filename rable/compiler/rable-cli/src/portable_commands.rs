@@ -131,11 +131,23 @@ pub(crate) fn build(source: &Path, artifact: &Path, output: &Path) -> Result<u8,
     let replay = independently_replay(source, artifact).map_err(|e| e.human())?;
     // Use only the freshly returned private admission witness. In
     // particular, do not call the ordinary checked(source) helper here.
-    super::build(&replay.verified, output)?;
-    println!(
-        "built independently replayed portable proof {} ({} queries; no solver)",
-        output.display(),
-        replay.counts.total()
-    );
-    Ok(0)
+    #[cfg(feature = "legacy-cranelift")]
+    {
+        super::build(&replay.verified, output)?;
+        println!(
+            "built independently replayed portable proof {} ({} queries; no solver)",
+            output.display(),
+            replay.counts.total()
+        );
+        Ok(0)
+    }
+    #[cfg(not(feature = "legacy-cranelift"))]
+    {
+        // The independently replayed witness grants proof authority, not
+        // access to an absent producer or permission to substitute one.
+        let _ = (replay.verified, output);
+        Err(super::backend_cli::legacy_native_unavailable(
+            "build-portable",
+        ))
+    }
 }
