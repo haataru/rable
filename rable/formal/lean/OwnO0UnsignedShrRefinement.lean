@@ -152,7 +152,10 @@ theorem decoded_packet_refines_source (raw : List Nat) (b : UnsignedBinding)
     (h : decode raw b = some b) (x : BitVec (bits b.width))
     (count : BitVec 64) (oldRcx : Nat) :
     runBytes raw b x count oldRcx = some (sourceOutcome b x count) := by
-  simp [runBytes,h,micro_refines_source]
+  unfold runBytes
+  rw [h]
+  change some (runMicro b count.toNat oldRcx (x.zeroExtend 64).toNat) = _
+  rw [micro_refines_source]
 
 def admits (raw : List Nat) (b : UnsignedBinding) : Bool := (decode raw b).isSome
 
