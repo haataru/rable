@@ -191,6 +191,24 @@ pub(super) fn project_stream(
     let mut extents = vec![];
     for b in scope.machine {
         let id = b.identity;
+        let original = e
+            .plan
+            .original
+            .frames
+            .get(&id.source)
+            .ok_or_else(|| err("original retained stream machine guard frame absent"))?;
+        if b.guards.iter().any(|guard| {
+            guard.start > guard.end
+                || guard.end > b.function.bytes().len()
+                || !e
+                    .plan
+                    .original
+                    .caller
+                    .abi
+                    .check_proved(&original.source.name, guard.site.id)
+        }) {
+            return Err(err("actual original stream proved guard inventory differs"));
+        }
         let range = *ranges
             .get(&id)
             .ok_or_else(|| err("original retained linked range absent"))?;

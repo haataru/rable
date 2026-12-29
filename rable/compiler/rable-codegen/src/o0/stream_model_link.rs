@@ -632,6 +632,11 @@ impl<'a, 'p> ModelView<'a, 'p> {
     }
     pub(super) fn check(&self) -> R<()> {
         self.candidate.check_bytes()?;
+        if self.manifest().original.bounds.deadline_secs
+            != super::stream_model_corpus::VALIDATION_SECONDS
+        {
+            return Err(err("retained original repeated model deadline differs"));
+        }
         super::stream_model_corpus::deadline(self.manifest().original.corpus.started)
     }
     pub(super) fn cases(&self) -> &'a [super::stream_model_corpus::Case] {
@@ -747,7 +752,7 @@ impl<'a, 'p> CaseView<'a, 'p> {
                 Err(M::ReadScheduleExhausted {
                     completed_reads,
                     completed_writes,
-                    ..
+                    diagnostic,
                 }),
             )
             | (
@@ -755,7 +760,7 @@ impl<'a, 'p> CaseView<'a, 'p> {
                 Err(M::WriteScheduleExhausted {
                     completed_reads,
                     completed_writes,
-                    ..
+                    diagnostic,
                 }),
             ) => {
                 if *completed_reads != self.source.reads || *completed_writes != self.source.writes
@@ -764,6 +769,23 @@ impl<'a, 'p> CaseView<'a, 'p> {
                         "actual typed exhaustion prefix differs from original source",
                     ));
                 }
+                let (runtime, prefix) = match self.source.stop {
+                    Stop::IncompleteRead => (
+                        super::stream_link_plan::READ,
+                        "stream read schedule exhausted (inconclusive) at 0x",
+                    ),
+                    Stop::IncompleteWrite => (
+                        super::stream_link_plan::WRITE,
+                        "report write schedule exhausted (inconclusive) at 0x",
+                    ),
+                    _ => return Err(err("non-exhausted original source row")),
+                };
+                super::line_exit_linked::incomplete_stdio(
+                    self.view.bytes(),
+                    diagnostic,
+                    runtime,
+                    prefix,
+                )?;
                 CaseAccounting {
                     candidate: self.view.candidate,
                     index: self.index,

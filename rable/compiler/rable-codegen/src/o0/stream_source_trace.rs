@@ -48,6 +48,68 @@ impl SourceObservation<'_, '_, '_> {
         if !std::ptr::eq(self.proof, proof) {
             return Err(err("retained original stream proof differs"));
         }
+        let route = proof.private_abi()?;
+        let entries = route.entries();
+        let state_ty = entries.state_ty;
+        let transition_ty = entries.transition_ty;
+        let mut roots = self.roots.iter();
+        let initial = roots
+            .next()
+            .ok_or_else(|| err("retained original init root absent"))?;
+        if initial.role != abi::Role::Init
+            || initial.ordinal != 0
+            || initial.line.is_some()
+            || initial.before.is_some()
+            || !initial.args.is_empty()
+            || !initial.committed
+            || initial.trace.returned != initial.after
+        {
+            return Err(err("retained original init root/commit ledger differs"));
+        }
+        let mut committed = &initial.after;
+        for (index, line) in self.reference.lines.iter().enumerate() {
+            let Some(proposal) = line.proposed.as_ref() else {
+                continue;
+            };
+            let ReadTrace::Completed(read) = line.read else {
+                return Err(err("retained original proposal read is incomplete"));
+            };
+            let input = LineInput {
+                kind: read.kind,
+                lo: read.lo,
+                hi: read.hi,
+                used: read.used,
+                stored: read.stored,
+            };
+            let root = roots
+                .next()
+                .ok_or_else(|| err("retained source proposal root absent"))?;
+            let mut args = vec![committed.clone()];
+            args.extend(tuple(input)?);
+            let want_after = if line.committed {
+                state_value(&proposal.next, state_ty)?
+            } else {
+                committed.clone()
+            };
+            if root.role != abi::Role::Step
+                || root.line != Some((index, input))
+                || root.before.as_ref() != Some(committed)
+                || root.args != args
+                || root.trace.returned != proposal_value(proposal, state_ty, transition_ty)?
+                || root.committed != line.committed
+                || root.after != want_after
+            {
+                return Err(err(
+                    "retained original source proposal/commit ledger differs",
+                ));
+            }
+            committed = &root.after;
+        }
+        if roots.next().is_some() || *committed != state_value(&self.reference.state, state_ty)? {
+            return Err(err(
+                "retained original final committed state/root extent differs",
+            ));
+        }
         Ok(())
     }
 }
@@ -420,9 +482,28 @@ mod tests {
             WriteReply::Progress(1),
             WriteReply::Error,
         ];
-        let o = observe(&proof, &reads, &writes).unwrap();
+        let mut o = observe(&proof, &reads, &writes).unwrap();
         o.check_source(&proof).unwrap();
         assert!(o.check_source(&other).is_err());
+        o.roots[1].committed = false;
+        assert!(o.check_source(&proof).is_err());
+        o.roots[1].committed = true;
+        o.roots[2].line = None;
+        assert!(o.check_source(&proof).is_err());
+        let ReadTrace::Completed(read) = o.reference.lines[1].read else {
+            panic!("expected second complete original line");
+        };
+        o.roots[2].line = Some((
+            1,
+            LineInput {
+                kind: read.kind,
+                lo: read.lo,
+                hi: read.hi,
+                used: read.used,
+                stored: read.stored,
+            },
+        ));
+        o.check_source(&proof).unwrap();
         assert_eq!(o.reference.stop, Stop::WriteError);
         assert_eq!(o.reference.delivered, b"ab");
         assert_eq!(o.roots.len(), 3);

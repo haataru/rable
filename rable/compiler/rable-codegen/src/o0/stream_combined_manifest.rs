@@ -161,6 +161,14 @@ fn bind_scope(original: &Plan<'_>, c: &StreamEmission<'_>) -> R<()> {
             || !std::ptr::eq(f.source, g.source)
             || f.wire_words != g.wire_words
             || f.lanes != g.lanes
+            || f.blocks.len() != g.blocks.len()
+            || f.blocks.iter().zip(&g.blocks).any(|(a, b)| {
+                a.id != b.id
+                    || !std::ptr::eq(a.source, b.source)
+                    || a.live != b.live
+                    || a.successors != b.successors
+                    || a.checks != b.checks
+            })
             || f.guards.len() != g.guards.len()
             || f.guards
                 .iter()
