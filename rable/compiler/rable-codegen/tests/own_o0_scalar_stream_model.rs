@@ -196,9 +196,9 @@ fn normal_linked_scalar_artifact_preserves_exact_source_policy_and_typed_pending
     // original borrowed proof identity.
     let first = proof(5);
     let renamed = text(5)
-        .replace("collection", "payload")
-        .replace("octet", "sample")
-        .replace("index", "position");
+        .replace("collection", "collection_alt")
+        .replace("octet", "octet_alt")
+        .replace("index", "index_alt");
     let other = proof_source(&renamed);
     let response = policy(Available, vec![Byte(0), Eof, Error]);
     let a = compile_experimental_own_scalar_stream_linked(&first, response.clone()).unwrap();
