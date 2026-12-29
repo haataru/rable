@@ -1392,6 +1392,8 @@ pub use file_prefix_own_model::{
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod io_link;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod native_helper_symbol;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod pure_byte_io;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use pure_byte_io::{PureByteIoArtifactReport, build_pure_byte_stdio_elf};

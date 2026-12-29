@@ -3,12 +3,13 @@
 //! A candidate remains private until every decoded and controlled native
 //! observation agrees with the exact source proof.
 use super::{buffer_link, freestanding, io_link, *};
+use crate::native_helper_symbol::HELPER;
+pub(super) use crate::native_helper_symbol::helper_entry;
 use cranelift_codegen::ir::{InstBuilder, TrapCode, Value, condcodes::IntCC, types::I64};
 use cranelift_frontend::Variable;
 use cranelift_module::FuncId;
 use cranelift_object::object::{
-    Architecture, Object, ObjectKind, ObjectSection, ObjectSymbol, RelocationTarget, SectionKind,
-    SymbolKind, read::elf::ElfFile64,
+    Object, ObjectSection, ObjectSymbol, RelocationTarget, read::elf::ElfFile64,
 };
 use rable_logic::{
     ProofNormalObservation, ProofReadOutcome, ProofValue, ProofWriteObservation, VerifiedPureByteIo,
@@ -20,7 +21,6 @@ use std::io::Read;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-const HELPER: &str = "rable_entry_scalar";
 const TRAP: TrapCode = TrapCode::unwrap_user(1);
 const NATIVE_TIMEOUT: Duration = Duration::from_secs(5);
 const MODEL_FUEL: u64 = 5_000_000;
@@ -320,35 +320,6 @@ fn helper_object(proof: &VerifiedPureByteIo) -> Result<Vec<u8>, String> {
     )?;
     freestanding::validate_scalar(&bytes)?;
     Ok(bytes)
-}
-
-pub(super) fn helper_entry(bytes: &[u8]) -> Result<u64, String> {
-    let file = ElfFile64::<cranelift_object::object::Endianness>::parse(bytes)
-        .map_err(|e| e.to_string())?;
-    if file.kind() != ObjectKind::Executable
-        || file.architecture() != Architecture::X86_64
-        || !file.is_64()
-        || !file.is_little_endian()
-        || file.dynamic_symbols().next().is_some()
-    {
-        return Err("pure byte stdio requires a static x86-64 ELF64 executable".into());
-    }
-    let mut symbols = file.symbols().filter(|symbol| symbol.name() == Ok(HELPER));
-    let selected = symbols.next().ok_or("missing linked scalar helper")?;
-    if symbols.next().is_some()
-        || !selected.is_global()
-        || !selected.is_definition()
-        || selected.kind() != SymbolKind::Text
-        || selected.address() == 0
-        || selected.size() == 0
-        || !selected
-            .section_index()
-            .and_then(|i| file.section_by_index(i).ok())
-            .is_some_and(|s| s.kind() == SectionKind::Text)
-    {
-        return Err("invalid or ambiguous linked scalar helper".into());
-    }
-    Ok(selected.address())
 }
 
 fn proof_observation(model: &ElfStdioObservation) -> Result<ProofNormalObservation, String> {
