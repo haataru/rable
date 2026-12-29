@@ -137,6 +137,15 @@ pub use o0::stream_model_link::{
     compile_experimental_own_stream_report_linked, validate_experimental_own_stream_report,
 };
 #[cfg(all(
+    feature = "own-o0-typed-heap-map-model",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::typed_heap_map_model::{
+    OwnO0TypedHeapMapHistory, OwnO0TypedHeapMapModelReport,
+    validate_experimental_own_typed_heap_map,
+};
+#[cfg(all(
     feature = "own-o0-typed-mutation-model",
     target_os = "linux",
     target_arch = "x86_64"
@@ -1642,6 +1651,16 @@ pub use heap_set_gate::{HeapSetArtifactReport, build_heap_set_elf};
     target_arch = "x86_64"
 ))]
 mod typed_heap_map_gate;
+#[cfg(all(
+    any(
+        test,
+        feature = "legacy-cranelift",
+        feature = "own-o0-typed-heap-map-model"
+    ),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+mod typed_map_compare;
 #[cfg(all(
     any(test, feature = "legacy-cranelift"),
     target_os = "linux",

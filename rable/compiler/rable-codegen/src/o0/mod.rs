@@ -84,7 +84,8 @@ mod fixed_exclusive_array;
 #[cfg(any(
     feature = "own-o0-typed-vector-model",
     feature = "own-o0-scalar-stream-model",
-    feature = "own-o0-file-buffer-model"
+    feature = "own-o0-file-buffer-model",
+    feature = "own-o0-typed-heap-map-model"
 ))]
 mod fixed_runtime_image;
 #[cfg(any(test, feature = "own-o0-experimental"))]
@@ -228,6 +229,12 @@ mod stream_source_trace;
 mod stream_stack_watch_plan;
 #[cfg(any(test, feature = "own-o0-experimental"))]
 mod sum_copy;
+#[cfg(feature = "own-o0-typed-heap-map-model")]
+pub(super) mod typed_heap_map_model;
+#[cfg(feature = "own-o0-typed-heap-map-model")]
+mod typed_heap_map_runtime_binding;
+#[cfg(all(test, feature = "own-o0-typed-heap-map-model"))]
+mod typed_heap_map_runtime_metadata;
 #[cfg(any(test, feature = "own-o0-effects-experimental"))]
 mod typed_mutation_emit;
 #[cfg(feature = "own-o0-typed-mutation-model")]
@@ -278,7 +285,7 @@ mod wide_map_abi;
 mod wide_map_emit;
 #[cfg(any(test, feature = "own-o0-effects-experimental"))]
 mod wide_map_reloc;
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "own-o0-typed-heap-map-model"), unix))]
 mod wide_map_validate;
 mod wide_validate;
 mod width;

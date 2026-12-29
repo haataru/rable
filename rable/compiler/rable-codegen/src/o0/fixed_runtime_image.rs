@@ -184,7 +184,10 @@ fn function<'a>(image: &Elf<'a>, name: &str) -> R<(u64, &'a [u8])> {
     Ok((s.address(), body))
 }
 
-pub(super) fn bind_startup(image: &[u8]) -> R<()> {
+pub(super) fn bind_startup_for(
+    image: &[u8],
+    names: impl IntoIterator<Item = &'static str>,
+) -> R<()> {
     let file = Elf::parse(image).map_err(|why| why.to_string())?;
     if file.kind() != ObjectKind::Executable
         || file.architecture() != Architecture::X86_64
@@ -212,10 +215,19 @@ pub(super) fn bind_startup(image: &[u8]) -> R<()> {
     // Require the complete original runtime export inventory in the held
     // image; the separate runtime binder additionally checks all text bytes,
     // exact relocations and the loader-visible private STATE initializer.
-    for (name, _) in crate::buffer_link::FUNCTIONS {
+    for name in names {
         function(&file, name)?;
     }
     Ok(())
+}
+
+#[cfg(any(
+    feature = "own-o0-typed-vector-model",
+    feature = "own-o0-scalar-stream-model",
+    feature = "own-o0-file-buffer-model"
+))]
+pub(super) fn bind_startup(image: &[u8]) -> R<()> {
+    bind_startup_for(image, crate::buffer_link::FUNCTIONS.map(|(name, _)| name))
 }
 
 pub(super) fn validate_unwind_and_inventory(
