@@ -176,6 +176,10 @@ pub(super) enum Word {
     ImplicitStdinResponse,
     #[cfg(test)]
     ImplicitWriteResponse,
+    #[cfg(test)]
+    BulkStreamRemaining,
+    #[cfg(test)]
+    BulkStreamCountOrError,
     // Distinct hosted File capability wires; not raw pointers or byte owners.
     #[cfg(test)]
     FilePathOwner,
@@ -484,6 +488,16 @@ fn implicit_file_import(i: &Import) -> bool {
         !matches!(r, Runtime::ReadStdin | Runtime::WriteStdout)
             && implicit_signature(r) == i.signature
     })
+}
+/// Distinct original repeated bulk stdin ABI, not scalar stdin or File read.
+#[cfg(test)]
+pub(super) const IMPLICIT_BULK_READ_ID: usize = 101;
+#[cfg(test)]
+pub(super) fn implicit_bulk_read_signature() -> Signature {
+    Signature {
+        params: vec![Word::ImplicitHandle, Word::BulkStreamRemaining],
+        result: Word::BulkStreamCountOrError,
+    }
 }
 #[cfg(test)]
 fn implicit_runtime(id: usize) -> Option<super::implicit_byte_owner::Runtime> {
@@ -800,6 +814,14 @@ pub(super) enum Flavor {
         entry_id: usize,
     },
     #[cfg(test)]
+    ImplicitStreamLoop {
+        entry_id: usize,
+    },
+    #[cfg(test)]
+    ImplicitBulkStream {
+        entry_id: usize,
+    },
+    #[cfg(test)]
     ImplicitFileOwner {
         entry_id: usize,
     },
@@ -843,6 +865,19 @@ impl Flavor {
         #[cfg(test)]
         {
             matches!(self, Self::ImplicitByteOwner { .. })
+        }
+        #[cfg(not(test))]
+        {
+            false
+        }
+    }
+    fn implicit_ranked_stream(self) -> bool {
+        #[cfg(test)]
+        {
+            matches!(
+                self,
+                Self::ImplicitStreamLoop { .. } | Self::ImplicitBulkStream { .. }
+            )
         }
         #[cfg(not(test))]
         {
@@ -934,6 +969,10 @@ impl RelocObject {
 fn bounds(input: RelocText<'_>) -> Result<(), String> {
     let catalog_limit = match input.flavor {
         flavor if flavor.implicit_file_owner() => 114,
+        #[cfg(test)]
+        Flavor::ImplicitBulkStream { .. } => 102,
+        #[cfg(test)]
+        Flavor::ImplicitStreamLoop { .. } => 101,
         flavor if flavor.implicit_byte_owner() => 101,
         flavor if flavor.text_loan() => 76,
         Flavor::HeapIterator { .. } => 90,
@@ -1306,6 +1345,114 @@ fn bounds(input: RelocText<'_>) -> Result<(), String> {
             }
         }
         #[cfg(test)]
+        Flavor::ImplicitStreamLoop { entry_id } => {
+            use super::implicit_byte_owner::Runtime;
+            let roles = [
+                Runtime::New,
+                Runtime::Grow,
+                Runtime::Push,
+                Runtime::Len,
+                Runtime::Cap,
+                Runtime::Release,
+                Runtime::ReadStdin,
+            ];
+            if entry_id != 0
+                || input.definitions.len() != 1
+                || exports.len() != 1
+                || exports[0].id != entry_id
+                || !exports[0].signature.params.is_empty()
+                || exports[0].signature.result != Word::U64
+                || imports.len() != roles.len()
+                || roles.iter().any(|&r| {
+                    imports
+                        .get(&implicit_id(r))
+                        .is_none_or(|i| i.signature != implicit_signature(r))
+                })
+                || input
+                    .calls
+                    .iter()
+                    .any(|c| c.caller != entry_id || !imports.contains_key(&c.callee))
+                || input
+                    .calls
+                    .iter()
+                    .filter(|c| {
+                        c.callee == implicit_id(Runtime::ReadStdin)
+                            && (c.block, c.statement) == (3, 0)
+                    })
+                    .count()
+                    != 1
+                || input
+                    .calls
+                    .iter()
+                    .filter(|c| c.callee == implicit_id(Runtime::ReadStdin))
+                    .count()
+                    != 1
+                || input
+                    .calls
+                    .iter()
+                    .filter(|c| {
+                        c.callee == implicit_id(Runtime::Push) && (c.block, c.statement) == (4, 0)
+                    })
+                    .count()
+                    != 1
+                || input
+                    .calls
+                    .iter()
+                    .filter(|c| c.callee == implicit_id(Runtime::Push))
+                    .count()
+                    != 1
+            {
+                return Err("O0 fixed implicit StreamLoop source/runtime ABI differs".into());
+            }
+        }
+        #[cfg(test)]
+        Flavor::ImplicitBulkStream { entry_id } => {
+            use super::implicit_byte_owner::Runtime;
+            let roles = [
+                Runtime::New,
+                Runtime::Grow,
+                Runtime::Len,
+                Runtime::Cap,
+                Runtime::Release,
+            ];
+            if entry_id != 0
+                || input.definitions.len() != 1
+                || exports.len() != 1
+                || exports[0].id != entry_id
+                || !exports[0].signature.params.is_empty()
+                || exports[0].signature.result != Word::U64
+                || imports.len() != roles.len() + 1
+                || roles.iter().any(|&r| {
+                    imports
+                        .get(&implicit_id(r))
+                        .is_none_or(|i| i.signature != implicit_signature(r))
+                })
+                || imports
+                    .get(&IMPLICIT_BULK_READ_ID)
+                    .is_none_or(|i| i.signature != implicit_bulk_read_signature())
+                || input
+                    .calls
+                    .iter()
+                    .any(|c| c.caller != entry_id || !imports.contains_key(&c.callee))
+                || input
+                    .calls
+                    .iter()
+                    .filter(|c| c.callee == IMPLICIT_BULK_READ_ID)
+                    .count()
+                    != 1
+                || input
+                    .calls
+                    .iter()
+                    .filter(|c| {
+                        c.callee == IMPLICIT_BULK_READ_ID && (c.block, c.statement) == (3, 1)
+                    })
+                    .count()
+                    != 1
+            {
+                return Err("O0 fixed implicit BulkStream source/runtime ABI differs".into());
+            }
+        }
+        #[cfg(test)]
         Flavor::ImplicitFileOwner { entry_id } => {
             if entry_id != 0
                 || input.definitions.len() != 1
@@ -1601,7 +1748,9 @@ fn bounds(input: RelocText<'_>) -> Result<(), String> {
         if target != &c.signature
             || c.block >= 256
             || (c.statement >= 4096
-                && !((input.flavor.implicit_byte_owner() || input.flavor.implicit_file_owner())
+                && !((input.flavor.implicit_byte_owner()
+                    || input.flavor.implicit_file_owner()
+                    || input.flavor.implicit_ranked_stream())
                     && c.statement == 4096
                     || input.flavor.text_loan()
                         && c.statement == TYPED_TERMINATOR_SITE
@@ -1620,7 +1769,8 @@ fn bounds(input: RelocText<'_>) -> Result<(), String> {
                         | Flavor::NestedMixedGraph
                 ) || input.flavor.implicit_byte_owner()
                     || ((input.flavor.repeated_typed_runtime()
-                        || input.flavor.implicit_file_owner())
+                        || input.flavor.implicit_file_owner()
+                        || input.flavor.implicit_ranked_stream())
                         && imports.contains_key(&c.callee))
                 {
                     c.callee
@@ -1629,7 +1779,8 @@ fn bounds(input: RelocText<'_>) -> Result<(), String> {
                 },
                 if (input.flavor.repeated_typed_runtime()
                     || input.flavor.implicit_byte_owner()
-                    || input.flavor.implicit_file_owner())
+                    || input.flavor.implicit_file_owner()
+                    || input.flavor.implicit_ranked_stream())
                     && imports.contains_key(&c.callee)
                 {
                     c.opcode_offset
@@ -1663,6 +1814,18 @@ fn bounds(input: RelocText<'_>) -> Result<(), String> {
 
 fn name(id: usize, global: bool, flavor: Flavor) -> String {
     #[cfg(test)]
+    if let Flavor::ImplicitBulkStream { entry_id } = flavor {
+        if id == entry_id {
+            return "rable_main".into();
+        }
+        if id == IMPLICIT_BULK_READ_ID {
+            return crate::buffer_link::STREAM_READ_FUNCTION.0.into();
+        }
+        if let Some(r) = implicit_runtime(id) {
+            return r.signature().0.into();
+        }
+    }
+    #[cfg(test)]
     if let Flavor::ImplicitFileOwner { entry_id } = flavor {
         if id == entry_id {
             return "rable_main".into();
@@ -1675,7 +1838,8 @@ fn name(id: usize, global: bool, flavor: Flavor) -> String {
         }
     }
     #[cfg(test)]
-    if let Flavor::ImplicitByteOwner { entry_id } = flavor {
+    if let Flavor::ImplicitByteOwner { entry_id } | Flavor::ImplicitStreamLoop { entry_id } = flavor
+    {
         if id == entry_id {
             return "rable_main".into();
         }

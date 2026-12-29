@@ -142,7 +142,44 @@ impl From<byte_vec::Stop> for Completion {
 
 type Progress<T> = Result<T, Completion>;
 
-struct Machine {
+/// Opt-in source observations. The owner is sampled from ByteVec at the
+/// transition itself, never reconstructed from the response transcript.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OwnerBoundary {
+    Empty,
+    Header {
+        rank: u64,
+    },
+    Reserved {
+        granted: bool,
+    },
+    /// A one-byte read request, before consulting its prescribed response.
+    Request {
+        index: u64,
+    },
+    Missing {
+        index: u64,
+    },
+    /// A completed scalar read has not pushed or modified the owner yet.
+    Read {
+        index: u64,
+        reply: ReadObservation,
+    },
+    Pushed {
+        index: u64,
+        byte: u8,
+    },
+    BeforeRelease(Exit),
+    Released,
+}
+
+/// The borrowed snapshot lives only during the callback. A consumer that
+/// retains observations chooses its own storage bound. No visitor is called
+/// by the ordinary reference API.
+pub type OwnerVisitor<'a> = dyn FnMut(OwnerBoundary, Option<&Prefix>) + 'a;
+
+struct Machine<'a> {
+    visitor: Option<&'a mut OwnerVisitor<'a>>,
     plan: StreamPlan,
     buffer: ByteVec,
     reads: Vec<ReadObservation>,
@@ -154,7 +191,16 @@ struct Machine {
     before_drop: Option<Prefix>,
 }
 
-impl Machine {
+impl Machine<'_> {
+    fn observe_owner(&mut self, point: OwnerBoundary) {
+        if self.visitor.is_some() {
+            let state = self.snapshot();
+            if let Some(visit) = self.visitor.as_mut() {
+                visit(point, state.as_ref());
+            }
+        }
+    }
+
     fn charge(&mut self) -> Progress<()> {
         if self.used == self.fuel {
             return Err(Completion::Incomplete(Incomplete::Fuel));
@@ -261,6 +307,16 @@ impl Machine {
         if !good {
             return Err(fault);
         }
+        if point == Cutpoint::Header
+            && let Some(visit) = self.visitor.as_mut()
+        {
+            visit(
+                OwnerBoundary::Header {
+                    rank: self.plan.max_bytes - attempts,
+                },
+                Some(&state),
+            );
+        }
         self.checkpoints.push(Checkpoint {
             point,
             reads: attempts,
@@ -274,11 +330,13 @@ impl Machine {
     fn execute(&mut self, schedule: Schedule<'_>) -> Progress<Exit> {
         self.unit(VecOp::Empty(OWNER))?;
         self.owner_id = self.buffer.observe().map(|s| s.id);
+        self.observe_owner(OwnerBoundary::Empty);
         let reserved = self.boolean(VecOp::ReserveTo(
             OWNER,
             self.plan.max_bytes,
             schedule.reserve,
         ))?;
+        self.observe_owner(OwnerBoundary::Reserved { granted: reserved });
         let exit = if !reserved {
             Exit::AllocationDenied
         } else {
@@ -299,18 +357,22 @@ impl Machine {
                 self.charge()?;
                 // No actual read occurs: missing prescribed normal response
                 // means the next concrete transition is not known.
-                let response = schedule
-                    .reads
-                    .get(index)
-                    .copied()
-                    .ok_or(Completion::Incomplete(Incomplete::MissingReadResponse))?;
-                self.reads.push(ReadObservation::from(response));
+                let index = index as u64;
+                self.observe_owner(OwnerBoundary::Request { index });
+                let Some(&response) = schedule.reads.get(index as usize) else {
+                    self.observe_owner(OwnerBoundary::Missing { index });
+                    return Err(Completion::Incomplete(Incomplete::MissingReadResponse));
+                };
+                let reply = ReadObservation::from(response);
+                self.reads.push(reply);
+                self.observe_owner(OwnerBoundary::Read { index, reply });
                 self.iterations += 1;
                 match response {
                     ReadOutcome::Byte(byte) => {
                         if !self.boolean(VecOp::Push(OWNER, byte))? {
                             return Err(Completion::Fault(Fault::UnexpectedFull));
                         }
+                        self.observe_owner(OwnerBoundary::Pushed { index, byte });
                     }
                     ReadOutcome::Eof => break Exit::Eof,
                     ReadOutcome::Error => break Exit::ReadError,
@@ -319,7 +381,9 @@ impl Machine {
         };
         self.check(Cutpoint::Exit(exit))?;
         self.before_drop = self.snapshot();
+        self.observe_owner(OwnerBoundary::BeforeRelease(exit));
         self.unit(VecOp::Drop(OWNER, schedule.release))?;
+        self.observe_owner(OwnerBoundary::Released);
         self.buffer.finish().map_err(Completion::from)?;
         Ok(exit)
     }
@@ -330,7 +394,17 @@ impl Machine {
 /// dynamic iteration/read bounds are independent and are checked before a
 /// request. Unused responses after a normal stop are not consumed. Successful
 /// execution is finite observation evidence only, not a proof of all schedules.
+#[cfg(test)]
 fn run_stream(plan: StreamPlan, schedule: Schedule<'_>, fuel: u64) -> Result<Report, Rejected> {
+    run_stream_observed(plan, schedule, fuel, None)
+}
+
+fn run_stream_observed<'a>(
+    plan: StreamPlan,
+    schedule: Schedule<'_>,
+    fuel: u64,
+    visitor: Option<&'a mut OwnerVisitor<'a>>,
+) -> Result<Report, Rejected> {
     if [plan.max_bytes, plan.read_bound, plan.iteration_bound]
         .into_iter()
         .any(|v| v > PILOT_MAX)
@@ -338,6 +412,7 @@ fn run_stream(plan: StreamPlan, schedule: Schedule<'_>, fuel: u64) -> Result<Rep
         return Err(Rejected::OutsidePilot);
     }
     let mut m = Machine {
+        visitor,
         plan,
         buffer: ByteVec::new(OWNER),
         reads: Vec::new(),
@@ -374,9 +449,29 @@ pub fn run_checked_stream(
     schedule: Schedule<'_>,
     fuel: u64,
 ) -> Result<Report, Rejected> {
+    checked(plan, schedule, fuel, None)
+}
+
+/// Observe one original checked scalar schedule. A missing read leaves a
+/// live owner and emits neither a synthetic read reply nor cleanup.
+pub fn observe_checked_stream<'a>(
+    plan: &StreamLoopPlan,
+    schedule: Schedule<'_>,
+    fuel: u64,
+    visitor: &'a mut OwnerVisitor<'a>,
+) -> Result<Report, Rejected> {
+    checked(plan, schedule, fuel, Some(visitor))
+}
+
+fn checked<'a>(
+    plan: &StreamLoopPlan,
+    schedule: Schedule<'_>,
+    fuel: u64,
+    visitor: Option<&'a mut OwnerVisitor<'a>>,
+) -> Result<Report, Rejected> {
     stream_loop::check(plan).map_err(Rejected::TypedPlan)?;
     let n = plan.limit;
-    run_stream(
+    run_stream_observed(
         StreamPlan {
             max_bytes: n,
             read_bound: n,
@@ -384,6 +479,7 @@ pub fn run_checked_stream(
         },
         schedule,
         fuel,
+        visitor,
     )
 }
 

@@ -87,6 +87,12 @@ mod heap_associative_lower;
 mod heap_associative_reloc;
 #[cfg(test)]
 mod heap_associative_validate;
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+mod implicit_bulk_stream_link;
+#[cfg(test)]
+mod implicit_bulk_stream_loop;
+#[cfg(test)]
+mod implicit_bulk_stream_reloc;
 #[cfg(test)]
 mod implicit_byte_owner;
 #[cfg(test)]
@@ -105,6 +111,12 @@ mod implicit_file_owner_reloc;
 mod implicit_file_owner_threshold;
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod implicit_file_owner_threshold_link;
+#[cfg(test)]
+mod implicit_stream_loop;
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+mod implicit_stream_loop_link;
+#[cfg(test)]
+mod implicit_stream_loop_reloc;
 #[cfg(test)]
 mod io_abi;
 #[cfg(test)]

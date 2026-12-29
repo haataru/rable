@@ -1786,6 +1786,8 @@ fn model<'a>(
 pub mod implicit_byte_owner;
 #[doc(hidden)]
 pub mod implicit_file_owner;
+#[doc(hidden)]
+pub mod stream_owner_cutpoints;
 
 enum CallWatch<'w, 'p> {
     Byte(&'w mut ByteCallWatch),
@@ -1796,6 +1798,7 @@ enum CallWatch<'w, 'p> {
     ClosedResource(&'w mut closed_resource_fixture::Watch),
     ImplicitByteOwner(&'w mut implicit_byte_owner::Watch),
     ImplicitFileOwner(&'w mut implicit_file_owner::Watch),
+    StreamOwner(&'w mut stream_owner_cutpoints::Watch),
     CanonicalMixed(&'w mut closed_resource_fixture::CanonicalMixedWatch),
     FilePrefixComposite(&'w mut file_prefix_composite::Watch),
     FileFold(&'w mut file_fold::Watch),
@@ -1814,6 +1817,7 @@ impl CallWatch<'_, '_> {
             Self::ClosedResource(watch) => watch.main_entry(),
             Self::ImplicitByteOwner(watch) => watch.entry(),
             Self::ImplicitFileOwner(watch) => watch.entry(),
+            Self::StreamOwner(watch) => watch.entry(),
             Self::CanonicalMixed(watch) => watch.main_entry(),
             Self::FilePrefixComposite(watch) => watch.entry(),
             Self::FileFold(watch) => watch.entry(),
@@ -1830,6 +1834,7 @@ impl CallWatch<'_, '_> {
             Self::ClosedResource(watch) => watch.before(cpu, instruction),
             Self::ImplicitByteOwner(watch) => watch.before(cpu, instruction),
             Self::ImplicitFileOwner(watch) => watch.before(cpu, instruction),
+            Self::StreamOwner(watch) => watch.before(cpu, instruction),
             Self::CanonicalMixed(watch) => watch.before(cpu, instruction),
             Self::FilePrefixComposite(watch) => watch.before(cpu, instruction),
             Self::FileFold(watch) => watch.before(cpu, instruction),
@@ -1849,6 +1854,7 @@ impl CallWatch<'_, '_> {
             Self::ClosedResource(watch) => watch.entered(cpu, instruction),
             Self::ImplicitByteOwner(watch) => watch.entered(cpu, instruction),
             Self::ImplicitFileOwner(watch) => watch.entered(cpu, instruction),
+            Self::StreamOwner(watch) => watch.entered(cpu, instruction),
             Self::CanonicalMixed(watch) => watch.entered(cpu, instruction),
             Self::FilePrefixComposite(watch) => watch.entered(cpu, instruction),
             Self::FileFold(watch) => watch.entered(cpu, instruction),

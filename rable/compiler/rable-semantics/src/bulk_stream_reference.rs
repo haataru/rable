@@ -110,7 +110,50 @@ impl From<byte_vec::Stop> for Completion {
 }
 type Progress<T> = Result<T, Completion>;
 
-struct Machine {
+/// Opt-in source observations. The owner is sampled from ByteVec at the
+/// transition itself, never reconstructed from the response transcript.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OwnerBoundary {
+    Empty,
+    Header {
+        rank: u64,
+    },
+    Reserved {
+        granted: bool,
+    },
+    /// The complete remaining extent, not the eventual transfer size.
+    Request {
+        index: u64,
+        requested: u64,
+    },
+    Missing {
+        index: u64,
+        requested: u64,
+    },
+    Malformed {
+        index: u64,
+        requested: u64,
+        actual: u64,
+    },
+    /// Observed only after a normal read: initialized bytes have been
+    /// committed atomically, including a zero-byte change on EOF/error.
+    Read {
+        index: u64,
+        requested: u64,
+        actual: u64,
+        response: ResponseKind,
+    },
+    BeforeRelease(Exit),
+    Released,
+}
+
+/// The borrowed snapshot lives only during the callback. A consumer that
+/// retains observations chooses its own storage bound. No visitor is called
+/// by the ordinary reference API.
+pub type OwnerVisitor<'a> = dyn FnMut(OwnerBoundary, Option<&Prefix>) + 'a;
+
+struct Machine<'a> {
+    visitor: Option<&'a mut OwnerVisitor<'a>>,
     n: u64,
     owner_id: Option<Allocation>,
     buffer: ByteVec,
@@ -122,7 +165,16 @@ struct Machine {
     before_drop: Option<Prefix>,
 }
 
-impl Machine {
+impl Machine<'_> {
+    fn observe_owner(&mut self, point: OwnerBoundary) {
+        if self.visitor.is_some() {
+            let state = self.snapshot();
+            if let Some(visit) = self.visitor.as_mut() {
+                visit(point, state.as_ref());
+            }
+        }
+    }
+
     fn charge(&mut self) -> Progress<()> {
         if self.used == self.fuel {
             return Err(Completion::Incomplete(Incomplete::Fuel));
@@ -240,6 +292,16 @@ impl Machine {
         if !good {
             return Err(fault);
         }
+        if point == Cutpoint::Header
+            && let Some(visit) = self.visitor.as_mut()
+        {
+            visit(
+                OwnerBoundary::Header {
+                    rank: self.n - total,
+                },
+                Some(&snap),
+            );
+        }
         self.checkpoints.push(Checkpoint {
             point,
             requests,
@@ -259,16 +321,21 @@ impl Machine {
             .filter(|n| *n > 0)
             .ok_or(Completion::Fault(Fault::Invariant(Cutpoint::Header)))?;
         self.charge()?;
-        let index = self.reads.len();
-        let response = schedule
-            .reads
-            .get(index)
-            .copied()
-            .ok_or(Completion::Incomplete(Incomplete::MissingReadResponse))?;
+        let index = self.reads.len() as u64;
+        self.observe_owner(OwnerBoundary::Request { index, requested });
+        let Some(&response) = schedule.reads.get(index as usize) else {
+            self.observe_owner(OwnerBoundary::Missing { index, requested });
+            return Err(Completion::Incomplete(Incomplete::MissingReadResponse));
+        };
         let observation = match response {
             BulkResponse::Data(bytes) => {
                 let actual = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
                 if actual == 0 || actual > requested {
+                    self.observe_owner(OwnerBoundary::Malformed {
+                        index,
+                        requested,
+                        actual,
+                    });
                     return Err(Completion::Fault(Fault::MalformedData {
                         requested,
                         actual,
@@ -320,14 +387,23 @@ impl Machine {
             ResponseKind::Eof => Some(Exit::Eof),
             ResponseKind::Error => Some(Exit::ReadError),
         };
+        let event = OwnerBoundary::Read {
+            index,
+            requested,
+            actual: observation.actual,
+            response: observation.response,
+        };
         self.reads.push(observation);
+        self.observe_owner(event);
         Ok(exit)
     }
 
     fn execute(&mut self, schedule: Schedule<'_>) -> Progress<Exit> {
         self.unit(VecOp::Empty(OWNER))?;
         self.owner_id = self.buffer.observe().map(|s| s.id);
+        self.observe_owner(OwnerBoundary::Empty);
         let reserved = self.boolean(VecOp::ReserveTo(OWNER, self.n, schedule.reserve))?;
+        self.observe_owner(OwnerBoundary::Reserved { granted: reserved });
         let exit = if reserved {
             loop {
                 self.check(Cutpoint::Header)?;
@@ -343,7 +419,9 @@ impl Machine {
         };
         self.check(Cutpoint::Exit(exit))?;
         self.before_drop = self.snapshot();
+        self.observe_owner(OwnerBoundary::BeforeRelease(exit));
         self.unit(VecOp::Drop(OWNER, schedule.release))?;
+        self.observe_owner(OwnerBoundary::Released);
         self.buffer.finish().map_err(Completion::from)?;
         Ok(exit)
     }
@@ -357,8 +435,30 @@ pub fn run_checked_bulk_stream(
     schedule: Schedule<'_>,
     fuel: u64,
 ) -> Result<Report, Rejected> {
+    checked(plan, schedule, fuel, None)
+}
+
+/// Observe the actual owner before a prescribed response and immediately
+/// after the checked atomic transfer. Missing and malformed responses stop
+/// at the original request, retaining that same live prefix.
+pub fn observe_checked_bulk_stream<'a>(
+    plan: &BulkStreamPlan,
+    schedule: Schedule<'_>,
+    fuel: u64,
+    visitor: &'a mut OwnerVisitor<'a>,
+) -> Result<Report, Rejected> {
+    checked(plan, schedule, fuel, Some(visitor))
+}
+
+fn checked<'a>(
+    plan: &BulkStreamPlan,
+    schedule: Schedule<'_>,
+    fuel: u64,
+    visitor: Option<&'a mut OwnerVisitor<'a>>,
+) -> Result<Report, Rejected> {
     bulk_stream_loop::check(plan).map_err(Rejected::TypedPlan)?;
     let mut m = Machine {
+        visitor,
         n: plan.limit,
         owner_id: None,
         buffer: ByteVec::new(OWNER),
