@@ -100,7 +100,8 @@ pub use o0::line_report_linked::{
     target_arch = "x86_64"
 ))]
 pub use o0::stream_model_link::{
-    OwnO0StreamReportModelReport, validate_experimental_own_stream_report,
+    OwnO0StreamReportLinkedArtifact, OwnO0StreamReportModelReport,
+    compile_experimental_own_stream_report_linked, validate_experimental_own_stream_report,
 };
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod path_pair_start_fixture;
