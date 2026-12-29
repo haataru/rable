@@ -626,6 +626,29 @@ impl HeldImage {
         }
         Ok(())
     }
+
+    /// Data-only final readback; both distinct proof-bound line routes must
+    /// close the original private inode before returning immutable bytes.
+    #[cfg(feature = "own-o0-line-model")]
+    pub(super) fn finish(self) -> R<(Vec<u8>, Vec<u8>)> {
+        self.check()?;
+        let readback = read_held(&self.file)?;
+        self.check()?;
+        if readback != self.bytes {
+            return Err(err("final whole image readback differs"));
+        }
+        let Self {
+            directory,
+            file,
+            bytes,
+            ..
+        } = self;
+        drop(file);
+        directory
+            .close()
+            .map_err(|why| format!("own line private cleanup: {why}"))?;
+        Ok((bytes, readback))
+    }
 }
 
 #[cfg(feature = "own-o0-line-model")]
@@ -744,24 +767,7 @@ pub fn compile_experimental_own_line_stdio_linked<'p>(
         held,
         report,
     } = checked_model_candidate(proof)?;
-    held.check().map_err(OwnO0Error::BindingRejected)?;
-    let readback = read_held(&held.file).map_err(OwnO0Error::BindingRejected)?;
-    held.check().map_err(OwnO0Error::BindingRejected)?;
-    if readback != held.bytes {
-        return Err(OwnO0Error::BindingRejected(err(
-            "final whole image readback differs",
-        )));
-    }
-    let HeldImage {
-        directory,
-        file,
-        bytes,
-        ..
-    } = held;
-    drop(file);
-    directory
-        .close()
-        .map_err(|why| OwnO0Error::BindingRejected(format!("own line private cleanup: {why}")))?;
+    let (bytes, readback) = held.finish().map_err(OwnO0Error::BindingRejected)?;
     let artifact = OwnO0LineStdioLinkedArtifact {
         proof,
         caller,

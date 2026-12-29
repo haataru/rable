@@ -557,19 +557,27 @@ pub(super) fn compare_linked_data(
 }
 /// Only the exact retained own companion may satisfy the combined report
 /// observation. Diagnostic comparison alone does not grant this binding.
+fn bind_combined(
+    proof: &LineReportStatusProof,
+    caller: &ReportCaller<'_>,
+    companion: &Companion<'_>,
+    image: &[u8],
+) -> R<()> {
+    caller.bind_caller_only(proof, image)?;
+    if caller.selected() != companion.selected() {
+        return Err(err(
+            "original report caller/companion selected identity differs",
+        ));
+    }
+    companion.audit_linked_image(proof, image)
+}
 fn validate_combined(
     proof: &LineReportStatusProof,
     caller: &ReportCaller<'_>,
     companion: &Companion<'_>,
     image: &[u8],
 ) -> R<Counts> {
-    caller.check(proof)?;
-    if caller.selected() != companion.selected() {
-        return Err(err(
-            "original report caller/companion selected identity differs",
-        ));
-    }
-    companion.audit_linked_image(proof, image)?;
+    bind_combined(proof, caller, companion, image)?;
     compare_linked_data(proof, caller, image)
 }
 /// Finite same-linked-image evidence for the original admitted aggregate
@@ -585,13 +593,19 @@ pub struct OwnO0LineReportModelReport {
     pub modeled_callback_returns: usize,
 }
 
-/// Explicit retained aggregate proof/model route. The fixed link is temporary
-/// and never exposes a path or a runnable artifact. Unsupported source graphs
-/// are rejected rather than sent to the scalar or Cranelift backend.
 #[cfg(feature = "own-o0-line-report-model")]
-pub fn validate_experimental_own_line_report(
+struct CheckedCandidate<'p> {
+    caller: ReportCaller<'p>,
+    companion: Companion<'p>,
+    runtime: Vec<u8>,
+    held: HeldImage,
+    report: OwnO0LineReportModelReport,
+}
+
+#[cfg(feature = "own-o0-line-report-model")]
+fn checked_model_candidate(
     proof: &LineReportStatusProof,
-) -> Result<OwnO0LineReportModelReport, super::experimental::OwnO0Error> {
+) -> Result<CheckedCandidate<'_>, super::experimental::OwnO0Error> {
     use super::experimental::OwnO0Error;
     let caller = ReportCaller::build(proof).map_err(OwnO0Error::RouteRejected)?;
     let companion = Companion::build(proof).map_err(OwnO0Error::RouteRejected)?;
@@ -602,7 +616,7 @@ pub fn validate_experimental_own_line_report(
     let counts = validate_combined(proof, &caller, &companion, held.model_bytes())
         .map_err(OwnO0Error::ModelRejected)?;
     held.check().map_err(OwnO0Error::BindingRejected)?;
-    Ok(OwnO0LineReportModelReport {
+    let report = OwnO0LineReportModelReport {
         modeled_complete_cases: counts.complete,
         modeled_write_failure_cases: counts.failures,
         modeled_incomplete_write_cases: counts.incomplete,
@@ -610,7 +624,122 @@ pub fn validate_experimental_own_line_report(
         // All completed observations (including terminal failures) compare
         // eight returns; incomplete observations do not produce a report.
         modeled_callback_returns: 8 * (counts.complete + counts.failures),
+    };
+    Ok(CheckedCandidate {
+        caller,
+        companion,
+        runtime,
+        held,
+        report,
     })
+}
+
+/// Explicit retained aggregate proof/model route. The fixed link is temporary
+/// and never exposes a path or a runnable artifact. Unsupported source graphs
+/// are rejected rather than sent to the scalar or Cranelift backend.
+#[cfg(feature = "own-o0-line-report-model")]
+pub fn validate_experimental_own_line_report(
+    proof: &LineReportStatusProof,
+) -> Result<OwnO0LineReportModelReport, super::experimental::OwnO0Error> {
+    Ok(checked_model_candidate(proof)?.report)
+}
+
+/// Immutable bytes and finite complete/terminal/incomplete model evidence
+/// from the original aggregate LineReport proof, not a scalar substitute.
+/// The private exact selected Copy companion and caller remain retained.
+/// There is no pathname, execution handle, NativeReady marker or fallback.
+#[cfg(feature = "own-o0-line-report-model")]
+pub struct OwnO0LineReportLinkedArtifact<'p> {
+    proof: &'p LineReportStatusProof,
+    caller: ReportCaller<'p>,
+    companion: Companion<'p>,
+    runtime: Box<[u8]>,
+    bytes: Box<[u8]>,
+    readback: Box<[u8]>,
+    report: OwnO0LineReportModelReport,
+    report_seal: OwnO0LineReportModelReport,
+}
+
+#[cfg(feature = "own-o0-line-report-model")]
+impl std::fmt::Debug for OwnO0LineReportLinkedArtifact<'_> {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.debug_struct("OwnO0LineReportLinkedArtifact")
+            .field("byte_len", &self.bytes.len())
+            .field("report", &self.report)
+            .finish_non_exhaustive()
+    }
+}
+
+#[cfg(feature = "own-o0-line-report-model")]
+impl OwnO0LineReportLinkedArtifact<'_> {
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    pub fn report(&self) -> &OwnO0LineReportModelReport {
+        &self.report
+    }
+
+    /// Recheck the exact retained source proof/aggregate call closure, caller,
+    /// actual linked relocations and runtime/startup bytes against the whole
+    /// readback and modeled report. This grants no new execution authority.
+    pub fn check_binding(
+        &self,
+        proof: &LineReportStatusProof,
+    ) -> Result<(), super::experimental::OwnO0Error> {
+        use super::experimental::OwnO0Error;
+        let check = || -> R<()> {
+            let r = &self.report;
+            if !std::ptr::eq(self.proof, proof)
+                || self.bytes != self.readback
+                || r != &self.report_seal
+                || r.modeled_complete_cases != 1863
+                || r.modeled_incomplete_read_cases != 2
+                || r.modeled_incomplete_write_cases > 136
+                || r.modeled_write_failure_cases != 2 * r.modeled_incomplete_write_cases
+                || r.modeled_callback_returns
+                    != 8 * (r.modeled_complete_cases + r.modeled_write_failure_cases)
+            {
+                return Err(err(
+                    "retained original report proof, whole image or model report differs",
+                ));
+            }
+            bind_combined(proof, &self.caller, &self.companion, &self.bytes)?;
+            bind_runtime(&self.bytes, &self.runtime)
+        };
+        check().map_err(OwnO0Error::BindingRejected)
+    }
+}
+
+/// Return immutable model data only after the actual retained linked image
+/// completes every original report comparison, including exact partial write
+/// and missing-response refusals. The held 0400 inode is read back and closed,
+/// and its private directory destroyed, before returning.
+#[cfg(feature = "own-o0-line-report-model")]
+pub fn compile_experimental_own_line_report_linked<'p>(
+    proof: &'p LineReportStatusProof,
+) -> Result<OwnO0LineReportLinkedArtifact<'p>, super::experimental::OwnO0Error> {
+    use super::experimental::OwnO0Error;
+    let CheckedCandidate {
+        caller,
+        companion,
+        runtime,
+        held,
+        report,
+    } = checked_model_candidate(proof)?;
+    let (bytes, readback) = held.finish().map_err(OwnO0Error::BindingRejected)?;
+    let artifact = OwnO0LineReportLinkedArtifact {
+        proof,
+        caller,
+        companion,
+        runtime: runtime.into_boxed_slice(),
+        bytes: bytes.into_boxed_slice(),
+        readback: readback.into_boxed_slice(),
+        report_seal: report.clone(),
+        report,
+    };
+    artifact.check_binding(proof)?;
+    Ok(artifact)
 }
 
 #[cfg(test)]
@@ -727,6 +856,47 @@ mod tests {
     #[test]
     fn original_raw_echo_report_own_copy_companion_actual_linked_model_no_host() {
         checked();
+    }
+    #[cfg(feature = "own-o0-line-report-model")]
+    #[test]
+    fn linked_report_artifact_rechecks_exact_proof_image_and_report_binding() {
+        let p = proof();
+        let other = proof();
+        let mut a = compile_experimental_own_line_report_linked(&p).unwrap();
+        assert!(a.check_binding(&p).is_ok());
+        assert!(a.check_binding(&other).is_err());
+        a.bytes[0] ^= 1;
+        assert!(a.check_binding(&p).is_err());
+        a.bytes[0] ^= 1;
+        a.report.modeled_incomplete_write_cases += 1;
+        assert!(a.check_binding(&p).is_err());
+        a.report.modeled_incomplete_write_cases -= 1;
+
+        // Alter both the visible bytes and their readback seal so equality
+        // alone cannot detect corruption. The independent bound caller,
+        // selected aggregate body and fixed runtime must each reject it.
+        let offsets = {
+            let f = ElfFile64::<object_reader::Endianness>::parse(a.bytes.as_ref()).unwrap();
+            let offset = |name| {
+                let symbol = f.symbols().find(|s| s.name() == Ok(name)).unwrap();
+                let section = f.section_by_index(symbol.section_index().unwrap()).unwrap();
+                let (off, _) = section.file_range().unwrap();
+                usize::try_from(off + symbol.address() - section.address()).unwrap()
+            };
+            [
+                offset(MAIN) + a.caller.projection.calls[0].opcode_offset + 1,
+                offset(&format!("rable_fn_{}", a.companion.selected())),
+                offset("rable_io_write_byte"),
+            ]
+        };
+        for at in offsets {
+            a.bytes[at] ^= 1;
+            a.readback[at] ^= 1;
+            assert!(a.check_binding(&p).is_err());
+            a.bytes[at] ^= 1;
+            a.readback[at] ^= 1;
+        }
+        assert!(a.check_binding(&p).is_ok());
     }
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     mod fixed_smoke {

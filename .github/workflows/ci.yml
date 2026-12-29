@@ -856,7 +856,8 @@ jobs:
             'normal_library_retains_distinct_own_images_for_same_result_and_rejects_detachment'
           run_cases own-o0-line-report-model own_o0_line_report_model \
             'normal_library_report_observes_partial_failures_and_exact_incomplete_schedule' \
-            'normal_library_report_uses_original_aggregate_source_and_varying_extent'
+            'normal_library_report_uses_original_aggregate_source_and_varying_extent' \
+            'normal_library_report_retains_distinct_linked_images_for_equal_line_semantics'
       - name: Require exact corruption rejection with both features enabled without launch
         run: |
           set -euo pipefail
@@ -904,12 +905,14 @@ jobs:
             'normal_library_retains_distinct_own_images_for_same_result_and_rejects_detachment'
           run_exact own_o0_line_report_model \
             'normal_library_report_observes_partial_failures_and_exact_incomplete_schedule' \
-            'normal_library_report_uses_original_aggregate_source_and_varying_extent'
+            'normal_library_report_uses_original_aggregate_source_and_varying_extent' \
+            'normal_library_report_retains_distinct_linked_images_for_equal_line_semantics'
           run_exact lib \
             'o0::line_callback_plan::tests::original_report_retains_real_aggregate_callee_and_selector_domain' \
             'o0::line_callback_scalar::tests::aggregate_report_rejected_without_fallback' \
             'o0::line_report_linked::tests::original_raw_echo_report_caller_source_and_full_corpus_without_companion' \
             'o0::line_report_linked::tests::original_raw_echo_report_own_copy_companion_actual_linked_model_no_host' \
+            'o0::line_report_linked::tests::linked_report_artifact_rechecks_exact_proof_image_and_report_binding' \
             'o0::selected_copy_callback::tests::exact_original_report_full_sret_source_chronology' \
             'o0::selected_copy_callback::tests::exact_result_store_mutation_fails_chronology' \
             'o0::selected_copy_emit::tests::original_report_sret_exact_actual_byte_stages_and_return_slots' \

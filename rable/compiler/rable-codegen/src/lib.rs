@@ -76,7 +76,8 @@ pub use o0::line_exit_linked::{
     target_arch = "x86_64"
 ))]
 pub use o0::line_report_linked::{
-    OwnO0LineReportModelReport, validate_experimental_own_line_report,
+    OwnO0LineReportLinkedArtifact, OwnO0LineReportModelReport,
+    compile_experimental_own_line_report_linked, validate_experimental_own_line_report,
 };
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod path_pair_start_fixture;
