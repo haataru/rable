@@ -363,6 +363,9 @@ fn scalar(ty: &Ty) -> R<StreamFixtureScalar> {
     })
 }
 fn catalog(plan: &Plan<'_>, calls: &[Capture]) -> R<RepeatedStreamFixtureFrame> {
+    if (plan.read_sites, plan.write_sites) != (17, 16) {
+        return Err(err("retained original fixed runtime site counts differ"));
+    }
     let expected = std::iter::once(Target::Init {
         source: plan.abi.init_index(),
     })

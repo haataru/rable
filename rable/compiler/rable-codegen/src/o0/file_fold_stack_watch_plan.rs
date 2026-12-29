@@ -46,7 +46,7 @@ fn pair(text: &[u8], load: usize, store: usize, end: usize, from: i32, to: i32) 
 fn graph(
     original: &fc::Graph<'_>,
     scope: &GraphBody<'_>,
-    machine: &[FrameEmission],
+    machine: &[FrameEmission<fc::Identity>],
     out: &mut StackedCopyPlan,
 ) -> R<()> {
     if original.frames.len() != scope.abi.frames.len()

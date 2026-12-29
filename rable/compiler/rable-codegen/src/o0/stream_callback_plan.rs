@@ -222,6 +222,7 @@ impl Predicate {
         }
         Ok(result)
     }
+    #[cfg(test)]
     fn eval(&self, words: &[u64]) -> R<u64> {
         Ok(match self {
             Self::Lane {
@@ -270,6 +271,7 @@ pub(super) struct Frame<'p> {
     pub(super) guards: Vec<Guard<'p>>,
     pub(super) blocks: Vec<Block<'p>>,
 }
+#[cfg(test)]
 impl Frame<'_> {
     /// Evaluate only the exact original finite requires domain. This is not
     /// proof of call-site discharge, and hidden result pointer is not a
@@ -328,6 +330,7 @@ pub(super) struct Plan<'p> {
     pub(super) calls: Vec<Call<'p>>,
     pub(super) pending: Vec<Pending>,
 }
+#[cfg(test)]
 impl Plan<'_> {
     pub(super) fn require_own_companion(&self) -> R<()> {
         self.caller.require_own_companion()

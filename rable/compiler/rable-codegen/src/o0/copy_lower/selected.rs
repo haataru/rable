@@ -2,9 +2,9 @@
 //! shape/stage/scalar planner and exact call ABI. Only actual checked line
 //! callback authority, no fabricated parameterless Program or erased requires.
 use super::*;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-stream-report-model"))]
 pub(in super::super) mod fold;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-stream-report-model"))]
 pub(in super::super) mod stream;
 use crate::o0::{
     copy_abi::SelectedLocals,

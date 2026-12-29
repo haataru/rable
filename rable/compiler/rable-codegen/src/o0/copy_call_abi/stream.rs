@@ -222,9 +222,21 @@ impl<'p> StreamCallAbi<'p> {
                 ));
             }
             let sig = Signature::derive(f.source, true)?;
+            let result_matches = match (&sig.result, &f.result) {
+                (ReturnKind::Scalar(actual), sc::ResultAbi::Scalar(original)) => actual == original,
+                (
+                    ReturnKind::Hidden(actual),
+                    sc::ResultAbi::Hidden {
+                        shape,
+                        wire: sc::Wire::Reg(0),
+                        sentinel: 0,
+                    },
+                ) => actual.ty() == shape.ty() && actual.lanes() == shape.lanes(),
+                _ => false,
+            };
             if sig.wire_words != f.wire_words
                 || sig.params.len() != f.formals.len()
-                || sig.result.hidden() != f.result.hidden()
+                || !result_matches
             {
                 return Err(err("repeated stream exact original signature differs"));
             }

@@ -77,6 +77,7 @@ pub(super) struct Manifest<'p> {
     pub(super) symbols: Vec<Symbol>,
     pub(super) relocations: Vec<Relocation>,
 }
+#[cfg(test)]
 impl Manifest<'_> {
     /// Bytes/relocations are not an independent decoded-source gate. This
     /// stays unavailable until a combined object read-back, retained image,
@@ -160,6 +161,14 @@ fn bind_scope(original: &Plan<'_>, c: &StreamEmission<'_>) -> R<()> {
             || !std::ptr::eq(f.source, g.source)
             || f.wire_words != g.wire_words
             || f.lanes != g.lanes
+            || f.blocks.len() != g.blocks.len()
+            || f.blocks.iter().zip(&g.blocks).any(|(a, b)| {
+                a.id != b.id
+                    || !std::ptr::eq(a.source, b.source)
+                    || a.live != b.live
+                    || a.successors != b.successors
+                    || a.checks != b.checks
+            })
             || f.guards.len() != g.guards.len()
             || f.guards
                 .iter()

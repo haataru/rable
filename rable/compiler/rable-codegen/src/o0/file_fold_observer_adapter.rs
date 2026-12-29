@@ -64,7 +64,11 @@ fn root(r: fc::RootRole) -> FoldCopyRoot {
 fn scope<'a, 'p>(
     e: &'a FoldEmission<'p>,
     ns: fc::Namespace,
-) -> R<(&'a fc::Graph<'p>, &'a GraphBody<'p>, &'a [FrameEmission])> {
+) -> R<(
+    &'a fc::Graph<'p>,
+    &'a GraphBody<'p>,
+    &'a [FrameEmission<fc::Identity>],
+)> {
     match ns {
         fc::Namespace::Fold => Ok((&e.plan.original.fold, &e.plan.fold, &e.fold)),
         fc::Namespace::Formatter => Ok((
@@ -81,7 +85,7 @@ fn scope<'a, 'p>(
         )),
     }
 }
-fn stage(b: &FrameEmission, site: StageSite) -> R<&StageCapture> {
+fn stage(b: &FrameEmission<fc::Identity>, site: StageSite) -> R<&StageCapture> {
     let mut list = b.stages.iter().filter(|s| s.site == site);
     let s = list
         .next()
@@ -421,7 +425,7 @@ impl<'p> Prepared<'p> {
 fn frame_plan(
     original: &fc::Graph<'_>,
     scope: &GraphBody<'_>,
-    b: &FrameEmission,
+    b: &FrameEmission<fc::Identity>,
     g: &RankedCopyGraph,
     range: (u64, u64),
     transport: Transport,
@@ -790,7 +794,7 @@ impl Prepared<'_> {
                 return Err(err("duplicate original activation return"));
             }
         }
-        let body = |f: usize| -> R<&FrameEmission> {
+        let body = |f: usize| -> R<&FrameEmission<fc::Identity>> {
             bodies
                 .iter()
                 .find(|b| b.identity.source == f)

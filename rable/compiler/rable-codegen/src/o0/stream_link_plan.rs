@@ -10,7 +10,9 @@ use super::{
 use rable_logic::VerifiedStreamTransition;
 use rable_mir::{Function, Ty};
 use rable_semantics::{RepeatedStreamFixtureFrame, StreamFixtureScalar};
-use std::collections::{BTreeMap, BTreeSet};
+#[cfg(test)]
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
 type R<T> = Result<T, String>;
 fn err(reason: &str) -> String {
@@ -57,6 +59,7 @@ pub(super) struct Plan<'p> {
     pub(super) corpus: corpus::Corpus<'p>,
     pub(super) bounds: ModelBounds,
 }
+#[cfg(test)]
 impl Plan<'_> {
     pub(super) fn helper_manifest(&self) -> BTreeMap<String, callback::Identity> {
         self.definitions

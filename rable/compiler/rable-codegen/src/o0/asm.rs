@@ -43,7 +43,7 @@ pub(super) mod resource;
 #[cfg(any(test, feature = "own-o0-line-report-model"))]
 #[path = "asm/sret.rs"]
 pub(super) mod sret;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-stream-report-model"))]
 #[path = "asm/stack_copy.rs"]
 pub(super) mod stack_copy;
 #[cfg(test)]
@@ -53,7 +53,7 @@ pub(super) use copy_stack::{CellWidth, RawCell};
 #[cfg(any(test, feature = "own-o0-experimental"))]
 pub(super) use copy_stack::{DispatchSite, FrameRegion, IndexSign, IndexedProjection};
 
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-stream-report-model"))]
 #[path = "asm/stream_frame.rs"]
 mod stream_frame;
 #[cfg(any(test, feature = "own-o0-effects-experimental"))]

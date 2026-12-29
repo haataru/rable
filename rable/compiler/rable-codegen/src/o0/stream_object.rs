@@ -113,6 +113,7 @@ impl<'p> Candidate<'p> {
         }
         audit_object(&self.object, &fresh)
     }
+    #[cfg(test)]
     pub(super) fn require_linked_model(&self) -> R<()> {
         self.manifest.require_linked_model()
     }

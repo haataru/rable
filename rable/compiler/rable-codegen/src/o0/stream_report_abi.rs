@@ -2,14 +2,17 @@
 //! Exact conditional aggregate source evidence, persistent committed state,
 //! fresh proposal, fixed byte-runtime sites, rollback/stop boundaries. No
 //! own callback, machine emitter, linker, public route or host execution.
+#[cfg(test)]
+use super::io_abi::check_line_tuple;
 use super::{
     asm::{FrameLayout, Register, StackSlot},
-    io_abi::check_line_tuple,
     word_width::WordKind,
 };
 use rable_logic::{PrivateStreamAbi, VerifiedStreamTransition};
 use rable_mir::{Function, Ty, pure_line_io as line};
-use rable_semantics::{RepeatedStreamStop, bounded_multi_line_reference as reference};
+#[cfg(test)]
+use rable_semantics::RepeatedStreamStop;
+use rable_semantics::bounded_multi_line_reference as reference;
 use std::collections::BTreeSet;
 type R<T> = Result<T, String>;
 fn err(why: &str) -> String {
@@ -159,6 +162,7 @@ pub(super) struct Plan<'a> {
     pub(super) read_sites: usize,
     pub(super) write_sites: usize,
 }
+#[cfg(test)]
 impl Plan<'_> {
     /// Scoped exact pure proof is not an ordinary proof token. A subsequent
     /// backend must prove conditional aggregate closure and actual local
@@ -342,6 +346,7 @@ fn transport(i: usize, frame: &Frame) -> R<Transport> {
 /// and fresh proposal bytes. This helper checks boundary representation and
 /// commit/stop chronology; it never manufactures application results.
 #[derive(Debug)]
+#[cfg(test)]
 pub(super) struct Pending {
     prior: Vec<u64>,
     next: Vec<u64>,
@@ -355,9 +360,11 @@ pub(super) struct Pending {
     failed: bool,
     invalid: bool,
 }
+#[cfg(test)]
 fn canonical_state(plan: &Plan<'_>, state: &[u64]) -> bool {
     state.len() == plan.state.len() && state.iter().zip(&plan.state).all(|(&w, k)| k.canonical(w))
 }
+#[cfg(test)]
 pub(super) fn initial(plan: &Plan<'_>, sentinel: u64, fresh: &[u64]) -> R<()> {
     if sentinel != 0 || !canonical_state(plan, fresh) {
         return Err(err(
@@ -366,10 +373,12 @@ pub(super) fn initial(plan: &Plan<'_>, sentinel: u64, fresh: &[u64]) -> R<()> {
     }
     Ok(())
 }
+#[cfg(test)]
 pub(super) fn empty_eof(input: [u64; 4]) -> R<Option<RepeatedStreamStop>> {
     check_line_tuple(input)?;
     Ok((input[3] == u64::from(line::EMPTY_EOF)).then_some(RepeatedStreamStop::EmptyEof))
 }
+#[cfg(test)]
 impl Pending {
     pub(super) fn begin(
         plan: &Plan<'_>,
@@ -467,6 +476,7 @@ impl Pending {
     }
 }
 #[derive(Debug, Eq, PartialEq)]
+#[cfg(test)]
 pub(super) struct Commit {
     pub(super) state: Vec<u64>,
     pub(super) committed: bool,
