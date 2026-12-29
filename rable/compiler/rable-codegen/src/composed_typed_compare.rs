@@ -2,25 +2,26 @@
 //! typed graph. A caller must bind the supplied capture to its own identical
 //! retained compiler image. This is finite evidence only, not executable
 //! authority, publication permission, host access, or a new source profile.
+pub(super) use crate::typed_descriptor_common::stride;
+use crate::typed_descriptor_common::{narrow, shape_meta, ty};
 use rable_logic::{
     ByteMutationEvent as M, ByteSequenceEvent as E, ComposedByteCompletion, ComposedByteEvent as C,
-    ComposedByteOwner, ComposedByteReturn, ComposedByteStep, ComposedMachineAbi,
-    ComposedMachinePhase, PackedSequenceCopy, PreparedComposedTypedMachineLayout,
-    SequenceByteError, SequenceByteSnapshot, SequenceGrowthOutcome, SequenceModuleArgument,
-    SequenceModuleEvent, SequenceModuleObservation, SequenceModuleResult, SequenceModuleSite,
-    SequenceOwnerSnapshot, SequenceSite, TypedByteOwnerSnapshot, evaluate_composed_byte_graph,
+    ComposedByteOwner, ComposedByteReturn, ComposedByteStep, PackedSequenceCopy,
+    PreparedComposedTypedMachineLayout, SequenceByteError, SequenceByteSnapshot,
+    SequenceGrowthOutcome, SequenceModuleArgument, SequenceModuleEvent, SequenceModuleObservation,
+    SequenceModuleResult, SequenceModuleSite, SequenceOwnerSnapshot, SequenceSite,
+    TypedByteOwnerSnapshot, evaluate_composed_byte_graph,
 };
 use rable_mir::{
     Ty,
     owned_sequence::{self as ir, CallDest, LocalKind, Value},
 };
 use rable_semantics::{
-    ComposedMutationBoundary, ComposedMutationFixturePlan, ComposedTypedAbi,
-    ComposedTypedCopyBinding, ComposedTypedEvent, ComposedTypedFixturePlan,
-    ComposedTypedObservation, ComposedTypedOwnerBinding, ComposedTypedPhase,
-    ResourceFixtureAllocation as A, ResourceFixturePrimitive as P, ResourceFixtureSnapshot,
-    ResourceGraphEvent, ResourceGraphValue, TypedGraphShape, TypedSampleCopy,
-    TypedSampleCopyObservation, TypedSampleOwner,
+    ComposedMutationBoundary, ComposedMutationFixturePlan, ComposedTypedCopyBinding,
+    ComposedTypedEvent, ComposedTypedFixturePlan, ComposedTypedObservation,
+    ComposedTypedOwnerBinding, ComposedTypedPhase, ResourceFixtureAllocation as A,
+    ResourceFixturePrimitive as P, ResourceFixtureSnapshot, ResourceGraphEvent, ResourceGraphValue,
+    TypedSampleCopyObservation,
     owned_sequence_reference::{
         Event, Incomplete, ModuleArgument, ModuleCompletion, ModuleEvent, ModuleReport,
         ModuleResult, ModuleSite, ModuleSnapshot, Snapshot, TypedValue, run_module,
@@ -54,12 +55,14 @@ macro_rules! same {
 }
 #[path = "composed_mutation_compare.rs"]
 mod mutation;
-#[cfg(any(test, feature = "own-o0-effects-experimental"))]
-pub(crate) use mutation::check_descriptor_mixed;
+#[cfg(test)]
+pub(crate) use crate::typed_descriptor_common::check_descriptor_mixed;
+#[cfg(any(
+    test,
+    feature = "legacy-cranelift",
+    feature = "own-o0-typed-mutation-model"
+))]
 pub(super) use mutation::compare_mixed_all;
-fn narrow(n: usize) -> Result<u16> {
-    u16::try_from(n).map_err(|_| "numeric source role outside bound".into())
-}
 fn identity(n: u64) -> Result<u64> {
     n.checked_add(1)
         .ok_or("normalized owner identity overflow".into())
@@ -79,41 +82,6 @@ pub(super) fn response(a: A) -> R {
         A::Available => R::Available,
         A::Denied => R::Denied,
     }
-}
-fn scalar_width(ty: &Ty) -> Option<usize> {
-    match ty {
-        Ty::Bool | Ty::U8 | Ty::I8 => Some(1),
-        Ty::U16 | Ty::I16 => Some(2),
-        Ty::U32 | Ty::I32 => Some(4),
-        Ty::U64 | Ty::I64 => Some(8),
-        _ => None,
-    }
-}
-fn shape_meta(ty: &Ty) -> Result<(usize, Vec<u16>)> {
-    if let Some(width) = scalar_width(ty) {
-        return Ok((width, if *ty == Ty::Bool { vec![0] } else { vec![] }));
-    }
-    let Ty::Record { fields, .. } = ty else {
-        return Err("outside flat Copy profile".into());
-    };
-    let mut width = 0usize;
-    let mut bool_lanes = vec![];
-    for (_, field) in fields {
-        if *field == Ty::Bool {
-            bool_lanes.push(narrow(width)?);
-        }
-        width = width
-            .checked_add(scalar_width(field).ok_or("non-scalar record field")?)
-            .ok_or("independent stride overflow")?;
-    }
-    need!((1..=64).contains(&width));
-    Ok((width, bool_lanes))
-}
-fn ty(module: &ir::SequenceModule, shape: usize) -> Result<&Ty> {
-    module.shapes.get(shape).ok_or("source shape absent".into())
-}
-pub(super) fn stride(module: &ir::SequenceModule, shape: usize) -> Result<usize> {
-    Ok(shape_meta(ty(module, shape)?)?.0)
 }
 // Mathematical signed modular bytes, not the prepared graph's encoder.
 fn independent_bytes(ty: &Ty, value: &Value) -> Result<Vec<u8>> {
@@ -505,165 +473,6 @@ fn memory(owners: &[ComposedByteOwner]) -> Result<Vec<ResourceFixtureSnapshot>> 
     out.sort_by_key(|o| o.id);
     Ok(out)
 }
-fn phase(p: ComposedMachinePhase) -> ComposedTypedPhase {
-    match p {
-        ComposedMachinePhase::Enter => ComposedTypedPhase::Enter,
-        ComposedMachinePhase::Local => ComposedTypedPhase::Local,
-        ComposedMachinePhase::Call => ComposedTypedPhase::Call,
-        ComposedMachinePhase::Return => ComposedTypedPhase::Return,
-        ComposedMachinePhase::Resume => ComposedTypedPhase::Resume,
-    }
-}
-struct DescriptorInputs<'a> {
-    module: &'a ir::SequenceModule,
-    frames: &'a [rable_logic::ComposedMachineFrame],
-    bodies: &'a [rable_logic::ComposedByteFrame],
-    entry: u16,
-    growth: usize,
-    events: usize,
-    depth: usize,
-    activations: usize,
-}
-fn descriptor_inner(plan: DescriptorInputs<'_>, desc: &ComposedTypedFixturePlan) -> Result<()> {
-    let module = plan.module;
-    let shapes = module
-        .shapes
-        .iter()
-        .enumerate()
-        .map(|(i, ty)| {
-            let (width, bool_lanes) = shape_meta(ty)?;
-            Ok(TypedGraphShape {
-                shape: narrow(i)?,
-                width: narrow(width)?,
-                bool_lanes,
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
-    same!(desc.shapes, shapes);
-    same!(desc.entry, plan.entry);
-    same!(usize::from(desc.max_growth_responses), plan.growth);
-    same!(desc.event_bound, plan.events);
-    same!(desc.max_depth, plan.depth);
-    same!(desc.max_activations, plan.activations);
-    let mut reachable_functions = BTreeSet::new();
-    let mut pending = vec![usize::from(plan.entry)];
-    while let Some(function) = pending.pop() {
-        if !reachable_functions.insert(function) {
-            continue;
-        }
-        let graph_frame = &plan.bodies[function];
-        for &block in plan.frames[function].emission_order() {
-            for instruction in &graph_frame.blocks[block].instructions {
-                if let rable_logic::ComposedByteInstruction::OwnerCall { callee, .. } = instruction
-                {
-                    pending.push(*callee);
-                }
-            }
-        }
-    }
-    same!(desc.frames.len(), reachable_functions.len());
-    let mut seen = BTreeSet::new();
-    for f in &desc.frames {
-        need!(seen.insert(f.function));
-        let id = usize::from(f.function);
-        need!(reachable_functions.contains(&id));
-        let meta = plan.frames.get(id).ok_or("descriptor no source frame")?;
-        let source = &module.functions[id];
-        let mut owners = vec![];
-        let mut copies = vec![];
-        let mut word = 0u16;
-        for (local, d) in source.locals.iter().enumerate() {
-            let local = narrow(local)?;
-            match d.kind {
-                LocalKind::Shared(_) | LocalKind::Exclusive(_) => {
-                    return Err("unexpected loan role in composed owner-transfer descriptor".into());
-                }
-                LocalKind::Owner(owner) if owner.flavor == ir::OwnerFlavor::Vector => {
-                    let shape = owner.shape;
-                    owners.push(TypedSampleOwner {
-                        local,
-                        slot: word,
-                        shape: narrow(shape)?,
-                        stride: narrow(stride(module, shape)?)?,
-                    });
-                    word += 1;
-                }
-                LocalKind::Owner(_) => {
-                    return Err("unexpected text role in composed vector descriptor".into());
-                }
-                LocalKind::Value(shape) => {
-                    let width = narrow(stride(module, shape)?)?;
-                    copies.push(TypedSampleCopy {
-                        local,
-                        slot: word,
-                        shape: narrow(shape)?,
-                        width,
-                    });
-                    word += width.div_ceil(8);
-                }
-            }
-        }
-        same!(f.owners, owners);
-        same!(f.copies, copies);
-        same!(f.marker_slot, word);
-        same!(f.slot_words, word + 1);
-        need!(
-            f.slot_offset
-                .checked_add(8 * u32::from(f.slot_words))
-                .is_some_and(|n| n <= f.frame_size)
-        );
-        let abi = match meta.abi() {
-            ComposedMachineAbi::EntryU8 => ComposedTypedAbi::EntryU8,
-            ComposedMachineAbi::FreshOwner { shape } => ComposedTypedAbi::FreshOwner {
-                shape,
-                return_local: meta.unique_return_owner_local().ok_or("nonunique return")?,
-            },
-            ComposedMachineAbi::TakeReturnOwner { shape, param } => {
-                ComposedTypedAbi::TakeReturnOwner {
-                    shape,
-                    param,
-                    return_local: meta.unique_return_owner_local().ok_or("nonunique return")?,
-                }
-            }
-        };
-        same!(f.abi, abi);
-        let reachable = meta.emission_order();
-        let expected = meta
-            .markers()
-            .filter(|m| reachable.contains(&usize::from(m.site.block)))
-            .map(|m| (m.site.block, m.site.op, phase(m.phase), m.value))
-            .collect::<BTreeSet<_>>();
-        let actual = f
-            .markers
-            .iter()
-            .map(|m| (m.block, m.op, m.phase, m.value))
-            .collect::<BTreeSet<_>>();
-        same!(actual, expected);
-        same!(actual.len(), f.markers.len());
-        let expected = meta
-            .calls()
-            .filter(|c| reachable.contains(&usize::from(c.site.block)))
-            .map(|c| {
-                Ok((
-                    c.site.block,
-                    c.site.op.ok_or("call op missing")?,
-                    c.callee,
-                    c.take,
-                    c.dest,
-                ))
-            })
-            .collect::<Result<BTreeSet<_>>>()?;
-        let actual = f
-            .calls
-            .iter()
-            .map(|c| (c.block, c.op, c.callee, c.take, c.dest))
-            .collect::<BTreeSet<_>>();
-        same!(actual, expected);
-        same!(actual.len(), f.calls.len());
-    }
-    Ok(())
-}
-
 // Expected primitive groups generated solely from prior source owner words,
 // full typed value and the fixed existing abstract byte ABI. The observer
 // must supply each actual lane, ordinal and before/after global snapshot.
@@ -917,6 +726,7 @@ impl Group<'_, '_> {
 // Scoped holders use the same physical local byte ABI as owners. This
 // separate bridge shares the exact per-lane correspondence without
 // admitting a scoped source through the old composed owner profile.
+#[cfg(any(test, feature = "legacy-cranelift"))]
 pub(super) fn compare_scoped_local_group<'a>(
     module: &ir::SequenceModule,
     prior: &[ComposedByteOwner],
@@ -1243,20 +1053,8 @@ pub(super) fn check_descriptor(
     plan: &PreparedComposedTypedMachineLayout<'_>,
     descriptor: &ComposedTypedFixturePlan,
 ) -> Checked<()> {
-    descriptor_inner(
-        DescriptorInputs {
-            module: plan.graph().verified_module().module(),
-            frames: plan.frames(),
-            bodies: plan.graph().frames(),
-            entry: plan.entry(),
-            growth: plan.max_growth_responses(),
-            events: plan.event_bound(),
-            depth: plan.max_depth(),
-            activations: plan.max_activations(),
-        },
-        descriptor,
-    )
-    .map_err(CompareFailure::Descriptor)
+    crate::typed_descriptor_common::check_vector_descriptor(plan, descriptor)
+        .map_err(CompareFailure::Descriptor)
 }
 fn compare_source_and_byte(
     plan: &PreparedComposedTypedMachineLayout<'_>,

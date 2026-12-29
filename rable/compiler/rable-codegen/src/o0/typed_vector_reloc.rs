@@ -361,8 +361,13 @@ fn project(emission: &TypedVectorEmission<'_, '_>) -> R<View> {
     view.imports = imports.into_values().collect();
     // Independently reconstruct original nominal layouts, roles, stored
     // calls, phase markers, reachable graph and all admission limits.
-    crate::composed_typed_compare::check_descriptor(machine, &view.descriptor)
-        .map_err(|why| err(&format!("existing independent descriptor check: {why:?}")))?;
+    crate::typed_descriptor_common::check_vector_descriptor(machine, &view.descriptor).map_err(
+        |why| {
+            err(&format!(
+                "existing independent descriptor check: Descriptor({why:?})"
+            ))
+        },
+    )?;
     Ok(view)
 }
 

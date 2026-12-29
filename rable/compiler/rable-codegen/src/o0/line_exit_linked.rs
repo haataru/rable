@@ -472,7 +472,7 @@ fn validate(
     caller.bind(proof, companion, image)?;
     let abi = plan_line(LineProfile::Exit(proof))?;
     let source = super::line_callback_plan::prepare(Source::Exit(proof))?;
-    let entry = crate::pure_byte_io::helper_entry(image)?;
+    let entry = crate::native_helper_symbol::helper_entry(image)?;
     for reads in [&[][..], &[Stdin::Byte(88)][..]] {
         let diagnostic = match model_linux_pure_line_stdio_elf(image, FUEL, reads) {
             Err(value) => value,

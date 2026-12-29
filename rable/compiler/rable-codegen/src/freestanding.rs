@@ -5,12 +5,15 @@ use object_reader::{
     SymbolKind, read::elf::ElfFile64,
 };
 use std::collections::BTreeSet;
+#[cfg(any(test, feature = "legacy-cranelift"))]
 use std::io::Write;
+#[cfg(any(test, feature = "legacy-cranelift"))]
 use std::path::Path;
 
 /// Reject accidental external symbols and compiler-emitted library calls.
 /// The source ABI exposes only one closed entry; even an otherwise valid
 /// Cranelift object is not admitted when its serialized metadata disagrees.
+#[cfg(any(test, feature = "legacy-cranelift"))]
 pub(super) fn validate(bytes: &[u8]) -> Result<(), String> {
     validate_expected(bytes, b"rable_entry")
 }
@@ -118,6 +121,7 @@ fn validate_catalog(bytes: &[u8], expected: &[&[u8]]) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(any(test, feature = "legacy-cranelift"))]
 pub(super) fn publish(bytes: &[u8], output: &Path) -> Result<(), String> {
     let parent = output
         .parent()

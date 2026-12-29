@@ -13,7 +13,7 @@ use super::{
     typed_resource_lower::{self as plan, Operation, Terminator},
     typed_vector_emit::{Relocation, geometry, marker_of, templates},
 };
-use crate::typed_mutation_fixture::{
+use crate::typed_mutation_common::{
     exit_descriptor, model_guard, model_outcome, model_primitive, model_site,
 };
 use rable_logic::{

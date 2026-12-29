@@ -387,7 +387,7 @@ fn model(
 ) -> R<Report> {
     caller.bind(proof, companion, image)?;
     let plan = plan_byte_stdio(proof)?;
-    let entry = crate::pure_byte_io::helper_entry(image)?;
+    let entry = crate::native_helper_symbol::helper_entry(image)?;
     let mut seen = BTreeSet::new();
     let mut report = Report {
         cases: 0,

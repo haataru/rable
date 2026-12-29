@@ -1,5 +1,7 @@
 //! Private execution of the fixed Linux byte-I/O ABI, independent of source.
+#[cfg(test)]
 use super::*;
+use crate::buffer_link;
 #[cfg(test)]
 use cranelift_codegen::ir::{InstBuilder, condcodes::IntCC, types::I64};
 

@@ -297,7 +297,7 @@ fn project(e: &MutationEmission<'_, '_>) -> R<MutationView> {
         composed: base.descriptor.clone(),
         mutations,
     };
-    crate::composed_typed_compare::check_descriptor_mixed(machine, &descriptor)?;
+    crate::typed_descriptor_common::check_descriptor_mixed(machine, &descriptor)?;
     Ok(MutationView { base, descriptor })
 }
 #[derive(Debug)]

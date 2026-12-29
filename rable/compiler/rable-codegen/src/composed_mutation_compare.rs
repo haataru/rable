@@ -1,6 +1,17 @@
 //! Exact source/reference/byte/decoder correspondence for composed mutations.
 //! This path has no process or publication authority.
 use super::*;
+#[cfg(any(
+    test,
+    feature = "legacy-cranelift",
+    feature = "own-o0-typed-mutation-model"
+))]
+use crate::typed_descriptor_common::check_descriptor_mixed;
+#[cfg(any(
+    test,
+    feature = "legacy-cranelift",
+    feature = "own-o0-typed-mutation-model"
+))]
 use rable_semantics::ComposedMutationObservation;
 use rable_semantics::{
     ComposedMutationFixtureFrame, TypedMutationCallGuard as G, TypedMutationExitKind,
@@ -259,100 +270,14 @@ pub(super) fn compare_group(
         None => Ok(None),
     }
 }
-pub(crate) fn check_descriptor_mixed(
-    plan: &rable_logic::PreparedComposedMutationMachineLayout<'_>,
-    desc: &ComposedMutationFixturePlan,
-) -> Result<()> {
-    use crate::typed_mutation_fixture::{
-        exit_descriptor, model_guard, model_primitive, model_site,
-    };
-    let bodies = plan.graph().frames();
-    descriptor_inner(
-        DescriptorInputs {
-            module: plan.graph().verified_module().module(),
-            frames: plan.frames(),
-            bodies,
-            entry: plan.entry(),
-            growth: plan.max_growth_responses(),
-            events: plan.event_bound(),
-            depth: plan.max_depth(),
-            activations: plan.max_activations(),
-        },
-        &desc.composed,
-    )?;
-    let mut frames = BTreeSet::new();
-    for frame in &desc.composed.frames {
-        let id = usize::from(frame.function);
-        let sites = plan.frames()[id]
-            .mutations()
-            .filter(|m| {
-                plan.frames()[id]
-                    .emission_order()
-                    .contains(&usize::from(m.site.block))
-            })
-            .collect::<Vec<_>>();
-        let mut found = desc
-            .mutations
-            .iter()
-            .filter(|m| m.function == frame.function);
-        if sites.is_empty() {
-            need!(found.next().is_none());
-            continue;
-        }
-        let actual = found
-            .next()
-            .ok_or("missing composed mutation captured sites")?;
-        need!(found.next().is_none());
-        need!(frames.insert(frame.function));
-        same!(
-            actual.exits,
-            sites
-                .iter()
-                .map(|m| exit_descriptor(m.exit))
-                .collect::<Vec<_>>()
-        );
-        let marks = sites
-            .iter()
-            .flat_map(|m| {
-                m.some_marker
-                    .map(|v| (model_site(m.exit.site()), O::Some, v))
-                    .into_iter()
-                    .chain([(model_site(m.exit.site()), O::None, m.none_marker)])
-            })
-            .collect::<Vec<_>>();
-        same!(actual.markers.len(), marks.len());
-        need!(marks.iter().all(|(site, outcome, value)| {
-            actual
-                .markers
-                .iter()
-                .filter(|m| m.site == *site && m.outcome == *outcome && m.value == *value)
-                .count()
-                == 1
-        }));
-        let calls = sites.iter().flat_map(|m| &m.calls).collect::<Vec<_>>();
-        same!(actual.calls.len(), calls.len());
-        need!(calls.iter().all(|c| {
-            actual
-                .calls
-                .iter()
-                .filter(|a| {
-                    a.site == model_site(c.site)
-                        && a.primitive == model_primitive(c.primitive)
-                        && a.guard == model_guard(c.guard)
-                        && a.owner == c.owner
-                        && a.ordinal == c.ordinal
-                        && a.lane == c.lane
-                })
-                .count()
-                == 1
-        }));
-    }
-    same!(frames.len(), desc.mutations.len());
-    Ok(())
-}
 // Bind shorter complete and incomplete histories to *every* continuation
 // of the same response prefix. Machine decoder reports only an exact
 // exhaustion error, never a partial trace.
+#[cfg(any(
+    test,
+    feature = "legacy-cranelift",
+    feature = "own-o0-typed-mutation-model"
+))]
 fn shorter_prefix(
     plan: &rable_logic::PreparedComposedMutationMachineLayout<'_>,
     logical: &[R],
@@ -423,6 +348,11 @@ fn shorter_prefix(
     Ok(())
 }
 
+#[cfg(any(
+    test,
+    feature = "legacy-cranelift",
+    feature = "own-o0-typed-mutation-model"
+))]
 pub(crate) fn compare_mixed_all(
     plan: &rable_logic::PreparedComposedMutationMachineLayout<'_>,
     desc: &ComposedMutationFixturePlan,
