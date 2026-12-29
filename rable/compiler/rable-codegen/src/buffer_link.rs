@@ -4,13 +4,16 @@
 pub(super) mod path_pair_link;
 #[cfg(test)]
 mod path_pair_preparation;
+#[cfg(test)]
 use super::*;
+use crate::native_link::run;
 #[cfg(test)]
 use cranelift_codegen::ir::{InstBuilder, condcodes::IntCC};
 use object_reader::{
     Architecture, Object, ObjectKind, ObjectSection, ObjectSymbol, SectionKind, SymbolKind,
     read::elf::ElfFile64,
 };
+use std::{collections::BTreeSet, fs, process::Command};
 
 const RUNTIME_SOURCE: &str = include_str!("../../rable-runtime/native/linux-buffer.rs");
 
