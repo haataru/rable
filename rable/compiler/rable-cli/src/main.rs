@@ -29,6 +29,7 @@ use rable_semantics::{Outcome, Value};
 use std::env;
 use std::ffi::OsString;
 use std::fmt::Write as _;
+#[cfg(feature = "legacy-cranelift")]
 use std::fs;
 use std::io::Write as IoWrite;
 use std::path::{Path, PathBuf};
