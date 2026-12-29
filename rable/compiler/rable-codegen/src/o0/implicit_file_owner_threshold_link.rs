@@ -52,6 +52,12 @@ struct Retained {
     id: Identity,
     bytes: Vec<u8>,
 }
+#[cfg(feature = "own-o0-file-buffer-model")]
+struct ClosedReadback {
+    bytes: Box<[u8]>,
+    readback: Box<[u8]>,
+}
+
 impl Retained {
     fn link(c: &Candidate<'_>, runtime: &[u8]) -> R<Self> {
         c.validate_fixed_runtime(runtime)?;
@@ -151,6 +157,33 @@ impl Retained {
         }
         Ok(())
     }
+    /// The exact same private linked original observed by the gate. The
+    /// final independent readback must agree and cleanup must succeed
+    /// before model data can leave. No path or launch capability escapes.
+    #[cfg(feature = "own-o0-file-buffer-model")]
+    fn readback_and_close(self) -> R<ClosedReadback> {
+        self.check()?;
+        let mut readback = vec![0; self.bytes.len()];
+        self.file.read_exact_at(&mut readback, 0).map_err(io)?;
+        self.check()?;
+        if readback != self.bytes {
+            return Err(err("final whole raw File image readback differs"));
+        }
+        let Self {
+            dir,
+            held_dir,
+            file,
+            bytes,
+            ..
+        } = self;
+        drop(file);
+        drop(held_dir);
+        dir.close().map_err(io)?;
+        Ok(ClosedReadback {
+            bytes: bytes.into_boxed_slice(),
+            readback: readback.into_boxed_slice(),
+        })
+    }
 }
 #[test]
 fn actual_own_file_buffer_fixed_original_threshold_rows_no_launch() {
@@ -215,5 +248,7 @@ mod full_effects;
 
 #[cfg(feature = "own-o0-file-buffer-model")]
 pub use full_effects::{
-    OwnO0FileBufferModelPolicy, OwnO0FileBufferModelReport, validate_experimental_own_file_buffer,
+    OwnO0FileBufferModelPolicy, OwnO0FileBufferModelReport, OwnO0RawFileBufferLinkedArtifact,
+    OwnO0RawFileRuntimeCorrespondence, compile_experimental_own_raw_file_buffer_linked,
+    validate_experimental_own_file_buffer, validate_experimental_own_raw_file_buffer_runtime,
 };
