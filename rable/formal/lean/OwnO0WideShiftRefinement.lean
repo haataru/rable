@@ -72,7 +72,7 @@ theorem decode_sound (raw : List Nat) (b : WideBinding)
 theorem decode_length (raw : List Nat) (b : WideBinding)
     (h : decode raw b = some b) : raw.length = packetLength b.width := by
   rw [(decode_sound raw b h).1]
-  simp [packetBytes,packetLength,Disp32.bytes]
+  simp [packetBytes,packetLength,Disp32.bytes] <;> omega
 
 def normalize (w : Width) (r : Regs) : Regs :=
   match w with
