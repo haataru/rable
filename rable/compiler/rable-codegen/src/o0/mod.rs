@@ -74,6 +74,8 @@ mod file_prefix_emit;
 mod file_prefix_lower;
 #[cfg(test)]
 pub(crate) mod file_prefix_reloc;
+#[cfg(test)]
+mod fixed_exclusive_array;
 #[cfg(any(test, feature = "own-o0-experimental"))]
 mod fixed_shared_array;
 #[cfg(test)]

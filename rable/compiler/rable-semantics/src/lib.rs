@@ -428,3 +428,19 @@ pub use rable_x86_model::{
     SharedSliceLeaf, SharedSliceObservation, SharedSliceOp, SharedSlicePlan, SharedSliceRead,
     model_closed_o0_shared_slice_elf,
 };
+
+#[doc(hidden)]
+pub use rable_x86_model::{
+    FixedExclusiveArrayObservation, FixedExclusiveArrayOp, FixedExclusiveArrayPlan,
+    FixedExclusiveEvent, model_closed_o0_fixed_exclusive_array,
+};
+#[doc(hidden)]
+pub fn reference_fixed_exclusive_array_effect(
+    program: &Program,
+    entry: &str,
+    cells: &[Value],
+    fuel: u64,
+) -> Result<(Value, Vec<Value>), String> {
+    machine::fixed_exclusive_array_effect(program, entry, cells, fuel)
+        .map_err(|why| format!("fixed exclusive original source effect: {why:?}"))
+}

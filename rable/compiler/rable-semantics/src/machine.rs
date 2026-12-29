@@ -3056,6 +3056,51 @@ fn invoke(
 ) -> Result<Invocation> {
     invoke_traced(names, f, args, fuel, depth, &mut None, None)
 }
+/// Narrow data-only projection of the concrete original interpreter's
+/// successful exclusive-array return. No postcondition synthesis or machine
+/// addresses enter this oracle.
+pub(crate) fn fixed_exclusive_array_effect(
+    program: &Program,
+    entry: &str,
+    cells: &[Value],
+    mut fuel: u64,
+) -> Result<(Value, Vec<Value>)> {
+    let names = call_graph(program)?;
+    let f = names
+        .get(entry)
+        .ok_or_else(|| Stop::Trap("exclusive original helper absent".into()))?;
+    let [formal] = f.params.as_slice() else {
+        return trap("one original exclusive formal required");
+    };
+    let Some((element, len, true)) = f.locals.get(*formal).and_then(|l| l.ty.borrowed_array())
+    else {
+        return trap("exact original exclusive array formal required");
+    };
+    if !(1..=64).contains(&len)
+        || cells.len() != len
+        || !f.total
+        || f.locals[*formal].mutable
+        || f.ret != *element
+        || !(element.is_integer() || *element == Ty::Bool)
+        || fuel > 100_000
+    {
+        return trap("exclusive original helper/extent differs");
+    }
+    let invocation = invoke(
+        &names,
+        f,
+        &[Value::ExclusiveArray(cells.to_vec())],
+        &mut fuel,
+        1,
+    )?;
+    let [(actual, Value::ExclusiveArray(post))] = invocation.exclusive.as_slice() else {
+        return trap("exclusive original actual effect absent");
+    };
+    if *actual != 0 || post.len() != len {
+        return trap("exclusive original actual effect identity/extent");
+    }
+    Ok((invocation.value, post.clone()))
+}
 // Keep trace event/aggregate snapshots and return-contract/exclusive-effect
 // temporaries out of the recursively retained activation stack. Debug builds
 // reserve temporaries for inactive match arms too; at the existing depth cap
