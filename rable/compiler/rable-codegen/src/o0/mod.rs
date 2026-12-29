@@ -1,5 +1,6 @@
 //! Private clean-room x86-64 O0 experiment. The default Cranelift route and
-//! all existing public profiles remain unchanged. No file/host launch API.
+//! all existing public profiles remain unchanged. Explicit sealed ordinary
+//! publication is separate from model construction; no host launch API.
 mod abi;
 mod advanced_artifact;
 mod asm;
@@ -46,6 +47,8 @@ pub(super) mod experimental_effect;
 pub(super) mod experimental_heap;
 #[cfg(feature = "own-o0-experimental")]
 pub(super) mod experimental_object;
+#[cfg(feature = "own-o0-experimental")]
+pub(super) mod experimental_publish;
 #[cfg(feature = "own-o0-effects-experimental")]
 pub(super) mod experimental_scoped;
 #[cfg(test)]

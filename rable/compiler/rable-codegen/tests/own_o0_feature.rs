@@ -336,3 +336,151 @@ fn normal_library_sum_and_fixed_shared_array_routes_retain_exact_source_observat
         Err(OwnO0Error::RouteRejected(_))
     ));
 }
+
+#[test]
+fn explicit_sealed_publication_preserves_all_original_modeled_artifacts() {
+    use OwnO0Route::*;
+    use rable_codegen::publish_experimental_own_o0;
+    use std::{fs, os::unix::fs::MetadataExt};
+    // Each route has a source already admitted by its exact original
+    // normal-library model gate; no generated process is executed.
+    let cases = [
+        (
+            ClosedScalar,
+            "#[verified] #[total] fn main()->u64 ensures{result==298}{let x:u64=149;return x*2;}",
+            298,
+        ),
+        (
+            ClosedWidth,
+            "#[verified] #[total] fn main()->i8 ensures{result==-1}{let x:i8=0;return ~x;}",
+            u64::MAX,
+        ),
+        (
+            ClosedScalarDirect,
+            "#[verified] #[total] fn id(x:u64)->u64 ensures{result==x}{return x;} #[verified] #[total] fn main()->u64 ensures{result==42}{return id(42);}",
+            42,
+        ),
+        (
+            WideDirect,
+            "#[verified] #[total] fn id(x:i8, yes:bool, other:u16)->i8 ensures{result==x}{return x;} #[verified] #[total] fn main()->i8 ensures{result==-1}{let x:i8=-1;let u:u16=65535;return id(x,true,u);}",
+            u64::MAX,
+        ),
+        (
+            RankedScalarLoop,
+            "#[verified] #[total] fn main()->u64 ensures{result==3}{let mut x:u64=0;while x<3 invariant{x<=3} decreases{3-x}{x=x+1;}return x;}",
+            3,
+        ),
+        (
+            FixedCopy,
+            "#[verified] #[total] fn main()->u64 ensures{result==42}{let mut a:[u64;2]=[7,42];a=a;return a[1];}",
+            42,
+        ),
+        (
+            DynamicCopy,
+            "#[verified] #[total] fn main()->u16 ensures{result==42}{let mut a:[u16;3]=[7,9,42];let i:u64=1;let j:u64=2;a[i]=a[j];return a[i];}",
+            42,
+        ),
+        (
+            NominalSumCopy,
+            "enum Reply { Empty, Fail(u8), Ok(i16,bool) }
+              #[verified] #[total] fn main()->i16 ensures{result==301}{
+                let mut r:Reply=Reply::Ok(301,true);let b:Reply=r;r=Reply::Fail(7);
+                match b {Reply::Empty=>{return 0;},Reply::Fail(code)=>{return 1;},Reply::Ok(value,ready)=>{if ready{return value;}return 2;}}
+              }",
+            301,
+        ),
+        (
+            FixedSharedArray,
+            "#[total] fn read(a:&[u64;3])->u64 ensures{result==(*a)[1]}{return (*a)[1];}
+              #[verified] #[total] fn main()->u64 ensures{result==18446744073709551615}{
+                let a:[u64;3]=[1,73,3];let b:[u64;3]=[4,18446744073709551615,6];let x:u64=read(&a);let y:u64=read(&b);return read(&b);
+              }",
+            u64::MAX,
+        ),
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    for (i, (route, source, full)) in cases.into_iter().enumerate() {
+        let p = proof(source);
+        let artifact = compile_experimental_own_o0(&p, route).unwrap();
+        assert_eq!(artifact.full_return_word(), full);
+        let output = dir.path().join(format!("case-{i}"));
+        publish_experimental_own_o0(&artifact, &p, route, &output).unwrap();
+        assert_eq!(fs::read(&output).unwrap(), artifact.bytes());
+        let meta = fs::symlink_metadata(&output).unwrap();
+        assert!(meta.is_file());
+        assert_eq!(meta.nlink(), 1);
+        assert_eq!(meta.mode() & 0o500, 0o500);
+        assert_eq!(meta.mode() & 0o7022, 0);
+        // Temporary directory entries have disappeared.
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), i + 1);
+    }
+}
+
+#[test]
+fn explicit_sealed_publication_rejects_detached_routes_and_preserves_existing_paths() {
+    use OwnO0Route::*;
+    use rable_codegen::{OwnO0PublishError, publish_experimental_own_o0};
+    use std::{
+        ffi::OsString,
+        fs,
+        os::unix::{
+            ffi::OsStringExt,
+            fs::{MetadataExt, symlink},
+        },
+    };
+    let source = "#[verified] #[total] fn main()->u64 ensures{result==298}{return 298;}";
+    let p = proof(source);
+    let detached = proof(source);
+    let artifact = compile_experimental_own_o0(&p, ClosedScalar).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("not-created");
+    assert!(matches!(
+        publish_experimental_own_o0(&artifact, &detached, ClosedScalar, &output),
+        Err(OwnO0PublishError::BindingRejected(_))
+    ));
+    assert!(matches!(
+        publish_experimental_own_o0(&artifact, &p, ClosedWidth, &output),
+        Err(OwnO0PublishError::BindingRejected(_))
+    ));
+    assert!(fs::symlink_metadata(&output).is_err());
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+
+    let existing = dir.path().join("existing");
+    fs::write(&existing, b"old bytes").unwrap();
+    let old = fs::symlink_metadata(&existing).unwrap();
+    let dangling = dir.path().join("dangling");
+    let missing = dir.path().join("missing");
+    symlink(&missing, &dangling).unwrap();
+    let subdir = dir.path().join("directory");
+    fs::create_dir(&subdir).unwrap();
+    let absent_parent = missing.join("child");
+    for destination in [&existing, &dangling, &subdir, &absent_parent] {
+        assert!(matches!(
+            publish_experimental_own_o0(&artifact, &p, ClosedScalar, destination),
+            Err(OwnO0PublishError::OutputRejected(_))
+        ));
+    }
+    assert_eq!(fs::read(&existing).unwrap(), b"old bytes");
+    let now = fs::symlink_metadata(&existing).unwrap();
+    assert_eq!(
+        (now.dev(), now.ino(), now.mode()),
+        (old.dev(), old.ino(), old.mode())
+    );
+    assert_eq!(fs::read_link(&dangling).unwrap(), missing);
+    assert!(fs::symlink_metadata(&missing).is_err());
+    assert!(subdir.is_dir());
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 3);
+
+    // Non-UTF-8 paths must never be round-tripped through display text.
+    let raw = dir.path().join(OsString::from_vec(b"own-\xff".to_vec()));
+    publish_experimental_own_o0(&artifact, &p, ClosedScalar, &raw).unwrap();
+    assert_eq!(fs::read(&raw).unwrap(), artifact.bytes());
+    let published = fs::symlink_metadata(&raw).unwrap();
+    assert!(matches!(
+        publish_experimental_own_o0(&artifact, &p, ClosedScalar, &raw),
+        Err(OwnO0PublishError::OutputRejected(_))
+    ));
+    assert_eq!(fs::read(&raw).unwrap(), artifact.bytes());
+    assert_eq!(fs::symlink_metadata(&raw).unwrap().ino(), published.ino());
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 4);
+}

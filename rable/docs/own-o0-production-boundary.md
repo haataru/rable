@@ -277,3 +277,27 @@ or execute a generated program. Existing fixed linked complete/short
 history gates and literal negative oracles remain separate and unchanged.
 No runtime replacement, public build selection or default-backend
 change is implied.
+
+
+### Explicit sealed ordinary publication (source candidate)
+
+The normal opt-in `own-o0-experimental` feature has a distinct
+`publish_experimental_own_o0(artifact, proof, route, output)` boundary for
+the nine existing ordinary model-admitted routes. It cannot consume raw
+ELF bytes or a detached proof. The caller must pass the same immutable
+artifact produced by the route-specific independent machine comparison,
+the identical original verification instance and exact selected route.
+Binding rejection precedes filesystem operations. Installation uses the
+same-parent private temporary directory and atomic hard-link policy of
+the existing ordinary CLI, preserving existing files and symlinks.
+The fresh regular file is read back in full and its extent, identity and
+executable permissions checked before installation; staging never runs a
+generated process or invokes a linker or alternate backend.
+
+This adds no source or machine admission, selected-object publication,
+effectful linked route, CLI selector or default backend switch. The new
+mandatory feature tests use temporary outputs only, compare all nine
+retained images byte-for-byte, check executable mode and no-clobber
+(including detached proof/route, dangling symlink, non-UTF-8 path and
+missing parent), and never execute a generated child. The combined
+candidate remains source-only until the guarded tests pass.

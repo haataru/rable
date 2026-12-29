@@ -47,6 +47,12 @@ pub use o0::experimental_object::{
     OwnO0ObjectArtifact, OwnO0ObjectRoute, compile_experimental_own_o0_object,
 };
 #[cfg(all(
+    feature = "own-o0-experimental",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::experimental_publish::{OwnO0PublishError, publish_experimental_own_o0};
+#[cfg(all(
     feature = "own-o0-effects-experimental",
     target_os = "linux",
     target_arch = "x86_64"
