@@ -62,13 +62,13 @@ mod file_fold_linked;
 mod file_fold_observer_adapter;
 #[cfg(test)]
 mod file_fold_source_trace;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-prefix-model"))]
 pub(crate) mod file_prefix_companion;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-prefix-model"))]
 mod file_prefix_emit;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-prefix-model"))]
 mod file_prefix_lower;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-prefix-model"))]
 pub(crate) mod file_prefix_reloc;
 #[cfg(test)]
 mod fixed_smoke;
@@ -103,7 +103,7 @@ mod implicit_file_owner_reloc;
 mod implicit_file_owner_threshold;
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod implicit_file_owner_threshold_link;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-prefix-model"))]
 mod io_abi;
 #[cfg(test)]
 mod line_callback_plan;

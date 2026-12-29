@@ -10,6 +10,7 @@ use super::{
         self as prefix, Action, PrefixPlan, ReadRole, Runtime, SnapshotBinding, Tail,
     },
     io_abi,
+    word_width::WordKind,
 };
 use rable_logic::file_prefix_composite::VerifiedFilePrefixComposite;
 use rable_mir::{
@@ -506,14 +507,27 @@ impl Emit<'_, '_> {
                     Condition::Eq,
                 )?;
                 let abi = io_abi::prefix_callback(self.plan)?;
-                if abi.selected != binding.wrapper || abi.args.len() != 3 {
+                if abi.selected != binding.wrapper
+                    || !std::ptr::eq(abi.body, self.plan.callback().entries().wrapper)
+                    || abi.result
+                        != WordKind::from_ty(&rable_mir::Ty::U8)
+                            .map_err(|why| format!("{why:?}"))?
+                    || abi.args.len() != 3
+                {
                     return Err(err("conditional ABI binding differs"));
                 }
                 let mut args = Vec::new();
-                for arg in &abi.args {
-                    let io_abi::SourceWord::Local(id) = arg.origin else {
-                        return Err(err("prefix arg source differs"));
-                    };
+                for (position, arg) in abi.args.iter().enumerate() {
+                    if arg.position != position
+                        || arg.formal != abi.body.params[position]
+                        || arg.kind
+                            != WordKind::from_ty(&rable_mir::Ty::U64)
+                                .map_err(|why| format!("{why:?}"))?
+                        || arg.register != asm(Register::sysv_argument(position))?
+                    {
+                        return Err(err("original conditional argument identity differs"));
+                    }
+                    let id = arg.origin.local()?;
                     self.load(A, self.w(id)?)?;
                     asm(self.a.store(arg.stage, A))?;
                     args.push(Word::Slot(arg.stage));
@@ -610,6 +624,23 @@ fn check_catalog(plan: &PrefixPlan<'_>, calls: &[Capture]) -> R<()> {
 pub(super) fn emit_prefix(proof: &VerifiedFilePrefixComposite) -> R<PrefixEmission<'_>> {
     let plan = prefix::plan_file_prefix(proof)?;
     let abi = io_abi::prefix_callback(&plan)?;
+    if !std::ptr::eq(plan.proof(), proof)
+        || plan.cases().len() != proof.cases().len()
+        || plan.cases().iter().any(|row| {
+            row.lifecycle.reason != row.proof.reason
+                || !proof
+                    .cases()
+                    .iter()
+                    .any(|original| std::ptr::eq(original, row.proof))
+                || (row.terminal == rable_logic::file_prefix_rule::Terminal::SnapshotReady)
+                    != matches!(
+                        row.proof.returned,
+                        rable_logic::file_prefix_composite::CompositeReturn::Application { .. }
+                    )
+        })
+    {
+        return Err(err("original terminal proof identity differs"));
+    }
     let selected = abi.selected;
     let mut a = Assembler::new();
     let labels = (0..plan.blocks().len())
@@ -634,6 +665,9 @@ pub(super) fn emit_prefix(proof: &VerifiedFilePrefixComposite) -> R<PrefixEmissi
     }
     let mut blocks = Vec::new();
     for b in plan.blocks() {
+        if !std::ptr::eq(b.source, &plan.source().blocks[b.id]) {
+            return Err(err("original block identity differs"));
+        }
         let start = e.a.position();
         asm(e.a.bind(e.labels[b.id]))?;
         for i in &b.instructions {

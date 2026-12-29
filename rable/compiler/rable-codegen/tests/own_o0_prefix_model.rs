@@ -1,0 +1,73 @@
+#![cfg(all(
+    feature = "own-o0-prefix-model",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+use rable_codegen::verify_experimental_own_file_prefix_model;
+use rable_logic::file_prefix_composite::{
+    VerifiedFilePrefixComposite, verify_file_prefix_composite,
+};
+use rable_mir::file_prefix_composite::check_file_prefix_composite_source;
+
+const DRIVER: &str =
+    include_str!("../../rable-mir/tests/fixtures/file-prefix/acquire-prefix-draft.rb.txt");
+const ENTRY: &str =
+    include_str!("../../rable-mir/tests/fixtures/file-prefix/composite-entry-draft.rb.txt");
+
+fn prove(helper: &str) -> VerifiedFilePrefixComposite {
+    let normalized = ENTRY.replace("\r\n", "\n");
+    let (_, main) = normalized.split_once("#[verified]\nfn main()").unwrap();
+    let source = format!("{DRIVER}\n{helper}\n#[verified]\nfn main(){main}");
+    let ast = rable_syntax::parse(&source).unwrap();
+    verify_file_prefix_composite(&check_file_prefix_composite_source(&ast).unwrap()).unwrap()
+}
+
+const HELPER: &str = r#"
+#[verified] #[total]
+fn analyze(lo:u64, hi:u64, used:u64) -> u8
+    requires { used <= 16 }
+    ensures { result <= 7 }
+{
+    if used == 0 { return 0; }
+    if lo % 256 == 65 { return 7; }
+    if hi % 256 == 90 { return 6; }
+    return 3;
+}
+"#;
+
+#[test]
+fn normal_library_models_nonfixture_proof_and_input_without_publication() {
+    let proof = prove(HELPER);
+    let detached = prove(HELPER);
+    let report = verify_experimental_own_file_prefix_model(&proof, Some(b"AB")).unwrap();
+    assert_eq!(report.input_exit(), 7);
+    assert_eq!(report.input_partitions(), 2);
+    assert_eq!(report.negative_cases(), 7);
+    assert_eq!(report.covered_terminals(), 16);
+    assert_eq!(
+        report.complete_cases(),
+        report.application_cases() + report.transport_cases()
+    );
+    assert!(report.decoded_instructions() > 0);
+    assert!(report.observed_statuses().contains(&7));
+    assert!(report.check_binding(&proof).is_ok());
+    assert!(report.check_binding(&detached).is_err());
+    assert!(verify_experimental_own_file_prefix_model(&proof, Some(&[0; 18])).is_err());
+}
+
+#[test]
+fn normal_library_rejects_proved_but_unsupported_conditional_shape() {
+    // The logical verifier can prove this unsigned tautology, but the
+    // own conditional emitter intentionally supports only literal true or
+    // the precise immutable used <= bound predicate.
+    let helper = HELPER.replace(
+        "requires { used <= 16 }",
+        "requires { used <= 16 }\n    requires { lo <= 18446744073709551615 }",
+    );
+    let proof = prove(&helper);
+    let error = verify_experimental_own_file_prefix_model(&proof, Some(b"AB")).unwrap_err();
+    assert!(
+        error.contains("source precondition outside first conditional file scalar subset"),
+        "{error}"
+    );
+}

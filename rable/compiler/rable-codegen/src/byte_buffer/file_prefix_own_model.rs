@@ -1,5 +1,5 @@
 //! Same-original bounded FilePrefix model gate for the own O0 caller.
-//! Intended as a test-only child of file_prefix_composite_fixture. The
+//! Internal to file_prefix_composite_fixture. The
 //! old comparator, corpus, runtime and startup remain authoritative. No
 //! host process, native-ready marker or public build route is produced.
 use super::{
@@ -335,12 +335,14 @@ fn negative(candidate: &Candidate<'_>, kind: corpus::Negative, case: &corpus::Ca
 /// All original complete/negative and literal scratch-partition model
 /// rows against one retained linked image. No runtime source file is
 /// created, no process execution, no application publication.
+#[cfg(test)]
 struct Scratch {
     content: Option<Vec<u8>>,
     expected: u8,
 }
 struct Preflight {
     accounting: Accounting,
+    #[cfg(test)]
     cases: Vec<Scratch>,
 }
 fn preflight(candidate: &Candidate<'_>) -> R<Preflight> {
@@ -358,9 +360,11 @@ fn preflight(candidate: &Candidate<'_>) -> R<Preflight> {
         negative(candidate, kind, &case)?;
         accounting.negative += 1;
     }
+    #[cfg(test)]
     let mut cases = Vec::new();
+    let mut count = 0;
     for content in corpus::physical(n)? {
-        if cases.len() >= 6 {
+        if count >= 6 {
             return Err(err("fixed scratch case count exceeded"));
         }
         let mut expected = None;
@@ -379,24 +383,118 @@ fn preflight(candidate: &Candidate<'_>) -> R<Preflight> {
             }
             expected = Some(matched.exit);
         }
-        cases.push(Scratch {
-            content,
-            expected: expected.ok_or_else(|| err("original scratch row absent"))?,
-        });
+        let expected = expected.ok_or_else(|| err("original scratch row absent"))?;
+        count += 1;
+        #[cfg(not(test))]
+        let _ = expected;
+        #[cfg(test)]
+        cases.push(Scratch { content, expected });
     }
     accounting.finish(proof)?;
     candidate.check_bytes()?;
-    if cases.is_empty() {
+    if count == 0 {
         return Err(err("fixed scratch corpus absent"));
     }
-    Ok(Preflight { accounting, cases })
+    Ok(Preflight {
+        accounting,
+        #[cfg(test)]
+        cases,
+    })
 }
+/// Finite report from the same retained own-O0 image and original proof.
+/// Neither this report nor a successful check is authority for native execution,
+/// compilation publication, or unrestricted source/target equivalence.
+#[cfg(feature = "own-o0-prefix-model")]
+#[derive(Debug)]
+pub struct OwnO0FilePrefixModelReport<'p> {
+    proof: &'p VerifiedFilePrefixComposite,
+    accounting: Accounting,
+    input_exit: u8,
+    input_partitions: usize,
+}
+#[cfg(feature = "own-o0-prefix-model")]
+impl OwnO0FilePrefixModelReport<'_> {
+    /// Require the very same admitted proof, not another independently
+    /// verified value with identical source text.
+    pub fn check_binding(&self, proof: &VerifiedFilePrefixComposite) -> R<()> {
+        if !std::ptr::eq(self.proof, proof) {
+            return Err(err("detached model report proof"));
+        }
+        self.accounting.finish(proof)
+    }
+    pub fn complete_cases(&self) -> usize {
+        self.accounting.complete
+    }
+    pub fn application_cases(&self) -> usize {
+        self.accounting.application
+    }
+    pub fn transport_cases(&self) -> usize {
+        self.accounting.transport
+    }
+    pub fn negative_cases(&self) -> usize {
+        self.accounting.negative
+    }
+    pub fn covered_terminals(&self) -> usize {
+        self.accounting.covered.len()
+    }
+    pub fn decoded_instructions(&self) -> u64 {
+        self.accounting.work
+    }
+    pub fn observed_statuses(&self) -> &BTreeSet<u8> {
+        &self.accounting.exits
+    }
+    /// Exact result for the supplied simulated input under the bounded
+    /// successful-transport partitions (or simulated missing input).
+    pub fn input_exit(&self) -> u8 {
+        self.input_exit
+    }
+    pub fn input_partitions(&self) -> usize {
+        self.input_partitions
+    }
+}
+
+/// Model-only explicit own backend route. The input is simulated
+/// `input.txt` contents (None means missing), never a filesystem path.
+/// Complete original proof rows, negative policies and fixed scratch rows
+/// must succeed against the same image before checking the supplied data.
+/// The image remains in a private non-executable temporary directory.
+#[cfg(feature = "own-o0-prefix-model")]
+pub fn verify_experimental_own_file_prefix_model<'p>(
+    proof: &'p VerifiedFilePrefixComposite,
+    input: Option<&[u8]>,
+) -> R<OwnO0FilePrefixModelReport<'p>> {
+    let n = check(proof)?.limit;
+    // Reject unsupported data before constructing private candidate.
+    let rows = corpus::for_scratch(n, input)?;
+    let candidate = Candidate::new(proof)?;
+    let mut accounting = preflight(&candidate)?.accounting;
+    let mut expected = None;
+    for case in &rows {
+        let matched = accounting.complete(&candidate, case)?;
+        if expected.is_some_and(|prior| prior != matched.exit) {
+            return Err(err("supplied input partition status differs"));
+        }
+        expected = Some(matched.exit);
+    }
+    candidate.check_bytes()?;
+    let result = OwnO0FilePrefixModelReport {
+        proof,
+        accounting,
+        input_exit: expected.ok_or_else(|| err("missing supplied input observation"))?,
+        input_partitions: rows.len(),
+    };
+    result.check_binding(proof)?;
+    Ok(result)
+}
+
+#[cfg(test)]
 fn verify(proof: &VerifiedFilePrefixComposite) -> R<Accounting> {
     let candidate = Candidate::new(proof)?;
     let report = preflight(&candidate)?;
     Ok(report.accounting)
 }
 
+#[cfg(test)]
 #[path = "file_prefix_own_smoke.rs"]
 mod smoke;
 #[cfg(test)]
