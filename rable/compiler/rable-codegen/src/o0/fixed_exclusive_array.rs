@@ -201,7 +201,7 @@ fn leaf_index(
         write_word,
     ))
 }
-fn stage(op: FixedSharedArrayOp) -> Result<FixedExclusiveArrayOp, String> {
+fn ordinary_stage(op: FixedSharedArrayOp) -> Result<FixedExclusiveArrayOp, String> {
     Ok(match op {
         FixedSharedArrayOp::Immediate { slot, word } => {
             FixedExclusiveArrayOp::Immediate { slot, word }
@@ -320,7 +320,13 @@ fn plan(proof: &VerifiedProgram) -> Result<SourcePlan<'_>, String> {
                                 return Err(err("array constructor exact type/extent"));
                             }
                             for (i, x) in xs.iter().enumerate() {
-                                ops.push(stage(scalar_stage(x, f, &regions, &init, total + i)?)?);
+                                ops.push(ordinary_stage(scalar_stage(
+                                    x,
+                                    f,
+                                    &regions,
+                                    &init,
+                                    total + i,
+                                )?)?);
                             }
                         }
                         ExprKind::Local(source)
@@ -367,7 +373,13 @@ fn plan(proof: &VerifiedProgram) -> Result<SourcePlan<'_>, String> {
                         dest: r.slot(0)?,
                     });
                 } else {
-                    ops.push(stage(scalar_stage(value, f, &regions, &init, r.slot(0)?)?)?);
+                    ops.push(ordinary_stage(scalar_stage(
+                        value,
+                        f,
+                        &regions,
+                        &init,
+                        r.slot(0)?,
+                    )?)?);
                 }
                 init.insert(*id);
             }
