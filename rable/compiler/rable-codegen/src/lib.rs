@@ -55,6 +55,15 @@ pub use o0::experimental_scoped::{
     OwnO0ScopedObject, OwnO0ScopedObjectRoute, OwnO0ScopedProof,
     compile_experimental_own_scoped_object,
 };
+#[cfg(all(
+    feature = "own-o0-scalar-stream-model",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::implicit_stream_loop_link::{
+    OwnO0ScalarStreamModelReport, OwnO0ScalarStreamPolicy, OwnO0ScalarStreamReserve,
+    validate_experimental_own_scalar_stream,
+};
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod path_pair_start_fixture;
 mod scalar_entry;

@@ -5,6 +5,7 @@ use super::implicit_byte_owner::{self as byte, Cell, Layout, Predicate, Runtime,
 use rable_logic::VerifiedStreamLoop;
 use rable_mir::ownership::byte_buffer::{Exit, LocalType, Op, Operand};
 use rable_mir::stream_loop::{self, LoopCutpoint, StreamLoopPlan, StreamOp, Variant};
+#[cfg(test)]
 use rable_semantics::{
     byte_vec::{ReleaseOutcome, ReserveOutcome},
     stream_loop_reference::{
@@ -316,16 +317,19 @@ impl<'p> Plan<'p> {
 /// reservation outcomes and all termination/missing positions at each N;
 /// the original induction proof supplies universal ranked semantics.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[cfg(test)]
 pub(super) struct Row {
     pub(super) reserve: ReserveOutcome,
     pub(super) reads: Vec<ReadOutcome>,
     pub(super) report: Report,
 }
+#[cfg(test)]
 fn bytes(n: usize) -> Vec<ReadOutcome> {
     (0..n)
         .map(|i| ReadOutcome::Byte([0, 255, 42, 128, 17, 1, 254][i % 7]))
         .collect()
 }
+#[cfg(test)]
 fn row(
     p: &StreamLoopPlan,
     reserve: ReserveOutcome,
@@ -372,6 +376,7 @@ fn row(
         report,
     })
 }
+#[cfg(test)]
 pub(super) fn reference_rows(proof: &VerifiedStreamLoop) -> R<Vec<Row>> {
     let plan = Plan::prepare(proof)?;
     plan.check(proof)?;

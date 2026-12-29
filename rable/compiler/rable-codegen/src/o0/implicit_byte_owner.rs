@@ -2,10 +2,16 @@
 //! Unlike the typed Text Graph, source locals keep one opaque token or the
 //! live empty sentinel. Original checker and existing independent exhaustive
 //! reference retain authority. No ELF, host process, public or default route.
+#[cfg(test)]
 use rable_logic::VerifiedByteBuffer;
-use rable_mir::ownership::byte_buffer::{self as ir, BufferFunction, Exit, LocalType, Op, Operand};
+#[cfg(test)]
+use rable_mir::ownership::byte_buffer::{self as ir, BufferFunction};
+use rable_mir::ownership::byte_buffer::{Exit, LocalType, Op, Operand};
+#[cfg(test)]
 use rable_semantics::byte_buffer_cfg::Exploration;
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::BTreeSet;
+#[cfg(test)]
+use std::collections::VecDeque;
 type R<T> = Result<T, String>;
 const CAP: u64 = 1024 * 1024;
 const LIMIT: u64 = 0u64.wrapping_sub(1);
@@ -412,6 +418,7 @@ pub(super) fn exit_steps(exit: &Exit) -> R<Vec<Step>> {
         Exit::TryOpenReadonly { .. } => return Err(err("file exit not admitted")),
     })
 }
+#[cfg(test)]
 fn successors(exit: &Exit) -> R<[Option<usize>; 2]> {
     Ok(match *exit {
         Exit::Goto(n) => [Some(n), None],
@@ -429,6 +436,7 @@ fn successors(exit: &Exit) -> R<[Option<usize>; 2]> {
         Exit::TryOpenReadonly { .. } => return Err(err("file exit not admitted")),
     })
 }
+#[cfg(test)]
 fn order(f: &BufferFunction) -> R<Vec<usize>> {
     let mut incoming = vec![0usize; f.blocks.len()];
     for block in &f.blocks {
@@ -465,6 +473,7 @@ fn order(f: &BufferFunction) -> R<Vec<usize>> {
     Ok(out)
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg(test)]
 pub(super) enum Origin<'p> {
     Op {
         block: usize,
@@ -477,6 +486,7 @@ pub(super) enum Origin<'p> {
     },
 }
 #[derive(Debug, Eq, PartialEq)]
+#[cfg(test)]
 pub(super) struct Packet<'p> {
     pub(super) origin: Origin<'p>,
     pub(super) steps: Vec<Step>,
@@ -488,6 +498,7 @@ pub(super) struct Layout {
     pub(super) frame_bytes: usize,
 }
 impl Layout {
+    #[cfg(test)]
     pub(super) fn new(f: &BufferFunction) -> Self {
         let len = f.locals.len();
         let slots = len + 3;
@@ -510,6 +521,7 @@ impl Layout {
     }
 }
 #[derive(Debug, Eq, PartialEq)]
+#[cfg(test)]
 pub(super) struct RuntimeNeeds {
     pub(super) buffer: bool,
     pub(super) utf8: bool,
@@ -517,6 +529,7 @@ pub(super) struct RuntimeNeeds {
     pub(super) io: bool,
 }
 #[derive(Debug, Eq, PartialEq)]
+#[cfg(test)]
 pub(super) struct Payload<'p> {
     pub(super) layout: Layout,
     pub(super) order: Vec<usize>,
@@ -542,6 +555,7 @@ pub(super) fn scan(steps: &[Step], imports: &mut BTreeSet<Runtime>) -> R<()> {
     }
     Ok(())
 }
+#[cfg(test)]
 fn payload(proof: &VerifiedByteBuffer) -> R<Payload<'_>> {
     let f = proof.function();
     if !f.params.is_empty()
@@ -605,11 +619,13 @@ fn payload(proof: &VerifiedByteBuffer) -> R<Payload<'_>> {
         needs,
     })
 }
+#[cfg(test)]
 pub(super) struct Plan<'p> {
     proof: &'p VerifiedByteBuffer,
     reference: Exploration,
     payload: Payload<'p>,
 }
+#[cfg(test)]
 impl<'p> Plan<'p> {
     pub(super) fn payload(&self) -> &Payload<'p> {
         &self.payload

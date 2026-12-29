@@ -7,7 +7,7 @@ use super::{
         stream::{self, StreamEmission},
     },
     implicit_byte_owner::{Cell, Step},
-    implicit_byte_owner_reloc::{call_sites, resolve},
+    implicit_microstep_catalog::{call_sites, resolve},
     implicit_stream_loop::{Origin, PacketSteps, Plan},
     reloc_object::{
         CallSite, Definition, Flavor, IMPLICIT_RUNTIMES, Import, RelocObject, RelocText, Signature,

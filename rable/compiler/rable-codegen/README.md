@@ -481,3 +481,24 @@ and get atomically hard-linked without replacing an existing output. The
 runtime opens its fixed file only when the program is launched in a trusted
 working directory. The checked private temporary identity checks are not a
 sandbox against concurrent same-UID mutation.
+
+
+### Experimental own O0 scalar stream model
+
+The non-default Linux x86-64 feature `own-o0-scalar-stream-model` exposes
+`validate_experimental_own_scalar_stream`. It accepts a sealed
+`VerifiedStreamLoop` for the canonical counted read/push graph (literal
+bound 0–64), with an owned finite policy: Available or Denied reservation
+and explicit stdin byte/EOF/error replies. There is no source-text fixture
+matching. At most N+2 supplied replies are admitted, allowing the existing
+unused trailing-reply behavior. A missing reply is typed incomplete
+evidence with its live owner prefix, never a successful return.
+
+The function privately links compiler-owned support objects with the
+existing compiler tooling (`rustc`, `as`, `ld`) and compares the decoded
+original image with the source model, including actual rank, local words,
+mapped bytes and pending read position. It returns only a proof/policy-bound
+model report, not object/ELF bytes or a file path. No generated process is
+launched and no host stdin is read. This finite comparison is not a general
+stream CFG or write chronology proof; it does not select or replace the
+normal compiler backend, and it has no fallback.
