@@ -7,6 +7,7 @@
 //! No fixture text, host path input or generated process.
 use rable_codegen::{
     OwnO0Error, OwnO0FileBufferModelPolicy, validate_experimental_own_file_buffer,
+    validate_experimental_own_raw_file_buffer_runtime,
 };
 use rable_logic::VerifiedFileBuffer;
 use rable_semantics::{
@@ -67,7 +68,10 @@ ensures { result == 0 || result == 1 || result == 2 || result == 3 || result == 
 "#.replace("PATH_CAP",&path.len().to_string()).replace("PATH_PUSHES",&pushes).replace("DATA_CAP",&capacity.to_string())
 }
 fn proof(path: &[u8], capacity: u64) -> VerifiedFileBuffer {
-    let ast = rable_syntax::parse(&text(path, capacity)).unwrap();
+    proof_source(&text(path, capacity))
+}
+fn proof_source(source: &str) -> VerifiedFileBuffer {
+    let ast = rable_syntax::parse(source).unwrap();
     let (function, allowed) = rable_mir::byte_buffer::lower_source_file(&ast).unwrap();
     rable_logic::verify_byte_buffer_file(&function, &allowed).unwrap()
 }
@@ -268,4 +272,71 @@ fn normal_library_file_model_rejects_outside_bounds_and_unconsumed_replies() {
     };
     assert_eq!(o.return_value, Value::U8(6));
     assert!(o.open.is_none());
+}
+
+#[test]
+fn normal_library_explicit_raw_file_runtime_correspondence_is_not_fallback() {
+    use ResourceFixtureAllocation::Available;
+    let strict = proof(b"q7", 4);
+    let response = full(FileReadPolicy::Data(255), FileClosePolicy::Closed);
+    assert!(matches!(
+        validate_experimental_own_raw_file_buffer_runtime(&strict, response.clone()),
+        Err(OwnO0Error::RouteRejected(_))
+    ));
+    let old = validate_experimental_own_file_buffer(&strict, response.clone()).unwrap();
+    assert!(old.raw_runtime_correspondence().is_none());
+
+    // Distinct ordinary source and abstract basename; remove exactly the
+    // strict proof operation so compilation selects original raw mode000.
+    let raw_source=text(b"q7",4).replace(
+        "let valid: bool = file_path_valid(&name);\n    let no_valid: bool = valid == false;\n    if no_valid { vec_drop(name); return 6; }",
+        "",
+    );
+    let raw = proof_source(&raw_source);
+    let actual = validate_experimental_own_raw_file_buffer_runtime(&raw, response.clone()).unwrap();
+    let facts = actual.raw_runtime_correspondence().unwrap();
+    assert_eq!(
+        (
+            facts.functions,
+            facts.relative_text,
+            facts.absolute_text,
+            facts.signed_absolute_text
+        ),
+        (11, 214, 67, 24)
+    );
+    assert_eq!(
+        (
+            facts.state_bytes,
+            facts.files_bytes,
+            facts.original_string_bytes,
+            facts.original_unwind_references
+        ),
+        (520, 392, 15, 11)
+    );
+    assert!(matches!(facts.linked_string_bytes, 14 | 15));
+    let observation_only = validate_experimental_own_file_buffer(&raw, response.clone()).unwrap();
+    assert_eq!(actual.source_history(), observation_only.source_history());
+    assert!(observation_only.raw_runtime_correspondence().is_none());
+    assert!(actual.check_binding(&raw, &response).is_ok());
+    assert!(actual.check_binding(&raw.clone(), &response).is_err());
+    let Completion::Returned(o) = &actual.source_history().completion else {
+        panic!("expected ordinary File completion")
+    };
+    assert_eq!(o.return_value, Value::U8(0));
+    assert_eq!(o.read.as_ref().unwrap().prefix_after, [17, 255]);
+
+    let pending = OwnO0FileBufferModelPolicy {
+        allocations: vec![Available],
+        ..Default::default()
+    };
+    let report = validate_experimental_own_raw_file_buffer_runtime(&raw, pending.clone()).unwrap();
+    assert_eq!(report.raw_runtime_correspondence(), Some(facts));
+    assert!(matches!(
+        report.source_history().completion,
+        Completion::Missing {
+            need: Need::Open,
+            ..
+        }
+    ));
+    assert!(report.check_binding(&raw, &pending).is_ok());
 }

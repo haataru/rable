@@ -1229,6 +1229,8 @@ fn actual_own_file_buffer_independent_full_source_effect_histories_without_launc
 mod normal {
     use super::*;
     use crate::OwnO0Error;
+    pub use crate::o0::implicit_file_runtime_binding::OwnO0RawFileRuntimeCorrespondence;
+    use crate::o0::implicit_file_runtime_binding::bind_raw_file_runtime;
     use s::{CloseChoice, OpenChoice, ReadChoice, Replies};
 
     /// Explicit finite abstract replies; no caller pathname, runtime bytes,
@@ -1278,6 +1280,7 @@ mod normal {
         policy: OwnO0FileBufferModelPolicy,
         source: History,
         compared_events: usize,
+        raw_runtime: Option<OwnO0RawFileRuntimeCorrespondence>,
     }
     impl OwnO0FileBufferModelReport<'_> {
         pub fn policy(&self) -> &OwnO0FileBufferModelPolicy {
@@ -1288,6 +1291,11 @@ mod normal {
         }
         pub fn compared_events(&self) -> usize {
             self.compared_events
+        }
+        /// Only populated by the explicit raw-mode runtime correspondence
+        /// route. Observation-only reports never imply this authority.
+        pub fn raw_runtime_correspondence(&self) -> Option<OwnO0RawFileRuntimeCorrespondence> {
+            self.raw_runtime
         }
         pub fn check_binding(
             &self,
@@ -1367,12 +1375,39 @@ mod normal {
         proof: &'proof VerifiedFileBuffer,
         policy: OwnO0FileBufferModelPolicy,
     ) -> Result<OwnO0FileBufferModelReport<'proof>, OwnO0Error> {
+        checked_model_candidate(proof, policy, false)
+    }
+
+    /// Explicit report-only raw runtime correspondence route. The original
+    /// proof must choose exactly the compiler-owned mode000: no UTF-8 test,
+    /// bulk operation or path-valid operation. Other configurations reject
+    /// this route, never silently fall back to observation-only evidence.
+    /// The original source bounds/abstract basename restrictions still
+    /// apply. No external runtime, user path, generated process or artifact.
+    pub fn validate_experimental_own_raw_file_buffer_runtime<'proof>(
+        proof: &'proof VerifiedFileBuffer,
+        policy: OwnO0FileBufferModelPolicy,
+    ) -> Result<OwnO0FileBufferModelReport<'proof>, OwnO0Error> {
+        checked_model_candidate(proof, policy, true)
+    }
+
+    fn checked_model_candidate<'proof>(
+        proof: &'proof VerifiedFileBuffer,
+        policy: OwnO0FileBufferModelPolicy,
+        require_raw_runtime: bool,
+    ) -> Result<OwnO0FileBufferModelReport<'proof>, OwnO0Error> {
         if policy.allocations.len() > 4 {
             return Err(OwnO0Error::RouteRejected(
                 "FileBuffer model allocation response cap exceeded".into(),
             ));
         }
         let c = Candidate::build(proof).map_err(OwnO0Error::RouteRejected)?;
+        let config = c.config();
+        if require_raw_runtime && (config.utf8 || config.bulk || config.path_valid) {
+            return Err(OwnO0Error::RouteRejected(
+                "explicit raw File runtime requires original mode000".into(),
+            ));
+        }
         let histories = s::enumerate(proof.function()).map_err(OwnO0Error::RouteRejected)?;
         for h in &histories {
             basename(proof, h).map_err(OwnO0Error::RouteRejected)?;
@@ -1385,7 +1420,6 @@ mod normal {
             ));
         }
         let basename = basename(proof, &source).map_err(OwnO0Error::RouteRejected)?;
-        let config = c.config();
         let runtime = crate::buffer_link::compile_buffer_runtime_config(
             config.utf8,
             config.bulk,
@@ -1395,6 +1429,14 @@ mod normal {
         .map_err(OwnO0Error::ModelRejected)?;
         let retained = Retained::link(&c, &runtime).map_err(OwnO0Error::ModelRejected)?;
         retained.check().map_err(OwnO0Error::ModelRejected)?;
+        let raw_runtime = if require_raw_runtime {
+            Some(
+                bind_raw_file_runtime(&runtime, &retained.bytes)
+                    .map_err(OwnO0Error::BindingRejected)?,
+            )
+        } else {
+            None
+        };
         let owners: Vec<_> = proof
             .function()
             .locals
@@ -1421,14 +1463,170 @@ mod normal {
         retained.check().map_err(OwnO0Error::ModelRejected)?;
         c.bind_linked_image(&retained.bytes)
             .map_err(OwnO0Error::BindingRejected)?;
+        if let Some(original) = raw_runtime
+            && bind_raw_file_runtime(&runtime, &retained.bytes)
+                .map_err(OwnO0Error::BindingRejected)?
+                != original
+        {
+            return Err(OwnO0Error::BindingRejected(
+                "original raw File runtime correspondence changed".into(),
+            ));
+        }
         let result = OwnO0FileBufferModelReport {
             proof,
             policy,
             source,
             compared_events: actual.events.len(),
+            raw_runtime,
         };
         result.check_binding(proof, &result.policy)?;
         Ok(result)
+    }
+
+    #[test]
+    fn exact_raw_file_buffer_runtime_correspondence_rejects_mutations_no_launch() {
+        use crate::o0::implicit_file_owner_threshold::Case;
+        use object_reader::{
+            Object, ObjectSection, ObjectSymbol, RelocationFlags, RelocationTarget,
+            read::elf::ElfFile64,
+        };
+        use std::collections::BTreeSet;
+        let proof = Case::RawNonUtf8.proof().unwrap();
+        let c = Candidate::build(&proof).unwrap();
+        assert_eq!(
+            (c.config().utf8, c.config().bulk, c.config().path_valid),
+            (false, false, false)
+        );
+        let runtime =
+            crate::buffer_link::compile_buffer_runtime_config(false, false, true, false).unwrap();
+        let retained = Retained::link(&c, &runtime).unwrap();
+        let bind = |bytes: &[u8]| bind_raw_file_runtime(&runtime, bytes);
+        let facts = bind(&retained.bytes).unwrap();
+        assert_eq!(
+            (
+                facts.functions,
+                facts.relative_text,
+                facts.absolute_text,
+                facts.signed_absolute_text
+            ),
+            (11, 214, 67, 24)
+        );
+        assert_eq!(
+            (
+                facts.state_bytes,
+                facts.files_bytes,
+                facts.original_string_bytes,
+                facts.original_unwind_references
+            ),
+            (520, 392, 15, 11)
+        );
+        assert!(matches!(facts.linked_string_bytes, 14 | 15));
+        let image = ElfFile64::<object_reader::Endianness>::parse(&*retained.bytes).unwrap();
+        let original = ElfFile64::<object_reader::Endianness>::parse(&*runtime).unwrap();
+        let offset = |name: &str| {
+            let sym = image.symbols().find(|s| s.name() == Ok(name)).unwrap();
+            let sec = image
+                .section_by_index(sym.section_index().unwrap())
+                .unwrap();
+            usize::try_from(sec.file_range().unwrap().0 + sym.address() - sec.address()).unwrap()
+        };
+        let original_state = original
+            .symbols()
+            .find(|s| s.name().is_ok_and(|n| n.ends_with("STATE")))
+            .unwrap();
+        let original_files = original
+            .symbols()
+            .find(|s| s.name().is_ok_and(|n| n.ends_with("FILES")))
+            .unwrap();
+        let string_section = original.section_by_name(".rodata.str1.1").unwrap();
+        let original_anchors = [
+            original_state.section_index().unwrap(),
+            original_files.section_index().unwrap(),
+            string_section.index(),
+        ];
+        let string_at = image
+            .section_by_name(".rodata")
+            .unwrap()
+            .file_range()
+            .unwrap()
+            .0 as usize;
+        for at in [
+            offset(original_state.name().unwrap()) + 512,
+            offset(original_files.name().unwrap()) + 384,
+            string_at,
+            offset("rable_buffer_write"),
+            offset("rable_file_close"),
+        ] {
+            let mut changed = retained.bytes.clone();
+            changed[at] ^= 1;
+            assert!(bind(&changed).is_err());
+        }
+        // Every actual observed target role/type pair, including both
+        // string roles. Mutate the linked field, not a synthetic list.
+        let mut covered = BTreeSet::new();
+        for section in original
+            .sections()
+            .filter(|s| s.name().is_ok_and(|n| n.starts_with(".text.")))
+        {
+            let name = section.name().unwrap().strip_prefix(".text.").unwrap();
+            for (off, r) in section.relocations() {
+                let RelocationFlags::Elf { r_type } = r.flags() else {
+                    panic!("actual ELF relocation expected")
+                };
+                let RelocationTarget::Symbol(anchor) = r.target() else {
+                    panic!("actual anchored relocation expected")
+                };
+                let target = original
+                    .symbol_by_index(anchor)
+                    .unwrap()
+                    .section_index()
+                    .unwrap();
+                let role = original_anchors.iter().position(|&i| i == target).unwrap();
+                if covered.insert((role, r_type, if role == 2 { r.addend() } else { 0 })) {
+                    let mut changed = retained.bytes.clone();
+                    changed[offset(name) + off as usize] ^= 1;
+                    assert!(bind(&changed).is_err());
+                }
+            }
+        }
+        assert_eq!(covered.len(), 7);
+        let mut changed = retained.bytes.clone();
+        changed[offset("_start") + 1] ^= 1;
+        assert!(bind(&changed).is_err());
+        let mut changed = retained.bytes.clone();
+        changed[offset("rable_main")] ^= 1;
+        assert!(c.bind_linked_image(&changed).is_err());
+
+        // Corrupt original exact site records in memory without changing
+        // the retained original linked image.
+        let rela = original
+            .section_by_name(".rela.text.rable_file_open_readonly")
+            .unwrap();
+        let at = rela.file_range().unwrap().0 as usize;
+        for field in [0, 8, 12, 16] {
+            let mut changed = runtime.clone();
+            changed[at + field] ^= 1;
+            assert!(bind_raw_file_runtime(&changed, &retained.bytes).is_err());
+        }
+        // Independently changed loader mapping or permission.
+        let phoff = u64::from_le_bytes(retained.bytes[32..40].try_into().unwrap()) as usize;
+        let phnum = u16::from_le_bytes(retained.bytes[56..58].try_into().unwrap()) as usize;
+        let writable = (0..phnum)
+            .map(|i| phoff + i * 56)
+            .find(|&at| retained.bytes[at..at + 8] == [1, 0, 0, 0, 6, 0, 0, 0])
+            .unwrap();
+        let mut changed = retained.bytes.clone();
+        changed[writable + 4] = 7;
+        assert!(bind(&changed).is_err());
+        let mut changed = retained.bytes.clone();
+        let memsz = u64::from_le_bytes(changed[writable + 40..writable + 48].try_into().unwrap());
+        changed[writable + 40..writable + 48].copy_from_slice(&(memsz + 8).to_le_bytes());
+        assert!(bind(&changed).is_err());
+        let strict =
+            crate::buffer_link::compile_buffer_runtime_config(false, false, true, true).unwrap();
+        assert!(bind_raw_file_runtime(&strict, &retained.bytes).is_err());
+        retained.check().unwrap();
+        c.bind_linked_image(&retained.bytes).unwrap();
     }
 }
 
