@@ -770,6 +770,12 @@ jobs:
             cargo +1.100.1 test --locked -p rable-codegen --no-default-features --features own-o0-experimental --test own_o0_feature -- "$case" --exact --test-threads=1
           done
 
+      - name: Require explicit ordinary own O0 CLI selection without generated launch
+        run: |
+          set -euo pipefail
+          cargo +1.100.1 test --locked -p rable-cli --no-default-features --test own_o0_backend --test command_help
+          cargo +1.100.1 test --locked -p rable-cli --no-default-features --features own-o0-experimental --test own_o0_backend --test command_help
+          cargo +1.100.1 clippy --locked -p rable-cli --all-targets --no-default-features --features own-o0-experimental -- -D warnings
       - name: Require actual experimental selected object library without launch
         run: |
           set -euo pipefail

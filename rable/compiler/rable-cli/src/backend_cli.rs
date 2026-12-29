@@ -1,0 +1,148 @@
+//! Explicit ordinary own O0 selection. The legacy backend remains the
+//! default; every unsupported own route or profile fails without retry.
+use rable_logic::VerifiedProgram;
+use std::{ffi::OsStr, path::Path};
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Backend {
+    Legacy,
+    Own(OwnRoute),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum OwnRoute {
+    ClosedScalar,
+    ClosedWidth,
+    ClosedScalarDirect,
+    WideDirect,
+    RankedScalarLoop,
+    FixedCopy,
+    DynamicCopy,
+    NominalSumCopy,
+    FixedSharedArray,
+}
+
+impl OwnRoute {
+    pub(super) fn parse(value: &OsStr) -> Result<Self, String> {
+        match value.to_str() {
+            Some("closed-scalar") => Ok(Self::ClosedScalar),
+            Some("closed-width") => Ok(Self::ClosedWidth),
+            Some("closed-scalar-direct") => Ok(Self::ClosedScalarDirect),
+            Some("wide-direct") => Ok(Self::WideDirect),
+            Some("ranked-scalar-loop") => Ok(Self::RankedScalarLoop),
+            Some("fixed-copy") => Ok(Self::FixedCopy),
+            Some("dynamic-copy") => Ok(Self::DynamicCopy),
+            Some("nominal-sum-copy") => Ok(Self::NominalSumCopy),
+            Some("fixed-shared-array") => Ok(Self::FixedSharedArray),
+            _ => Err(
+                "unknown --o0-route; select an explicitly supported ordinary own O0 route".into(),
+            ),
+        }
+    }
+
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::ClosedScalar => "closed-scalar",
+            Self::ClosedWidth => "closed-width",
+            Self::ClosedScalarDirect => "closed-scalar-direct",
+            Self::WideDirect => "wide-direct",
+            Self::RankedScalarLoop => "ranked-scalar-loop",
+            Self::FixedCopy => "fixed-copy",
+            Self::DynamicCopy => "dynamic-copy",
+            Self::NominalSumCopy => "nominal-sum-copy",
+            Self::FixedSharedArray => "fixed-shared-array",
+        }
+    }
+
+    #[cfg(all(
+        feature = "own-o0-experimental",
+        target_os = "linux",
+        target_arch = "x86_64"
+    ))]
+    fn codegen(self) -> rable_codegen::OwnO0Route {
+        use rable_codegen::OwnO0Route as Route;
+        match self {
+            Self::ClosedScalar => Route::ClosedScalar,
+            Self::ClosedWidth => Route::ClosedWidth,
+            Self::ClosedScalarDirect => Route::ClosedScalarDirect,
+            Self::WideDirect => Route::WideDirect,
+            Self::RankedScalarLoop => Route::RankedScalarLoop,
+            Self::FixedCopy => Route::FixedCopy,
+            Self::DynamicCopy => Route::DynamicCopy,
+            Self::NominalSumCopy => Route::NominalSumCopy,
+            Self::FixedSharedArray => Route::FixedSharedArray,
+        }
+    }
+}
+
+impl Backend {
+    pub(super) fn check_available(self) -> Result<(), String> {
+        if let Self::Own(route) = self
+            && !cfg!(all(
+                feature = "own-o0-experimental",
+                target_os = "linux",
+                target_arch = "x86_64"
+            ))
+        {
+            return Err(format!(
+                "own O0 route {} unavailable: use a Linux x86-64 CLI with the own-o0-experimental feature",
+                route.name()
+            ));
+        }
+        Ok(())
+    }
+
+    /// The original implicit dispatcher owns the source once it claims it.
+    /// This is checked *after* original admission, never by returning None
+    /// and allowing a different producer or proof to retry the source.
+    pub(super) fn require_legacy_profile(self, profile: &str) -> Result<(), String> {
+        match self {
+            Self::Legacy => Ok(()),
+            Self::Own(route) => Err(format!(
+                "own O0 ordinary route {} does not admit the {profile} profile; no backend fallback",
+                route.name()
+            )),
+        }
+    }
+}
+
+#[cfg(all(
+    feature = "own-o0-experimental",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub(super) fn build(p: &VerifiedProgram, route: OwnRoute, output: &Path) -> Result<(), String> {
+    super::check_entry(p)?;
+    let selected = route.codegen();
+    let artifact = rable_codegen::compile_experimental_own_o0(p, selected)
+        .map_err(|why| format!("codegen: {why}"))?;
+    rable_codegen::publish_experimental_own_o0(&artifact, p, selected, output)
+        .map_err(|why| format!("codegen: {why}"))?;
+    println!(
+        "built {} with explicit own O0 route {} (independent model, full return {:#018x}; no generated process)",
+        output.display(),
+        route.name(),
+        artifact.full_return_word()
+    );
+    Ok(())
+}
+
+#[cfg(not(all(
+    feature = "own-o0-experimental",
+    target_os = "linux",
+    target_arch = "x86_64"
+)))]
+pub(super) fn build(_p: &VerifiedProgram, route: OwnRoute, _output: &Path) -> Result<(), String> {
+    Backend::Own(route).check_available()?;
+    Err("own O0 unavailable".into())
+}
+
+#[cfg(all(
+    feature = "own-o0-experimental",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub(super) const HELP: &str = "
+Experimental ordinary build: rable build FILE.rb --backend own-o0 --o0-route ROUTE [-o OUTPUT]
+Routes: closed-scalar, closed-width, closed-scalar-direct, wide-direct, ranked-scalar-loop, fixed-copy, dynamic-copy, nominal-sum-copy, fixed-shared-array. Explicit selection only; no profiles, retry, fallback, run or validate.
+";

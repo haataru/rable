@@ -301,3 +301,30 @@ retained images byte-for-byte, check executable mode and no-clobber
 (including detached proof/route, dangling symlink, non-UTF-8 path and
 missing parent), and never execute a generated child. The combined
 candidate remains source-only until the guarded tests pass.
+
+
+### Explicit ordinary CLI selection (source candidate)
+
+With the non-default CLI Cargo feature `own-o0-experimental` enabled,
+the ordinary build command may select exactly one own route:
+
+```text
+rable build FILE.rb --backend own-o0 --o0-route closed-width -o OUTPUT
+```
+
+The supported explicit route names are `closed-scalar`, `closed-width`,
+`closed-scalar-direct`, `wide-direct`, `ranked-scalar-loop`,
+`fixed-copy`, `dynamic-copy`, `nominal-sum-copy`, and
+`fixed-shared-array`. The two options are required together.
+The original file/bulk-stream/scalar-stream/byte-buffer precedence and
+verification diagnostics remain unchanged. A source admitted by one of
+these implicit effect profiles is rejected by an own ordinary selection,
+not retried by a different producer. After ordinary source verification and
+the original main entry check, the selected own route independently models
+its exact image and uses the sealed publication API above. No generated
+process executes during the build. With flags absent, the old compiler
+and its output behavior remain unchanged; with the feature disabled or
+on an unavailable host, the explicit own selection returns an error.
+This does not enable own object/effect profiles, portable or linear build,
+run or validate. The guarded feature-on/off CLI tests inspect the bytes and
+filesystem outcomes of compilation only, not generated native execution.

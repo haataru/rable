@@ -6,6 +6,9 @@ license.workspace = true
 [[bin]]
 name = "rable"
 path = "src/main.rs"
+[features]
+default = []
+own-o0-experimental = ["rable-codegen/own-o0-experimental"]
 [dependencies]
 rable-syntax = { path = "../rable-syntax" }
 rable-mir = { path = "../rable-mir" }
