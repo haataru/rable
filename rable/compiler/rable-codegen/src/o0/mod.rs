@@ -101,7 +101,7 @@ mod implicit_bulk_stream_link;
 mod implicit_bulk_stream_loop;
 #[cfg(test)]
 mod implicit_bulk_stream_reloc;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-scalar-stream-model"))]
 mod implicit_byte_owner;
 #[cfg(test)]
 mod implicit_byte_owner_reloc;
@@ -119,11 +119,13 @@ mod implicit_file_owner_reloc;
 mod implicit_file_owner_threshold;
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod implicit_file_owner_threshold_link;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-scalar-stream-model"))]
+mod implicit_microstep_catalog;
+#[cfg(any(test, feature = "own-o0-scalar-stream-model"))]
 mod implicit_stream_loop;
-#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
-mod implicit_stream_loop_link;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-scalar-stream-model"))]
+pub(super) mod implicit_stream_loop_link;
+#[cfg(any(test, feature = "own-o0-scalar-stream-model"))]
 mod implicit_stream_loop_reloc;
 #[cfg(test)]
 mod io_abi;

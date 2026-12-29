@@ -3,7 +3,7 @@
 //! tied to original source sites. No linked image or host execution.
 use super::*;
 use crate::o0::{
-    implicit_byte_owner_reloc as byte_reloc,
+    implicit_microstep_catalog as byte_reloc,
     implicit_stream_loop::{
         Edge, EdgeKind, Origin as StreamOrigin, PacketSteps, Payload, Plan as StreamPlan,
     },
