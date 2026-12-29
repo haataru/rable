@@ -1,9 +1,10 @@
 # Immutable mode001 FileBuffer linked model data
 
-Source-only successor of accepted 6004dc9d. The prior exact path-valid
-runtime correspondence and the existing raw mode000 artifact remain
-unchanged. No build, model acceptance, generated process, or publication
-has occurred for this new API yet.
+Mode001 linked artifact was separately accepted at 22af71f8, after
+6004dc9d. This source-only integration with accepted standalone mode100
+report ea82a034 retains both exact routes and the existing mode000 artifact.
+The combined candidate requires its own guarded acceptance; no generated
+process or publication is authorized.
 
 The distinct OwnO0PathValidFileBufferLinkedArtifact and explicit
 compile_experimental_own_path_valid_file_buffer_linked function are
@@ -51,9 +52,9 @@ Guarded acceptance:
   default and existing normal feature/effects builds, release and
   strict Clippy, workspace/standalone fmt and independent x86 checks.
   Do not execute ignored native smokes or old production host tests.
-- Mode100 is a separate future runtime/report authority, not this
-  artifact. When integrating a later mode100 report field, explicitly
-  reject it in the mode001 artifact binding alongside raw_runtime;
-  preserve that field in the shared report seal/equality, without
-  broadening mode001 admission. Union both distinct API exports and
-  exact test cases; no mode100 implementation is included here.
+- Standalone mode100 remains a distinct report-only API, not an artifact.
+  Both immutable modes000/001 explicitly reject a detached UTF-8 fact
+  even when both report copies agree. The shared report seal/equality
+  retains all three distinct runtime fields. The normal cross-mode
+  source tests reject mixed graphs without expanding either mode. A
+  future mode100 artifact would require separate acceptance.
