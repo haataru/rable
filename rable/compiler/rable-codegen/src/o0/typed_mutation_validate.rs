@@ -3,7 +3,7 @@
 use super::{
     typed_mutation_reloc::TypedMutationObject,
     typed_resource_abi::{TypedProfile, TypedResourceAbi},
-    typed_vector_validate::Retained,
+    typed_vector_retained::Retained,
 };
 use crate::composed_typed_compare::compare_mixed_all;
 use rable_logic::{

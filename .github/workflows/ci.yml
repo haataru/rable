@@ -808,6 +808,48 @@ jobs:
           [[ $(grep -Fxc "$case: test" <<< "$ignored" || true) == 0 ]]
           cargo +1.100.1 test --locked -p rable-codegen --no-default-features --features own-o0-effects-experimental --test own_o0_effect_object -- "$case" --exact --test-threads=1
 
+      - name: Require exact typed Vector and scalar Stream linked model artifacts without launch
+        run: |
+          set -euo pipefail
+          feature=own-o0-typed-vector-model
+          cargo +1.100.1 check --locked -p rable-codegen --lib --no-default-features --features "$feature"
+          cargo +1.100.1 check --locked --release -p rable-codegen --lib --no-default-features --features "$feature"
+          cargo +1.100.1 clippy --locked -p rable-codegen --all-targets --no-default-features --features "$feature" -- -D warnings
+          run_cases() {
+            local target="$1"
+            shift
+            local args listed ignored case
+            if [[ "$target" == lib ]]; then
+              args=(--lib)
+            else
+              args=(--test "$target")
+            fi
+            listed=$(cargo +1.100.1 test --locked -p rable-codegen --no-default-features --features "$feature" "${args[@]}" -- --list)
+            ignored=$(cargo +1.100.1 test --locked -p rable-codegen --no-default-features --features "$feature" "${args[@]}" -- --list --ignored)
+            for case in "$@"; do
+              [[ $(grep -Fxc "$case: test" <<< "$listed") == 1 ]]
+              [[ $(grep -Fxc "$case: test" <<< "$ignored" || true) == 0 ]]
+              cargo +1.100.1 test --locked -p rable-codegen --no-default-features --features "$feature" "${args[@]}" -- "$case" --exact --test-threads=1
+            done
+          }
+          run_cases own_o0_typed_vector_model \
+            'normal_library_models_nonfixture_nominal_owners_and_full_histories' \
+            'normal_library_models_distinct_repeated_take_graph_and_rejects_wrong_route' \
+            'normal_library_linked_artifacts_bind_same_result_different_exact_image_and_proof'
+          run_cases lib \
+            'o0::typed_vector_runtime_binding::tests::exact_fixed_vector_runtime_binding_rejects_relocation_and_state_differences_no_launch' \
+            'o0::typed_vector_model::artifact_tests::exact_typed_vector_linked_artifact_rejects_detached_and_changed_evidence_no_launch'
+
+          feature=own-o0-scalar-stream-model
+          cargo +1.100.1 check --locked -p rable-codegen --lib --no-default-features --features "$feature"
+          cargo +1.100.1 check --locked --release -p rable-codegen --lib --no-default-features --features "$feature"
+          cargo +1.100.1 clippy --locked -p rable-codegen --all-targets --no-default-features --features "$feature" -- -D warnings
+          run_cases own_o0_scalar_stream_model \
+            'normal_linked_scalar_artifact_preserves_exact_source_policy_and_typed_pending'
+          run_cases lib \
+            'o0::implicit_stream_loop_link::owner_cutpoints::normal::exact_scalar_plain_buffer_and_byte_io_runtime_correspondence_no_launch' \
+            'o0::implicit_stream_loop_link::owner_cutpoints::normal::exact_scalar_stream_linked_artifact_rejects_detached_and_changed_evidence_no_launch'
+
       - name: Require experimental mutation, scoped and heap objects without launch
         run: |
           set -euo pipefail
@@ -877,7 +919,7 @@ jobs:
       - name: Require aggregate LineReport and all linked model feature interactions without launch
         run: |
           set -euo pipefail
-          features=own-o0-line-model,own-o0-prefix-model,own-o0-line-report-model,own-o0-scalar-stream-model,own-o0-file-buffer-model
+          features=own-o0-line-model,own-o0-prefix-model,own-o0-line-report-model,own-o0-scalar-stream-model,own-o0-file-buffer-model,own-o0-typed-vector-model
           cargo +1.100.1 check --locked --release -p rable-codegen --lib --no-default-features --features "$features"
           cargo +1.100.1 clippy --locked -p rable-codegen --all-targets --no-default-features --features "$features" -- -D warnings
           run_exact() {
@@ -907,7 +949,12 @@ jobs:
             'normal_library_report_retains_distinct_linked_images_for_equal_line_semantics'
           run_exact own_o0_scalar_stream_model \
             'different_proved_bounded_sources_and_owned_policy_bind_exactly' \
-            'zero_bound_and_unsupported_source_or_policy_fail_closed'
+            'zero_bound_and_unsupported_source_or_policy_fail_closed' \
+            'normal_linked_scalar_artifact_preserves_exact_source_policy_and_typed_pending'
+          run_exact own_o0_typed_vector_model \
+            'normal_library_models_nonfixture_nominal_owners_and_full_histories' \
+            'normal_library_models_distinct_repeated_take_graph_and_rejects_wrong_route' \
+            'normal_library_linked_artifacts_bind_same_result_different_exact_image_and_proof'
           run_exact own_o0_file_buffer_model \
             'normal_library_source_basename_and_nonempty_destination_are_exact' \
             'normal_library_file_missing_and_denied_boundaries_are_not_returns' \
@@ -927,7 +974,11 @@ jobs:
             'o0::checked_copy_companion::tests::exact_hidden_result_role_cannot_enter_scalar_or_retyped_copy_object' \
             'o0::copy_lower::selected::tests::exact_original_raw_echo_selected_body_hidden_return_and_field_cast' \
             'o0::copy_lower::selected::tests::selected_wrong_argument_order_and_narrowing_refused' \
-            'o0::io_abi::tests::line_proof_exact_query_value_staging_and_report_extent'
+            'o0::io_abi::tests::line_proof_exact_query_value_staging_and_report_extent' \
+            'o0::typed_vector_runtime_binding::tests::exact_fixed_vector_runtime_binding_rejects_relocation_and_state_differences_no_launch' \
+            'o0::typed_vector_model::artifact_tests::exact_typed_vector_linked_artifact_rejects_detached_and_changed_evidence_no_launch' \
+            'o0::implicit_stream_loop_link::owner_cutpoints::normal::exact_scalar_plain_buffer_and_byte_io_runtime_correspondence_no_launch' \
+            'o0::implicit_stream_loop_link::owner_cutpoints::normal::exact_scalar_stream_linked_artifact_rejects_detached_and_changed_evidence_no_launch'
 
   compiler_codegen_stream_corpus:
     runs-on: ubuntu-24.04

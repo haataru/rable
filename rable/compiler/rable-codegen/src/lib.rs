@@ -81,7 +81,8 @@ pub use o0::implicit_file_owner_threshold_link::{
     target_arch = "x86_64"
 ))]
 pub use o0::implicit_stream_loop_link::{
-    OwnO0ScalarStreamModelReport, OwnO0ScalarStreamPolicy, OwnO0ScalarStreamReserve,
+    OwnO0ScalarStreamLinkedArtifact, OwnO0ScalarStreamModelReport, OwnO0ScalarStreamPolicy,
+    OwnO0ScalarStreamReserve, compile_experimental_own_scalar_stream_linked,
     validate_experimental_own_scalar_stream,
 };
 #[cfg(all(
@@ -101,6 +102,16 @@ pub use o0::line_exit_linked::{
 pub use o0::line_report_linked::{
     OwnO0LineReportLinkedArtifact, OwnO0LineReportModelReport,
     compile_experimental_own_line_report_linked, validate_experimental_own_line_report,
+};
+#[cfg(all(
+    feature = "own-o0-typed-vector-model",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::typed_vector_model::{
+    OwnO0TypedVectorHistory, OwnO0TypedVectorLinkedArtifact, OwnO0TypedVectorModelReport,
+    OwnO0TypedVectorOutcome, compile_experimental_own_typed_vector_linked,
+    validate_experimental_own_typed_vector_model,
 };
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod path_pair_start_fixture;
