@@ -7,7 +7,7 @@
 // Normal dependency library, not cfg(test). Returns only model reports.
 use rable_codegen::{
     OwnO0EffectObjectRoute, OwnO0Error, OwnO0TypedVectorOutcome,
-    validate_experimental_own_typed_vector_model,
+    compile_experimental_own_typed_vector_linked, validate_experimental_own_typed_vector_model,
 };
 use rable_logic::{
     VerifiedSequenceModule, prepare_composed_byte_graph, prepare_composed_typed_machine_layout,
@@ -123,6 +123,13 @@ fn normal_library_models_distinct_repeated_take_graph_and_rejects_wrong_route() 
         (8, 131, 16, 18, 520, 8)
     );
     assert_eq!(report.history_counts(), (8, 7));
+    let linked = compile_experimental_own_typed_vector_linked(&plan, TypedVector).unwrap();
+    assert_eq!(linked.report().histories(), report.histories());
+    assert_eq!(
+        linked.report().checked_statuses(),
+        report.checked_statuses()
+    );
+    linked.check_binding(&plan, TypedVector).unwrap();
     assert_eq!(report.checked_statuses(), &BTreeSet::from([17, 149]));
     let history = report
         .histories()
@@ -151,4 +158,53 @@ fn normal_library_models_distinct_repeated_take_graph_and_rejects_wrong_route() 
         "../../rable-logic/tests/fixtures/composed_mixed_mutation.rb"
     ));
     assert!(prepare_composed_byte_graph(&mutation).is_err());
+}
+
+#[test]
+fn normal_library_linked_artifacts_bind_same_result_different_exact_image_and_proof() {
+    use OwnO0EffectObjectRoute::{TypedMutation, TypedVector};
+    let first = proof(&FACTORY.replace("173", "137").replace("-32768", "-1234"));
+    let second = proof(&FACTORY.replace("173", "137").replace("-32768", "-1235"));
+    let first_graph = prepare_composed_byte_graph(&first).unwrap();
+    let second_graph = prepare_composed_byte_graph(&second).unwrap();
+    let first_plan = prepare_composed_typed_machine_layout(&first_graph).unwrap();
+    let second_plan = prepare_composed_typed_machine_layout(&second_graph).unwrap();
+    let detached = prepare_composed_typed_machine_layout(&first_graph).unwrap();
+    let a = compile_experimental_own_typed_vector_linked(&first_plan, TypedVector).unwrap();
+    let b = compile_experimental_own_typed_vector_linked(&second_plan, TypedVector).unwrap();
+    assert_eq!(a.route(), TypedVector);
+    assert_eq!(&a.bytes()[..4], b"\x7fELF");
+    assert_eq!(&b.bytes()[..4], b"\x7fELF");
+    assert_ne!(a.bytes(), b.bytes());
+    assert_eq!(a.report().checked_statuses(), &BTreeSet::from([17, 137]));
+    assert_eq!(a.report().checked_statuses(), b.report().checked_statuses());
+    assert_eq!(a.report().history_counts(), (4, 3));
+    assert_eq!(a.report().history_counts(), b.report().history_counts());
+    assert_ne!(a.report().histories(), b.report().histories());
+    assert_eq!(
+        a.report().runtime_correspondence_counts(),
+        (8, 131, 16, 18, 520, 8)
+    );
+    assert_eq!(
+        a.report().runtime_correspondence_counts(),
+        b.report().runtime_correspondence_counts()
+    );
+    a.check_binding(&first_plan, TypedVector).unwrap();
+    b.check_binding(&second_plan, TypedVector).unwrap();
+    assert!(matches!(
+        a.check_binding(&second_plan, TypedVector),
+        Err(OwnO0Error::BindingRejected(_))
+    ));
+    assert!(matches!(
+        a.check_binding(&detached, TypedVector),
+        Err(OwnO0Error::BindingRejected(_))
+    ));
+    assert!(matches!(
+        a.check_binding(&first_plan, TypedMutation),
+        Err(OwnO0Error::BindingRejected(_))
+    ));
+    assert!(matches!(
+        compile_experimental_own_typed_vector_linked(&first_plan, TypedMutation),
+        Err(OwnO0Error::RouteRejected(_))
+    ));
 }

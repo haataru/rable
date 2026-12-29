@@ -62,6 +62,11 @@ impl Retained {
         Ok(this)
     }
     pub(super) fn check(&self) -> R<()> {
+        self.readback().map(|_| ())
+    }
+    /// Independently re-read the held regular inode after verifying its
+    /// identity, mode and exact original bytes. No pathname escapes.
+    pub(super) fn readback(&self) -> R<Vec<u8>> {
         let dir = self.directory_file.metadata().map_err(|e| e.to_string())?;
         let named_dir = fs::symlink_metadata(self.directory.path()).map_err(|e| e.to_string())?;
         let held = self.file.metadata().map_err(|e| e.to_string())?;
@@ -90,7 +95,7 @@ impl Retained {
         if actual != self.bytes {
             return Err(err("retained original bytes changed"));
         }
-        Ok(())
+        Ok(actual)
     }
     pub(super) fn observe(
         &self,
