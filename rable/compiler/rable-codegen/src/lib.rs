@@ -1333,7 +1333,8 @@ pub use closed_resource_fixture::{ClosedResourceArtifactReport, build_closed_res
     target_arch = "x86_64"
 ))]
 pub use closed_resource_fixture::{
-    OwnO0ByteResourceHistory, OwnO0ByteResourceModelReport, OwnO0ByteResourceOutcome,
+    OwnO0ByteResourceHistory, OwnO0ByteResourceLinkedArtifact, OwnO0ByteResourceModelReport,
+    OwnO0ByteResourceOutcome, compile_experimental_own_byte_resource_linked,
     validate_experimental_own_byte_resource_model,
 };
 

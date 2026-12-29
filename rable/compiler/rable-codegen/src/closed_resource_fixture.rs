@@ -46,7 +46,8 @@ mod nested_mixed;
 pub use graph::{ClosedResourceArtifactReport, build_closed_resource_elf};
 #[cfg(feature = "own-o0-resource-model")]
 pub use graph::{
-    OwnO0ByteResourceHistory, OwnO0ByteResourceModelReport, OwnO0ByteResourceOutcome,
+    OwnO0ByteResourceHistory, OwnO0ByteResourceLinkedArtifact, OwnO0ByteResourceModelReport,
+    OwnO0ByteResourceOutcome, compile_experimental_own_byte_resource_linked,
     validate_experimental_own_byte_resource_model,
 };
 

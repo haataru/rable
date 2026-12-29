@@ -5,7 +5,8 @@
 ))]
 
 use rable_codegen::{
-    OwnO0ByteResourceOutcome as Outcome, OwnO0Error, validate_experimental_own_byte_resource_model,
+    OwnO0ByteResourceOutcome as Outcome, OwnO0Error, compile_experimental_own_byte_resource_linked,
+    validate_experimental_own_byte_resource_model,
 };
 use rable_logic::{
     VerifiedResourceProgram, prepare_bounded_resource_graph, prepare_closed_resource_plan,
@@ -134,4 +135,38 @@ fn normal_zero_reserve_uses_only_original_one_full_history() {
     assert!(
         matches!(report.histories()[0].outcome(), Outcome::Returned{result:61,consumed:0,events,..} if !events.iter().any(|e| matches!(e, Event::Primitive{operation:P::Grow,..})))
     );
+}
+
+#[test]
+fn normal_linked_byte_resource_artifacts_bind_same_result_different_exact_image_and_proof() {
+    let mut originals = Vec::new();
+    let mut histories = Vec::new();
+    for text in [GRAPH.to_owned(), GRAPH.replace("73", "79")] {
+        let verified = proof(&text);
+        let plan = prepare_closed_resource_plan(verified.execution_plan().unwrap()).unwrap();
+        let graph = prepare_bounded_resource_graph(&plan).unwrap();
+        let artifact = compile_experimental_own_byte_resource_linked(&graph).unwrap();
+        artifact.check_binding(&graph).unwrap();
+        assert_eq!(&artifact.bytes()[..4], b"\x7fELF");
+        let report = validate_experimental_own_byte_resource_model(&graph).unwrap();
+        assert_eq!(
+            report.checked_statuses(),
+            artifact.report().checked_statuses()
+        );
+        assert_eq!(report.histories(), artifact.report().histories());
+        assert_eq!(report.history_counts(), (4, 3));
+        assert_eq!(
+            report.runtime_correspondence_counts(),
+            artifact.report().runtime_correspondence_counts()
+        );
+        let detached = prepare_bounded_resource_graph(&plan).unwrap();
+        assert!(matches!(
+            artifact.check_binding(&detached),
+            Err(OwnO0Error::BindingRejected(_))
+        ));
+        originals.push(artifact.bytes().to_vec());
+        histories.push(artifact.report().histories().to_vec());
+    }
+    assert_ne!(originals[0], originals[1]);
+    assert_ne!(histories[0], histories[1]);
 }
