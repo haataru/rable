@@ -1,16 +1,20 @@
 //! CLI route for the deliberately closed, acyclic, allocation/stdio profile.
 //! Every native emission consumes the separate unforgeable admission token.
-use super::{Action, Invocation, NATIVE_TIMEOUT, project, report_json};
-use rable_logic::{
-    ByteBufferError, ProofNormalObservation, ProofReadOutcome, ProofValue, ProofWriteObservation,
-    VerifiedByteBuffer, verify_byte_buffer_multi,
-};
+#[cfg(feature = "legacy-cranelift")]
+use super::NATIVE_TIMEOUT;
+use super::{Action, Invocation, project, report_json};
+use rable_logic::{ByteBufferError, VerifiedByteBuffer, verify_byte_buffer_multi};
+#[cfg(feature = "legacy-cranelift")]
+use rable_logic::{ProofNormalObservation, ProofReadOutcome, ProofValue, ProofWriteObservation};
+#[cfg(feature = "legacy-cranelift")]
 use rable_mir::byte_buffer::{Op, Operand};
 use rable_semantics::byte_buffer_cfg::explore_closed_multi;
+#[cfg(feature = "legacy-cranelift")]
 use rable_semantics::{ElfStdioObservation, Stdin, StdioPolicy, Stdout, model_linux_stdio_elf};
+use std::path::Path;
+#[cfg(feature = "legacy-cranelift")]
 use std::{
     fs,
-    path::Path,
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
@@ -137,6 +141,7 @@ fn verify_json(
     out
 }
 
+#[cfg(feature = "legacy-cranelift")]
 fn publish(proof: &VerifiedByteBuffer, output: &Path) -> Result<(), String> {
     let parent = output
         .parent()
@@ -148,6 +153,7 @@ fn publish(proof: &VerifiedByteBuffer, output: &Path) -> Result<(), String> {
     fs::hard_link(elf, output).map_err(|e| format!("cannot publish {}: {e}", output.display()))
 }
 
+#[cfg(feature = "legacy-cranelift")]
 fn exit_byte(value: Option<Operand>) -> Option<u8> {
     match value {
         None => Some(0),
@@ -158,6 +164,7 @@ fn exit_byte(value: Option<Operand>) -> Option<u8> {
     }
 }
 
+#[cfg(feature = "legacy-cranelift")]
 fn return_bits(value: Option<Operand>) -> Option<u64> {
     match value {
         None => Some(0),
@@ -170,6 +177,7 @@ fn return_bits(value: Option<Operand>) -> Option<u64> {
 
 /// Compare full exit arguments and the correlated read/write events, not just
 /// their projections. Each proof observation has the source result type.
+#[cfg(feature = "legacy-cranelift")]
 fn matches_stdio(proof: &ProofNormalObservation, model: &ElfStdioObservation) -> bool {
     let bits = match proof.return_value {
         ProofValue::Unit => 0,
@@ -191,6 +199,7 @@ fn matches_stdio(proof: &ProofNormalObservation, model: &ElfStdioObservation) ->
 
 /// The validator supplies its own private file descriptors: no user stream is
 /// consumed or modified and the model itself never performs host I/O.
+#[cfg(feature = "legacy-cranelift")]
 fn native_stdio_case(
     exe: &Path,
     dir: &Path,
@@ -259,6 +268,7 @@ fn native_stdio_case(
     }
 }
 
+#[cfg(feature = "legacy-cranelift")]
 fn validate_stdio(proof: &VerifiedByteBuffer, exe: &Path, dir: &Path) -> Result<u8, String> {
     let has_owner = proof
         .function()
@@ -326,6 +336,7 @@ fn validate_stdio(proof: &VerifiedByteBuffer, exe: &Path, dir: &Path) -> Result<
     Ok(0)
 }
 
+#[cfg(feature = "legacy-cranelift")]
 fn run(proof: &VerifiedByteBuffer, validate: bool) -> Result<u8, String> {
     if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
         return Err("byte-buffer native run requires Linux x86-64".into());
@@ -496,14 +507,32 @@ pub(super) fn dispatch(i: &Invocation) -> Option<Result<u8, String>> {
                 );
                 Ok(0)
             }
+            #[cfg(feature = "legacy-cranelift")]
             Action::Build(out) => {
                 i.backend.require_legacy_profile("closed effect")?;
                 publish(&proof, out)?;
                 println!("built {}", out.display());
                 Ok(0)
             }
+            #[cfg(not(feature = "legacy-cranelift"))]
+            Action::Build(_) => {
+                i.backend.require_legacy_profile("closed effect")?;
+                Err(super::backend_cli::legacy_native_unavailable(
+                    "closed effect",
+                ))
+            }
+            #[cfg(feature = "legacy-cranelift")]
             Action::Run => run(&proof, false),
+            #[cfg(feature = "legacy-cranelift")]
             Action::Validate => run(&proof, true),
+            #[cfg(not(feature = "legacy-cranelift"))]
+            Action::Run => Err(super::backend_cli::legacy_native_unavailable(
+                "closed effect run",
+            )),
+            #[cfg(not(feature = "legacy-cranelift"))]
+            Action::Validate => Err(super::backend_cli::legacy_native_unavailable(
+                "closed effect validate",
+            )),
             _ => unreachable!("action checked before route selection"),
         }
     })();

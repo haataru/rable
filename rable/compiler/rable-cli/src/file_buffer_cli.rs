@@ -1,11 +1,15 @@
 //! Closed single-read File profile. Proof and reference never access host files.
-use super::{Action, Invocation, project, report_json, stream_loop_cli::child_exit};
+#[cfg(feature = "legacy-cranelift")]
+use super::stream_loop_cli::child_exit;
+use super::{Action, Invocation, project, report_json};
 use rable_logic::{ByteBufferError, VerifiedFileBuffer, verify_byte_buffer_file};
+#[cfg(feature = "legacy-cranelift")]
 use rable_mir::byte_buffer::Operand;
 use rable_semantics::byte_buffer_cfg::explore_closed_file;
+use std::path::Path;
+#[cfg(feature = "legacy-cranelift")]
 use std::{
     fs,
-    path::Path,
     process::{Command, Stdio},
 };
 
@@ -123,6 +127,7 @@ fn verify_json(path: &Path, result: &Result<VerifiedFileBuffer, Failure>) -> Str
     out.push_str("]}]}");
     out
 }
+#[cfg(feature = "legacy-cranelift")]
 fn publish(proof: &VerifiedFileBuffer, output: &Path) -> Result<(), String> {
     let parent = output
         .parent()
@@ -133,6 +138,7 @@ fn publish(proof: &VerifiedFileBuffer, output: &Path) -> Result<(), String> {
     rable_codegen::emit_file_buffer_elf(proof, &elf).map_err(|e| format!("codegen: {e}"))?;
     fs::hard_link(elf, output).map_err(|e| format!("cannot publish {}: {e}", output.display()))
 }
+#[cfg(feature = "legacy-cranelift")]
 fn exit_byte(value: Option<Operand>) -> Option<u8> {
     match value {
         None => Some(0),
@@ -142,6 +148,7 @@ fn exit_byte(value: Option<Operand>) -> Option<u8> {
         Some(Operand::Local(_)) => None,
     }
 }
+#[cfg(feature = "legacy-cranelift")]
 fn run(proof: &VerifiedFileBuffer) -> Result<u8, String> {
     if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
         return Err("file profile native run requires Linux x86-64".into());
@@ -173,6 +180,7 @@ fn run(proof: &VerifiedFileBuffer) -> Result<u8, String> {
 /// Compare observations at the boundary the independent machine model exposes.
 /// Raw-invalid paths have no kernel-facing open event, so that distinction
 /// remains in the source proof rather than being fabricated in the model.
+#[cfg(feature = "legacy-cranelift")]
 fn matches_decoded(
     row: &rable_logic::ProofFileNormalObservation,
     obs: &rable_semantics::ElfFileObservation,
@@ -231,6 +239,7 @@ fn matches_decoded(
 
 /// Deterministic isolated policies are not a full native-equivalence theorem.
 /// No caller-named file is opened, read or modified by this command.
+#[cfg(feature = "legacy-cranelift")]
 fn validate(proof: &VerifiedFileBuffer) -> Result<u8, String> {
     use rable_logic::ProofFileOpenOutcome;
     use rable_semantics::{
@@ -368,14 +377,32 @@ pub(super) fn dispatch(i: &Invocation) -> Option<Result<u8, String>> {
                 );
                 Ok(0)
             }
+            #[cfg(feature = "legacy-cranelift")]
             Action::Build(out) => {
                 i.backend.require_legacy_profile("closed read-only file")?;
                 publish(&proof, out)?;
                 println!("built {}", out.display());
                 Ok(0)
             }
+            #[cfg(not(feature = "legacy-cranelift"))]
+            Action::Build(_) => {
+                i.backend.require_legacy_profile("closed read-only file")?;
+                Err(super::backend_cli::legacy_native_unavailable(
+                    "closed read-only file",
+                ))
+            }
+            #[cfg(feature = "legacy-cranelift")]
             Action::Run => run(&proof),
+            #[cfg(feature = "legacy-cranelift")]
             Action::Validate => validate(&proof),
+            #[cfg(not(feature = "legacy-cranelift"))]
+            Action::Run => Err(super::backend_cli::legacy_native_unavailable(
+                "closed read-only file run",
+            )),
+            #[cfg(not(feature = "legacy-cranelift"))]
+            Action::Validate => Err(super::backend_cli::legacy_native_unavailable(
+                "closed read-only file validate",
+            )),
             _ => unreachable!("action checked before route selection"),
         }
     })())
