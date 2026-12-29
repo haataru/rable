@@ -186,7 +186,7 @@ fn fixed_acceptance(physical: bool) {
     assert_eq!((results.len(), missing, ordinary), (3, 1, 1));
     assert_eq!(exits, [0, 73].into());
     // Tamper memory copies only; never modify the original or run any image.
-    let file = ElfFile64::<cranelift_object::object::Endianness>::parse(&*bytes).unwrap();
+    let file = ElfFile64::<object_reader::Endianness>::parse(&*bytes).unwrap();
     let offset = |name: &str| {
         let symbol = file.symbols().find(|s| s.name() == Ok(name)).unwrap();
         let section = file

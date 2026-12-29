@@ -2,7 +2,7 @@
 //! file-prefix caller. Object serialization only (no Cranelift lowering).
 //! Preserve exact original source proof and complete observed call catalog.
 use super::file_prefix_emit::{PrefixEmission, emit_prefix};
-use cranelift_object::object::{
+use object_reader::{
     Architecture, BinaryFormat, Endianness, Object, ObjectSection, ObjectSymbol, RelocationFlags,
     RelocationTarget, SectionKind, SymbolFlags, SymbolKind, SymbolScope,
     read::elf::ElfFile64,
@@ -120,8 +120,8 @@ fn serialize(e: &PrefixEmission<'_>) -> R<Vec<u8>> {
 }
 fn verify_object(bytes: &[u8], e: &PrefixEmission<'_>) -> R<()> {
     crate::buffer_link::validate_object(bytes, &e.imports, &[ENTRY].into())?;
-    let file = ElfFile64::<cranelift_object::object::Endianness>::parse(bytes)
-        .map_err(|why| why.to_string())?;
+    let file =
+        ElfFile64::<object_reader::Endianness>::parse(bytes).map_err(|why| why.to_string())?;
     let text = file
         .section_by_name(".text")
         .ok_or_else(|| err("actual object .text absent"))?;

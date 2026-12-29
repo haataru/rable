@@ -14,7 +14,7 @@ use super::{
         STDIO_READ_IMPORT, Signature, Word, line_exit_import,
     },
 };
-use cranelift_object::object::{
+use object_reader::{
     Architecture, Object, ObjectKind, ObjectSection, ObjectSymbol, SectionKind, SymbolKind,
     read::elf::ElfFile64,
 };
@@ -285,8 +285,8 @@ impl<'p> Caller<'p> {
         }
         self.object.check_binding(self.projection.input())?;
         companion.audit_linked_image(proof, image)?;
-        let file = ElfFile64::<cranelift_object::object::Endianness>::parse(image)
-            .map_err(|why| why.to_string())?;
+        let file =
+            ElfFile64::<object_reader::Endianness>::parse(image).map_err(|why| why.to_string())?;
         if file.kind() != ObjectKind::Executable
             || file.architecture() != Architecture::X86_64
             || !file.is_little_endian()
@@ -470,7 +470,7 @@ mod tests {
         .unwrap();
         let image = std::fs::read(path).unwrap();
         assert_eq!(validate(&p, &caller, &companion, &image).unwrap(), 1863);
-        let f = ElfFile64::<cranelift_object::object::Endianness>::parse(&*image).unwrap();
+        let f = ElfFile64::<object_reader::Endianness>::parse(&*image).unwrap();
         let main = f.symbols().find(|s| s.name() == Ok(MAIN)).unwrap();
         let section = f.section_by_index(main.section_index().unwrap()).unwrap();
         let (off, _) = section.file_range().unwrap();

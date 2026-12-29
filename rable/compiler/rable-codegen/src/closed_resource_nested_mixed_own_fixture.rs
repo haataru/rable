@@ -228,7 +228,7 @@ fn fixed_acceptance(physical: bool) {
     assert_eq!((complete, prefix, pure_calls, returns), (4, 3, 7, 4));
     assert_eq!(exits, [0, 73].into());
     assert_eq!(normal_available, 1);
-    let file = ElfFile64::<cranelift_object::object::Endianness>::parse(&*bytes).unwrap();
+    let file = ElfFile64::<object_reader::Endianness>::parse(&*bytes).unwrap();
     let offset = |name: &str| {
         let symbol = file.symbols().find(|s| s.name() == Ok(name)).unwrap();
         let section = file

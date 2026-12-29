@@ -288,8 +288,8 @@ fn admitted_program_passes_public_boundary_and_runs() {
     // The ordinary source compilation/link path must not pull in the
     // experimental private heap runtime or its backing state.
     {
-        use cranelift_object::object::{Object, ObjectSymbol, read::elf::ElfFile64};
-        let elf = ElfFile64::<cranelift_object::object::Endianness>::parse(&*bytes).unwrap();
+        use object_reader::{Object, ObjectSymbol, read::elf::ElfFile64};
+        let elf = ElfFile64::<object_reader::Endianness>::parse(&*bytes).unwrap();
         assert!(!elf.symbols().any(|sym| {
             sym.name()
                 .is_ok_and(|name| name.starts_with("rable_buffer_"))
@@ -2711,7 +2711,7 @@ fn freestanding_object_requires_the_explicit_closed_entry_contract() {
 
 #[test]
 fn freestanding_metadata_validation_rejects_unexpected_exports_and_undefined_imports() {
-    use cranelift_object::object::{
+    use object_reader::{
         Architecture, BinaryFormat, Endianness, SectionKind, SymbolFlags, SymbolKind, SymbolScope,
         write::{Object as Writer, Symbol, SymbolSection},
     };

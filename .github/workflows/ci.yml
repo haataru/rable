@@ -776,6 +776,8 @@ jobs:
             'feature_selected_closed_objects_full_returns_and_exact_original_identity'
             'feature_selected_checked_sample_full_status_value_and_late_stack_rejection'
             'feature_selected_wide_direct_explicit_six_eight_thirty_two_word_routes'
+            'feature_selected_closed_width_preserves_canonical_full_words_and_binding'
+            'feature_selected_closed_empty_unit_is_distinct_from_numeric_zero'
           )
           listed=$(cargo +1.100.1 test --locked -p rable-codegen --no-default-features --features own-o0-experimental --test own_o0_experimental_object -- --list)
           ignored=$(cargo +1.100.1 test --locked -p rable-codegen --no-default-features --features own-o0-experimental --test own_o0_experimental_object -- --list --ignored)

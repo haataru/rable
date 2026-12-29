@@ -7,7 +7,7 @@ mod path_pair_preparation;
 use super::*;
 #[cfg(test)]
 use cranelift_codegen::ir::{InstBuilder, condcodes::IntCC};
-use cranelift_object::object::{
+use object_reader::{
     Architecture, Object, ObjectKind, ObjectSection, ObjectSymbol, SectionKind, SymbolKind,
     read::elf::ElfFile64,
 };
@@ -79,7 +79,7 @@ fn validate_object_mode(
         #[cfg(test)]
         ObjectMode::Iterator => (true, true, Some(("rable_map_iter_mode", 1u64))),
     };
-    let file = ElfFile64::<cranelift_object::object::Endianness>::parse(bytes)
+    let file = ElfFile64::<object_reader::Endianness>::parse(bytes)
         .map_err(|e| format!("invalid buffer ELF: {e}"))?;
     if file.kind() != ObjectKind::Relocatable
         || file.architecture() != Architecture::X86_64
@@ -410,7 +410,7 @@ fn private_heap_set_runtime_exact_isolated_object_and_map_cross_denial_without_l
 
     // Tamper the actual marker word in the object, rather than merely
     // asking the validator to select a different expected mode.
-    let file = ElfFile64::<cranelift_object::object::Endianness>::parse(&*bytes).unwrap();
+    let file = ElfFile64::<object_reader::Endianness>::parse(&*bytes).unwrap();
     let marker = file
         .symbols()
         .find(|s| s.name() == Ok("rable_set_mode"))
@@ -548,7 +548,7 @@ fn private_heap_map_iterator_runtime_exact_sidecar_marker_and_cross_mode_without
         );
     }
     assert!(validate_object(&bytes, &BTreeSet::new(), &FUNCTIONS.map(|(n, _)| n).into()).is_err());
-    let file = ElfFile64::<cranelift_object::object::Endianness>::parse(&*bytes).unwrap();
+    let file = ElfFile64::<object_reader::Endianness>::parse(&*bytes).unwrap();
     for (name, relative) in [
         ("rable_map_iter_mode", 0),
         ("rable_map_iter_state", 0),
@@ -633,7 +633,7 @@ fn private_heap_map_runtime_exact_isolated_object_without_launch() {
         )
         .is_err()
     );
-    let file = ElfFile64::<cranelift_object::object::Endianness>::parse(&*bytes).unwrap();
+    let file = ElfFile64::<object_reader::Endianness>::parse(&*bytes).unwrap();
     let state = file
         .symbols()
         .find(|s| s.name() == Ok("rable_map_state"))
@@ -1030,7 +1030,7 @@ fn private_buffer_elf_observes_normal_and_denied_growth() {
         let image = work.path().join(if denied { "denied" } else { "normal" });
         link_fixture(denied, &image).unwrap();
         let image_bytes = fs::read(&image).unwrap();
-        let elf = ElfFile64::<cranelift_object::object::Endianness>::parse(&*image_bytes).unwrap();
+        let elf = ElfFile64::<object_reader::Endianness>::parse(&*image_bytes).unwrap();
         assert_eq!(elf.kind(), ObjectKind::Executable);
         assert_eq!(elf.architecture(), Architecture::X86_64);
         assert!(elf.dynamic_symbols().next().is_none());

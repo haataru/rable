@@ -704,14 +704,13 @@ mod tests {
     }
     #[test]
     fn original_conditional_prefix_object_and_model_no_host() {
-        use cranelift_object::object::{Object, ObjectSection, read::elf::ElfFile64};
+        use object_reader::{Object, ObjectSection, read::elf::ElfFile64};
         for n in [0, 1, 16] {
             let p = proof(n);
             let c = Candidate::build(&p).unwrap();
             c.check(&p).unwrap();
             assert_eq!(c.selected(), p.private_abi().unwrap().wrapper_index());
-            let object =
-                ElfFile64::<cranelift_object::object::Endianness>::parse(c.object()).unwrap();
+            let object = ElfFile64::<object_reader::Endianness>::parse(c.object()).unwrap();
             let mut text = object
                 .section_by_name(".text")
                 .unwrap()

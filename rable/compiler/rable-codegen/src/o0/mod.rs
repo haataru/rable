@@ -83,6 +83,7 @@ mod fold_aggregate_emit;
 mod freestanding_object;
 #[cfg(any(test, feature = "own-o0-experimental"))]
 mod freestanding_wide_direct_object;
+mod freestanding_width_unit_object;
 #[cfg(any(test, feature = "own-o0-effects-experimental"))]
 mod heap_associative_emit;
 #[cfg(any(test, feature = "own-o0-effects-experimental"))]

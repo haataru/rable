@@ -250,3 +250,115 @@ fn feature_selected_wide_direct_explicit_six_eight_thirty_two_word_routes() {
         assert!(compile_experimental_own_o0_object(&p, CheckedScalar, "chosen", &[]).is_err());
     }
 }
+
+#[test]
+fn feature_selected_closed_width_preserves_canonical_full_words_and_binding() {
+    use OwnO0ObjectRoute::*;
+    for (ty, expr, want) in [
+        ("u8", "255", 255),
+        ("u16", "65535", 65535),
+        ("u32", "4294967295", u32::MAX as u64),
+        ("u64", "18446744073709551615", u64::MAX),
+        ("i8", "-128", (-128i64) as u64),
+        ("i16", "-32768", (-32768i64) as u64),
+        ("i32", "-2147483648", i32::MIN as i64 as u64),
+        ("i64", "-9223372036854775808", i64::MIN as u64),
+        ("bool", "true", 1),
+    ] {
+        let source = format!(
+            "#[verified] #[total] fn unused()->u64 ensures{{result==42}}{{return 42;}}
+             #[verified] #[total] fn chosen()->{ty} ensures{{result=={expr}}}{{return {expr};}}"
+        );
+        let p = proof(&source);
+        let c = compile_experimental_own_o0_object(&p, ClosedWidth, "chosen", &[]).unwrap();
+        rel(c.bytes());
+        assert_eq!(c.route(), ClosedWidth);
+        assert_eq!(c.selected_source_id(), 1);
+        assert_eq!(c.selected_entry(), "chosen");
+        assert_eq!(c.closed_return_word(), Some(want));
+        assert!(c.modeled_words().is_empty());
+        assert!(c.direct_observation().is_none());
+        assert!(c.checked_observation().is_none());
+        c.check_binding(&p, ClosedWidth, "chosen", &[]).unwrap();
+        let detached = proof(&source);
+        assert!(matches!(
+            c.check_binding(&detached, ClosedWidth, "chosen", &[]),
+            Err(OwnO0Error::BindingRejected(_))
+        ));
+        assert!(c.check_binding(&p, ClosedWidth, "unused", &[]).is_err());
+        assert!(c.check_binding(&p, ClosedScalar, "chosen", &[]).is_err());
+    }
+    let signed = proof(
+        "#[verified] #[total] fn chosen()->i16 ensures{result==-16384}{let x:i16=-32768;return x/2;}",
+    );
+    let c = compile_experimental_own_o0_object(&signed, ClosedWidth, "chosen", &[]).unwrap();
+    assert_eq!(c.closed_return_word(), Some((-16384i64) as u64));
+    assert!(matches!(
+        compile_experimental_own_o0_object(&signed, ClosedScalar, "chosen", &[]),
+        Err(OwnO0Error::RouteRejected(_))
+    ));
+    let call = proof(
+        "#[verified] #[total] fn leaf()->i16 ensures{result==-8}{return -8;}
+         #[verified] #[total] fn chosen()->i16 ensures{result==-8}{return leaf();}",
+    );
+    assert!(matches!(
+        compile_experimental_own_o0_object(&call, ClosedWidth, "chosen", &[]),
+        Err(OwnO0Error::RouteRejected(_))
+    ));
+}
+
+#[test]
+fn feature_selected_closed_empty_unit_is_distinct_from_numeric_zero() {
+    use OwnO0ObjectRoute::*;
+    let source = "#[verified] #[total] fn numeric()->u64 ensures{result==0}{return 0;}
+                  #[verified] #[total] fn chosen() {}";
+    let p = proof(source);
+    let c = compile_experimental_own_o0_object(&p, ClosedEmptyUnit, "chosen", &[]).unwrap();
+    rel(c.bytes());
+    assert_eq!(
+        p.program().functions[c.selected_source_id()].ret,
+        rable_mir::Ty::Unit
+    );
+    assert_eq!(c.selected_source_id(), 1);
+    assert_eq!(c.route(), ClosedEmptyUnit);
+    assert_eq!(c.closed_return_word(), Some(0));
+    assert!(c.modeled_words().is_empty());
+    assert!(c.direct_observation().is_none());
+    assert!(c.checked_observation().is_none());
+    c.check_binding(&p, ClosedEmptyUnit, "chosen", &[]).unwrap();
+    let detached = proof(source);
+    assert!(
+        c.check_binding(&detached, ClosedEmptyUnit, "chosen", &[])
+            .is_err()
+    );
+    assert!(
+        c.check_binding(&p, ClosedEmptyUnit, "numeric", &[])
+            .is_err()
+    );
+    assert!(c.check_binding(&p, ClosedWidth, "chosen", &[]).is_err());
+    assert!(
+        c.check_binding(&p, ClosedEmptyUnit, "chosen", &[0])
+            .is_err()
+    );
+    for (route, entry, words) in [
+        (ClosedWidth, "chosen", &[][..]),
+        (CheckedScalar, "chosen", &[][..]),
+        (ClosedEmptyUnit, "numeric", &[][..]),
+        (ClosedEmptyUnit, "chosen", &[0][..]),
+    ] {
+        assert!(matches!(
+            compile_experimental_own_o0_object(&p, route, entry, words),
+            Err(OwnO0Error::RouteRejected(_))
+        ));
+    }
+    for source in [
+        "#[verified] #[total] fn chosen(){let n:u64=1;}",
+        "#[verified] #[total] fn chosen(x:u8){}",
+    ] {
+        let unsupported = proof(source);
+        assert!(matches!(
+            compile_experimental_own_o0_object(&unsupported, ClosedEmptyUnit, "chosen", &[]),
+            Err(OwnO0Error::RouteRejected(_))
+        ));
+    }
+}
