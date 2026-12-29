@@ -77,7 +77,7 @@ fn loads(image: &[u8]) -> R<Vec<Load>> {
                 let end = address
                     .checked_add(mem_size)
                     .ok_or_else(|| err("load address overflow"))?;
-                if !matches!(flags, 4 | 5 | 6)
+                if !matches!(flags, 4..=6)
                     || mem_size == 0
                     || file_size > mem_size
                     || align == 0
