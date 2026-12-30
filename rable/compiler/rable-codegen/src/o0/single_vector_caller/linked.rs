@@ -271,6 +271,11 @@ impl<'a, 'g> Linked<'a, 'g> {
         )
     }
     pub(crate) fn observe(&self, schedule: &[A]) -> Result<TypedGraphFixtureObservation> {
+        if self.caller.plan.capacity_limit() != crate::typed_graph_common::CAP
+            || schedule.len() > self.caller.plan.max_growth_responses()
+        {
+            return Err("typed graph observation outside sealed bound".into());
+        }
         crate::typed_graph_common::observe_held(
             &self.held.bytes,
             self.descriptor(),
