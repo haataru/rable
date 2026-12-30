@@ -23,9 +23,19 @@ fn actual_original_byte_utf8_io_support_pair_metadata_no_link() {
     );
     let buffer = crate::buffer_link::compile_buffer_runtime(needs.utf8, needs.bulk).unwrap();
     let io = crate::io_link::compile_runtime().unwrap();
-    for (bytes, utf8) in [(buffer.as_slice(), true), (io.as_slice(), false)] {
+    measure_pair(&buffer, &io, false);
+}
+
+// Decode the actual two independently compiled original objects. The
+// caller passes only the source-selected UTF8 or UTF8+Append mode.
+pub(super) fn measure_pair(buffer: &[u8], io: &[u8], append: bool) {
+    for (bytes, utf8) in [(buffer, true), (io, false)] {
         let names = if utf8 {
-            Mode::Utf8.names()
+            if append {
+                Mode::Utf8Append.names()
+            } else {
+                Mode::Utf8.names()
+            }
         } else {
             Mode::PureIo.names()
         };
@@ -124,6 +134,27 @@ fn actual_original_byte_utf8_io_support_pair_metadata_no_link() {
         assert_eq!(data.len(), if utf8 { 4 } else { 0 });
         validate_unwind_and_inventory(&file, &text, &data).unwrap();
         let u = file.section_by_name(".eh_frame").unwrap();
+        let actual = (
+            file.sections().count(),
+            file.symbols().count(),
+            funcs.len(),
+            u.size(),
+            u.relocations().count(),
+            fields.values().sum::<usize>(),
+        );
+        if utf8 && append {
+            // Previously independently bound standalone Append object
+            // exact shape; measurement here must agree for selected pair.
+            assert_eq!(actual, (33, 28, 11, 432, 11, 243));
+            let count = |kind| {
+                fields
+                    .iter()
+                    .filter(|((_, k), _)| *k == kind)
+                    .map(|(_, n)| *n)
+                    .sum::<usize>()
+            };
+            assert_eq!((count(2), count(10), count(11)), (179, 16, 48));
+        }
         println!(
             "UTF8_IO_ORIGINAL_OBJECT utf8={utf8} bytes={} sections={} symbols={} functions={} unwind_bytes={} unwind_relocs={} text_relocs={}",
             bytes.len(),
