@@ -711,3 +711,7 @@ pub(crate) fn emit<'a, 'g>(
     caller.check_capture(caller.text(), caller.descriptor())?;
     Ok(caller)
 }
+
+// Linked observation is a separate private, feature-gated test prerequisite.
+#[cfg(feature = "own-o0-typed-vector-model")]
+pub(crate) mod linked;

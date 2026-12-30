@@ -922,3 +922,110 @@ fn private_original_single_vector_caller_rejects_detached_proof_and_paired_evide
         .check_capture(caller.text(), caller.descriptor())
         .unwrap();
 }
+
+#[cfg(feature = "own-o0-typed-vector-model")]
+#[test]
+fn original_single_vector_linked_own_all_source_cpu_owner_histories() {
+    use crate::o0::single_vector_caller::linked::Linked;
+
+    for (source, k, literal_statuses) in [
+        (SCALARS, 2, &[7, 11, 173][..]),
+        (NOMINALS, 3, &[51, 52, 199, 231][..]),
+        (ZERO_ONLY, 0, &[83][..]),
+    ] {
+        let module = lower(source);
+        let proof = verify_sequence_module(&module).unwrap();
+        let typed = prepare_native_sequence_layout(&proof).unwrap();
+        let graph = lower_byte_sequence_graph(&typed).unwrap();
+        let plan = prepare_typed_machine_layout(&graph).unwrap();
+        assert_eq!(plan.max_growth_responses(), k);
+        let own = Linked::new(&proof, &plan).unwrap();
+        assert_eq!(own.runtime_counts(), (8, 131, 16, 18, 520, 8));
+
+        // Actual held own image on every path of the original source proof;
+        // compare_all independently checks source semantics, byte graph,
+        // primitive data, ownership and all proof observations.
+        let histories =
+            compare_all(&plan, own.descriptor(), |schedule| own.observe(schedule)).unwrap();
+        assert_eq!(histories.len(), 1 << k);
+        let statuses = histories
+            .iter()
+            .map(|h| h.status)
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(statuses, literal_statuses.iter().copied().collect());
+        for h in &histories {
+            if h.consumed < h.schedule.len() {
+                let prefix = &h.schedule[..h.consumed];
+                let short = compare_case(&plan, own.descriptor(), prefix, |schedule| {
+                    own.observe(schedule)
+                })
+                .unwrap();
+                assert_eq!((short.status, short.consumed), (h.status, h.consumed));
+            }
+        }
+        let available = vec![A::Available; k];
+        for missing in 0..k {
+            let schedule = &available[..missing];
+            let choices = schedule.iter().copied().map(response).collect::<Vec<_>>();
+            let reference = run_module(&module, &choices, ir::MAX_WORK as u64).unwrap();
+            assert_eq!(
+                reference.completion,
+                ModuleCompletion::Incomplete(
+                    rable_semantics::owned_sequence_reference::Incomplete::MissingReserveResponse
+                )
+            );
+            assert_eq!(reference.reserves_consumed, missing);
+            let mut observed = false;
+            assert!(
+                compare_case(&plan, own.descriptor(), schedule, |schedule| {
+                    observed = true;
+                    own.observe(schedule)
+                })
+                .is_err()
+            );
+            assert!(!observed);
+            assert!(
+                own.observe(schedule)
+                    .unwrap_err()
+                    .contains("allocation schedule exhausted")
+            );
+        }
+        assert!(
+            own.observe(&vec![A::Available; k + 1])
+                .unwrap_err()
+                .contains("outside sealed bound")
+        );
+        own.check().unwrap();
+    }
+}
+
+#[cfg(feature = "own-o0-typed-vector-model")]
+#[test]
+fn original_single_vector_linked_own_rejects_detached_proof_and_corrupt_correspondence() {
+    use crate::o0::single_vector_caller::linked::Linked;
+    let module = lower(SCALARS);
+    let proof = verify_sequence_module(&module).unwrap();
+    let detached = verify_sequence_module(&module).unwrap();
+    let typed = prepare_native_sequence_layout(&proof).unwrap();
+    let graph = lower_byte_sequence_graph(&typed).unwrap();
+    let plan = prepare_typed_machine_layout(&graph).unwrap();
+    assert!(Linked::new(&detached, &plan).is_err());
+    let own = Linked::new(&proof, &plan).unwrap();
+    own.rejection_controls();
+
+    let schedule = [A::Available, A::Available];
+    let actual = own.observe(&schedule).unwrap();
+    // The full independent owner/event check, not just status, is mandatory.
+    assert!(
+        compare_case(&plan, own.descriptor(), &schedule, |_| {
+            let mut malformed = actual.clone();
+            malformed.boundaries[0].primitive_count = usize::MAX;
+            Ok(malformed)
+        })
+        .is_err()
+    );
+    let mut wrong_descriptor = own.descriptor().clone();
+    wrong_descriptor.markers[0].value ^= 1;
+    assert!(compare_case(&plan, &wrong_descriptor, &schedule, |_| Ok(actual.clone())).is_err());
+    own.check().unwrap();
+}
