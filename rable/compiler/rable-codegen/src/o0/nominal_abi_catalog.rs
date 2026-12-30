@@ -222,7 +222,7 @@ impl<'p> NominalCatalog<'p> {
                 s,
             )?;
         }
-        let fresh = Self::new(proof)?;
+        let fresh = NominalCatalog::new(proof)?;
         let held = self
             .source
             .calls()
