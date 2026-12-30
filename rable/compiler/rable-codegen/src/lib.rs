@@ -139,6 +139,12 @@ pub use o0::typed_text_model::{
     validate_experimental_own_typed_text_model,
 };
 #[cfg(all(
+    feature = "own-o0-typed-text-model",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::typed_text_runtime_binding::OwnO0TypedTextRuntimeCorrespondence;
+#[cfg(all(
     feature = "own-o0-typed-vector-model",
     target_os = "linux",
     target_arch = "x86_64"

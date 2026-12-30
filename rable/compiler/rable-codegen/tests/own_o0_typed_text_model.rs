@@ -6,7 +6,8 @@
 
 // Normal dependency, no fixture whitelist or test-only emitter.
 use rable_codegen::{
-    OwnO0Error, OwnO0TypedTextOutcome, validate_experimental_own_typed_text_model,
+    OwnO0Error, OwnO0TypedTextOutcome, OwnO0TypedTextRuntimeCorrespondence,
+    validate_experimental_own_typed_text_model,
 };
 use rable_logic::{
     VerifiedSequenceModule, prepare_composed_text_graph, prepare_composed_text_machine_layout,
@@ -69,6 +70,20 @@ fn normal_library_models_distinct_text_proofs_owner_transfer_utf8_and_short_hist
             Err(OwnO0Error::BindingRejected(_))
         ));
         assert_eq!(report.history_counts(), (4, 3));
+        assert_eq!(
+            report.runtime_correspondence(),
+            OwnO0TypedTextRuntimeCorrespondence {
+                functions: 9,
+                relative_text: 147,
+                absolute_text: 16,
+                signed_absolute_text: 23,
+                state_bytes: 520,
+                table_bytes: 63,
+                linked_rodata_bytes: 63,
+                alignment_padding_bytes: 0,
+                original_unwind_references: 9
+            }
+        );
         assert_eq!(report.checked_statuses(), &BTreeSet::from([12, 13, 52]));
         assert_eq!(report.modeled_normal_status(), 52);
         let full = report
@@ -130,6 +145,20 @@ fn normal_library_models_refused_utf8_without_altering_owner_and_rejects_false_s
     let layout = prepare_composed_text_machine_layout(&graph).unwrap();
     let report = validate_experimental_own_typed_text_model(&layout).unwrap();
     assert_eq!(report.history_counts(), (4, 3));
+    assert_eq!(
+        report.runtime_correspondence(),
+        OwnO0TypedTextRuntimeCorrespondence {
+            functions: 9,
+            relative_text: 147,
+            absolute_text: 16,
+            signed_absolute_text: 23,
+            state_bytes: 520,
+            table_bytes: 63,
+            linked_rodata_bytes: 63,
+            alignment_padding_bytes: 0,
+            original_unwind_references: 9
+        }
+    );
     assert_eq!(report.checked_statuses(), &BTreeSet::from([12, 13, 53]));
     assert_eq!(report.modeled_normal_status(), 53);
     let full = report

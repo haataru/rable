@@ -256,6 +256,8 @@ mod typed_text_loan_emit;
 mod typed_text_loan_reloc;
 #[cfg(feature = "own-o0-typed-text-model")]
 pub(super) mod typed_text_model;
+#[cfg(feature = "own-o0-typed-text-model")]
+pub(super) mod typed_text_runtime_binding;
 #[cfg(all(test, feature = "own-o0-typed-text-model"))]
 mod typed_text_runtime_metadata;
 #[cfg(any(test, feature = "own-o0-effects-experimental"))]

@@ -1,15 +1,16 @@
 //! Opt-in linked Text-only model report for the original sealed source
-//! graph. Caller body/calls, startup and loader-visible RX symbol extents
-//! are bound on the same retained image. The exact compiler-owned UTF8
-//! runtime object/export catalog is checked, but its runtime relocations
-//! and data initializer are NOT independently rebound to the linked image.
-//! Consequently there is no immutable image or publication/native authority.
+//! graph. Caller body/calls, startup, loader-visible RX symbol extents,
+//! runtime relocations, STATE and all three Text-only UTF8 table roles
+//! are independently bound on the same retained image. Nonexecuted unwind
+//! metadata is not a full CIE/FDE rewrite or Rust compiler correctness proof.
+//! There is no immutable image or publication/native authority.
 use super::{
     experimental::OwnO0Error,
     typed_resource_abi::{TypedProfile, TypedResourceAbi},
     typed_text_actual_validate::descriptor,
     typed_text_loan_emit::Kind,
     typed_text_loan_reloc::Candidate,
+    typed_text_runtime_binding::{OwnO0TypedTextRuntimeCorrespondence, bind_text_runtime},
     typed_vector_retained::{FUEL, Retained},
 };
 use crate::composed_text_model::{
@@ -54,8 +55,9 @@ impl OwnO0TypedTextHistory {
 }
 
 /// Data-only, proof-bound finite-model report. No path, retained image,
-/// artifact/execution token or claim of full independent UTF8 runtime
-/// relocation correspondence. No append, loans or arbitrary text source.
+/// artifact/execution token. Independent Text-only runtime relocation and
+/// initializer correspondence, not general runtime correctness. No append,
+/// loans or arbitrary text source.
 #[derive(Debug)]
 pub struct OwnO0TypedTextModelReport<'p> {
     proof: &'p PreparedComposedTextMachineLayout<'p>,
@@ -63,6 +65,7 @@ pub struct OwnO0TypedTextModelReport<'p> {
     histories: Vec<OwnO0TypedTextHistory>,
     statuses: BTreeSet<u8>,
     normal_status: u8,
+    runtime: OwnO0TypedTextRuntimeCorrespondence,
 }
 
 impl OwnO0TypedTextModelReport<'_> {
@@ -95,6 +98,10 @@ impl OwnO0TypedTextModelReport<'_> {
         &self.statuses
     }
 
+    pub fn runtime_correspondence(&self) -> OwnO0TypedTextRuntimeCorrespondence {
+        self.runtime
+    }
+
     pub fn modeled_normal_status(&self) -> u8 {
         self.normal_status
     }
@@ -106,7 +113,7 @@ impl OwnO0TypedTextModelReport<'_> {
 /// independent source/byte/proof/decoded comparison, never fixture equality.
 /// The caller cannot supply runtime bytes, schedules, paths, or an alternate
 /// code producer. Runtime provenance remains compiler-owned (UTF8 on, bulk
-/// off); independent object-to-image relocation correspondence is pending.
+/// off), with exact independent object-to-image relocation and data binding.
 pub fn validate_experimental_own_typed_text_model<'p>(
     proof: &'p PreparedComposedTextMachineLayout<'p>,
 ) -> Result<OwnO0TypedTextModelReport<'p>, OwnO0Error> {
@@ -137,6 +144,8 @@ pub fn validate_experimental_own_typed_text_model<'p>(
     candidate
         .bind_text_report_image(&retained.bytes)
         .map_err(OwnO0Error::BindingRejected)?;
+    let runtime_facts =
+        bind_text_runtime(&runtime, &retained.bytes).map_err(OwnO0Error::BindingRejected)?;
     let desc = descriptor(&candidate).map_err(OwnO0Error::BindingRejected)?;
     if !desc.append_sites.is_empty() {
         return Err(OwnO0Error::BindingRejected(err(
@@ -159,6 +168,14 @@ pub fn validate_experimental_own_typed_text_model<'p>(
     candidate
         .bind_text_report_image(&retained.bytes)
         .map_err(OwnO0Error::BindingRejected)?;
+
+    if bind_text_runtime(&runtime, &retained.bytes).map_err(OwnO0Error::BindingRejected)?
+        != runtime_facts
+    {
+        return Err(OwnO0Error::BindingRejected(err(
+            "Text runtime correspondence changed",
+        )));
+    }
 
     let mut histories = Vec::<OwnO0TypedTextHistory>::new();
     let mut statuses = BTreeSet::new();
@@ -210,6 +227,7 @@ pub fn validate_experimental_own_typed_text_model<'p>(
         histories,
         statuses,
         normal_status: facts.normal,
+        runtime: runtime_facts,
     };
     if report.history_counts() != (1usize << growth_bound, (1usize << growth_bound) - 1)
         || (

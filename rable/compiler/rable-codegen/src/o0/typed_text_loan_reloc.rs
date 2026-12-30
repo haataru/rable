@@ -586,8 +586,8 @@ impl<'a, 'g> Candidate<'a, 'g> {
     }
     /// Report-only Text profile: original caller bytes/E8 relocations and
     /// exact mapped RX symbol extents, including the startup and all fixed
-    /// runtime exports. This deliberately does not bind UTF8 runtime object
-    /// relocations or STATE/readonly data, so it is not artifact authority.
+    /// runtime exports. The independent Text-only runtime binder is called
+    /// separately for object relocation and STATE/readonly correspondence.
     #[cfg(feature = "own-o0-typed-text-model")]
     pub(super) fn bind_text_report_image(&self, image: &[u8]) -> R<()> {
         use super::fixed_runtime_image::{bind_startup, loads, mapped};
