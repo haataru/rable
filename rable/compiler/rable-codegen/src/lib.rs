@@ -154,8 +154,9 @@ pub use o0::stream_model_link::{
     target_arch = "x86_64"
 ))]
 pub use o0::typed_append_model::{
-    OwnO0TypedAppendHistory, OwnO0TypedAppendModelReport, OwnO0TypedAppendOutcome,
-    OwnO0TypedAppendRuntimeCorrespondence, validate_experimental_own_typed_append_model,
+    OwnO0TypedAppendHistory, OwnO0TypedAppendLinkedArtifact, OwnO0TypedAppendModelReport,
+    OwnO0TypedAppendOutcome, OwnO0TypedAppendRuntimeCorrespondence,
+    compile_experimental_own_typed_append_linked, validate_experimental_own_typed_append_model,
 };
 #[cfg(all(
     feature = "own-o0-typed-heap-map-model",

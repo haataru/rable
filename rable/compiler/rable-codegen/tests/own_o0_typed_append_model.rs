@@ -8,7 +8,7 @@
 // rather than requiring any fixed original fixture identity.
 use rable_codegen::{
     OwnO0Error, OwnO0TypedAppendOutcome, OwnO0TypedAppendRuntimeCorrespondence,
-    validate_experimental_own_typed_append_model,
+    compile_experimental_own_typed_append_linked, validate_experimental_own_typed_append_model,
 };
 use rable_logic::{
     VerifiedSequenceModule, prepare_composed_text_append_layout, prepare_composed_text_graph,
@@ -209,4 +209,37 @@ fn normal_library_append_rejects_false_source_proof_and_text_without_append() {
     let graph = prepare_composed_text_graph(&proof).unwrap();
     assert!(prepare_composed_text_machine_layout(&graph).is_ok());
     assert!(prepare_composed_text_append_layout(&graph).is_err());
+}
+
+#[test]
+fn normal_library_immutable_append_artifact_replays_distinct_sources() {
+    let a = prove(&source([195, 169], [226, 130, 173]));
+    let b = prove(&source([194, 161], [227, 129, 130]));
+    let ga = prepare_composed_text_graph(&a).unwrap();
+    let gb = prepare_composed_text_graph(&b).unwrap();
+    let pa = prepare_composed_text_append_layout(&ga).unwrap();
+    let pb = prepare_composed_text_append_layout(&gb).unwrap();
+    let aa = compile_experimental_own_typed_append_linked(&pa).unwrap();
+    let ab = compile_experimental_own_typed_append_linked(&pb).unwrap();
+    aa.check_binding(&pa).unwrap();
+    ab.check_binding(&pb).unwrap();
+    assert_eq!(aa.report().history_counts(), (8, 7));
+    assert_eq!(ab.report().history_counts(), (8, 7));
+    assert_eq!(
+        aa.report().checked_statuses(),
+        ab.report().checked_statuses()
+    );
+    assert_eq!(
+        aa.report().modeled_normal_status(),
+        ab.report().modeled_normal_status()
+    );
+    assert_eq!(
+        aa.report().runtime_correspondence(),
+        ab.report().runtime_correspondence()
+    );
+    assert_ne!(aa.bytes(), ab.bytes());
+    assert!(aa.check_binding(&pb).is_err());
+    let duplicate = prepare_composed_text_append_layout(&ga).unwrap();
+    assert!(aa.check_binding(&duplicate).is_err());
+    assert!(prepare_composed_text_machine_layout(&ga).is_err());
 }
