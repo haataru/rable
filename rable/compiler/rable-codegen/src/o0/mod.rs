@@ -153,6 +153,8 @@ mod implicit_stream_loop_reloc;
 mod io_abi;
 #[cfg(feature = "own-o0-legacy-map-model")]
 pub(super) mod legacy_heap_map_model;
+#[cfg(all(test, feature = "own-o0-legacy-map-model"))]
+mod legacy_heap_map_runtime_metadata;
 #[cfg(any(test, feature = "own-o0-line-model"))]
 mod line_callback_plan;
 #[cfg(any(test, feature = "own-o0-line-model"))]
