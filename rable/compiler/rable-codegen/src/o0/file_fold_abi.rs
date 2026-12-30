@@ -145,7 +145,6 @@ impl FoldFrame {
     pub(super) fn role(&self, id: usize) -> R<u32> {
         self.roles.word(id)
     }
-    #[cfg(test)]
     pub(super) fn rbp_disp(&self, rsp_offset: u32) -> R<i32> {
         if rsp_offset >= self.frame_bytes {
             return Err(err("frame offset outside reservation"));

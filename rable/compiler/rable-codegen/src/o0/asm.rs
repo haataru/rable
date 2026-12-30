@@ -28,7 +28,7 @@ mod copy_stack;
 mod shared_array;
 #[cfg(any(test, feature = "own-o0-experimental"))]
 pub(super) use shared_array::{AscendingArray, SharedArrayCell};
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-file-fold-model"))]
 #[path = "asm/fold_frame.rs"]
 pub(super) mod fold_frame;
 #[cfg(test)]

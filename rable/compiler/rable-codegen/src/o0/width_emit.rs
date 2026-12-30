@@ -198,7 +198,7 @@ enum CheckAuthority<'a, 'p> {
         proof: ScalarProof<'p>,
         _scope: std::marker::PhantomData<&'a ()>,
     },
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-file-fold-model"))]
     Fold {
         plan: &'a super::file_fold_callback_plan::Plan<'p>,
         namespace: super::file_fold_callback_plan::Namespace,
@@ -227,12 +227,12 @@ impl<'a, 'p> CheckAuthority<'a, 'p> {
                         .is_some_and(|src| std::ptr::eq(src, f.source))
                     && plan.caller.abi.check_proved(function, id)
             }),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "own-o0-file-fold-model"))]
             Self::Fold {
                 plan,
                 namespace: super::file_fold_callback_plan::Namespace::Fold,
             } => plan.fold_abi().check_proved(function, id),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "own-o0-file-fold-model"))]
             Self::Fold {
                 plan,
                 namespace: super::file_fold_callback_plan::Namespace::Formatter,
@@ -447,7 +447,7 @@ impl<'a, 'p> Emitter<'a, 'p> {
     /// Scoped conditional authority is retained by reference, not converted
     /// into a general ordinary VerifiedProgram. Exact original function and
     /// frame are obtained from the independently planned FileFold body.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-file-fold-model"))]
     pub(super) fn for_scoped_fold(
         plan: &'a super::copy_lower::selected::fold::Plan<'p>,
         identity: super::file_fold_callback_plan::Identity,
