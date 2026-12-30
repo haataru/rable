@@ -224,7 +224,8 @@ pub(super) fn bind_startup_for(
 #[cfg(any(
     feature = "own-o0-typed-vector-model",
     feature = "own-o0-scalar-stream-model",
-    feature = "own-o0-file-buffer-model"
+    feature = "own-o0-file-buffer-model",
+    feature = "own-o0-prefix-model"
 ))]
 pub(super) fn bind_startup(image: &[u8]) -> R<()> {
     bind_startup_for(image, crate::buffer_link::FUNCTIONS.map(|(name, _)| name))
