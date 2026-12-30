@@ -1,10 +1,14 @@
 //! Original classified LegacyMap, finite retained-image model comparison.
 //! This is report data only. The compiler-owned tier runtime is trusted
-//! input: its original object/marker and linked caller/startup bindings are
-//! checked, not yet every linked runtime relocation or byte correspondence.
+//! input: original tier catalog and actual linked runtime text/relocation,
+//! initializer, loader and caller/startup are checked before and after all
+//! original histories. Not a Rust compiler correctness or unwind rewrite proof.
 //! No path, ELF bytes, immutable artifact, publication or host execution.
 use super::{
-    experimental::OwnO0Error, wide_map_abi::Proof, wide_map_reloc::WideMapObject,
+    experimental::OwnO0Error,
+    legacy_heap_map_runtime_binding::{RuntimeCorrespondence, bind_legacy_map_runtime},
+    wide_map_abi::Proof,
+    wide_map_reloc::WideMapObject,
     wide_map_validate::Retained,
 };
 use crate::heap_map_compare::{
@@ -41,8 +45,9 @@ impl OwnO0LegacyHeapMapHistory {
 }
 
 /// Model-only evidence for the original minimum-tier legacy source.
-/// The report does not certify complete runtime object/link correspondence
-/// and cannot authorize publication or native execution.
+/// The measured original runtime/link correspondence and finite histories
+/// do not certify Rust compiler correctness or independent unwind rewriting.
+/// The report cannot authorize publication or native execution.
 #[derive(Debug)]
 pub struct OwnO0LegacyHeapMapModelReport<'s> {
     source: &'s str,
@@ -56,6 +61,7 @@ pub struct OwnO0LegacyHeapMapModelReport<'s> {
     statuses: BTreeSet<u8>,
     sparse_peak: Option<u64>,
     sparse_max_events: Option<usize>,
+    runtime: RuntimeCorrespondence,
 }
 impl OwnO0LegacyHeapMapModelReport<'_> {
     pub fn source(&self) -> &str {
@@ -80,6 +86,20 @@ impl OwnO0LegacyHeapMapModelReport<'_> {
     pub fn checked_statuses(&self) -> &BTreeSet<u8> {
         &self.statuses
     }
+    /// Source-selected tier marker, function count, PC32/ABS32 text fields,
+    /// STATE bytes and original unwind relocation count. Diagnostic facts
+    /// only; they grant no executable/artifact authority.
+    pub fn runtime_correspondence_counts(&self) -> (Option<u64>, usize, usize, usize, u64, usize) {
+        let r = self.runtime;
+        (
+            r.marker,
+            r.functions,
+            r.relative,
+            r.absolute,
+            r.state_bytes,
+            r.unwind_relocations,
+        )
+    }
     /// Maximum transient simultaneous mapping bytes and per-history event
     /// count across the original sparse histories; absent for other tiers.
     pub fn sparse_extents(&self) -> Option<(u64, usize)> {
@@ -92,6 +112,7 @@ fn compare_retained<'s>(
     inputs: &GateInputs,
     candidate: &WideMapObject<'_>,
     held: &Retained,
+    runtime: RuntimeCorrespondence,
 ) -> R<OwnO0LegacyHeapMapModelReport<'s>> {
     let proof = &inputs.verified;
     let graph = proof.graph();
@@ -223,6 +244,7 @@ fn compare_retained<'s>(
         statuses,
         sparse_peak,
         sparse_max_events,
+        runtime,
     })
 }
 
@@ -244,8 +266,20 @@ pub fn validate_experimental_own_legacy_heap_map(
     let runtime = crate::buffer_link::compile_heap_map_runtime_tier(candidate.runtime().tier)
         .map_err(OwnO0Error::BindingRejected)?;
     let held = Retained::link(&candidate, &runtime).map_err(OwnO0Error::BindingRejected)?;
-    let report =
-        compare_retained(source, &inputs, &candidate, &held).map_err(OwnO0Error::ModelRejected)?;
+    held.check().map_err(OwnO0Error::BindingRejected)?;
+    let correspondence = bind_legacy_map_runtime(&candidate, &runtime, &held.bytes)
+        .map_err(OwnO0Error::BindingRejected)?;
+    let report = compare_retained(source, &inputs, &candidate, &held, correspondence)
+        .map_err(OwnO0Error::ModelRejected)?;
+    held.check().map_err(OwnO0Error::BindingRejected)?;
+    if bind_legacy_map_runtime(&candidate, &runtime, &held.bytes)
+        .map_err(OwnO0Error::BindingRejected)?
+        != correspondence
+    {
+        return Err(OwnO0Error::BindingRejected(err(
+            "retained runtime correspondence changed",
+        )));
+    }
     candidate
         .check(proof)
         .map_err(OwnO0Error::BindingRejected)?;
@@ -269,11 +303,12 @@ mod tests {
         let runtime =
             crate::buffer_link::compile_heap_map_runtime_tier(candidate.runtime().tier).unwrap();
         let held = Retained::link(&candidate, &runtime).unwrap();
-        let valid = compare_retained(source, &inputs, &candidate, &held).unwrap();
+        let correspondence = bind_legacy_map_runtime(&candidate, &runtime, &held.bytes).unwrap();
+        let valid = compare_retained(source, &inputs, &candidate, &held, correspondence).unwrap();
         assert_eq!(valid.normal_status(), 37);
-        assert!(compare_retained(source, &other, &candidate, &held).is_err());
+        assert!(compare_retained(source, &other, &candidate, &held, correspondence).is_err());
         let detached = format!("{source}\n");
-        assert!(compare_retained(&detached, &inputs, &candidate, &held).is_err());
+        assert!(compare_retained(&detached, &inputs, &candidate, &held, correspondence).is_err());
         held.finish().unwrap();
     }
 }
