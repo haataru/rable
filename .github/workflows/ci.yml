@@ -838,17 +838,28 @@ jobs:
             'normal_library_linked_artifacts_bind_same_result_different_exact_image_and_proof'
           run_cases lib \
             'o0::typed_vector_runtime_binding::tests::exact_fixed_vector_runtime_binding_rejects_relocation_and_state_differences_no_launch' \
-            'o0::typed_vector_model::artifact_tests::exact_typed_vector_linked_artifact_rejects_detached_and_changed_evidence_no_launch'
+            'o0::typed_vector_model::artifact_tests::exact_typed_vector_linked_artifact_rejects_detached_and_changed_evidence_no_launch' \
+            'o0::typed_vector_model::artifact_tests::exact_typed_vector_paired_report_seals_reject_full_and_incomplete_replay_mutations_no_launch' \
+            'o0::typed_vector_reloc::tests::exact_typed_vector_et_rel_and_old_observer_catalog_for_two_original_sources' \
+            'o0::typed_vector_validate::exact_own_typed_vector_paths_compare_original_machine_and_all_allocation_histories'
 
           feature=own-o0-scalar-stream-model
           cargo +1.100.1 check --locked -p rable-codegen --lib --no-default-features --features "$feature"
           cargo +1.100.1 check --locked --release -p rable-codegen --lib --no-default-features --features "$feature"
           cargo +1.100.1 clippy --locked -p rable-codegen --all-targets --no-default-features --features "$feature" -- -D warnings
           run_cases own_o0_scalar_stream_model \
-            'normal_linked_scalar_artifact_preserves_exact_source_policy_and_typed_pending'
+            'different_proved_bounded_sources_and_owned_policy_bind_exactly' \
+            'zero_bound_and_unsupported_source_or_policy_fail_closed' \
+            'normal_linked_scalar_artifact_preserves_exact_source_policy_and_typed_pending' \
+            'exact_normal_original_scalar_validate_corpus_zero_nonfixture_and_maximum'
           run_cases lib \
             'o0::implicit_stream_loop_link::owner_cutpoints::normal::exact_scalar_plain_buffer_and_byte_io_runtime_correspondence_no_launch' \
-            'o0::implicit_stream_loop_link::owner_cutpoints::normal::exact_scalar_stream_linked_artifact_rejects_detached_and_changed_evidence_no_launch'
+            'o0::implicit_stream_loop_link::owner_cutpoints::normal::exact_scalar_stream_linked_artifact_rejects_detached_and_changed_evidence_no_launch' \
+            'o0::implicit_stream_loop_link::owner_cutpoints::normal::exact_scalar_original_validate_coverage_rejects_paired_policy_and_actual_mutations_no_launch' \
+            'o0::implicit_stream_loop_link::actual_own_o0_original_scalar_stream_ranked_fixed_rows_no_launch' \
+            'o0::implicit_stream_loop_link::owner_cutpoints::actual_own_o0_scalar_stream_owner_cutpoints_fixed_rows' \
+            'o0::implicit_bulk_stream_link::actual_own_o0_original_bulk_stream_fixed_rows_no_launch' \
+            'o0::implicit_bulk_stream_link::owner_cutpoints::actual_own_o0_bulk_stream_owner_cutpoints_fixed_rows'
 
       - name: Require experimental mutation, scoped and heap objects without launch
         run: |
@@ -913,7 +924,9 @@ jobs:
           # cargo +1.100.1 test --locked -p rable-codegen --lib --no-default-features --features own-o0-prefix-model -- byte_buffer::file_prefix_composite_fixture::own_model::runtime_metadata::exact_fixed_own_file_prefix_runtime_companion_linked_metadata_no_launch --exact --ignored --nocapture
           run_cases own-o0-scalar-stream-model own_o0_scalar_stream_model \
             'different_proved_bounded_sources_and_owned_policy_bind_exactly' \
-            'zero_bound_and_unsupported_source_or_policy_fail_closed'
+            'zero_bound_and_unsupported_source_or_policy_fail_closed' \
+            'normal_linked_scalar_artifact_preserves_exact_source_policy_and_typed_pending' \
+            'exact_normal_original_scalar_validate_corpus_zero_nonfixture_and_maximum'
           run_cases own-o0-line-report-model own_o0_line_report_model \
             'normal_library_report_observes_partial_failures_and_exact_incomplete_schedule' \
             'normal_library_report_uses_original_aggregate_source_and_varying_extent' \
@@ -1162,7 +1175,8 @@ jobs:
           run_exact own_o0_scalar_stream_model \
             'different_proved_bounded_sources_and_owned_policy_bind_exactly' \
             'zero_bound_and_unsupported_source_or_policy_fail_closed' \
-            'normal_linked_scalar_artifact_preserves_exact_source_policy_and_typed_pending'
+            'normal_linked_scalar_artifact_preserves_exact_source_policy_and_typed_pending' \
+            'exact_normal_original_scalar_validate_corpus_zero_nonfixture_and_maximum'
           run_exact own_o0_typed_vector_model \
             'normal_library_models_nonfixture_nominal_owners_and_full_histories' \
             'normal_library_models_distinct_repeated_take_graph_and_rejects_wrong_route' \
@@ -1207,8 +1221,15 @@ jobs:
             'o0::io_abi::tests::line_proof_exact_query_value_staging_and_report_extent' \
             'o0::typed_vector_runtime_binding::tests::exact_fixed_vector_runtime_binding_rejects_relocation_and_state_differences_no_launch' \
             'o0::typed_vector_model::artifact_tests::exact_typed_vector_linked_artifact_rejects_detached_and_changed_evidence_no_launch' \
+            'o0::typed_vector_model::artifact_tests::exact_typed_vector_paired_report_seals_reject_full_and_incomplete_replay_mutations_no_launch' \
+            'o0::typed_vector_reloc::tests::exact_typed_vector_et_rel_and_old_observer_catalog_for_two_original_sources' \
             'o0::implicit_stream_loop_link::owner_cutpoints::normal::exact_scalar_plain_buffer_and_byte_io_runtime_correspondence_no_launch' \
             'o0::implicit_stream_loop_link::owner_cutpoints::normal::exact_scalar_stream_linked_artifact_rejects_detached_and_changed_evidence_no_launch' \
+            'o0::implicit_stream_loop_link::owner_cutpoints::normal::exact_scalar_original_validate_coverage_rejects_paired_policy_and_actual_mutations_no_launch' \
+            'o0::implicit_stream_loop_link::actual_own_o0_original_scalar_stream_ranked_fixed_rows_no_launch' \
+            'o0::implicit_stream_loop_link::owner_cutpoints::actual_own_o0_scalar_stream_owner_cutpoints_fixed_rows' \
+            'o0::implicit_bulk_stream_link::actual_own_o0_original_bulk_stream_fixed_rows_no_launch' \
+            'o0::implicit_bulk_stream_link::owner_cutpoints::actual_own_o0_bulk_stream_owner_cutpoints_fixed_rows' \
             'o0::implicit_file_owner_threshold_link::full_effects::normal::exact_raw_file_buffer_runtime_correspondence_rejects_mutations_no_launch' \
             'o0::implicit_file_owner_threshold_link::full_effects::normal::exact_raw_file_linked_artifact_rejects_detached_and_changed_evidence_no_launch' \
             'o0::implicit_file_owner_threshold_link::full_effects::normal::exact_path_valid_file_runtime_correspondence_rejects_table_and_relocation_mutations_no_launch' \
@@ -1340,7 +1361,8 @@ jobs:
           run_cases "$all8" own_o0_line_report_model \
             'normal_library_report_observes_partial_failures_and_exact_incomplete_schedule'
           run_cases "$all8" own_o0_scalar_stream_model \
-            'different_proved_bounded_sources_and_owned_policy_bind_exactly'
+            'different_proved_bounded_sources_and_owned_policy_bind_exactly' \
+            'exact_normal_original_scalar_validate_corpus_zero_nonfixture_and_maximum'
           run_cases "$all8" own_o0_file_buffer_model \
             'normal_library_explicit_raw_file_runtime_correspondence_is_not_fallback' \
             'normal_library_path_valid_file_linked_artifact_preserves_exact_source_and_typed_pending' \
@@ -1352,6 +1374,8 @@ jobs:
           run_cases "$all8" own_o0_typed_mutation_model \
             'normal_library_models_nonfixture_typed_mutation_nominal_peer_and_full_histories'
           run_cases "$all8" lib \
+            'o0::typed_vector_model::artifact_tests::exact_typed_vector_paired_report_seals_reject_full_and_incomplete_replay_mutations_no_launch' \
+            'o0::implicit_stream_loop_link::owner_cutpoints::normal::exact_scalar_original_validate_coverage_rejects_paired_policy_and_actual_mutations_no_launch' \
             'o0::typed_vector_runtime_binding::tests::exact_typed_tail_runtime_binding_rejects_tail_relocation_state_and_mode_changes_no_launch' \
             'o0::typed_vector_runtime_binding::tests::exact_fixed_vector_runtime_binding_rejects_relocation_and_state_differences_no_launch'
           run_cases "" lib \
