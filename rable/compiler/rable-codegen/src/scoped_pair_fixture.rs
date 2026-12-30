@@ -13,7 +13,9 @@ use rable_semantics::{
     PairMachinePlan, ScopedMachineAccess,
 };
 #[cfg(test)]
-use rable_semantics::{ResourceFixtureAllocation as A, model_closed_scoped_pair_elf};
+use rable_semantics::{
+    PairMachineObservation, ResourceFixtureAllocation as A, model_closed_scoped_pair_elf,
+};
 fn source_site(
     frame: &ScopedPairMachineFrame,
     block: usize,
