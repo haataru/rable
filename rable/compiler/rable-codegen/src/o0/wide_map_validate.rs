@@ -85,6 +85,9 @@ impl Retained {
         Ok(a)
     }
     pub(super) fn check(&self) -> R<()> {
+        self.readback().map(|_| ())
+    }
+    fn readback(&self) -> R<Vec<u8>> {
         let named_dir = fs::symlink_metadata(self.directory.path()).map_err(io)?;
         let held_dir = self.dir.metadata().map_err(io)?;
         let named = fs::symlink_metadata(&self.path).map_err(io)?;
@@ -108,23 +111,41 @@ impl Retained {
         }
         let mut actual = vec![0; self.bytes.len()];
         self.file.read_exact_at(&mut actual, 0).map_err(io)?;
-        if actual != self.bytes || !exact_file(&self.file.metadata().map_err(io)?) {
-            return Err(err("retained held original bytes changed"));
+        if actual != self.bytes
+            || !exact_file(&self.file.metadata().map_err(io)?)
+            || !exact_file(&fs::symlink_metadata(&self.path).map_err(io)?)
+            || !exact_dir(&self.dir.metadata().map_err(io)?)
+            || !exact_dir(&fs::symlink_metadata(self.directory.path()).map_err(io)?)
+        {
+            return Err(err(
+                "retained held original bytes or named identity changed",
+            ));
         }
-        Ok(())
+        Ok(actual)
     }
     #[cfg(feature = "own-o0-typed-heap-map-model")]
     pub(super) fn finish(self) -> R<()> {
+        self.finish_image().map(|_| ())
+    }
+    #[cfg(feature = "own-o0-typed-heap-map-model")]
+    pub(super) fn finish_image(self) -> R<(Vec<u8>, Vec<u8>)> {
         self.check()?;
+        let readback = self.readback()?;
+        self.check()?;
+        if readback != self.bytes {
+            return Err(err("final whole Map image readback differs"));
+        }
         let Self {
             directory,
             file,
             dir,
+            bytes,
             ..
         } = self;
         drop(file);
         drop(dir);
-        directory.close().map_err(io)
+        directory.close().map_err(io)?;
+        Ok((bytes, readback))
     }
     #[cfg(test)]
     fn check_mutations(&self, c: &WideMapObject<'_>) -> R<()> {

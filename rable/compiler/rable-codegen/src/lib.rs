@@ -142,8 +142,8 @@ pub use o0::stream_model_link::{
     target_arch = "x86_64"
 ))]
 pub use o0::typed_heap_map_model::{
-    OwnO0TypedHeapMapHistory, OwnO0TypedHeapMapModelReport,
-    validate_experimental_own_typed_heap_map,
+    OwnO0TypedHeapMapHistory, OwnO0TypedHeapMapLinkedArtifact, OwnO0TypedHeapMapModelReport,
+    compile_experimental_own_typed_heap_map_linked, validate_experimental_own_typed_heap_map,
 };
 #[cfg(all(
     feature = "own-o0-typed-mutation-model",
