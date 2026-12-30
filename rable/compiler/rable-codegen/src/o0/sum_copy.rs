@@ -1383,3 +1383,8 @@ pub(in crate::o0) mod nominal_call_emit;
 pub use nominal_call_emit::{
     OwnO0NominalCallModel, OwnO0NominalCallModelReport, model_experimental_own_o0_nominal_call,
 };
+#[cfg(feature = "own-o0-nominal-call-wide-model")]
+pub use nominal_call_emit::{
+    OwnO0WideNominalCallModel, OwnO0WideNominalCallModelReport,
+    model_experimental_own_o0_wide_nominal_call,
+};

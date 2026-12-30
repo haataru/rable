@@ -285,17 +285,23 @@ struct FrameEmission {
     branches: BTreeMap<usize, StageFact>,
     returns: BTreeMap<usize, ReturnFact>,
 }
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 enum PacketMode {
     Narrow,
-    #[cfg(all(test, feature = "own-o0-nominal-call-wide-private"))]
+    #[cfg(any(
+        all(test, feature = "own-o0-nominal-call-wide-private"),
+        feature = "own-o0-nominal-call-wide-model"
+    ))]
     Wide,
 }
 impl PacketMode {
     fn cap(self) -> usize {
         match self {
             Self::Narrow => 13,
-            #[cfg(all(test, feature = "own-o0-nominal-call-wide-private"))]
+            #[cfg(any(
+                all(test, feature = "own-o0-nominal-call-wide-private"),
+                feature = "own-o0-nominal-call-wide-model"
+            ))]
             Self::Wide => 32,
         }
     }
@@ -304,7 +310,10 @@ impl PacketMode {
 struct Transport<'a, 'p> {
     catalog: &'a NominalCatalog<'p>,
     mode: PacketMode,
-    #[cfg(all(test, feature = "own-o0-nominal-call-wide-private"))]
+    #[cfg(any(
+        all(test, feature = "own-o0-nominal-call-wide-private"),
+        feature = "own-o0-nominal-call-wide-model"
+    ))]
     wide: Option<crate::o0::asm::stack_copy::NominalStack32<'a, 'p>>,
 }
 impl<'a, 'p> Transport<'a, 'p> {
@@ -317,7 +326,10 @@ impl<'a, 'p> Transport<'a, 'p> {
         Ok(Self {
             catalog,
             mode,
-            #[cfg(all(test, feature = "own-o0-nominal-call-wide-private"))]
+            #[cfg(any(
+                all(test, feature = "own-o0-nominal-call-wide-private"),
+                feature = "own-o0-nominal-call-wide-model"
+            ))]
             wide: match mode {
                 PacketMode::Narrow => None,
                 PacketMode::Wide => Some(crate::o0::asm::stack_copy::NominalStack32::new(
@@ -334,7 +346,10 @@ impl<'a, 'p> Transport<'a, 'p> {
         n: usize,
     ) -> Result<crate::o0::asm::stack_copy::StackIngressCapture, String> {
         let f = self.catalog.frame(id);
-        #[cfg(all(test, feature = "own-o0-nominal-call-wide-private"))]
+        #[cfg(any(
+            all(test, feature = "own-o0-nominal-call-wide-private"),
+            feature = "own-o0-nominal-call-wide-model"
+        ))]
         if let Some(wide) = &self.wide {
             return wide.spill(a, id, f, n);
         }
@@ -364,7 +379,10 @@ impl<'a, 'p> Transport<'a, 'p> {
         {
             return Err(err("nominal transport detached original frame/site"));
         }
-        #[cfg(all(test, feature = "own-o0-nominal-call-wide-private"))]
+        #[cfg(any(
+            all(test, feature = "own-o0-nominal-call-wide-private"),
+            feature = "own-o0-nominal-call-wide-model"
+        ))]
         if let Some(wide) = &self.wide {
             wide.install(a, caller, callee, site, ordinal, n)?;
             return Ok(());
@@ -1358,12 +1376,20 @@ mod normal_model {
         c: &Candidate<'_>,
         proof: &VerifiedProgram,
     ) -> Result<OwnO0NominalCallModelReport, String> {
-        let mut plan = c.geometry(proof)?;
+        let plan = c.geometry(proof)?;
         // The entire stored original call graph uses the bounded 13-word
         // envelope, not merely the calls reached by this closed invocation.
-        if c.catalog.sites().iter().any(|site| site.wire_words > 13) {
+        if c.mode != PacketMode::Narrow || c.catalog.sites().iter().any(|site| site.wire_words > 13)
+        {
             return Err(err("nominal model original stored packet exceeds 13 words"));
         }
+        matched_report(c, plan)
+    }
+
+    fn matched_report(
+        c: &Candidate<'_>,
+        mut plan: OrdinaryCopyPlan,
+    ) -> Result<OwnO0NominalCallModelReport, String> {
         let (v, expected, traffic) = required(c, &mut plan)?;
         let observed = compare(&c.image, &plan, v, &expected, &traffic)?;
         let source = c.catalog.source_model();
@@ -1429,6 +1455,166 @@ mod normal_model {
         Ok(OwnO0NominalCallModel { candidate, report })
     }
 
+    #[cfg(feature = "own-o0-nominal-call-wide-model")]
+    mod wide_model {
+        use super::*;
+
+        /// Summary of the exact selected original live wide nominal calls
+        /// after complete independent matching on one held original image.
+        #[derive(Clone, Debug, Eq, PartialEq)]
+        pub struct OwnO0WideNominalCallModelReport {
+            pub matched: OwnO0NominalCallModelReport,
+            pub wide_nominal_calls: usize,
+            pub largest_nominal_packet_words: usize,
+        }
+        fn observe_wide(
+            c: &Candidate<'_>,
+            proof: &VerifiedProgram,
+        ) -> Result<OwnO0WideNominalCallModelReport, String> {
+            // Geometry reconstructs the sealed wide capability and checks
+            // original proof + held image readback; never rebuilds an ELF.
+            let plan = c.geometry(proof)?;
+            if c.mode != PacketMode::Wide {
+                return Err(err("nominal wide model wrong explicit packet mode"));
+            }
+            let matched = matched_report(c, plan)?;
+            let mut wide_nominal_calls = 0;
+            let mut largest_nominal_packet_words = 0;
+            for call in &matched.calls {
+                let nominal = call
+                    .arguments
+                    .iter()
+                    .any(|a| matches!(a.ty, Ty::Enum { .. } | Ty::Sum { .. }))
+                    || matches!(call.result.ty, Ty::Enum { .. } | Ty::Sum { .. });
+                if !nominal {
+                    continue;
+                }
+                let s = c
+                    .catalog
+                    .sites()
+                    .iter()
+                    .find(|s| {
+                        (s.caller, s.callee, s.block, s.statement)
+                            == (call.caller, call.callee, call.block, call.statement)
+                    })
+                    .ok_or_else(|| err("nominal wide report original call absent"))?;
+                let words = usize::from(matches!(call.result.ty, Ty::Sum { .. }))
+                    + call.arguments.iter().map(|a| a.words.len()).sum::<usize>();
+                if s.wire_words != words || words > 32 {
+                    return Err(err("nominal wide report packet/source width differs"));
+                }
+                largest_nominal_packet_words = largest_nominal_packet_words.max(words);
+                wide_nominal_calls += usize::from(words > 13);
+            }
+            if wide_nominal_calls == 0 {
+                return Err(err(
+                    "nominal wide report lacks actually observed live wide boundary",
+                ));
+            }
+            Ok(OwnO0WideNominalCallModelReport {
+                matched,
+                wide_nominal_calls,
+                largest_nominal_packet_words,
+            })
+        }
+
+        /// Immutable wide nominal model data, not an executable artifact.
+        /// Holds the original source token and private image for replay only.
+        ///
+        /// ```compile_fail
+        /// use rable_codegen::{OwnO0WideNominalCallModel, OwnO0Route, publish_experimental_own_o0};
+        /// fn cannot_publish(model: &OwnO0WideNominalCallModel<'_>, proof: &rable_logic::VerifiedProgram) {
+        ///     let _ = publish_experimental_own_o0(model, proof, OwnO0Route::NominalSumCopy, std::path::Path::new(""));
+        /// }
+        /// ```
+        pub struct OwnO0WideNominalCallModel<'p> {
+            candidate: Candidate<'p>,
+            report: OwnO0WideNominalCallModelReport,
+        }
+        impl std::fmt::Debug for OwnO0WideNominalCallModel<'_> {
+            fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                out.debug_struct("OwnO0WideNominalCallModel")
+                    .field("report", &self.report)
+                    .finish_non_exhaustive()
+            }
+        }
+        impl OwnO0WideNominalCallModel<'_> {
+            pub fn report(&self) -> &OwnO0WideNominalCallModelReport {
+                &self.report
+            }
+            pub fn check_binding(&self, proof: &VerifiedProgram) -> Result<(), OwnO0Error> {
+                let fresh =
+                    observe_wide(&self.candidate, proof).map_err(OwnO0Error::BindingRejected)?;
+                if fresh != self.report {
+                    return Err(OwnO0Error::BindingRejected(err(
+                        "nominal wide sealed report differs",
+                    )));
+                }
+                Ok(())
+            }
+        }
+        pub fn model_experimental_own_o0_wide_nominal_call(
+            proof: &VerifiedProgram,
+        ) -> Result<OwnO0WideNominalCallModel<'_>, OwnO0Error> {
+            // Never attempt the narrow route or another producer.
+            let candidate =
+                Candidate::new_mode(proof, PacketMode::Wide).map_err(OwnO0Error::RouteRejected)?;
+            let report = observe_wide(&candidate, proof).map_err(OwnO0Error::ModelRejected)?;
+            Ok(OwnO0WideNominalCallModel { candidate, report })
+        }
+
+        #[cfg(test)]
+        #[test]
+        fn exact_normal_wide_nominal_call_model_rejects_paired_image_and_report_changes() {
+            let p = proof(&crate::o0::sum_copy::nominal_call_emit::wide_tests::source(
+                32, -12345,
+            ));
+            let mut m = model_experimental_own_o0_wide_nominal_call(&p).unwrap();
+            m.report.largest_nominal_packet_words -= 1;
+            assert!(m.check_binding(&p).is_err());
+            m.report.largest_nominal_packet_words += 1;
+            assert!(m.check_binding(&p).is_ok());
+            let c = &mut m.candidate;
+            let site = c
+                .catalog
+                .sites()
+                .iter()
+                .find(|s| s.wire_words == 32)
+                .unwrap();
+            let call = &c.frames[site.caller].calls[&(site.block, site.statement)];
+            let range = c
+                .ranges
+                .iter()
+                .find(|r| r.function.index() == site.caller)
+                .unwrap();
+            let ordinal = 28;
+            let at = range.start + call.opcode - 42 - 14 * (32 - ordinal) + 3;
+            let previous = c
+                .catalog
+                .frame(site.caller)
+                .staging(ordinal - 1)
+                .unwrap()
+                .displacement();
+            let mut raw = c.text.bytes.clone();
+            raw[at..at + 4].copy_from_slice(&previous.to_le_bytes());
+            c.text = Text::new(raw, 0).unwrap();
+            c.image = image(&c.text).unwrap();
+            assert_eq!(
+                rable_semantics::model_linux_elf(&c.image, FUEL)
+                    .unwrap()
+                    .exit_arg,
+                (-12345i64) as u64
+            );
+            assert!(m.check_binding(&p).is_err());
+        }
+    }
+
+    #[cfg(feature = "own-o0-nominal-call-wide-model")]
+    pub use wide_model::{
+        OwnO0WideNominalCallModel, OwnO0WideNominalCallModelReport,
+        model_experimental_own_o0_wide_nominal_call,
+    };
+
     #[cfg(test)]
     #[test]
     fn exact_normal_nominal_call_model_refuses_paired_image_and_report_changes() {
@@ -1470,6 +1656,12 @@ mod normal_model {
 #[cfg(feature = "own-o0-nominal-call-model")]
 pub use normal_model::{
     OwnO0NominalCallModel, OwnO0NominalCallModelReport, model_experimental_own_o0_nominal_call,
+};
+
+#[cfg(feature = "own-o0-nominal-call-wide-model")]
+pub use normal_model::{
+    OwnO0WideNominalCallModel, OwnO0WideNominalCallModelReport,
+    model_experimental_own_o0_wide_nominal_call,
 };
 
 #[cfg(test)]
@@ -1555,7 +1747,7 @@ fn exact_nominal_direct_call_machine_consumes_real_returned_payload_no_launch() 
 #[cfg(all(test, feature = "own-o0-nominal-call-wide-private"))]
 mod wide_tests {
     use super::*;
-    fn source(words: usize, signed: i16) -> String {
+    pub(super) fn source(words: usize, signed: i16) -> String {
         // Hidden result + M + N + padding scalars + last M = 10 + padding.
         let mut extra_formals = String::new();
         let mut extra_values = String::new();
