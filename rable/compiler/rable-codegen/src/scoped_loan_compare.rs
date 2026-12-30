@@ -1,6 +1,10 @@
 //! Independent scoped-loan source/reference and decoded-machine comparison.
 //! No legacy producer, linker, process or publication dependency.
-#[cfg(any(test, feature = "legacy-cranelift"))]
+#[cfg(any(
+    test,
+    feature = "legacy-cranelift",
+    feature = "own-o0-scoped-original-model"
+))]
 use rable_logic::{
     ByteSequenceInstruction, ComposedByteCompletion, ComposedByteInstruction,
     PreparedScopedPairMachineLayout, SequenceByteError, evaluate_scoped_loan_byte_graph,
@@ -9,7 +13,11 @@ use rable_logic::{PreparedScopedLoanMachineLayout, ScopedLoanMachinePhase, Scope
 use rable_semantics::{
     ComposedTypedFixturePlan, ComposedTypedPhase, ScopedMachineAccess, ScopedMachineObservation,
 };
-#[cfg(any(test, feature = "legacy-cranelift"))]
+#[cfg(any(
+    test,
+    feature = "legacy-cranelift",
+    feature = "own-o0-scoped-original-model"
+))]
 use rable_semantics::{
     PairMachineObservation, PairMachinePlan, resource_reference::ReserveResponse as R,
 };
@@ -526,7 +534,11 @@ pub(crate) fn compare_reference_graph(
 // The original production profile classifies every stored non-entry
 // signature, including dormant helpers. An unsupported mixed graph is
 // never retried in another machine preparation.
-#[cfg(any(test, feature = "legacy-cranelift"))]
+#[cfg(any(
+    test,
+    feature = "legacy-cranelift",
+    feature = "own-o0-scoped-original-model"
+))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum StoredLoanArity {
     Single,
@@ -534,7 +546,11 @@ pub(crate) enum StoredLoanArity {
     Unsupported,
 }
 
-#[cfg(any(test, feature = "legacy-cranelift"))]
+#[cfg(any(
+    test,
+    feature = "legacy-cranelift",
+    feature = "own-o0-scoped-original-model"
+))]
 pub(crate) fn classify_stored_loan_arity(
     graph: &rable_logic::PreparedScopedLoanByteGraph<'_>,
 ) -> StoredLoanArity {
@@ -561,7 +577,11 @@ pub(crate) fn classify_stored_loan_arity(
 
 // Original independent comparator, extracted unchanged from the legacy
 // fixture. It has no emitter, linker, publication or process dependency.
-#[cfg(any(test, feature = "legacy-cranelift"))]
+#[cfg(any(
+    test,
+    feature = "legacy-cranelift",
+    feature = "own-o0-scoped-original-model"
+))]
 pub(crate) fn compare_pair(
     plan: &PreparedScopedPairMachineLayout<'_>,
     descriptor: &PairMachinePlan,
@@ -809,7 +829,11 @@ pub(crate) fn compare_pair(
 
 // Original all-extension comparison for complete and incomplete shorter
 // histories, shared by both original profile arities.
-#[cfg(any(test, feature = "legacy-cranelift"))]
+#[cfg(any(
+    test,
+    feature = "legacy-cranelift",
+    feature = "own-o0-scoped-original-model"
+))]
 // Every shorter prefix is bound to every extension of the *same* response
 // vector; a missing response must stop exactly at the next sealed Reserve
 // with all earlier byte effects and owner snapshots identical. This is

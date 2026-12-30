@@ -1,7 +1,10 @@
-//! Private original scoped-loan profile observation prerequisite. Not a
-//! normal model API, immutable artifact, native gate or publisher. The old
-//! direct-exclusive report remains separate. These checks use the actual
-//! source-selected caller and one held image, not fixture-specific lowering.
+//! Original scoped-loan model-data observation and immutable same-image
+//! replay. The distinct opt-in original model API retains the one classified
+//! sealed plan and all source/reference/actual histories. No native-ready,
+//! publication, path or fallback authority; the narrow direct-exclusive
+//! API remains separate. Uses the actual source-selected caller and runtime.
+#[cfg(feature = "own-o0-scoped-original-model")]
+use super::{experimental::OwnO0Error, experimental_scoped::OwnO0ScopedObjectRoute};
 use super::{
     typed_resource_abi::{TypedProfile, TypedResourceAbi},
     typed_scoped_descriptor::{SingleDescriptor, exhausted, pair, single},
@@ -16,9 +19,11 @@ use crate::scoped_loan_compare::{
 use rable_logic::{
     ComposedByteCompletion, ComposedByteReport, PreparedScopedLoanByteGraph,
     PreparedScopedLoanMachineLayout, PreparedScopedPairMachineLayout, SequenceByteError,
-    VerifiedSequenceModule, evaluate_scoped_loan_byte_graph, prepare_scoped_loan_byte_graph,
-    prepare_scoped_loan_machine_layout, prepare_scoped_pair_machine_layout, verify_sequence_module,
+    evaluate_scoped_loan_byte_graph, prepare_scoped_loan_machine_layout,
+    prepare_scoped_pair_machine_layout,
 };
+#[cfg(test)]
+use rable_logic::{VerifiedSequenceModule, prepare_scoped_loan_byte_graph, verify_sequence_module};
 use rable_mir::owned_sequence::{MAX_WORK, Value};
 use rable_semantics::{
     PairMachineObservation, PairMachinePlan, ResourceFixtureAllocation as A,
@@ -82,19 +87,40 @@ enum Descriptor {
     Pair(Box<PairMachinePlan>),
 }
 
+/// Original model observation. An incomplete history carries the exact
+/// source/reference prefix and decoder diagnosis, not partial decoded
+/// borrower/restoration evidence.
 #[derive(Debug, Eq, PartialEq)]
-enum Outcome {
+pub enum OwnO0OriginalScopedOutcome {
     Single(Box<ScopedMachineObservation>),
     Pair(Box<PairMachineObservation>),
     // Source/reference prefix and precise exhaustion classification only.
     // The existing decoder does NOT export a partial machine owner trace.
     Missing { consumed: usize, diagnostic: String },
 }
+use OwnO0OriginalScopedOutcome as Outcome;
+
+/// The exact supplied allocation schedule, independent source/reference
+/// chronology and complete actual decoded Single or Pair evidence.
 #[derive(Debug, Eq, PartialEq)]
-struct History {
+pub struct OwnO0OriginalScopedHistory {
     schedule: Vec<A>,
     source: ComposedByteReport,
     outcome: Outcome,
+}
+use OwnO0OriginalScopedHistory as History;
+
+#[cfg(feature = "own-o0-scoped-original-model")]
+impl OwnO0OriginalScopedHistory {
+    pub fn schedule(&self) -> &[A] {
+        &self.schedule
+    }
+    pub fn source_history(&self) -> &ComposedByteReport {
+        &self.source
+    }
+    pub fn outcome(&self) -> &OwnO0OriginalScopedOutcome {
+        &self.outcome
+    }
 }
 #[derive(Debug, Eq, PartialEq)]
 struct Report {
@@ -278,9 +304,315 @@ fn observe(
     })
 }
 
+/// The original classified source graph and selected machine layout are
+/// retained by this sealed plan. A separately prepared plan, even over
+/// the same graph, is not the same proof identity. No caller-supplied route.
+#[cfg(feature = "own-o0-scoped-original-model")]
+pub struct OwnO0OriginalScopedPlan<'a> {
+    plan: Plan<'a>,
+}
+
+#[cfg(feature = "own-o0-scoped-original-model")]
+impl OwnO0OriginalScopedPlan<'_> {
+    pub fn route(&self) -> OwnO0ScopedObjectRoute {
+        match &self.plan {
+            Plan::Single(_) => OwnO0ScopedObjectRoute::ScopedLoan,
+            Plan::Pair(_) => OwnO0ScopedObjectRoute::ScopedPair,
+        }
+    }
+
+    pub fn max_growth_responses(&self) -> usize {
+        self.plan.graph().max_growth_responses()
+    }
+}
+
+#[cfg(feature = "own-o0-scoped-original-model")]
+impl std::fmt::Debug for OwnO0OriginalScopedPlan<'_> {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.debug_struct("OwnO0OriginalScopedPlan")
+            .field("route", &self.route())
+            .field("max_growth_responses", &self.max_growth_responses())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Exactly one original all-stored-signature classification followed by
+/// exactly the selected sealed machine preparation. No alternate route,
+/// fallback, detached layout or broader admission.
+#[cfg(feature = "own-o0-scoped-original-model")]
+pub fn prepare_experimental_own_original_scoped_plan<'a>(
+    graph: &'a PreparedScopedLoanByteGraph<'a>,
+) -> Result<OwnO0OriginalScopedPlan<'a>, OwnO0Error> {
+    Ok(OwnO0OriginalScopedPlan {
+        plan: Plan::new(graph).map_err(OwnO0Error::RouteRejected)?,
+    })
+}
+
+#[cfg(feature = "own-o0-scoped-original-model")]
+fn model_binding(reason: &str) -> OwnO0Error {
+    OwnO0Error::BindingRejected(format!("own O0 original scoped-loan model: {reason}"))
+}
+
+/// Compact seal for report coverage and runtime correspondence. Full
+/// actual history is held only once and re-observed independently on replay.
+#[cfg(feature = "own-o0-scoped-original-model")]
+#[derive(Debug, Eq, PartialEq)]
+struct ReportSeal {
+    arity: StoredLoanArity,
+    full: usize,
+    shorter: usize,
+    normal: u8,
+    runtime: RuntimeCorrespondence,
+    rows: usize,
+}
+#[cfg(feature = "own-o0-scoped-original-model")]
+impl ReportSeal {
+    fn from_report(report: &Report) -> Self {
+        Self {
+            arity: report.arity,
+            full: report.full,
+            shorter: report.shorter,
+            normal: report.normal,
+            runtime: report.runtime,
+            rows: report.rows.len(),
+        }
+    }
+}
+
+/// Original scoped-loan finite model evidence. The report retains the
+/// exact sealed classified proof identity and each actual full/prefix
+/// history, but offers no image, path, executable or publication authority.
+#[cfg(feature = "own-o0-scoped-original-model")]
+#[derive(Debug)]
+pub struct OwnO0OriginalScopedModelReport<'proof> {
+    proof: &'proof OwnO0OriginalScopedPlan<'proof>,
+    report: Report,
+}
+#[cfg(feature = "own-o0-scoped-original-model")]
+impl OwnO0OriginalScopedModelReport<'_> {
+    pub fn route(&self) -> OwnO0ScopedObjectRoute {
+        self.proof.route()
+    }
+
+    /// Original profile counts: complete input schedules, and all shorter
+    /// schedules (both completed and incomplete), NOT the number of returns.
+    pub fn history_counts(&self) -> (usize, usize) {
+        (self.report.full, self.report.shorter)
+    }
+
+    pub fn normal_status(&self) -> u8 {
+        self.report.normal
+    }
+
+    pub fn max_growth_responses(&self) -> usize {
+        self.proof.max_growth_responses()
+    }
+
+    pub fn histories(&self) -> &[OwnO0OriginalScopedHistory] {
+        &self.report.rows
+    }
+
+    /// Exact trusted plain runtime correspondence: functions, PC32,
+    /// ABS32, ABS32S, STATE bytes, unwind relocation inventory.
+    pub fn runtime_correspondence_counts(&self) -> (usize, usize, usize, usize, u64, usize) {
+        let runtime = self.report.runtime;
+        (
+            runtime.functions,
+            runtime.relative,
+            runtime.absolute,
+            runtime.signed_absolute,
+            runtime.state_bytes,
+            runtime.unwind_relocations,
+        )
+    }
+
+    pub fn check_binding(&self, proof: &OwnO0OriginalScopedPlan<'_>) -> Result<(), OwnO0Error> {
+        if !std::ptr::eq(self.proof, proof)
+            || self.report.arity != proof.plan.arity()
+            || self.report.full != 1usize << proof.max_growth_responses()
+            || self.report.shorter != self.report.full - 1
+            || self.report.rows.len() != self.report.full + self.report.shorter
+        {
+            return Err(model_binding(
+                "detached original classified proof or finite coverage differs",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Construct the single genuine caller and link the original trusted plain
+/// runtime exactly once. The caller proof, held readonly file and runtime are
+/// passed together; no caller bytes or external linker/path appear in the API.
+#[cfg(feature = "own-o0-scoped-original-model")]
+fn with_new_linked_candidate<T>(
+    proof: &OwnO0OriginalScopedPlan<'_>,
+    finish: impl FnOnce(&Candidate<'_, '_>, Vec<u8>, Retained) -> Result<T, OwnO0Error>,
+) -> Result<T, OwnO0Error> {
+    let abi = TypedResourceAbi::new(proof.plan.profile()).map_err(OwnO0Error::RouteRejected)?;
+    let candidate = Candidate::build(&abi).map_err(OwnO0Error::RouteRejected)?;
+    candidate.check(&abi).map_err(OwnO0Error::BindingRejected)?;
+    let runtime = crate::buffer_link::compile_buffer_runtime(false, false)
+        .map_err(OwnO0Error::BindingRejected)?;
+    candidate
+        .validate_fixed_runtime(&runtime)
+        .map_err(OwnO0Error::BindingRejected)?;
+    let held = Retained::link(candidate.object(), &runtime).map_err(OwnO0Error::BindingRejected)?;
+    finish(&candidate, runtime, held)
+}
+
+/// Original report-only route, separate from the direct-exclusive a1fb
+/// API. Independently validate the one held original image and checked
+/// readback/cleanup, then discard its bytes.
+#[cfg(feature = "own-o0-scoped-original-model")]
+pub fn validate_experimental_own_original_scoped_model<'proof>(
+    proof: &'proof OwnO0OriginalScopedPlan<'proof>,
+) -> Result<OwnO0OriginalScopedModelReport<'proof>, OwnO0Error> {
+    with_new_linked_candidate(proof, |candidate, runtime, held| {
+        let report = observe(&proof.plan, candidate, &runtime, &held.bytes, || {
+            held.check()
+        })
+        .map_err(OwnO0Error::ModelRejected)?;
+        let (bytes, readback) = held
+            .readback_and_close_scoped()
+            .map_err(OwnO0Error::BindingRejected)?;
+        if bytes != readback {
+            return Err(model_binding("original scoped image readback differs"));
+        }
+        let bound = OwnO0OriginalScopedModelReport { proof, report };
+        bound.check_binding(proof)?;
+        Ok(bound)
+    })
+}
+
+/// Immutable, read-only original scoped-loan model data. The type is not
+/// accepted by any publisher or native API. All source, runtime and image
+/// evidence is sealed/private and the original source plan remains borrowed.
+#[cfg(feature = "own-o0-scoped-original-model")]
+pub struct OwnO0OriginalScopedLinkedModel<'proof> {
+    proof: &'proof OwnO0OriginalScopedPlan<'proof>,
+    original_proof: &'proof OwnO0OriginalScopedPlan<'proof>,
+    caller: Box<[u8]>,
+    runtime: Box<[u8]>,
+    original_runtime: Box<[u8]>,
+    bytes: Box<[u8]>,
+    readback: Box<[u8]>,
+    report: OwnO0OriginalScopedModelReport<'proof>,
+    seal: ReportSeal,
+}
+#[cfg(feature = "own-o0-scoped-original-model")]
+impl std::fmt::Debug for OwnO0OriginalScopedLinkedModel<'_> {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.debug_struct("OwnO0OriginalScopedLinkedModel")
+            .field("byte_len", &self.bytes.len())
+            .field("route", &self.route())
+            .field("history_counts", &self.report.history_counts())
+            .finish_non_exhaustive()
+    }
+}
+
+#[cfg(feature = "own-o0-scoped-original-model")]
+impl<'proof> OwnO0OriginalScopedLinkedModel<'proof> {
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    pub fn report(&self) -> &OwnO0OriginalScopedModelReport<'proof> {
+        &self.report
+    }
+
+    pub fn route(&self) -> OwnO0ScopedObjectRoute {
+        self.proof.route()
+    }
+
+    /// Fresh independent observation of all original complete and shorter
+    /// schedules on the exact retained image. Reconstruct the genuine caller
+    /// from the SAME selected proof, verify its exact bytes and independently
+    /// bind the startup/runtime. No classification, plan preparation, relink,
+    /// private inode, external machine bytes or new execution authority.
+    pub fn check_binding(&self, proof: &OwnO0OriginalScopedPlan<'_>) -> Result<(), OwnO0Error> {
+        self.report.check_binding(proof)?;
+        if !std::ptr::eq(self.proof, proof)
+            || !std::ptr::eq(self.original_proof, proof)
+            || self.bytes.is_empty()
+            || self.bytes != self.readback
+            || self.runtime != self.original_runtime
+            || ReportSeal::from_report(&self.report.report) != self.seal
+        {
+            return Err(model_binding(
+                "retained classified proof, image, runtime or report seal differs",
+            ));
+        }
+        let abi =
+            TypedResourceAbi::new(proof.plan.profile()).map_err(OwnO0Error::BindingRejected)?;
+        let candidate = Candidate::build(&abi).map_err(OwnO0Error::BindingRejected)?;
+        candidate.check(&abi).map_err(OwnO0Error::BindingRejected)?;
+        if candidate.object() != &*self.caller {
+            return Err(model_binding("retained original scoped caller differs"));
+        }
+        let replay = observe(&proof.plan, &candidate, &self.runtime, &self.bytes, || {
+            if self.bytes != self.readback {
+                return Err("retained original scoped image readback differs".into());
+            }
+            Ok(())
+        })
+        .map_err(OwnO0Error::BindingRejected)?;
+        if replay != self.report.report || ReportSeal::from_report(&replay) != self.seal {
+            return Err(model_binding(
+                "independent original scoped histories differ from retained report",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Produce immutable model-data after two independent observations of the
+/// exact SAME held file, then final checked readback/cleanup and another
+/// replay on the in-memory bytes. There is only one prepared original plan
+/// and one link. This is not a native-ready or publication artifact.
+#[cfg(feature = "own-o0-scoped-original-model")]
+pub fn compile_experimental_own_original_scoped_linked_model<'proof>(
+    proof: &'proof OwnO0OriginalScopedPlan<'proof>,
+) -> Result<OwnO0OriginalScopedLinkedModel<'proof>, OwnO0Error> {
+    with_new_linked_candidate(proof, |candidate, runtime, held| {
+        let report = observe(&proof.plan, candidate, &runtime, &held.bytes, || {
+            held.check()
+        })
+        .map_err(OwnO0Error::ModelRejected)?;
+        let replay = observe(&proof.plan, candidate, &runtime, &held.bytes, || {
+            held.check()
+        })
+        .map_err(OwnO0Error::BindingRejected)?;
+        if report != replay {
+            return Err(model_binding(
+                "same held original scoped image replay differs",
+            ));
+        }
+        drop(replay);
+        let seal = ReportSeal::from_report(&report);
+        let (bytes, readback) = held
+            .readback_and_close_scoped()
+            .map_err(OwnO0Error::BindingRejected)?;
+        let runtime = runtime.into_boxed_slice();
+        let data = OwnO0OriginalScopedLinkedModel {
+            proof,
+            original_proof: proof,
+            caller: candidate.object().to_vec().into_boxed_slice(),
+            original_runtime: runtime.clone(),
+            runtime,
+            bytes: bytes.into_boxed_slice(),
+            readback: readback.into_boxed_slice(),
+            report: OwnO0OriginalScopedModelReport { proof, report },
+            seal,
+        };
+        data.check_binding(proof)?;
+        Ok(data)
+    })
+}
 // Challenge actual linked bytes independently of the readback equality:
 // changing both copies must not bypass the source/caller, startup or
 // measured plain runtime binder.
+#[cfg(test)]
 fn reject_mutated_linked_bytes(
     candidate: &Candidate<'_, '_>,
     runtime: &[u8],
@@ -326,6 +658,7 @@ fn reject_mutated_linked_bytes(
     Ok(())
 }
 
+#[cfg(test)]
 fn retained_observation(verified: &VerifiedSequenceModule) -> ResultOf<Report> {
     let graph = prepare_scoped_loan_byte_graph(verified)
         .map_err(|why| format!("scoped-loan byte graph: {why:?}"))?;
@@ -352,23 +685,27 @@ fn retained_observation(verified: &VerifiedSequenceModule) -> ResultOf<Report> {
     Ok(first)
 }
 
+#[cfg(test)]
 fn proof(source: &str) -> VerifiedSequenceModule {
     let module =
         rable_mir::owned_sequence::lower_module(&rable_syntax::parse(source).unwrap()).unwrap();
     verify_sequence_module(&module).unwrap()
 }
 
+#[cfg(test)]
 const SHARED: &str = r#"
 #[verified] fn look(v:&Vec<u8>) effects [Alloc] ensures{true} {let n:u64=vec_len(v);return;}
 #[verified] fn main()->u8 effects [Alloc] ensures{result==84}
 {let values:Vec<u8>=vec_empty::<u8>();look(&values);vec_drop(values);return 84;}
 "#;
+#[cfg(test)]
 const SHARED_PAIR: &str = r#"
 #[verified] fn look(a:&Vec<u8>,b:&Vec<i16>) effects [Alloc] ensures{true}
 {let n:u64=vec_len(a);let m:u64=vec_len(b);return;}
 #[verified] fn main()->u8 effects [Alloc] ensures{result==82}
 {let a:Vec<u8>=vec_empty::<u8>();let b:Vec<i16>=vec_empty::<i16>();look(&a,&b);vec_drop(a);vec_drop(b);return 82;}
 "#;
+#[cfg(test)]
 const REPEAT_REVERSE: &str = r#"
 #[verified] fn append(a:&mut Vec<i16>,b:&Vec<u8>) effects [Alloc] ensures{true}
 {let n:u64=vec_len(b);let room:bool=vec_try_reserve(a,1);if room{let pushed:bool=vec_try_push(a,-319);}else{}return;}
@@ -377,6 +714,7 @@ const REPEAT_REVERSE: &str = r#"
 let mut c:Vec<i16>=vec_empty::<i16>();let d:Vec<u8>=vec_empty::<u8>();append(&mut c,&d);
 vec_drop(a);vec_drop(b);vec_drop(c);vec_drop(d);return 175;}
 "#;
+#[cfg(test)]
 const EXCLUSIVE_PAIR: &str = r#"
 #[verified] fn append(a:&mut Vec<i16>,b:&mut Vec<u8>) effects [Alloc] ensures{true}
 {let room:bool=vec_try_reserve(a,1);if room{let pushed:bool=vec_try_push(a,-319);}else{}
@@ -386,6 +724,7 @@ let room2:bool=vec_try_reserve(b,1);if room2{let pushed2:bool=vec_try_push(b,121
 vec_drop(a);vec_drop(b);return 151;}
 "#;
 
+#[cfg(test)]
 fn assert_report(source: &str, arity: StoredLoanArity, k: usize, normal: u8) -> Report {
     let verified = proof(source);
     let r = retained_observation(&verified).unwrap();
@@ -538,4 +877,128 @@ fn original_mixed_stored_arity_alias_and_detached_descriptor_refuse_no_link() {
     let candidate = Candidate::build(&abi).unwrap();
     assert!(pair(&candidate, &detached).is_err());
     assert!(prepare_scoped_loan_machine_layout(&graph).is_err());
+}
+
+#[cfg(all(test, feature = "own-o0-scoped-original-model"))]
+#[test]
+fn original_scoped_linked_model_rejects_paired_proof_report_runtime_and_image_mutations_no_launch()
+{
+    use object_reader::{Object, ObjectSection, ObjectSymbol, SymbolKind, read::elf::ElfFile64};
+    let verified = proof(EXCLUSIVE_PAIR);
+    let graph = prepare_scoped_loan_byte_graph(&verified).unwrap();
+    let plan = prepare_experimental_own_original_scoped_plan(&graph).unwrap();
+    let detached = prepare_experimental_own_original_scoped_plan(&graph).unwrap();
+    let mut model = compile_experimental_own_original_scoped_linked_model(&plan).unwrap();
+    let offset = |raw: &[u8], name: &str| {
+        let elf = ElfFile64::<object_reader::Endianness>::parse(raw).unwrap();
+        let symbol = elf
+            .symbols()
+            .find(|symbol| symbol.name() == Ok(name))
+            .unwrap();
+        let section = elf
+            .section_by_index(symbol.section_index().unwrap())
+            .unwrap();
+        usize::try_from(section.file_range().unwrap().0 + symbol.address() - section.address())
+            .unwrap()
+    };
+    let state = {
+        let elf = ElfFile64::<object_reader::Endianness>::parse(&*model.runtime).unwrap();
+        elf.symbols()
+            .find(|symbol| symbol.kind() == SymbolKind::Data && symbol.is_definition())
+            .unwrap()
+            .name()
+            .unwrap()
+            .to_owned()
+    };
+    let reject = |model: &OwnO0OriginalScopedLinkedModel<'_>| {
+        assert!(matches!(
+            model.check_binding(&plan),
+            Err(OwnO0Error::BindingRejected(_))
+        ));
+    };
+    assert!(model.check_binding(&detached).is_err());
+    // Even paired detached public-facing proof identities do not substitute
+    // the retained original proof instance.
+    model.proof = &detached;
+    model.report.proof = &detached;
+    reject(&model);
+    assert!(model.check_binding(&detached).is_err());
+    model.proof = &plan;
+    model.report.proof = &plan;
+    let original_caller = offset(&model.caller, "rable_main");
+    let caller = offset(model.bytes(), "rable_main");
+    model.caller[original_caller] ^= 1;
+    model.bytes[caller] ^= 1;
+    model.readback[caller] ^= 1;
+    reject(&model);
+    model.caller[original_caller] ^= 1;
+    model.bytes[caller] ^= 1;
+    model.readback[caller] ^= 1;
+    let writer = offset(&model.runtime, "rable_buffer_write");
+    model.runtime[writer] ^= 1;
+    model.original_runtime[writer] ^= 1;
+    reject(&model);
+    model.runtime[writer] ^= 1;
+    model.original_runtime[writer] ^= 1;
+    // Paired image/readback mutations cannot bypass independent link and
+    // runtime correspondence by agreeing with each other.
+    for at in [
+        caller,
+        offset(model.bytes(), "_start") + 1,
+        offset(model.bytes(), "rable_buffer_write"),
+        offset(model.bytes(), &state) + 512,
+    ] {
+        model.bytes[at] ^= 1;
+        model.readback[at] ^= 1;
+        reject(&model);
+        model.bytes[at] ^= 1;
+        model.readback[at] ^= 1;
+    }
+    // A compact seal agrees with the altered summary, but real replay
+    // on identical bytes still rejects the paired value alteration.
+    model.report.report.normal ^= 1;
+    model.seal.normal ^= 1;
+    reject(&model);
+    model.report.report.normal ^= 1;
+    model.seal.normal ^= 1;
+    let mutate_return = |report: &mut Report| {
+        let row = report
+            .rows
+            .iter_mut()
+            .find(|h| h.schedule == [A::Available, A::Available])
+            .unwrap();
+        let Outcome::Pair(observed) = &mut row.outcome else {
+            panic!("missing completed pair")
+        };
+        observed.packets[0].binding.identities.swap(0, 1);
+        observed.hidden_returns[0].identities.swap(0, 1);
+        assert_eq!(observed.machine.elf.exit, 151);
+    };
+    mutate_return(&mut model.report.report);
+    reject(&model);
+    mutate_return(&mut model.report.report);
+    let mutate_pending = |report: &mut Report| {
+        let row = report
+            .rows
+            .iter_mut()
+            .find(|h| h.schedule.is_empty())
+            .unwrap();
+        let Outcome::Missing {
+            consumed,
+            diagnostic,
+        } = &mut row.outcome
+        else {
+            panic!("missing exact pending response")
+        };
+        *consumed ^= 1;
+        if diagnostic.ends_with(" changed") {
+            diagnostic.truncate(diagnostic.len() - " changed".len());
+        } else {
+            diagnostic.push_str(" changed");
+        }
+    };
+    mutate_pending(&mut model.report.report);
+    reject(&model);
+    mutate_pending(&mut model.report.report);
+    model.check_binding(&plan).unwrap();
 }

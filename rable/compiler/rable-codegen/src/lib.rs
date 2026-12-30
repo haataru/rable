@@ -223,6 +223,17 @@ pub use o0::typed_scoped_model::{
     validate_experimental_own_scoped_loan_model,
 };
 #[cfg(all(
+    feature = "own-o0-scoped-original-model",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::typed_scoped_original_observe::{
+    OwnO0OriginalScopedHistory, OwnO0OriginalScopedLinkedModel, OwnO0OriginalScopedModelReport,
+    OwnO0OriginalScopedOutcome, OwnO0OriginalScopedPlan,
+    compile_experimental_own_original_scoped_linked_model,
+    prepare_experimental_own_original_scoped_plan, validate_experimental_own_original_scoped_model,
+};
+#[cfg(all(
     feature = "own-o0-typed-text-model",
     target_os = "linux",
     target_arch = "x86_64"
