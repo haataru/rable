@@ -133,6 +133,7 @@ pub use o0::implicit_file_owner_threshold_link::{
     target_arch = "x86_64"
 ))]
 pub use o0::implicit_stream_loop_link::{
+    OwnO0ScalarStreamCoveragePhase, OwnO0ScalarStreamCoverageReport, OwnO0ScalarStreamCoverageRow,
     OwnO0ScalarStreamLinkedArtifact, OwnO0ScalarStreamModelReport, OwnO0ScalarStreamPolicy,
     OwnO0ScalarStreamReserve, compile_experimental_own_scalar_stream_linked,
     validate_experimental_own_scalar_stream,

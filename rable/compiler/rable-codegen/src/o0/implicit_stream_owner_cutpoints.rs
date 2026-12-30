@@ -551,6 +551,459 @@ mod normal {
         Ok(artifact)
     }
 
+    /// Distinct ordered phases of the original scalar Validate corpus, plus
+    /// explicit supplemental missing-read policies. Repeated equal schedules
+    /// are retained (including the original final initial-error repeat).
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    pub enum OwnO0ScalarStreamCoveragePhase {
+        LegacyEof { length: u64 },
+        LegacyError { length: u64 },
+        LegacyInitialError,
+        MissingPrefix { length: u64 },
+    }
+
+    #[derive(Clone, Debug, Eq, PartialEq)]
+    pub struct OwnO0ScalarStreamCoverageRow {
+        ordinal: usize,
+        phase: OwnO0ScalarStreamCoveragePhase,
+        policy: OwnO0ScalarStreamPolicy,
+        source: source::Report,
+        actual: Result<ElfStreamObservation, String>,
+        // Exact actual caller/frame/owner cutpoints, including the observed
+        // pending syscall point, never a synthesized partial success.
+        snapshots: Vec<Snapshot>,
+    }
+    impl OwnO0ScalarStreamCoverageRow {
+        pub fn ordinal(&self) -> usize {
+            self.ordinal
+        }
+        pub fn phase(&self) -> OwnO0ScalarStreamCoveragePhase {
+            self.phase
+        }
+        pub fn policy(&self) -> &OwnO0ScalarStreamPolicy {
+            &self.policy
+        }
+        pub fn source_report(&self) -> &source::Report {
+            &self.source
+        }
+        pub fn compared_cutpoints(&self) -> usize {
+            self.snapshots.len()
+        }
+        /// No returned decoded observation is supplied on a missing read.
+        pub fn completed_observation(&self) -> Option<&ElfStreamObservation> {
+            self.actual.as_ref().ok()
+        }
+        pub fn missing_read_diagnostic(&self) -> Option<&str> {
+            self.actual.as_ref().err().map(String::as_str)
+        }
+    }
+
+    #[derive(Clone, Debug, Eq, PartialEq)]
+    struct CoverageEvidence {
+        rows: Vec<OwnO0ScalarStreamCoverageRow>,
+        // Typed ReadOutcome has no malformed scalar byte variant. Preserve
+        // actual overlong policy rejection, NOT a fabricated source fault or
+        // partially decoded result. These policies never enter execution.
+        rejected_policies: Vec<(OwnO0ScalarStreamPolicy, String)>,
+        runtime: RuntimeCorrespondence,
+        completed_instructions: u64,
+    }
+
+    /// All original finite Validate schedules and supplemental exact missing
+    /// boundaries on one already accepted immutable scalar stream image.
+    /// A report can never confer native, publication, arbitrary-policy or
+    /// execution authority. No caller path/runtime/sequence is accepted.
+    pub struct OwnO0ScalarStreamCoverageReport<'artifact, 'proof> {
+        artifact: &'artifact OwnO0ScalarStreamLinkedArtifact<'proof>,
+        evidence: CoverageEvidence,
+        seal: Box<CoverageEvidence>,
+    }
+    impl std::fmt::Debug for OwnO0ScalarStreamCoverageReport<'_, '_> {
+        fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            out.debug_struct("OwnO0ScalarStreamCoverageReport")
+                .field("completed", &self.completed_cases())
+                .field("missing", &self.missing_cases())
+                .field("rejected_policies", &self.evidence.rejected_policies.len())
+                .finish_non_exhaustive()
+        }
+    }
+    impl OwnO0ScalarStreamCoverageReport<'_, '_> {
+        pub fn rows(&self) -> &[OwnO0ScalarStreamCoverageRow] {
+            &self.evidence.rows
+        }
+        pub fn completed_cases(&self) -> usize {
+            self.evidence
+                .rows
+                .iter()
+                .filter(|row| row.actual.is_ok())
+                .count()
+        }
+        pub fn missing_cases(&self) -> usize {
+            self.evidence.rows.len() - self.completed_cases()
+        }
+        /// Count decoded work only where the actual decoder returned a
+        /// complete observation; no synthetic instruction counts on errors.
+        pub fn completed_decoded_instructions(&self) -> u64 {
+            self.evidence.completed_instructions
+        }
+        pub fn rejected_policies(&self) -> &[(OwnO0ScalarStreamPolicy, String)] {
+            &self.evidence.rejected_policies
+        }
+        /// Original immutable artifact identity, exact complete inventory and
+        /// independent same-bytes source/actual replay. No linker invocation.
+        pub fn check_binding(
+            &self,
+            artifact: &OwnO0ScalarStreamLinkedArtifact<'_>,
+            proof: &VerifiedStreamLoop,
+        ) -> Result<(), OwnO0Error> {
+            if !std::ptr::eq(self.artifact, artifact)
+                || !std::ptr::eq(artifact.proof, proof)
+                || self.evidence != *self.seal
+            {
+                return Err(OwnO0Error::BindingRejected(err(
+                    "scalar coverage original artifact, proof or exact report seal differs",
+                )));
+            }
+            let replay = collect_coverage(artifact, proof)?;
+            if replay != self.evidence {
+                return Err(OwnO0Error::BindingRejected(err(
+                    "scalar coverage same-image ordered replay differs",
+                )));
+            }
+            Ok(())
+        }
+    }
+
+    fn original_validate_policies(
+        n: u64,
+    ) -> R<Vec<(OwnO0ScalarStreamCoveragePhase, OwnO0ScalarStreamPolicy)>> {
+        use OwnO0ScalarStreamCoveragePhase as Phase;
+        use OwnO0ScalarStreamReserve::{Available, Denied};
+        use ReadOutcome::{Byte, Eof, Error};
+        if n > rable_mir::stream_loop::MAX_READS {
+            return Err(err("original scalar Validate bound differs"));
+        }
+        let mut rows = Vec::new();
+        // Exactly the previous CLI Validate's length/content/EOF/error order.
+        // Its allocation limits 0 and 1MiB represent these exact two reserve
+        // outcomes for this single proved N<=64 allocation, not new runtime
+        // limits. The existing canonical decoder retains its 0/N limits.
+        for length in 0..=n + 1 {
+            let bytes = (0..length)
+                .map(|i| Byte(((i * 73 + length * 17) & 255) as u8))
+                .collect::<Vec<_>>();
+            for (phase, terminal) in [
+                (Phase::LegacyEof { length }, Eof),
+                (Phase::LegacyError { length }, Error),
+            ] {
+                for reserve in [Denied, Available] {
+                    let mut reads = bytes.clone();
+                    reads.push(terminal);
+                    rows.push((phase, OwnO0ScalarStreamPolicy { reserve, reads }));
+                }
+            }
+        }
+        // Explicit wrong-direction input's original abstract Error comparison,
+        // including both ordinary reservation outcomes and duplicate schedule.
+        for reserve in [Denied, Available] {
+            rows.push((
+                Phase::LegacyInitialError,
+                OwnO0ScalarStreamPolicy {
+                    reserve,
+                    reads: vec![Error],
+                },
+            ));
+        }
+        // Separate missing-response boundary at every reachable successful
+        // read prefix, not part of legacy completed Validate count.
+        for length in 0..n {
+            let reads = (0..length)
+                .map(|i| Byte(((i * 73 + length * 17) & 255) as u8))
+                .collect();
+            rows.push((
+                Phase::MissingPrefix { length },
+                OwnO0ScalarStreamPolicy {
+                    reserve: Available,
+                    reads,
+                },
+            ));
+        }
+        if rows.len() as u64 != 4 * (n + 2) + 2 + n || rows.len() > 330 {
+            return Err(err("exact original scalar policy inventory differs"));
+        }
+        Ok(rows)
+    }
+
+    fn collect_coverage(
+        artifact: &OwnO0ScalarStreamLinkedArtifact<'_>,
+        proof: &VerifiedStreamLoop,
+    ) -> Result<CoverageEvidence, OwnO0Error> {
+        artifact.check_binding(proof, &artifact.policy)?;
+        let n = proof.plan().limit;
+        let rows = original_validate_policies(n).map_err(OwnO0Error::RouteRejected)?;
+        let c = Candidate::build(proof).map_err(OwnO0Error::RouteRejected)?;
+        let probes = probes(&c).map_err(OwnO0Error::RouteRejected)?;
+        c.validate_fixed_runtime(&artifact.buffer, &artifact.io)
+            .map_err(OwnO0Error::BindingRejected)?;
+        let runtime = bind_scalar_stream_runtime(&artifact.buffer, &artifact.io, &artifact.bytes)
+            .map_err(OwnO0Error::BindingRejected)?;
+        if runtime != artifact.report.runtime {
+            return Err(OwnO0Error::BindingRejected(err(
+                "scalar coverage runtime differs from original artifact",
+            )));
+        }
+        let missing = missing_error(&artifact.bytes).map_err(OwnO0Error::BindingRejected)?;
+        let mut evidence = CoverageEvidence {
+            rows: Vec::new(),
+            rejected_policies: Vec::new(),
+            runtime,
+            completed_instructions: 0,
+        };
+        for (ordinal, (phase, policy)) in rows.into_iter().enumerate() {
+            if !bounded_policy(proof, &policy) {
+                return Err(OwnO0Error::RouteRejected(err(
+                    "generated scalar policy outside exact original bound",
+                )));
+            }
+            let (reserve, source_report, expected) = prepare_source(proof, &policy)?;
+            // Legacy Validate's independent source interpreter/fuel remains
+            // authoritative. The source cutpoint observer must agree exactly.
+            let old = source::run_checked_stream(
+                proof.plan(),
+                source::Schedule {
+                    reserve,
+                    reads: &policy.reads,
+                    release: ReleaseOutcome::Released,
+                },
+                20_000,
+            )
+            .map_err(|why| {
+                OwnO0Error::ModelRejected(err(&format!(
+                    "original Validate reference rejected: {why:?}"
+                )))
+            })?;
+            if old != source_report {
+                return Err(OwnO0Error::ModelRejected(err(
+                    "original Validate source report differs from watched source",
+                )));
+            }
+            let reads = policy.reads.iter().copied().map(stdin).collect::<Vec<_>>();
+            let (actual, snapshots) = stream_machine::canonical_scalar(
+                &artifact.bytes,
+                FUEL,
+                StreamPolicy {
+                    reads: &reads,
+                    max_reads: n,
+                    allow_mmap_at_most: if reserve == ReserveOutcome::Available {
+                        n
+                    } else {
+                        0
+                    },
+                },
+                &probes,
+            )
+            .map_err(OwnO0Error::ModelRejected)?;
+            compare_report(&source_report, &actual, &missing).map_err(OwnO0Error::ModelRejected)?;
+            compare_owner(n, &expected, &snapshots).map_err(OwnO0Error::ModelRejected)?;
+            match (phase, &source_report.completion, &actual) {
+                (
+                    OwnO0ScalarStreamCoveragePhase::MissingPrefix { length },
+                    Completion::Incomplete(Incomplete::MissingReadResponse),
+                    Err(why),
+                ) if why == &missing
+                    && source_report.owner_live
+                    && source_report.returned_length().is_none()
+                    && source_report.reads.len() as u64 == length
+                    && snapshots.last().is_some_and(|s| s.point == P::PendingRead) => {}
+                (phase, Completion::Returned(_), Ok(observed))
+                    if !matches!(phase, OwnO0ScalarStreamCoveragePhase::MissingPrefix { .. })
+                        && !source_report.owner_live
+                        && observed.elf.instructions > 0
+                        && observed.elf.instructions <= FUEL =>
+                {
+                    let projected: Vec<_> = source_report
+                        .reads
+                        .iter()
+                        .filter_map(|r| match r.response {
+                            ReadOutcome::Byte(byte) => Some(byte),
+                            _ => None,
+                        })
+                        .collect();
+                    if source_report.returned_length() != Some(projected.len() as u64)
+                        || source_report.prefix.as_ref().map(|p| p.bytes.as_slice())
+                            != Some(projected.as_slice())
+                    {
+                        return Err(OwnO0Error::ModelRejected(err(
+                            "original Validate completed prefix/return relation differs",
+                        )));
+                    }
+                    evidence.completed_instructions = evidence
+                        .completed_instructions
+                        .checked_add(observed.elf.instructions)
+                        .ok_or_else(|| {
+                            OwnO0Error::ModelRejected(err(
+                                "scalar coverage decoded instruction sum overflow",
+                            ))
+                        })?;
+                }
+                _ => {
+                    return Err(OwnO0Error::ModelRejected(err(
+                        "scalar coverage original completed/pending policy class differs",
+                    )));
+                }
+            }
+            evidence.rows.push(OwnO0ScalarStreamCoverageRow {
+                ordinal,
+                phase,
+                policy,
+                source: source_report,
+                actual,
+                snapshots,
+            });
+        }
+        // No scalar malformed-byte representation exists. An overlong typed
+        // policy (N+3) is the independent negative policy boundary, rejected
+        // before any machine snapshot or source report is manufactured.
+        for reserve in [
+            OwnO0ScalarStreamReserve::Denied,
+            OwnO0ScalarStreamReserve::Available,
+        ] {
+            let policy = OwnO0ScalarStreamPolicy {
+                reserve,
+                reads: vec![ReadOutcome::Eof; (n + 3) as usize],
+            };
+            if bounded_policy(proof, &policy) {
+                return Err(OwnO0Error::ModelRejected(err(
+                    "overlong scalar policy unexpectedly admitted",
+                )));
+            }
+            let reads = policy.reads.iter().copied().map(stdin).collect::<Vec<_>>();
+            let diagnostic = stream_machine::canonical_scalar(
+                &artifact.bytes,
+                FUEL,
+                StreamPolicy {
+                    reads: &reads,
+                    max_reads: n,
+                    allow_mmap_at_most: if reserve == OwnO0ScalarStreamReserve::Available {
+                        n
+                    } else {
+                        0
+                    },
+                },
+                &probes,
+            )
+            .err()
+            .ok_or_else(|| {
+                OwnO0Error::ModelRejected(err("overlong scalar policy unexpectedly decoded"))
+            })?;
+            if diagnostic != "canonical scalar stream policy outside original bound" {
+                return Err(OwnO0Error::ModelRejected(err(
+                    "overlong scalar policy rejection differs",
+                )));
+            }
+            evidence.rejected_policies.push((policy, diagnostic));
+        }
+        let completed = evidence.rows.iter().filter(|r| r.actual.is_ok()).count() as u64;
+        let incomplete = evidence.rows.len() as u64 - completed;
+        if (completed, incomplete, evidence.rejected_policies.len()) != (4 * (n + 2) + 2, n, 2) {
+            return Err(OwnO0Error::ModelRejected(err(
+                "scalar original policy/supplemental boundary inventory differs",
+            )));
+        }
+        // Independently bind original caller, runtime/startup and immutable
+        // whole-image/readback both before and after all model observations.
+        artifact.check_binding(proof, &artifact.policy)?;
+        Ok(evidence)
+    }
+
+    impl<'proof> OwnO0ScalarStreamLinkedArtifact<'proof> {
+        /// Model-only full original Validate schedule coverage on the very
+        /// same immutable image, followed by independent same-image replay.
+        /// No new linker/build route or native validation marker.
+        pub fn validate_original_policy_corpus(
+            &self,
+            proof: &VerifiedStreamLoop,
+        ) -> Result<OwnO0ScalarStreamCoverageReport<'_, 'proof>, OwnO0Error> {
+            let evidence = collect_coverage(self, proof)?;
+            let report = OwnO0ScalarStreamCoverageReport {
+                artifact: self,
+                seal: Box::new(evidence.clone()),
+                evidence,
+            };
+            report.check_binding(self, proof)?;
+            Ok(report)
+        }
+    }
+
+    #[test]
+    fn exact_scalar_original_validate_coverage_rejects_paired_policy_and_actual_mutations_no_launch()
+     {
+        let plan = rable_mir::stream_loop::StreamLoopPlan::canonical(2).unwrap();
+        let proof = rable_logic::verify_bounded_stream(&plan).unwrap();
+        let original = OwnO0ScalarStreamPolicy {
+            reserve: OwnO0ScalarStreamReserve::Available,
+            reads: vec![ReadOutcome::Eof],
+        };
+        let artifact =
+            compile_experimental_own_scalar_stream_linked(&proof, original.clone()).unwrap();
+        let separate = compile_experimental_own_scalar_stream_linked(&proof, original).unwrap();
+        assert_eq!(artifact.bytes(), separate.bytes());
+        let mut report = artifact.validate_original_policy_corpus(&proof).unwrap();
+        assert_eq!(
+            (
+                report.completed_cases(),
+                report.missing_cases(),
+                report.rejected_policies().len()
+            ),
+            (18, 2, 2)
+        );
+        assert!(report.check_binding(&separate, &proof).is_err());
+        assert!(report.check_binding(&artifact, &proof.clone()).is_err());
+        let good = report.evidence.clone();
+        // The last legacy Error pair duplicates the first zero-length Error
+        // pair exactly, but the original ordered phase remains significant.
+        assert_eq!(good.rows[2].policy, good.rows[16].policy);
+        assert_ne!(good.rows[2].phase, good.rows[16].phase);
+        report.evidence.rows[16].phase = good.rows[2].phase;
+        assert!(report.check_binding(&artifact, &proof).is_err());
+        *report.seal = report.evidence.clone();
+        assert!(report.check_binding(&artifact, &proof).is_err());
+        report.evidence = good.clone();
+        // Complete same-status actual evidence, pending read snapshot, and
+        // malformed policy diagnostics remain independently replay-bound.
+        report.evidence.rows[1]
+            .actual
+            .as_mut()
+            .unwrap()
+            .elf
+            .instructions ^= 1;
+        *report.seal = report.evidence.clone();
+        assert!(report.check_binding(&artifact, &proof).is_err());
+        report.evidence = good.clone();
+        report.evidence.rows[19]
+            .snapshots
+            .last_mut()
+            .unwrap()
+            .completed += 1;
+        *report.seal = report.evidence.clone();
+        assert!(report.check_binding(&artifact, &proof).is_err());
+        report.evidence = good.clone();
+        report.evidence.rows[19].actual = Err("synthetic EOF".to_owned());
+        *report.seal = report.evidence.clone();
+        assert!(report.check_binding(&artifact, &proof).is_err());
+        report.evidence = good.clone();
+        report.evidence.rejected_policies[0].1.push_str(" changed");
+        *report.seal = report.evidence.clone();
+        assert!(report.check_binding(&artifact, &proof).is_err());
+        report.evidence = good.clone();
+        report.evidence.rows[1].ordinal ^= 1;
+        *report.seal = report.evidence.clone();
+        assert!(report.check_binding(&artifact, &proof).is_err());
+        report.evidence = good.clone();
+        *report.seal = good;
+        report.check_binding(&artifact, &proof).unwrap();
+    }
+
     #[test]
     fn exact_scalar_plain_buffer_and_byte_io_runtime_correspondence_no_launch() {
         use object_reader::{

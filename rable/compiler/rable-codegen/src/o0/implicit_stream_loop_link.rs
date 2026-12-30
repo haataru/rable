@@ -374,6 +374,7 @@ mod owner_cutpoints;
 
 #[cfg(feature = "own-o0-scalar-stream-model")]
 pub use owner_cutpoints::{
+    OwnO0ScalarStreamCoveragePhase, OwnO0ScalarStreamCoverageReport, OwnO0ScalarStreamCoverageRow,
     OwnO0ScalarStreamLinkedArtifact, OwnO0ScalarStreamModelReport, OwnO0ScalarStreamPolicy,
     OwnO0ScalarStreamReserve, compile_experimental_own_scalar_stream_linked,
     validate_experimental_own_scalar_stream,
