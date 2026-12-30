@@ -410,6 +410,7 @@ pub(super) const PATH_VALID: FunctionSites = (
 
 // Mode100 observed independently: same common raw sites, separate UTF-8
 // 548-byte body and its own readonly table roles (not mode001 sites).
+#[cfg(feature = "own-o0-file-buffer-model")]
 pub(super) const UTF8_VALID: FunctionSites = (
     "rable_buffer_utf8_valid",
     548,

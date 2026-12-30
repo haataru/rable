@@ -86,7 +86,8 @@ mod fixed_exclusive_array;
     feature = "own-o0-scalar-stream-model",
     feature = "own-o0-file-buffer-model",
     feature = "own-o0-typed-heap-map-model",
-    feature = "own-o0-typed-heap-set-model"
+    feature = "own-o0-typed-heap-set-model",
+    feature = "own-o0-prefix-model"
 ))]
 mod fixed_runtime_image;
 #[cfg(any(test, feature = "own-o0-experimental"))]
@@ -135,8 +136,8 @@ mod implicit_file_owner_reloc;
 mod implicit_file_owner_threshold;
 #[cfg(any(test, feature = "own-o0-file-buffer-model"))]
 pub(super) mod implicit_file_owner_threshold_link;
-#[cfg(feature = "own-o0-file-buffer-model")]
-mod implicit_file_runtime_binding;
+#[cfg(any(feature = "own-o0-file-buffer-model", feature = "own-o0-prefix-model"))]
+pub(crate) mod implicit_file_runtime_binding;
 #[cfg(any(
     test,
     feature = "own-o0-scalar-stream-model",
