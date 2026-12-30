@@ -1713,6 +1713,23 @@ pub use typed_mutation_fixture::{
     build_typed_mutation_elf, typed_mutation_profile,
 };
 #[cfg(all(
+    any(
+        test,
+        feature = "legacy-cranelift",
+        feature = "own-o0-legacy-map-seams"
+    ),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+#[cfg_attr(
+    not(any(test, feature = "legacy-cranelift")),
+    allow(
+        dead_code,
+        reason = "neutral legacy Map seam staged before its own caller"
+    )
+)]
+mod heap_map_compare;
+#[cfg(all(
     any(test, feature = "legacy-cranelift"),
     target_os = "linux",
     target_arch = "x86_64"
