@@ -174,3 +174,18 @@ and typed original aggregate-local assignment values/identities checked
 against full machine snapshots. Old source-only, narrow/wide and standalone
 Copy/sum APIs stay separate; the mixed local-only shape restrictions remain.
 No executable bytes, path, native or publication authority are exposed.
+
+
+Two separate normal opt-ins extend model-data selection without native
+authority. `own-o0-nominal-register-model` exposes the pure original nominal
+register-only model, with the six-register cap and no Copy-local/wide feature
+dependency. `own-o0-nominal-unified-model` instead classifies *all* stored
+original local declarations and source signatures, requires an actually
+reached matching live nominal boundary, and chooses exactly one pure nominal
+or mixed Copy-local Register6/Stack13/Stack32 route before emission. A
+dead-only larger shape or missing live local family rejects, and no retry is
+made. It replays the selected same held image with the applicable independent
+register or stack CPU observer, returning typed call/result words and (only
+for the mixed route) checked original aggregate local assignment summaries.
+The earlier explicit narrow, wide, and Copy-local APIs remain separate.
+Neither opt-in returns bytes, a path, native or publication authority.

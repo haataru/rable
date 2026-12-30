@@ -372,7 +372,8 @@ impl<'a, 'p> OrdinaryStack32<'a, 'p> {
 // independently evaluated check in dual/test configurations.
 #[cfg(any(
     all(test, feature = "own-o0-nominal-call-wide-private"),
-    feature = "own-o0-nominal-call-wide-model"
+    feature = "own-o0-nominal-call-wide-model",
+    feature = "own-o0-nominal-register-model"
 ))]
 pub(in crate::o0) fn nominal_direct_signature_words(f: &rable_mir::Function) -> R<usize> {
     use rable_mir::Ty;

@@ -294,6 +294,21 @@ pub use o0::{
     OwnO0NominalCallModel, OwnO0NominalCallModelReport, model_experimental_own_o0_nominal_call,
 };
 #[cfg(all(
+    feature = "own-o0-nominal-register-model",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::{OwnO0RegisterNominalCallModel, model_experimental_own_o0_register_nominal_call};
+#[cfg(all(
+    feature = "own-o0-nominal-unified-model",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::{
+    OwnO0UnifiedNominalCallModel, OwnO0UnifiedNominalCallModelReport, UnifiedNominalModelRoute,
+    model_experimental_own_o0_unified_nominal_call,
+};
+#[cfg(all(
     feature = "own-o0-nominal-call-wide-model",
     target_os = "linux",
     target_arch = "x86_64"

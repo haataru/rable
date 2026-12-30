@@ -1615,6 +1615,15 @@ pub use nominal_call_emit::{
 pub use nominal_call_emit::{
     OwnO0NominalCallModel, OwnO0NominalCallModelReport, model_experimental_own_o0_nominal_call,
 };
+#[cfg(feature = "own-o0-nominal-register-model")]
+pub use nominal_call_emit::{
+    OwnO0RegisterNominalCallModel, model_experimental_own_o0_register_nominal_call,
+};
+#[cfg(feature = "own-o0-nominal-unified-model")]
+pub use nominal_call_emit::{
+    OwnO0UnifiedNominalCallModel, OwnO0UnifiedNominalCallModelReport, UnifiedNominalModelRoute,
+    model_experimental_own_o0_unified_nominal_call,
+};
 #[cfg(feature = "own-o0-nominal-call-wide-model")]
 pub use nominal_call_emit::{
     OwnO0WideNominalCallModel, OwnO0WideNominalCallModelReport,
