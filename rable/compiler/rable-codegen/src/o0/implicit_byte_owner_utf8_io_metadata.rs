@@ -71,7 +71,10 @@ fn actual_original_byte_utf8_io_support_pair_metadata_no_link() {
             }
             assert!(
                 anchors
-                    .insert(section_anchor(&file, sec.index()).unwrap(), name.to_owned())
+                    .insert(
+                        section_anchor(&file, sec.index()).unwrap().0,
+                        name.to_owned()
+                    )
                     .is_none()
             );
             data.push(sec.index());
@@ -103,7 +106,7 @@ fn actual_original_byte_utf8_io_support_pair_metadata_no_link() {
                 let RelocationTarget::Symbol(anchor) = r.target() else {
                     panic!("reloc anchor")
                 };
-                let role = anchors.get(&anchor).unwrap();
+                let role = anchors.get(&anchor.0).unwrap();
                 assert!(matches!(kind, 2 | 10 | 11) && r.size() == 32 && !r.has_implicit_addend());
                 assert_eq!(bytes_at(raw, off, 4).unwrap(), [0; 4]);
                 assert!((off..off + 4).all(|n| seen.insert(n)));
