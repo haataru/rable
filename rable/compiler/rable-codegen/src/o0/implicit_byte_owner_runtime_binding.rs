@@ -821,3 +821,6 @@ fn original_byte_runtime_unsupported_modes_refused_by_source_before_producer_no_
         assert!(failure.contains("mode not admitted"), "{failure}");
     }
 }
+
+#[path = "implicit_byte_owner_bulk_runtime_metadata.rs"]
+mod bulk_metadata;
