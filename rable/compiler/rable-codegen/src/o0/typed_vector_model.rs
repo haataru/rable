@@ -7,12 +7,14 @@ use super::{
     experimental_effect::OwnO0EffectObjectRoute,
     typed_resource_abi::{TypedProfile, TypedResourceAbi},
     typed_vector_reloc::TypedVectorObject,
-    typed_vector_retained::Retained,
+    typed_vector_retained::{FUEL, Retained},
     typed_vector_runtime_binding::{RuntimeCorrespondence, bind_fixed_runtime, bind_startup},
 };
 use crate::composed_typed_compare as compare;
 use rable_logic::PreparedComposedTypedMachineLayout;
-use rable_semantics::{ComposedTypedObservation, ResourceFixtureAllocation as A};
+use rable_semantics::{
+    ComposedTypedObservation, ResourceFixtureAllocation as A, model_closed_composed_typed_elf,
+};
 use std::collections::BTreeSet;
 
 type R<T> = Result<T, String>;
@@ -301,8 +303,9 @@ impl OwnO0TypedVectorLinkedArtifact<'_> {
     /// Check construction provenance and the whole retained image/report.
     /// Reconstruct the original proof-bound own ET_REL caller and verify its
     /// actual linked relocation targets, original startup, and fixed runtime
-    /// correspondence. Never links or executes a second image; the original
-    /// completed model evidence must be byte/field-identical to its seal.
+    /// correspondence. Never links or executes a second image; require the
+    /// report to match its seal and replay every original full and shorter
+    /// source/byte/decoded history on these same immutable bytes.
     pub fn check_binding(
         &self,
         proof: &PreparedComposedTypedMachineLayout<'_>,
@@ -311,6 +314,8 @@ impl OwnO0TypedVectorLinkedArtifact<'_> {
         self.report.check_binding(proof, route)?;
         let check = || -> R<()> {
             if !std::ptr::eq(self.proof, proof)
+                || proof.capacity_limit() != 64
+                || proof.max_growth_responses() > 3
                 || self.bytes.is_empty()
                 || self.bytes != self.readback
                 || self.runtime != self.original_runtime
@@ -335,6 +340,64 @@ impl OwnO0TypedVectorLinkedArtifact<'_> {
             if bind_fixed_runtime(&self.runtime, &self.bytes)? != self.report.runtime {
                 return Err(err(
                     "retained linked runtime correspondence differs from report",
+                ));
+            }
+            // Reuse the same original independent comparator as construction;
+            // never infer an expected observation from an emitted caller or
+            // accept a self-consistent forged copy of both private seals.
+            let mut next_history = 0;
+            let facts = compare::compare_all(proof, candidate.descriptor(), |schedule| {
+                let held = self
+                    .report
+                    .histories
+                    .get(next_history)
+                    .ok_or_else(|| err("original Vector schedule absent"))?;
+                if held.schedule != schedule {
+                    return Err(err("retained Vector schedule order differs"));
+                }
+                next_history += 1;
+                let actual = model_closed_composed_typed_elf(
+                    &self.bytes,
+                    FUEL,
+                    candidate.descriptor(),
+                    schedule,
+                );
+                let matches = match (&held.outcome, &actual) {
+                    (OwnO0TypedVectorOutcome::Returned(expected), Ok(observed)) => {
+                        expected == observed
+                    }
+                    (
+                        OwnO0TypedVectorOutcome::Incomplete {
+                            consumed,
+                            diagnostic,
+                        },
+                        Err(observed),
+                    ) => *consumed == schedule.len() && diagnostic == observed,
+                    _ => false,
+                };
+                if !matches {
+                    return Err(err(
+                        "exact retained Vector history differs from model replay",
+                    ));
+                }
+                // The comparator still independently judges complete and
+                // incomplete histories from the original proof and byte model.
+                // Matching diagnostic text alone is never a completed result.
+                actual
+            })
+            .map_err(|why| why.to_string())?;
+            let statuses = facts.iter().map(|f| f.status).collect::<BTreeSet<_>>();
+            if facts.len() != 1usize << proof.max_growth_responses()
+                || next_history != self.report.histories.len()
+                || statuses != self.report.statuses
+            {
+                return Err(err("retained Vector proof outcomes differ"));
+            }
+            candidate.bind_linked_image(&self.bytes)?;
+            bind_startup(&self.bytes)?;
+            if bind_fixed_runtime(&self.runtime, &self.bytes)? != self.report.runtime {
+                return Err(err(
+                    "retained Vector runtime correspondence differs after replay",
                 ));
             }
             Ok(())
@@ -489,6 +552,100 @@ mod artifact_tests {
         changed.push_str(" changed");
         assert!(a.check_binding(&plan, route).is_err());
         a.report = a.report_seal.sealed_copy();
+        a.check_binding(&plan, route).unwrap();
+    }
+
+    #[test]
+    fn exact_typed_vector_paired_report_seals_reject_full_and_incomplete_replay_mutations_no_launch()
+     {
+        let source =
+            include_str!("../../../rable-logic/tests/fixtures/typed_sample_fresh_take_return.rb");
+        let source = source.replace("173", "137").replace("-32768", "-1234");
+        let source = owned_sequence::lower_module(&rable_syntax::parse(&source).unwrap()).unwrap();
+        let proof = verify_sequence_module(&source).unwrap();
+        let graph = prepare_composed_byte_graph(&proof).unwrap();
+        let plan = prepare_composed_typed_machine_layout(&graph).unwrap();
+        let route = OwnO0EffectObjectRoute::TypedVector;
+        let mut a = compile_experimental_own_typed_vector_linked(&plan, route).unwrap();
+        let original = a.report.sealed_copy();
+        assert_eq!(
+            a.report.history_counts(),
+            (
+                1usize << plan.max_growth_responses(),
+                (1usize << plan.max_growth_responses()) - 1
+            )
+        );
+        // Both private report copies agree, counts/statuses and exact image
+        // are unchanged. Only independent same-image replay can reject them.
+        for report in [&mut a.report, &mut a.report_seal] {
+            let growth_bound = report.growth_bound;
+            let changed = report
+                .histories
+                .iter_mut()
+                .filter(|h| h.schedule.len() == growth_bound)
+                .find_map(|h| match &mut h.outcome {
+                    OwnO0TypedVectorOutcome::Returned(o) => Some(o),
+                    OwnO0TypedVectorOutcome::Incomplete { .. } => None,
+                })
+                .unwrap();
+            changed.elf.instructions += 1;
+        }
+        assert!(a.report.same_evidence(&a.report_seal));
+        assert!(a.check_binding(&plan, route).is_err());
+        a.report = original.sealed_copy();
+        a.report_seal = original.sealed_copy();
+        for report in [&mut a.report, &mut a.report_seal] {
+            let changed = report
+                .histories
+                .iter_mut()
+                .find_map(|h| match &mut h.outcome {
+                    OwnO0TypedVectorOutcome::Returned(o) => Some(o),
+                    OwnO0TypedVectorOutcome::Incomplete { .. } => None,
+                })
+                .unwrap();
+            assert!(changed.events.pop().is_some()); // full exit and counts unchanged
+        }
+        assert!(a.report.same_evidence(&a.report_seal));
+        assert!(a.check_binding(&plan, route).is_err());
+        a.report = original.sealed_copy();
+        a.report_seal = original.sealed_copy();
+        for report in [&mut a.report, &mut a.report_seal] {
+            report.histories.swap(0, 1);
+        }
+        assert!(a.report.same_evidence(&a.report_seal));
+        assert!(a.check_binding(&plan, route).is_err());
+        a.report = original.sealed_copy();
+        a.report_seal = original.sealed_copy();
+        for report in [&mut a.report, &mut a.report_seal] {
+            let changed = report
+                .histories
+                .iter_mut()
+                .find_map(|h| match &mut h.outcome {
+                    OwnO0TypedVectorOutcome::Incomplete { diagnostic, .. } => Some(diagnostic),
+                    OwnO0TypedVectorOutcome::Returned(_) => None,
+                })
+                .unwrap();
+            changed.push_str(" changed");
+        }
+        assert!(a.report.same_evidence(&a.report_seal));
+        assert!(a.check_binding(&plan, route).is_err());
+        a.report = original.sealed_copy();
+        a.report_seal = original.sealed_copy();
+        for report in [&mut a.report, &mut a.report_seal] {
+            let changed = report
+                .histories
+                .iter_mut()
+                .find_map(|h| match &mut h.outcome {
+                    OwnO0TypedVectorOutcome::Incomplete { consumed, .. } => Some(consumed),
+                    OwnO0TypedVectorOutcome::Returned(_) => None,
+                })
+                .unwrap();
+            *changed += 1;
+        }
+        assert!(a.report.same_evidence(&a.report_seal));
+        assert!(a.check_binding(&plan, route).is_err());
+        a.report = original.sealed_copy();
+        a.report_seal = original;
         a.check_binding(&plan, route).unwrap();
     }
 }
