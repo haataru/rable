@@ -398,7 +398,6 @@ fn own_resource_profile_syntax_is_explicit_and_never_uses_an_ordinary_route() {
     }
     for unsupported in [
         "typed-sequence",
-        "text",
         "scoped-loan",
         "heap-map",
         "file-prefix",
@@ -414,6 +413,23 @@ fn own_resource_profile_syntax_is_explicit_and_never_uses_an_ordinary_route() {
         assert!(result.stdout.is_empty());
         assert!(!output.exists());
     }
+    // Text is now a distinct explicit own profile. Its malformed source
+    // must reach the original parser (not an ordinary-route usage error),
+    // even when the particular producer feature is disabled.
+    let text_profile = run(
+        "build",
+        &source,
+        &["--backend", "own-o0", "--profile", "text", "-o", out],
+    );
+    assert_eq!(
+        text_profile.status.code(),
+        Some(1),
+        "{}",
+        text(&text_profile)
+    );
+    assert!(text_profile.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&text_profile.stderr).contains("syntax:"));
+    assert!(!output.exists());
     for action in ["run", "validate", "verify", "build-linear"] {
         let result = run(
             action,
