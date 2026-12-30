@@ -2046,14 +2046,14 @@ mod copy_local_tests {
     const MIXED: &str = r#"
 enum M { Empty, Signed(i16), Flag(bool) }
 struct Pair { x:i16, peer:i16 }
-#[verified] #[total] fn echo(seed:i16,v:M)->M ensures{result==M::Signed(seed)} {
+#[verified] #[total] fn echo(seed:i16,v:M,p0:u64,p1:u64,p2:u64,p3:u64)->M ensures{result==M::Signed(seed)} {
     let r:Pair=new Pair{x:seed,peer:19};let mut q:Pair=r;q=q;
     let a:[i16;2]=[q.x,q.peer];let b:[i16;2]=a;
     let y:i16=b[0];return M::Signed(y);
 }
 #[verified] #[total] fn main()->i16 ensures{result==-32768}{
     let p:Pair=new Pair{x:-32768,peer:7};let n:i16=p.x;
-    let s:M=M::Flag(true);let r:M=echo(n,s);
+    let s:M=M::Flag(true);let r:M=echo(n,s,7,8,9,10);
     match r { M::Signed(x)=>{return x;}, M::Empty=>{return 0;}, M::Flag(b)=>{return 1;} }
 }
 "#;
@@ -2066,7 +2066,7 @@ struct Pair { x:i16, peer:i16 }
     #[test]
     fn exact_original_nominal_mixed_copy_locals_and_bounds_full_cpu_no_launch() {
         for (src, mode, signed, stack_words) in [
-            (MIXED.to_owned(), PacketMode::Narrow, -32768i16, 0),
+            (MIXED.to_owned(), PacketMode::Narrow, -32768i16, 6),
             (wide_source(), PacketMode::Wide, -12345, 52),
         ] {
             let p = proof(&src);
