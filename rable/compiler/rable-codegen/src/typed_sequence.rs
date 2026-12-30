@@ -253,22 +253,7 @@ impl Validated<'_, '_, '_> {
     }
 }
 
-pub(super) fn destination(output: &Path) -> Result<PathBuf, String> {
-    let name = output
-        .file_name()
-        .ok_or("typed-sequence output requires a file name")?;
-    let parent = output
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let parent = fs::canonicalize(parent).map_err(|e| format!("output directory: {e}"))?;
-    let output = parent.join(name);
-    match fs::symlink_metadata(&output) {
-        Ok(_) => Err(format!("output already exists: {}", output.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(output),
-        Err(e) => Err(format!("cannot check output {}: {e}", output.display())),
-    }
-}
+pub(super) use crate::scoped_loan_profile::destination;
 
 /// Explicit narrow Linux x86-64 typed-sequence profile. The entire sealed
 /// module has one closed acyclic u8 main, with the existing packed scalar/flat

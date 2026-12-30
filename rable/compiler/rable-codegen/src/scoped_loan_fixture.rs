@@ -6,7 +6,7 @@ use super::*;
 mod native;
 #[path = "scoped_loan_publication.rs"]
 mod publication;
-pub use publication::{ScopedLoanArtifactReport, build_scoped_loan_elf};
+pub use publication::build_scoped_loan_elf;
 use rable_logic::{
     PreparedScopedLoanMachineLayout, ScopedLoanMachineAbi, ScopedLoanMachineFrame,
     ScopedLoanMachinePhase, ScopedLoanMachineRole, ScopedLoanMachineSite,

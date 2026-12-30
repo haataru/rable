@@ -17,7 +17,7 @@ use rable_semantics::ResourceFixtureAllocation;
 
 #[path = "scoped_loan_fixture.rs"]
 mod scoped_loan_fixture;
-pub use scoped_loan_fixture::{ScopedLoanArtifactReport, build_scoped_loan_elf};
+pub use scoped_loan_fixture::build_scoped_loan_elf;
 #[path = "scoped_pair_fixture.rs"]
 mod scoped_pair_fixture;
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]

@@ -179,6 +179,84 @@ fn profile_destination(output: &Path) -> Result<std::path::PathBuf, String> {
     Ok(output)
 }
 
+/// Distinct original scoped-profile publication authority. Construction
+/// always starts with the freshly classified plan and invokes the genuine
+/// linked producer exactly once. Public model-data cannot be supplied to it.
+#[cfg(feature = "own-o0-scoped-profile")]
+struct OriginalScopedPublication<'proof> {
+    artifact: crate::OwnO0OriginalScopedLinkedModel<'proof>,
+}
+#[cfg(feature = "own-o0-scoped-profile")]
+impl<'proof> OriginalScopedPublication<'proof> {
+    fn new(proof: &'proof crate::OwnO0OriginalScopedPlan<'proof>) -> Result<Self, OwnO0Error> {
+        Ok(Self {
+            artifact: crate::compile_experimental_own_original_scoped_linked_model(proof)?,
+        })
+    }
+
+    fn publish(
+        self,
+        proof: &crate::OwnO0OriginalScopedPlan<'_>,
+        output: &Path,
+    ) -> Result<crate::ScopedLoanArtifactReport, String> {
+        let report = self.artifact.report();
+        let k = proof.max_growth_responses();
+        let (full, shorter) = report.history_counts();
+        if k > 3 || (full, shorter) != (1usize << k, (1usize << k) - 1) {
+            return Err("scoped-loan history coverage differs".into());
+        }
+        // Missing responses may appear only on original shorter inputs. The
+        // immutable model seal and fresh replay check all actual source and
+        // decoder evidence, including exact statuses and lender chronology.
+        for row in report.histories() {
+            if row.schedule().len() == k
+                && matches!(
+                    row.outcome(),
+                    crate::OwnO0OriginalScopedOutcome::Missing { .. }
+                )
+            {
+                return Err("full scoped-loan history incomplete".into());
+            }
+        }
+        let summary = crate::ScopedLoanArtifactReport {
+            modeled_histories: full,
+            shorter_histories: shorter,
+            max_growth_responses: k,
+            modeled_normal_status: report.normal_status(),
+        };
+        publish_checked_profile(self.artifact.bytes(), output, || {
+            self.artifact.check_binding(proof)
+        })
+        .map_err(|why| match why {
+            OwnO0PublishError::BindingRejected(error) => error.to_string(),
+            OwnO0PublishError::OutputRejected(error) => error,
+        })?;
+        Ok(summary)
+    }
+}
+
+/// The exact original model-only scoped-loan profile with an explicit own
+/// producer. Destination preflight, one source proof, all-stored helper arity
+/// selection, complete and shorter linked histories; no fallback or native
+/// execution. Only this sealed profile may install these bytes at mode 0500.
+#[cfg(feature = "own-o0-scoped-profile")]
+pub fn build_own_scoped_loan_profile(
+    verified: &rable_logic::VerifiedSequenceModule,
+    output: &Path,
+) -> Result<crate::ScopedLoanArtifactReport, String> {
+    let output = crate::scoped_loan_profile::destination(output)?;
+    let graph = rable_logic::prepare_scoped_loan_byte_graph(verified)
+        .map_err(|why| format!("scoped-loan byte graph: {why:?}"))?;
+    let plan =
+        crate::prepare_experimental_own_original_scoped_plan(&graph).map_err(|why| match why {
+            OwnO0Error::RouteRejected(message) => message,
+            other => other.to_string(),
+        })?;
+    OriginalScopedPublication::new(&plan)
+        .map_err(|why| why.to_string())?
+        .publish(&plan, &output)
+}
+
 /// Explicit finite model-only publication for a sealed typed Map8 artifact.
 /// Recheck the same typed proof and route, caller/runtime correspondence,
 /// complete/short/missing-response histories and independent image readback
@@ -415,7 +493,8 @@ fn publish_checked(
 #[cfg(any(
     feature = "own-o0-resource-model",
     feature = "own-o0-typed-heap-set-model",
-    feature = "own-o0-typed-append-model"
+    feature = "own-o0-typed-append-model",
+    feature = "own-o0-scoped-profile"
 ))]
 fn publish_checked_profile(
     bytes: &[u8],
@@ -503,4 +582,41 @@ fn publish_checked_profile(
     fs::hard_link(&path, output)
         .map_err(|why| OutputRejected(format!("cannot publish {}: {why}", output.display())))?;
     Ok(())
+}
+
+#[cfg(all(test, feature = "own-o0-scoped-profile"))]
+#[test]
+fn original_scoped_publication_requires_exact_plan_and_refuses_late_occupant() {
+    use rable_logic::{prepare_scoped_loan_byte_graph, verify_sequence_module};
+    const SOURCE: &str = r#"
+#[verified] fn look(v:&Vec<u8>) effects [Alloc] ensures{true} {let n:u64=vec_len(v);return;}
+#[verified] fn main()->u8 effects [Alloc] ensures{result==84}
+{let values:Vec<u8>=vec_empty::<u8>();look(&values);vec_drop(values);return 84;}
+"#;
+    let module =
+        rable_mir::owned_sequence::lower_module(&rable_syntax::parse(SOURCE).unwrap()).unwrap();
+    let verified = verify_sequence_module(&module).unwrap();
+    let graph = prepare_scoped_loan_byte_graph(&verified).unwrap();
+    let a = crate::prepare_experimental_own_original_scoped_plan(&graph).unwrap();
+    let b = crate::prepare_experimental_own_original_scoped_plan(&graph).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("out");
+    let sealed = OriginalScopedPublication::new(&a).unwrap();
+    assert!(
+        sealed
+            .publish(&b, &output)
+            .unwrap_err()
+            .contains("detached original classified proof")
+    );
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    let sealed = OriginalScopedPublication::new(&a).unwrap();
+    fs::write(&output, b"late-occupant").unwrap();
+    assert!(
+        sealed
+            .publish(&a, &output)
+            .unwrap_err()
+            .contains("cannot publish")
+    );
+    assert_eq!(fs::read(&output).unwrap(), b"late-occupant");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
 }

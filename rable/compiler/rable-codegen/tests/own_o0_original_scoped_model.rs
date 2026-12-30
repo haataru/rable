@@ -249,3 +249,85 @@ fn normal_original_scoped_active_and_dormant_mixed_alias_rejected_no_retry_no_la
         rable_mir::owned_sequence::lower_module(&rable_syntax::parse(&alias).unwrap()).is_err()
     );
 }
+
+#[cfg(feature = "own-o0-scoped-profile")]
+#[test]
+fn original_scoped_profile_uses_exact_mode_report_and_no_clobber_without_launch() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+    let mixed = include_str!("fixtures/o0_typed_pair.rb")
+        .replace("-123", "-119")
+        .replace("42", "49");
+    for (source, k, status) in [
+        (SHARED, 0, 84),
+        (NESTED, 3, 47),
+        (SHARED_PAIR, 0, 82),
+        (REPEAT_REVERSE, 2, 175),
+        (EXCLUSIVE_PAIR, 2, 151),
+        (&mixed, 2, 49),
+    ] {
+        let v = proof(source);
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("out");
+        let report = rable_codegen::build_own_scoped_loan_profile(&v, &output).unwrap();
+        assert_eq!(
+            (
+                report.modeled_histories,
+                report.shorter_histories,
+                report.max_growth_responses,
+                report.modeled_normal_status
+            ),
+            (1usize << k, (1usize << k) - 1, k, status)
+        );
+        let bytes = fs::read(&output).unwrap();
+        assert_eq!(&bytes[..4], b"\x7fELF");
+        assert_eq!(
+            fs::symlink_metadata(&output).unwrap().permissions().mode() & 0o7777,
+            0o500
+        );
+        assert!(
+            rable_codegen::build_own_scoped_loan_profile(&v, &output)
+                .unwrap_err()
+                .contains("output already exists")
+        );
+        assert_eq!(fs::read(&output).unwrap(), bytes);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+}
+
+#[cfg(feature = "own-o0-scoped-profile")]
+#[test]
+fn original_scoped_profile_rejects_stored_other_arity_and_destination_before_producer() {
+    use std::{fs, os::unix::fs::symlink};
+    let mixed = SHARED_PAIR
+        .replace("#[verified] fn main", "#[verified] fn one(v:&Vec<u8>) effects [Alloc] ensures{true} {let n:u64=vec_len(v);return;}\n#[verified] fn main")
+        .replace("look(&a,&b);", "look(&a,&b);one(&a);");
+    let dormant = mixed.replace("one(&a);", "");
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("out");
+    for source in [&mixed, &dormant] {
+        let v = proof(source);
+        let why = rable_codegen::build_own_scoped_loan_profile(&v, &output).unwrap_err();
+        assert_eq!(
+            why,
+            "scoped-loan requires a homogeneous graph of direct one- or two-loan Unit helpers"
+        );
+        assert!(!output.exists());
+    }
+    let missing_parent = dir.path().join("missing/out");
+    assert!(
+        rable_codegen::build_own_scoped_loan_profile(&proof(&mixed), &missing_parent)
+            .unwrap_err()
+            .starts_with("output directory:")
+    );
+    symlink("missing", &output).unwrap();
+    assert!(
+        rable_codegen::build_own_scoped_loan_profile(&proof(&mixed), &output)
+            .unwrap_err()
+            .contains("output already exists")
+    );
+    assert_eq!(
+        fs::read_link(&output).unwrap(),
+        std::path::Path::new("missing")
+    );
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+}

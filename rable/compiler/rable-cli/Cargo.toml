@@ -15,6 +15,7 @@ own-o0-resource-experimental = ["own-o0-experimental", "rable-codegen/own-o0-res
 own-o0-typed-map-experimental = ["own-o0-experimental", "rable-codegen/own-o0-typed-heap-map-model"]
 own-o0-typed-text-experimental = ["own-o0-experimental", "rable-codegen/own-o0-typed-text-model"]
 own-o0-text-profile-experimental = ["own-o0-typed-text-experimental", "rable-codegen/own-o0-typed-append-model"]
+own-o0-scoped-profile-experimental = ["own-o0-experimental", "rable-codegen/own-o0-scoped-profile"]
 own-o0-typed-set-experimental = ["own-o0-experimental", "rable-codegen/own-o0-typed-heap-set-model"]
 [dependencies]
 rable-syntax = { path = "../rable-syntax" }

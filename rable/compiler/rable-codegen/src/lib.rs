@@ -1732,7 +1732,25 @@ pub use typed_sequence_kernel::build_composed_mixed_mutation_elf;
     target_os = "linux",
     target_arch = "x86_64"
 ))]
-pub use typed_sequence_kernel::{ScopedLoanArtifactReport, build_scoped_loan_elf};
+pub use typed_sequence_kernel::build_scoped_loan_elf;
+#[cfg(all(
+    any(test, feature = "legacy-cranelift", feature = "own-o0-scoped-profile"),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+mod scoped_loan_profile;
+#[cfg(all(
+    feature = "own-o0-scoped-profile",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::experimental_publish::build_own_scoped_loan_profile;
+#[cfg(all(
+    any(test, feature = "legacy-cranelift", feature = "own-o0-scoped-profile"),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use scoped_loan_profile::ScopedLoanArtifactReport;
 #[cfg(all(
     any(test, feature = "legacy-cranelift"),
     target_os = "linux",

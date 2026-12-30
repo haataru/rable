@@ -18,15 +18,7 @@ use rable_semantics::{
 };
 use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt};
 
-/// Complete and shorter modeled schedules, not Linux process observations.
-/// The generated ELF has not been executed by this build operation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct ScopedLoanArtifactReport {
-    pub modeled_histories: usize,
-    pub shorter_histories: usize,
-    pub max_growth_responses: usize,
-    pub modeled_normal_status: u8,
-}
+use crate::ScopedLoanArtifactReport;
 
 #[derive(Clone, Copy)]
 enum LoanPlan<'p, 'g> {
