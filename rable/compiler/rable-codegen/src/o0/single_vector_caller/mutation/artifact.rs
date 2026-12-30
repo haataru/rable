@@ -1,0 +1,410 @@
+//! Private closed original one-frame mutation model image. This retains the
+//! original linked caller/runtime and full observations; it neither regenerates
+//! nor executes an image, and exposes only the existing summary rows.
+use super::{Catalog, Emitted, LinkedMutation, MutationRows, bind, err};
+use crate::o0::{
+    experimental::OwnO0Error, reloc_object::RelocObject, typed_vector_retained::FUEL,
+    typed_vector_runtime_binding::RuntimeCorrespondence,
+};
+use rable_logic::{
+    PreparedTypedMutationMachineLayout, TypedMutationProfile, VerifiedSequenceModule,
+};
+use rable_semantics::{
+    self as model, ResourceFixtureAllocation as A, TypedMutationFixtureFrame,
+    TypedMutationObservation,
+};
+use std::collections::BTreeSet;
+
+type Result<T> = std::result::Result<T, String>;
+type ModelResult<T> = std::result::Result<T, OwnO0Error>;
+type MutationEvidence = Vec<(Vec<A>, Result<TypedMutationObservation>)>;
+
+// Shared original mutation comparator, with exactly the original complete and
+// strict-prefix coverage checks. The observer is either the held inode or its
+// checked closed immutable bytes, never a new linked image.
+fn replay(
+    plan: &PreparedTypedMutationMachineLayout<'_>,
+    frame: &TypedMutationFixtureFrame,
+    mut observe: impl FnMut(&[A]) -> Result<TypedMutationObservation>,
+) -> ModelResult<MutationEvidence> {
+    use crate::typed_mutation_compare::{
+        CompareFailure, compare_all, compare_case, is_exhausted_diagnostic,
+    };
+    let k = plan.max_growth_responses();
+    if k > 3 {
+        return Err(OwnO0Error::BindingRejected(err(
+            "mutation artifact history bound differs",
+        )));
+    }
+    let mut called = false;
+    let excess = vec![A::Available; k + 1];
+    if !matches!(
+        compare_case(plan, frame, &excess, |_| {
+            called = true;
+            Err("unexpected excessive callback".into())
+        }),
+        Err(CompareFailure::OutsideSchedule)
+    ) || called
+    {
+        return Err(OwnO0Error::ModelRejected(err(
+            "mutation excessive preflight did not reject before decode",
+        )));
+    }
+    let mut evidence = MutationEvidence::new();
+    let coverage = compare_all(plan, frame, |schedule| {
+        let actual = observe(schedule);
+        evidence.push((schedule.to_vec(), actual.clone()));
+        actual
+    })
+    .map_err(|why| OwnO0Error::ModelRejected(why.to_string()))?;
+    // The original comparator admits a negative decoder result only for the
+    // independently established exact missing-response case. Check the
+    // callback inventory, including full-value and consumption evidence.
+    let mut seen = BTreeSet::new();
+    let mut complete = 0;
+    let mut incomplete = 0;
+    for (schedule, actual) in &evidence {
+        let mask = schedule.iter().fold(0usize, |n, &response| {
+            2 * n + usize::from(response == A::Available)
+        });
+        if schedule.len() > k || !seen.insert((schedule.len(), mask)) {
+            return Err(OwnO0Error::BindingRejected(err(
+                "mutation replay schedule inventory differs",
+            )));
+        }
+        if schedule.len() == k {
+            let Some(full) = coverage.full.iter().find(|f| f.schedule == *schedule) else {
+                return Err(OwnO0Error::BindingRejected(err(
+                    "mutation full proof history absent",
+                )));
+            };
+            let Ok(a) = actual else {
+                return Err(OwnO0Error::ModelRejected(err("mutation full row rejected")));
+            };
+            if a.elf.exit_arg != u64::from(full.status) || a.allocations_consumed != full.consumed {
+                return Err(OwnO0Error::BindingRejected(err(
+                    "mutation full actual/proof row differs",
+                )));
+            }
+        } else {
+            match actual {
+                Ok(_) => complete += 1,
+                Err(why) if is_exhausted_diagnostic(why) => incomplete += 1,
+                Err(_) => {
+                    return Err(OwnO0Error::ModelRejected(err(
+                        "mutation nonexhaustion rejection in replay",
+                    )));
+                }
+            }
+        }
+    }
+    if evidence.len() != (1usize << (k + 1)) - 1
+        || coverage.full.len() != 1usize << k
+        || (complete, incomplete) != (coverage.shorter_complete, coverage.shorter_incomplete)
+    {
+        return Err(OwnO0Error::BindingRejected(err(
+            "mutation exact complete/prefix coverage differs",
+        )));
+    }
+    Ok(evidence)
+}
+
+struct Artifact<'a, 'g> {
+    plan: &'a PreparedTypedMutationMachineLayout<'g>,
+    profile: TypedMutationProfile,
+    emitted: Emitted,
+    catalog: Catalog,
+    object: RelocObject,
+    runtime: Box<[u8]>,
+    original_runtime: Box<[u8]>,
+    bytes: Box<[u8]>,
+    readback: Box<[u8]>,
+    facts: RuntimeCorrespondence,
+    report: MutationEvidence,
+    report_seal: MutationEvidence,
+}
+impl Artifact<'_, '_> {
+    fn check_image(
+        &self,
+        proof: &VerifiedSequenceModule,
+        plan: &PreparedTypedMutationMachineLayout<'_>,
+        selected: TypedMutationProfile,
+    ) -> Result<()> {
+        if !std::ptr::eq(self.plan, plan)
+            || !std::ptr::eq(plan.verified_module(), proof)
+            || selected != self.profile
+            || selected != plan.profile()
+            || self.bytes.is_empty()
+            || self.bytes != self.readback
+            || self.runtime != self.original_runtime
+            || self.report != self.report_seal
+        {
+            return Err(err(
+                "original mutation artifact proof, profile, image, runtime or full evidence differs",
+            ));
+        }
+        self.object
+            .check_binding(self.catalog.view(&self.emitted))?;
+        if bind(self.plan, &self.emitted, &self.runtime, &self.bytes)? != self.facts {
+            return Err(err("original mutation artifact runtime facts differ"));
+        }
+        Ok(())
+    }
+    fn check_replay(
+        &self,
+        proof: &VerifiedSequenceModule,
+        plan: &PreparedTypedMutationMachineLayout<'_>,
+        selected: TypedMutationProfile,
+    ) -> ModelResult<()> {
+        self.check_image(proof, plan, selected)
+            .map_err(OwnO0Error::BindingRejected)?;
+        let evidence = replay(plan, &self.emitted.frame, |schedule| {
+            self.check_image(proof, plan, selected)?;
+            let actual = model::model_closed_typed_mutation_elf(
+                &self.bytes,
+                FUEL,
+                &self.emitted.frame,
+                schedule,
+            );
+            self.check_image(proof, plan, selected)?;
+            actual
+        })?;
+        if evidence != self.report {
+            return Err(OwnO0Error::BindingRejected(err(
+                "mutation artifact independent same-byte replay differs",
+            )));
+        }
+        self.check_image(proof, plan, selected)
+            .map_err(OwnO0Error::BindingRejected)?;
+        Ok(())
+    }
+}
+impl<'a, 'g> LinkedMutation<'a, 'g> {
+    fn into_artifact(self) -> ModelResult<Artifact<'a, 'g>> {
+        let plan = self.plan;
+        let proof = plan.verified_module();
+        let profile = plan.profile();
+        let report = replay(plan, self.descriptor(), |s| self.observe(s))?;
+        if replay(plan, self.descriptor(), |s| self.observe(s))? != report {
+            return Err(OwnO0Error::BindingRejected(err(
+                "mutation exact same-held replay differs",
+            )));
+        }
+        self.check().map_err(OwnO0Error::BindingRejected)?;
+        let LinkedMutation {
+            plan,
+            emitted,
+            catalog,
+            object,
+            runtime,
+            held,
+            facts,
+        } = self;
+        let closed = held
+            .readback_and_close()
+            .map_err(OwnO0Error::BindingRejected)?;
+        let runtime = runtime.into_boxed_slice();
+        let artifact = Artifact {
+            plan,
+            profile,
+            emitted,
+            catalog,
+            object,
+            original_runtime: runtime.clone(),
+            runtime,
+            bytes: closed.bytes,
+            readback: closed.readback,
+            facts,
+            report_seal: report.clone(),
+            report,
+        };
+        artifact.check_replay(proof, plan, profile)?;
+        Ok(artifact)
+    }
+    // Only summary data, after closed byte/model replay. No artifact accessor.
+    pub(super) fn sealed_rows(self) -> ModelResult<MutationRows> {
+        let artifact = self.into_artifact()?;
+        let growth = artifact.plan.max_growth_responses();
+        let statuses = artifact
+            .report
+            .iter()
+            .filter(|(s, _)| s.len() == growth)
+            .filter_map(|(_, a)| a.as_ref().ok().map(|a| a.elf.exit))
+            .collect();
+        let rows = artifact
+            .report
+            .into_iter()
+            .map(|(s, a)| (s, a.ok().map(|a| a.elf.exit_arg)))
+            .collect();
+        Ok(MutationRows {
+            growth,
+            rows,
+            statuses,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::o0::single_mutation_caller::with_selected_caller;
+    use model::{TypedMutationMarkerOutcome as O, TypedMutationSite as S};
+    use object_reader::{Object, ObjectSection, read::elf::ElfFile64};
+    use rable_logic::verify_sequence_module;
+    use rable_mir::owned_sequence;
+    const POP: &str =
+        include_str!("../../../../../../examples/closed-typed-sequence/pop-status.rb");
+    const REPLACE: &str =
+        include_str!("../../../../../../examples/closed-typed-sequence/replace-sample.rb");
+    const MIXED: &str =
+        include_str!("../../../../../../examples/closed-typed-sequence/mixed-status.rb");
+
+    fn proof(source: &str) -> VerifiedSequenceModule {
+        let source = owned_sequence::lower_module(&rable_syntax::parse(source).unwrap()).unwrap();
+        verify_sequence_module(&source).unwrap()
+    }
+
+    #[test]
+    fn original_mutation_immutable_all_three_profiles_reports_and_old_payloads_no_launch() {
+        use TypedMutationProfile as P;
+        for (src, profile, status, old) in [
+            (POP, P::Pop, 93u8, vec![vec![93u8]]),
+            (REPLACE, P::Replace, 137u8, vec![vec![0, 128, 1, 137]]),
+            (MIXED, P::Mixed, 41u8, vec![vec![93], vec![41]]),
+        ] {
+            let p = proof(src);
+            with_selected_caller(&p, profile, |caller| {
+                let plan = caller.plan();
+                let a = LinkedMutation::new(caller)?.into_artifact().unwrap();
+                assert_eq!(a.report.len(), 3);
+                let actual = a
+                    .report
+                    .iter()
+                    .find(|(s, _)| s == &[A::Available])
+                    .unwrap()
+                    .1
+                    .as_ref()
+                    .unwrap();
+                assert_eq!(actual.elf.exit_arg, u64::from(status));
+                assert_eq!(actual.allocations_consumed, 1);
+                let available = actual
+                    .boundaries
+                    .iter()
+                    .filter(|b| matches!(b.site.site, S::Exit { .. }) && b.site.outcome == O::Some)
+                    .flat_map(|b| {
+                        b.copies
+                            .iter()
+                            .filter(|c| c.freshly_written.iter().all(|f| *f))
+                    })
+                    .map(|c| c.bytes.clone())
+                    .collect::<Vec<_>>();
+                // Literal old payload, including signed record field and
+                // canonical Bool; not a new value or merely exit status.
+                assert_eq!(available, old);
+                assert_eq!(
+                    a.report
+                        .iter()
+                        .find(|(s, _)| s == &[A::Denied])
+                        .unwrap()
+                        .1
+                        .as_ref()
+                        .unwrap()
+                        .elf
+                        .exit_arg,
+                    17
+                );
+                assert!(
+                    a.report
+                        .iter()
+                        .find(|(s, _)| s.is_empty())
+                        .unwrap()
+                        .1
+                        .as_ref()
+                        .unwrap_err()
+                        .contains("allocation schedule exhausted")
+                );
+                a.check_replay(&p, plan, profile).unwrap();
+                Ok(())
+            })
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn original_mutation_immutable_rejects_detached_and_paired_old_payload_evidence_no_launch() {
+        use TypedMutationProfile as P;
+        for (src, profile) in [(POP, P::Pop), (REPLACE, P::Replace), (MIXED, P::Mixed)] {
+            let p = proof(src);
+            let detached = proof(src);
+            let peer_src = if profile == P::Mixed {
+                MIXED.replace(
+                    "vec_try_push(&mut codes,93)",
+                    "vec_try_push(&mut codes,173)",
+                )
+            } else {
+                src.to_owned()
+            };
+            let peer = proof(&peer_src);
+            with_selected_caller(&p,profile,|caller|{
+                let plan=caller.plan();
+                let mut a=LinkedMutation::new(caller)?.into_artifact().unwrap();
+                assert!(a.check_replay(&detached,plan,profile).is_err());
+                with_selected_caller(&p,profile,|other| {
+                    assert!(a.check_replay(&p,other.plan(),profile).is_err());
+                    Ok(())
+                })?;
+                let wrong_profile=if profile==P::Replace {P::Pop}else{P::Replace};
+                assert!(a.check_replay(&p,plan,wrong_profile).is_err());
+                if profile==P::Mixed {
+                    with_selected_caller(&peer,profile,|other| {
+                        let same_status=LinkedMutation::new(other)?.into_artifact().unwrap();
+                        let get=|r:&Artifact<'_,'_>|r.report.iter().find(|(s,_)|s==&[A::Available]).unwrap().1.as_ref().unwrap().elf.exit_arg;
+                        assert_eq!(get(&a),get(&same_status));
+                        assert_ne!(a.bytes,same_status.bytes);
+                        let bytes=std::mem::replace(&mut a.bytes,same_status.bytes);
+                        let readback=std::mem::replace(&mut a.readback,same_status.readback);
+                        assert!(a.check_replay(&p,plan,profile).is_err());
+                        a.bytes=bytes;
+                        a.readback=readback;
+                        Ok(())
+                    })?;
+                }
+                a.bytes[0]^=1;
+                assert!(a.check_replay(&p,plan,profile).is_err());
+                a.readback[0]^=1;
+                assert!(a.check_replay(&p,plan,profile).is_err());
+                a.bytes[0]^=1;
+                a.readback[0]^=1;
+                let file=ElfFile64::<object_reader::Endianness>::parse(&*a.bytes).unwrap();
+                let at=file.section_by_name(".data").unwrap().file_range().unwrap().0 as usize;
+                a.bytes[at]^=1;
+                a.readback[at]^=1;
+                assert!(matches!(a.check_replay(&p,plan,profile),Err(OwnO0Error::BindingRejected(e)) if e.contains("STATE initializer")));
+                a.bytes[at]^=1;
+                a.readback[at]^=1;
+                a.runtime[0]^=1;
+                a.original_runtime[0]^=1;
+                assert!(a.check_replay(&p,plan,profile).is_err());
+                a.runtime[0]^=1;
+                a.original_runtime[0]^=1;
+                let report=a.report.clone();
+                let report_seal=a.report_seal.clone();
+                let obs=a.report.iter_mut().find(|(s,_)|s==&[A::Available]).unwrap().1.as_mut().unwrap();
+                let b=obs.boundaries.iter_mut().find(|b|matches!(b.site.site,S::Exit{..})&&b.site.outcome==O::Some).unwrap();
+                b.copies.iter_mut().find(|c|c.freshly_written.iter().all(|f|*f)).unwrap().bytes[0]^=1;
+                assert!(a.check_replay(&p,plan,profile).is_err());
+                a.report_seal=a.report.clone();
+                assert!(matches!(a.check_replay(&p,plan,profile),Err(OwnO0Error::BindingRejected(e)) if e.contains("independent same-byte replay differs")));
+                a.report=report.clone();
+                a.report_seal=report_seal.clone();
+                a.report.iter_mut().find(|(s,_)|s.is_empty()).unwrap().1.as_mut().unwrap_err().push_str(" changed");
+                a.report_seal=a.report.clone();
+                assert!(matches!(a.check_replay(&p,plan,profile),Err(OwnO0Error::BindingRejected(e)) if e.contains("independent same-byte replay differs")));
+                a.report=report;
+                a.report_seal=report_seal;
+                a.check_replay(&p,plan,profile).unwrap();
+                Ok(())
+            }).unwrap();
+        }
+    }
+}
