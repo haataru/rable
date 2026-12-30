@@ -2,8 +2,10 @@
 //! derived from one immutable source snapshot, no generated process.
 use std::path::Path;
 
+// Keep original legacy output-before-source validation. The explicit own
+// typed route consumes the same one owned standalone snapshot.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-pub(super) fn build(path: &Path, output: &Path) -> Result<u8, String> {
+fn checked_build_snapshot(path: &Path, output: &Path) -> Result<String, String> {
     // Refuse existing destination (also a source alias/dangling symlink)
     // before reading or proving. The codegen gate repeats no-clobber
     // validation and final hard-link publication is atomic.
@@ -13,6 +15,12 @@ pub(super) fn build(path: &Path, output: &Path) -> Result<u8, String> {
         Err(e) => return Err(format!("cannot inspect output {}: {e}", output.display())),
     }
     let source = super::project::load_heap_map_source(path).map_err(|why| why.human(path))?;
+    Ok(source)
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(super) fn build(path: &Path, output: &Path) -> Result<u8, String> {
+    let source = checked_build_snapshot(path, output)?;
     #[cfg(not(feature = "legacy-cranelift"))]
     {
         // The legacy gate normally performs classification/proof internally.
@@ -55,4 +63,54 @@ pub(super) fn build(path: &Path, output: &Path) -> Result<u8, String> {
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 pub(super) fn build(_path: &Path, _output: &Path) -> Result<u8, String> {
     Err("build --profile heap-map requires Linux x86-64".into())
+}
+
+/// Separate explicit source-classified typed Map8 route. Do not select the
+/// typed projection by retrying a rejected legacy source/proof; every original
+/// finite history must match the immutable own linked image before publication.
+#[cfg(all(
+    feature = "own-o0-typed-map-experimental",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub(super) fn build_own_typed_map8(path: &Path, output: &Path) -> Result<u8, String> {
+    use rable_codegen::{
+        OwnO0HeapObjectRoute, compile_experimental_own_typed_heap_map_linked,
+        publish_experimental_own_typed_heap_map_linked,
+    };
+    let source = checked_build_snapshot(path, output)?;
+    let classified = rable_logic::heap_map_proof::verify_classified(&source)
+        .map_err(|why| format!("{}: heap-map rejected: map proof: {why:?}", path.display()))?;
+    let proof = classified.typed().ok_or(
+        "own O0 typed-map8 requires the original classified typed map proof, not a legacy map; no backend fallback",
+    )?;
+    if proof.graph().source() != source {
+        return Err(
+            "own O0 typed-map8 original source snapshot differs; no backend fallback".into(),
+        );
+    }
+    let route = OwnO0HeapObjectRoute::TypedMap;
+    let artifact = compile_experimental_own_typed_heap_map_linked(proof, route)
+        .map_err(|why| format!("codegen: {why}"))?;
+    publish_experimental_own_typed_heap_map_linked(&artifact, proof, route, output)
+        .map_err(|why| format!("codegen: {why}"))?;
+    let report = artifact.report();
+    let (full, short_complete, short_incomplete) = report.history_counts();
+    println!(
+        "built {} with explicit own O0 route typed-map8 ({full} full, {short_complete} shorter complete and {short_incomplete} shorter incomplete modeled allocation histories, modeled all-available exit {}, modeled statuses {:?}; finite model-only publication, no native readiness or generated process)",
+        output.display(),
+        report.normal_status(),
+        report.checked_statuses()
+    );
+    Ok(0)
+}
+
+#[cfg(not(all(
+    feature = "own-o0-typed-map-experimental",
+    target_os = "linux",
+    target_arch = "x86_64"
+)))]
+pub(super) fn build_own_typed_map8(_path: &Path, _output: &Path) -> Result<u8, String> {
+    super::Backend::Own(super::OwnRoute::TypedMap8).check_available()?;
+    Err("own O0 typed-map8 unavailable".into())
 }
