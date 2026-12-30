@@ -14,7 +14,11 @@ fn err(s: &str) -> String {
 fn asm<T>(r: Result<T, AsmError>) -> R<T> {
     r.map_err(|e| err(&e.to_string()))
 }
-#[cfg(any(test, feature = "own-o0-stream-report-model"))]
+#[cfg(any(
+    test,
+    feature = "own-o0-stream-report-model",
+    feature = "own-o0-nominal-call-model"
+))]
 const MAX_WIRES: usize = 13;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in super::super) struct StackIngressCapture {
@@ -42,7 +46,11 @@ pub(in super::super) struct StackInstallCapture {
 impl Assembler {
     /// This capability is not the selected external scalar stack accessor.
     /// The positive word exists only as a checked original aggregate formal.
-    #[cfg(any(test, feature = "own-o0-stream-report-model"))]
+    #[cfg(any(
+        test,
+        feature = "own-o0-stream-report-model",
+        feature = "own-o0-nominal-call-model"
+    ))]
     pub(in super::super) fn spill_stack_formal(
         &mut self,
         frame: &CopyCallFrame<'_>,
@@ -126,7 +134,11 @@ impl Assembler {
     }
     /// Reconstruct packet from the exact original caller/callee/site. No
     /// detached Transfer record is accepted as machine address authority.
-    #[cfg(any(test, feature = "own-o0-stream-report-model"))]
+    #[cfg(any(
+        test,
+        feature = "own-o0-stream-report-model",
+        feature = "own-o0-nominal-call-model"
+    ))]
     pub(in super::super) fn install_copy_stack_word(
         &mut self,
         caller: &CopyCallFrame<'_>,
