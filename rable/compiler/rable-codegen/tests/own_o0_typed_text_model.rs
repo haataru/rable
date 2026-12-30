@@ -7,7 +7,7 @@
 // Normal dependency, no fixture whitelist or test-only emitter.
 use rable_codegen::{
     OwnO0Error, OwnO0TypedTextOutcome, OwnO0TypedTextRuntimeCorrespondence,
-    validate_experimental_own_typed_text_model,
+    compile_experimental_own_typed_text_linked, validate_experimental_own_typed_text_model,
 };
 use rable_logic::{
     VerifiedSequenceModule, prepare_composed_text_graph, prepare_composed_text_machine_layout,
@@ -198,4 +198,60 @@ fn normal_library_models_refused_utf8_without_altering_owner_and_rejects_false_s
     let source =
         owned_sequence::lower_module(&rable_syntax::parse(&false_source).unwrap()).unwrap();
     assert!(verify_sequence_module(&source).is_err());
+}
+
+#[test]
+fn normal_library_linked_text_artifacts_bind_same_result_distinct_image_and_exact_proof() {
+    let a = proof(&source(195, 169));
+    let b = proof(&source(194, 161));
+    let ga = prepare_composed_text_graph(&a).unwrap();
+    let gb = prepare_composed_text_graph(&b).unwrap();
+    let pa = prepare_composed_text_machine_layout(&ga).unwrap();
+    let pb = prepare_composed_text_machine_layout(&gb).unwrap();
+    let first = compile_experimental_own_typed_text_linked(&pa).unwrap();
+    let second = compile_experimental_own_typed_text_linked(&pb).unwrap();
+    assert_ne!(first.bytes(), second.bytes());
+    assert_eq!(&first.bytes()[..4], b"\x7fELF");
+    assert_eq!(
+        first.report().checked_statuses(),
+        second.report().checked_statuses()
+    );
+    assert_eq!(
+        first.report().runtime_correspondence(),
+        second.report().runtime_correspondence()
+    );
+    assert_eq!(first.report().modeled_normal_status(), 52);
+    assert_eq!(second.report().modeled_normal_status(), 52);
+    assert_ne!(first.report().histories(), second.report().histories());
+    for (artifact, plan) in [(&first, &pa), (&second, &pb)] {
+        artifact.check_binding(plan).unwrap();
+        let same_report = validate_experimental_own_typed_text_model(plan).unwrap();
+        assert_eq!(artifact.report().history_counts(), (4, 3));
+        assert_eq!(artifact.report().histories(), same_report.histories());
+        assert_eq!(
+            artifact.report().checked_statuses(),
+            same_report.checked_statuses()
+        );
+        assert_eq!(
+            artifact.report().runtime_correspondence(),
+            same_report.runtime_correspondence()
+        );
+        assert_eq!(
+            artifact.report().modeled_normal_status(),
+            same_report.modeled_normal_status()
+        );
+    }
+    assert!(matches!(
+        first.check_binding(&pb),
+        Err(OwnO0Error::BindingRejected(_))
+    ));
+    assert!(matches!(
+        second.check_binding(&pa),
+        Err(OwnO0Error::BindingRejected(_))
+    ));
+    let detached = prepare_composed_text_machine_layout(&ga).unwrap();
+    assert!(matches!(
+        first.check_binding(&detached),
+        Err(OwnO0Error::BindingRejected(_))
+    ));
 }

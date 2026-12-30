@@ -30,7 +30,10 @@ pub(super) struct Retained {
     pub(super) bytes: Vec<u8>,
 }
 /// Closed immutable model bytes, never a path or execution handle.
-#[cfg(feature = "own-o0-typed-mutation-model")]
+#[cfg(any(
+    feature = "own-o0-typed-mutation-model",
+    feature = "own-o0-typed-text-model"
+))]
 pub(super) struct ClosedTypedReadback {
     pub(super) bytes: Box<[u8]>,
     pub(super) readback: Box<[u8]>,
@@ -104,9 +107,12 @@ impl Retained {
         }
         Ok(actual)
     }
-    /// Mutation artifact promotion consumes the private held inode only
+    /// Immutable model-data artifact creation consumes the private held inode only
     /// after final independent whole-image readback and checked cleanup.
-    #[cfg(feature = "own-o0-typed-mutation-model")]
+    #[cfg(any(
+        feature = "own-o0-typed-mutation-model",
+        feature = "own-o0-typed-text-model"
+    ))]
     pub(super) fn readback_and_close(self) -> R<ClosedTypedReadback> {
         let readback = self.readback()?;
         self.check()?;

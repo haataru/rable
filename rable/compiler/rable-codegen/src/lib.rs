@@ -135,7 +135,8 @@ pub use o0::typed_mutation_model::{
     target_arch = "x86_64"
 ))]
 pub use o0::typed_text_model::{
-    OwnO0TypedTextHistory, OwnO0TypedTextModelReport, OwnO0TypedTextOutcome,
+    OwnO0TypedTextHistory, OwnO0TypedTextLinkedArtifact, OwnO0TypedTextModelReport,
+    OwnO0TypedTextOutcome, compile_experimental_own_typed_text_linked,
     validate_experimental_own_typed_text_model,
 };
 #[cfg(all(
