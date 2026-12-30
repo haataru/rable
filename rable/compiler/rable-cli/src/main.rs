@@ -937,11 +937,16 @@ fn dispatch(i: Invocation) -> Result<u8, String> {
         return result;
     }
     // The final implicit allocation dispatcher claims every effectful
-    // source. Only an explicit TypedMutation build selects the distinct
-    // original sequence proof here; the specific file/bulk/scalar claims
+    // source. Explicit TypedMutation and ByteResource builds select their
+    // distinct original proofs here; the specific file/bulk/scalar claims
     // above remain terminal, and all old routes retain their prior order.
     if let (Backend::Own(OwnRoute::TypedMutation), Action::Build(output)) = (i.backend, &i.action) {
         return sequence_module_cli::build_own_typed_mutation(&i.input, output);
+    }
+    // The byte-resource route likewise selects its original sealed resource
+    // proof, but never overrides the more specific implicit claims above.
+    if let (Backend::Own(OwnRoute::ByteResource), Action::Build(output)) = (i.backend, &i.action) {
+        return resource_cli::build_own_byte_resource(&i.input, output);
     }
     if let Some(result) = byte_buffer_cli::dispatch(&i) {
         return result;
@@ -1073,6 +1078,8 @@ fn main() -> ExitCode {
                 print!("{}", backend_cli::HELP);
                 #[cfg(feature = "own-o0-typed-mutation-experimental")]
                 print!("{}", backend_cli::TYPED_MUTATION_HELP);
+                #[cfg(feature = "own-o0-resource-experimental")]
+                print!("{}", backend_cli::BYTE_RESOURCE_HELP);
             }
             #[cfg(not(feature = "legacy-cranelift"))]
             if text == HELP || text.starts_with("Usage: rable build FILE.rb ") {

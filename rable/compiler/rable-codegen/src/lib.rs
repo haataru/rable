@@ -63,6 +63,12 @@ pub use o0::experimental_object::{
     OwnO0ObjectArtifact, OwnO0ObjectRoute, compile_experimental_own_o0_object,
 };
 #[cfg(all(
+    feature = "own-o0-resource-model",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::experimental_publish::publish_experimental_own_byte_resource_linked;
+#[cfg(all(
     feature = "own-o0-typed-mutation-model",
     target_os = "linux",
     target_arch = "x86_64"

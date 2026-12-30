@@ -63,6 +63,20 @@ pub fn publish_experimental_own_typed_mutation_linked(
         artifact.check_binding(proof, route)
     })
 }
+/// Explicit finite model-only publication for the original sealed bounded byte
+/// resource graph, not the general resource profile or native readiness.
+/// Recheck the same graph, retained runtime, independent readback and all
+/// modeled histories before staging and immediately before atomic no-clobber
+/// publication. The existing own O0 0755-with-umask policy is used, not a
+/// promise of legacy resource mode parity. No generated process or fallback.
+#[cfg(feature = "own-o0-resource-model")]
+pub fn publish_experimental_own_byte_resource_linked(
+    artifact: &crate::OwnO0ByteResourceLinkedArtifact<'_, '_, '_>,
+    proof: &rable_logic::PreparedBoundedResourceGraph<'_, '_>,
+    output: &Path,
+) -> Result<(), OwnO0PublishError> {
+    publish_checked(artifact.bytes(), output, || artifact.check_binding(proof))
+}
 // Keep this staging operation private to the typed publication wrappers in
 // this module. Only immutable bytes from an existing proof-bound artifact
 // and that same artifact's exact binding check may enter it. There is no

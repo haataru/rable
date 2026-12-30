@@ -170,3 +170,48 @@ fn normal_linked_byte_resource_artifacts_bind_same_result_different_exact_image_
     assert_ne!(originals[0], originals[1]);
     assert_ne!(histories[0], histories[1]);
 }
+
+#[test]
+fn normal_linked_byte_resource_publication_rechecks_graph_and_never_clobbers() {
+    use rable_codegen::{OwnO0PublishError, publish_experimental_own_byte_resource_linked};
+    use std::{
+        fs,
+        os::unix::fs::{MetadataExt, symlink},
+    };
+    let verified = proof(GRAPH);
+    let plan = prepare_closed_resource_plan(verified.execution_plan().unwrap()).unwrap();
+    let graph = prepare_bounded_resource_graph(&plan).unwrap();
+    let detached = prepare_bounded_resource_graph(&plan).unwrap();
+    let artifact = compile_experimental_own_byte_resource_linked(&graph).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("out");
+    assert!(matches!(
+        publish_experimental_own_byte_resource_linked(&artifact, &detached, &path),
+        Err(OwnO0PublishError::BindingRejected(_))
+    ));
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    publish_experimental_own_byte_resource_linked(&artifact, &graph, &path).unwrap();
+    let meta = fs::symlink_metadata(&path).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), artifact.bytes());
+    assert_eq!(meta.nlink(), 1);
+    assert_eq!(meta.mode() & 0o500, 0o500);
+    assert_eq!(meta.mode() & 0o7022, 0);
+    let missing = dir.path().join("missing");
+    let dangling = dir.path().join("dangling");
+    symlink(&missing, &dangling).unwrap();
+    for target in [&path, &dangling, &missing.join("child")] {
+        assert!(matches!(
+            publish_experimental_own_byte_resource_linked(&artifact, &graph, target),
+            Err(OwnO0PublishError::OutputRejected(_))
+        ));
+    }
+    let after = fs::symlink_metadata(&path).unwrap();
+    assert_eq!(
+        (after.dev(), after.ino(), after.mode()),
+        (meta.dev(), meta.ino(), meta.mode())
+    );
+    assert_eq!(fs::read(&path).unwrap(), artifact.bytes());
+    assert_eq!(fs::read_link(&dangling).unwrap(), missing);
+    assert!(!missing.exists());
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+}
