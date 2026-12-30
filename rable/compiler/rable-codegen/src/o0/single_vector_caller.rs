@@ -678,7 +678,7 @@ pub(crate) fn emit<'a, 'g>(
                 }
                 lower.marker(None)?;
                 lower.load_byte(lower.stage())?;
-                asm(lower.a.epilogue())?;
+                asm(lower.a.explicit_resource_epilogue())?;
             }
         }
     }

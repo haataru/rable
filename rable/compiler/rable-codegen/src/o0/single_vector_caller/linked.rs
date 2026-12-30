@@ -24,8 +24,8 @@ use std::collections::{BTreeMap, BTreeSet};
 type Result<T> = std::result::Result<T, String>;
 type Elf<'a> = ElfFile64<'a, object_reader::Endianness>;
 
-fn primitive(p: P) -> Result<RuntimeImport> {
-    Ok(match p {
+fn primitive(p: P) -> RuntimeImport {
+    match p {
         P::New => RuntimeImport::New,
         P::Cap => RuntimeImport::Cap,
         P::Grow => RuntimeImport::Grow,
@@ -33,8 +33,7 @@ fn primitive(p: P) -> Result<RuntimeImport> {
         P::Len => RuntimeImport::Len,
         P::Read => RuntimeImport::Read,
         P::Release => RuntimeImport::Release,
-        _ => return Err(err("nonordinary Vector import")),
-    })
+    }
 }
 
 struct Catalog {
@@ -48,7 +47,7 @@ impl Catalog {
         let mut imports = BTreeMap::new();
         let mut calls = Vec::new();
         for c in &caller.descriptor().calls {
-            let runtime = primitive(c.operation)?;
+            let runtime = primitive(c.operation);
             let id = runtime.graph_id();
             imports.insert(id, runtime.signature());
             let start = c.offset as usize;
@@ -63,16 +62,13 @@ impl Catalog {
             });
         }
         let required = crate::typed_graph_common::required_primitives(caller.plan)?;
-        if required
-            .into_iter()
-            .map(primitive)
-            .collect::<Result<BTreeSet<_>>>()?
+        if required.into_iter().map(primitive).collect::<BTreeSet<_>>()
             != caller
                 .descriptor()
                 .calls
                 .iter()
                 .map(|c| primitive(c.operation))
-                .collect::<Result<BTreeSet<_>>>()?
+                .collect::<BTreeSet<_>>()
         {
             return Err(err("source primitive catalog changed"));
         }
@@ -198,7 +194,7 @@ fn bind(
         return Err(err("linked caller extent differs"));
     }
     for c in &caller.descriptor().calls {
-        let runtime = primitive(c.operation)?;
+        let runtime = primitive(c.operation);
         let (target, _) = text(&file, runtime.name())?;
         let a = c.offset as usize;
         let next = main
@@ -298,6 +294,53 @@ impl<'a, 'g> Linked<'a, 'g> {
             bind(&self.caller, &self.runtime, &body)
                 .unwrap_err()
                 .contains("exact linked source caller")
+        );
+        // Replace the exact stack deallocation immediate in every original
+        // return block. The independent resource observer must also reject it
+        // even if the caller's separate byte binding is deliberately omitted.
+        let mut close = vec![0x48, 0x81, 0xc4];
+        close.extend(self.descriptor().frame_size.to_le_bytes());
+        close.extend([0x48, 0x89, 0xec, 0x5d, 0xc3]);
+        let sites = self
+            .caller
+            .text()
+            .windows(close.len())
+            .enumerate()
+            .filter_map(|(i, b)| (b == close).then_some(i))
+            .collect::<Vec<_>>();
+        let source_returns = self
+            .caller
+            .plan
+            .schedule()
+            .iter()
+            .filter(|&&id| {
+                matches!(
+                    self.caller.plan.graph().blocks()[id].exit,
+                    rable_logic::ByteSequenceExit::Return(_)
+                )
+            })
+            .count();
+        assert_eq!(sites.len(), source_returns);
+        assert!(source_returns > 0);
+        let mut wrong_close = image.clone();
+        for site in sites {
+            wrong_close[pos + site + 3] ^= 8;
+        }
+        assert!(
+            bind(&self.caller, &self.runtime, &wrong_close)
+                .unwrap_err()
+                .contains("exact linked source caller")
+        );
+        let schedule = vec![A::Available; self.caller.plan.max_growth_responses()];
+        assert!(
+            rable_semantics::model_closed_typed_graph_elf(
+                &wrong_close,
+                super::super::typed_vector_retained::FUEL,
+                self.descriptor(),
+                &schedule,
+            )
+            .unwrap_err()
+            .contains("resource frame deallocation mismatch")
         );
         let mut wrong_call = image.clone();
         wrong_call[pos + self.descriptor().calls[0].offset as usize + 1] ^= 1;
