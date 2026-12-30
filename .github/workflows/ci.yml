@@ -946,7 +946,33 @@ jobs:
             'o0::stream_model_link::tests::exact_original_repeated_stream13_linked_full_corpus' \
             'o0::stream_model_link::tests::exact_fixed_startup_direct_relocation_arithmetic_rejects_mutations' \
             'o0::stream_model_link::tests::same_held_private_scratch_file_mode_and_bytes_fail_closed' \
-            'o0::stream_model_link::tests::linked_stream_report_artifact_rechecks_exact_proof_image_and_report_binding'
+            'o0::stream_model_link::tests::linked_stream_report_artifact_rechecks_exact_proof_image_and_report_binding' \
+            'o0::stream_source_trace::tests::exact_original_line_limit_and_partial_proposals' \
+            'o0::stream_source_trace::tests::exact_original_ranked_activity_terminal_and_missing_reply' \
+            'o0::stream_source_trace::tests::exact_original_repeated_root_commit_and_rollback' \
+            'o0::stream_stack_watch_plan::tests::exact_original_stream_stackwatch_metadata_and_detached_capture' \
+            'o0::stream_object::tests::actual_et_rel_mutations_fail_before_any_link_or_model' \
+            'o0::stream_object::tests::exact_original_stream13_et_rel_local_symbols_and_independent_readback' \
+            'o0::stream_combined_manifest::tests::detached_or_mutated_exact_companion_manifest_fails_closed' \
+            'o0::stream_combined_manifest::tests::exact_combined_stream13_local_functions_relocations_unlinked_only' \
+            'o0::stream_report_abi::tests::exact_original_nominal_state_and_observer_outgoing_layout' \
+            'o0::stream_report_abi::tests::rollback_and_transport_precedence_full_status_separation' \
+            'o0::stream_report_emit::tests::exact_original_repeated_caller_static_sites_and_frame' \
+            'o0::stream_callback_plan::tests::exact_original_root_lanes_symbols_guards_and_ranked_cfg' \
+            'o0::stream_link_plan::tests::detached_callback_and_actual_call_carriers_fail_closed' \
+            'o0::stream_link_plan::tests::exact_local_definition_and_relocation_manifest_full_source_corpus' \
+            'o0::conditional_copy_project::tests::exact_original_stream_init_only_source_pc_and_detached_proof' \
+            'o0::conditional_copy_project::tests::exact_original_stream_ranked_source_pc_projection_and_rollback' \
+            'o0::copy_call_abi::stream::tests::original_repeated_root_and_internal_wrapper_exact_thirteen_word_stack_packets' \
+            'o0::copy_call_abi::stream::tests::same_packet_geometry_reuses_original_file_fold_without_duplicate_layout' \
+            'o0::copy_lower::selected::stream::tests::exact_original_stream_shared_body_scope_state_array_and_rank' \
+            'o0::file_fold_contract_emit::stream_tests::detached_original_stream_field_path_fails_before_emission' \
+            'o0::file_fold_contract_emit::stream_tests::exact_original_stream_nominal_canonical_and_ordered_complete_requires_diagnostic' \
+            'o0::fold_aggregate_emit::tests::exact_original_eight_state_fold_stack12_full_word_bytes' \
+            'o0::fold_aggregate_emit::tests::exact_original_fold_unlinked_conditional_bodies_and_rank' \
+            'o0::fold_aggregate_emit::tests::exact_original_repeated_stream_eight_state_stack13_and_hidden_return' \
+            'o0::fold_aggregate_emit::tests::exact_original_report_formatter_separate_namespace_and_hidden_lanes' \
+            'o0::fold_aggregate_emit::tests::exact_stream_ranked_conditional_closure_array_and_hidden_transport'
           run_cases own-o0-typed-mutation-model own_o0_typed_mutation_model \
             'normal_library_models_nonfixture_typed_mutation_nominal_peer_and_full_histories' \
             'normal_library_models_nonfixture_mutation_adjacent_element_and_precise_tail_extent' \
