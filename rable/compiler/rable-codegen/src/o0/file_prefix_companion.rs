@@ -664,12 +664,40 @@ impl<'p> Candidate<'p> {
         image: &[u8],
     ) -> R<()> {
         self.check(proof)?;
+        self.bind_linked_image(image)
+    }
+
+    fn bind_linked_image(&self, image: &[u8]) -> R<()> {
         crate::ordinary_text_binding::bind_ordinary_functions(
             self.object(),
             image,
             &self.projection.expected,
             &[SYMBOL.to_owned()].into(),
         )
+    }
+
+    #[cfg(feature = "own-o0-prefix-model")]
+    pub(super) fn prepare_linked_image<'a>(
+        &'a self,
+        proof: &VerifiedFilePrefixComposite,
+    ) -> R<PreparedCompanion<'a, 'p>> {
+        self.check(proof)?;
+        Ok(PreparedCompanion { candidate: self })
+    }
+}
+
+/// A checked borrow of the exact source-bound companion, not a certificate
+/// for any linked image. Every image still receives the independent text and
+/// direct-call relocation audit against the original retained object.
+#[cfg(feature = "own-o0-prefix-model")]
+pub(super) struct PreparedCompanion<'a, 'p> {
+    candidate: &'a Candidate<'p>,
+}
+
+#[cfg(feature = "own-o0-prefix-model")]
+impl PreparedCompanion<'_, '_> {
+    pub(super) fn audit_linked_image(&self, image: &[u8]) -> R<()> {
+        self.candidate.bind_linked_image(image)
     }
 }
 #[cfg(test)]
