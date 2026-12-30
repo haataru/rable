@@ -1,5 +1,5 @@
-//! Private one-function acyclic scalar-payload nominal sums. No changes to
-//! existing Copy, scalar, external/aggregate ABI or public route admission.
+//! Private one-function acyclic nominal tags and scalar-payload sums. No changes to
+//! existing Copy, scalar, external/aggregate ABI or default route selection.
 use super::{
     asm::{Assembler, Condition, FrameLayout, Label, Register},
     word_width::{MathValue, WordKind},
@@ -26,6 +26,32 @@ fn word(t: &Ty) -> Result<WordKind, String> {
     WordKind::from_ty(t).map_err(|why| err(&format!("{why:?}")))
 }
 
+/// Exact original nominal all-unit declaration. Tags are canonical indices,
+/// not language integers; no cast, ordering or arithmetic is admitted.
+fn enum_variants(ty: &Ty) -> Result<&[String], String> {
+    let Ty::Enum { name, variants } = ty else {
+        return Err(err("nominal unit enum expected"));
+    };
+    let identifier = |name: &str| {
+        let mut bytes = name.bytes();
+        bytes
+            .next()
+            .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+            && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    };
+    let mut seen = BTreeSet::new();
+    if !identifier(name)
+        || variants.is_empty()
+        || variants.len() > 16
+        || variants
+            .iter()
+            .any(|name| !identifier(name) || !seen.insert(name))
+    {
+        return Err(err("invalid original nominal unit enum declaration"));
+    }
+    Ok(variants)
+}
+
 #[derive(Clone, Debug)]
 struct Shape<'p> {
     ty: &'p Ty,
@@ -37,7 +63,11 @@ struct Shape<'p> {
 impl<'p> Shape<'p> {
     fn new(ty: &'p Ty) -> Result<Self, String> {
         let Ty::Sum { variants, .. } = ty else {
-            word(ty)?;
+            if matches!(ty, Ty::Enum { .. }) {
+                enum_variants(ty)?;
+            } else {
+                word(ty)?;
+            }
             return Ok(Self {
                 ty,
                 words: 1,
@@ -173,6 +203,7 @@ struct Plan<'p> {
 struct Planner<'p> {
     locals: Vec<Local<'p>>,
     nodes: usize,
+    saw_enum: bool,
 }
 impl<'p> Planner<'p> {
     fn budget(&mut self, depth: usize) -> Result<(), String> {
@@ -194,6 +225,22 @@ impl<'p> Planner<'p> {
             return Err(err("exact original local type differs"));
         }
         Ok(l)
+    }
+    fn enum_operand(&mut self, e: &Expr, depth: usize) -> Result<Scalar, String> {
+        self.budget(depth)?;
+        let variants = enum_variants(&e.ty)?;
+        self.saw_enum = true;
+        match &e.kind {
+            ExprKind::EnumVariant(tag) if *tag < variants.len() => Ok(Scalar::Imm(*tag as u64)),
+            ExprKind::Local(id) => {
+                let l = self.local(*id, &e.ty)?;
+                Ok(Scalar::Load {
+                    root: *id,
+                    slot: l.first,
+                })
+            }
+            _ => Err(err("unsupported original unit enum operand or tag")),
+        }
     }
     fn scalar(&mut self, e: &Expr, depth: usize) -> Result<Scalar, String> {
         self.budget(depth)?;
@@ -262,11 +309,19 @@ impl<'p> Planner<'p> {
             ExprKind::Binary(op, a, b)
                 if matches!(op, BinOp::Eq | BinOp::Ne) && e.ty == Ty::Bool && a.ty == b.ty =>
             {
-                word(&a.ty)?;
+                let (left, right) = if matches!(a.ty, Ty::Enum { .. }) {
+                    (
+                        self.enum_operand(a, depth + 1)?,
+                        self.enum_operand(b, depth + 1)?,
+                    )
+                } else {
+                    word(&a.ty)?;
+                    (self.scalar(a, depth + 1)?, self.scalar(b, depth + 1)?)
+                };
                 Ok(Scalar::Equal {
                     equal: *op == BinOp::Eq,
-                    left: Box::new(self.scalar(a, depth + 1)?),
-                    right: Box::new(self.scalar(b, depth + 1)?),
+                    left: Box::new(left),
+                    right: Box::new(right),
                 })
             }
             _ => Err(err("unsupported stored scalar operation")),
@@ -321,6 +376,8 @@ impl<'p> Planner<'p> {
                 }
                 _ => return Err(err("unsupported sum value")),
             }
+        } else if matches!(shape.ty, Ty::Enum { .. }) {
+            vec![Fill::Word(self.enum_operand(e, 0)?)]
         } else {
             vec![Fill::Word(self.scalar(e, 0)?)]
         };
@@ -374,7 +431,7 @@ fn plan(proof: &VerifiedProgram) -> Result<Plan<'_>, String> {
     let mut local_words = 0usize;
     for l in &f.locals {
         let shape = Shape::new(&l.ty)?;
-        if let Ty::Sum { name, .. } = shape.ty
+        if let Ty::Sum { name, .. } | Ty::Enum { name, .. } = shape.ty
             && names
                 .insert(name, shape.ty)
                 .is_some_and(|old| old != shape.ty)
@@ -390,10 +447,16 @@ fn plan(proof: &VerifiedProgram) -> Result<Plan<'_>, String> {
             .filter(|&n| n <= LIMIT)
             .ok_or_else(|| err("local bank bound"))?;
     }
-    if !locals.iter().any(|l| l.shape.is_sum()) {
-        return Err(err("no nominal sum source"));
-    }
-    let mut p = Planner { locals, nodes: 0 };
+    // The original verifier scans nominal identity of ALL occurrences,
+    // including constructor-only literals, contracts and dead blocks.
+    let has_nominal_local = locals
+        .iter()
+        .any(|l| l.shape.is_sum() || matches!(l.shape.ty, Ty::Enum { .. }));
+    let mut p = Planner {
+        locals,
+        nodes: 0,
+        saw_enum: false,
+    };
     let mut blocks = vec![];
     let mut ids = BTreeSet::new();
     let mut statement_count = 0usize;
@@ -450,6 +513,9 @@ fn plan(proof: &VerifiedProgram) -> Result<Plan<'_>, String> {
         } else {
             Block { stages, tail }
         });
+    }
+    if !has_nominal_local && !p.saw_enum {
+        return Err(err("no nominal sum or unit enum source"));
     }
     if matches!(blocks[f.entry].tail, CopyMachineTail::Dead) {
         return Err(err("dead root"));
@@ -798,6 +864,13 @@ fn flatten(v: &Value, t: &Ty) -> Result<Vec<u64>, String> {
             }
             return Ok(out);
         }
+        (Value::Enum { name, variant }, Ty::Enum { name: original, .. }) if name == original => {
+            enum_variants(t)?
+                .iter()
+                .position(|v| v == variant)
+                .ok_or_else(|| err("independent original unit enum variant absent"))?
+                as u64
+        }
         (Value::I8(v), Ty::I8) => *v as u64,
         (Value::I16(v), Ty::I16) => *v as u64,
         (Value::I32(v), Ty::I32) => *v as u64,
@@ -823,7 +896,11 @@ fn frame(f: &Function, values: &[Option<Value>]) -> Result<Vec<Option<u64>>, Str
             let count = if let Ty::Sum { variants, .. } = &l.ty {
                 1 + variants.iter().map(|(_, f)| f.len()).sum::<usize>()
             } else {
-                word(&l.ty)?;
+                if matches!(l.ty, Ty::Enum { .. }) {
+                    enum_variants(&l.ty)?;
+                } else {
+                    word(&l.ty)?;
+                }
                 1
             };
             out.extend(std::iter::repeat_n(None, count));
@@ -841,6 +918,17 @@ fn observe(
         return Err(err("original emission binding differs"));
     }
     let actual = model_closed_o0_sum_copy_elf(image, FUEL, &e.machine, &e.guards)?;
+    compare_source(proof, &e.sites, &actual)?;
+    Ok(actual)
+}
+fn compare_source(
+    proof: &VerifiedProgram,
+    sites: &[(CopySourceSite, Ty)],
+    actual: &CopyMachineObservation,
+) -> Result<(), String> {
+    let [f] = proof.program().functions.as_slice() else {
+        return Err(err("independent original source closure differs"));
+    };
     let (result, source) = execute_closed_o0_copy(proof.program(), FUEL)?;
     let independent = execute(proof.program(), "main", &[], FUEL);
     if independent != Outcome::Returned(result) || source.len() != actual.events.len() {
@@ -863,14 +951,11 @@ fn observe(
                     after: post,
                 },
             ) => {
-                let (want, ty) = e
-                    .sites
-                    .get(*id)
-                    .ok_or_else(|| err("actual unknown stage"))?;
+                let (want, ty) = sites.get(*id).ok_or_else(|| err("actual unknown stage"))?;
                 if &site != want
-                    || frame(p.f, &before)? != *pre
+                    || frame(f, &before)? != *pre
                     || flatten(&rhs, ty)? != *words
-                    || frame(p.f, &after)? != *post
+                    || frame(f, &after)? != *post
                 {
                     return Err(err(
                         "independent source complete stage/commit lane trace differs",
@@ -880,8 +965,7 @@ fn observe(
             _ => return Err(err("source stage chronology differs")),
         }
     }
-    compare_model_return(&independent, &actual.elf)?;
-    Ok(actual)
+    compare_model_return(&independent, &actual.elf)
 }
 fn candidate(proof: &VerifiedProgram) -> Result<(Emission, Vec<u8>), String> {
     let e = emit(&plan(proof)?)?;
@@ -1027,13 +1111,12 @@ mod tests {
         };
         assert!(nested.sum_layout().is_some());
         assert!(Shape::new(&nested).is_err());
-        assert!(
-            Shape::new(&Ty::Enum {
-                name: "E".into(),
-                variants: vec!["A".into(), "B".into()]
-            })
-            .is_err()
-        );
+        let tag = Ty::Enum {
+            name: "E".into(),
+            variants: vec!["A".into(), "B".into()],
+        };
+        assert_eq!(Shape::new(&tag).unwrap().words, 1);
+        assert!(word(&tag).is_err());
         let p = proof(
             "enum M { Empty, Some(u64) } #[verified] #[total] fn main()->u64 ensures{result==42}{let x:M=M::Some(42);return payload(x,M::Some,0);}",
         );
@@ -1054,5 +1137,233 @@ mod tests {
             .unwrap();
         bad[193 + init.start + 2] ^= 1;
         assert!(model_closed_o0_sum_copy_elf(&bad, FUEL, &e.machine, &e.guards).is_err());
+    }
+    #[test]
+    fn exact_all_unit_enum_ordinal_equality_and_inequality_no_launch() {
+        let names = (0..16)
+            .map(|i| format!("V{i}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        for i in 0..16 {
+            for (op, other, expected) in [
+                ("==", i, true),
+                ("!=", i, false),
+                ("!=", (i + 1) % 16, true),
+                ("==", (i + 1) % 16, false),
+            ] {
+                let p = proof(&format!(
+                    "enum State{{{names}}} #[verified] #[total] fn main()->bool ensures{{result=={expected}}} {{return State::V{i} {op} State::V{other};}}"
+                ));
+                let (e, b) = candidate(&p).unwrap();
+                let actual = observe(&p, &e, &b).unwrap();
+                assert_eq!(actual.elf.exit_arg, u64::from(expected));
+                assert!(e.guards.is_empty()); // no fabricated payload checks
+            }
+        }
+        let p = proof(
+            r#"
+enum State{Idle,Ready,Done}
+enum Other{Idle,Ready,Done}
+#[verified] #[total] fn main()->i32 ensures{result==-301} {
+ let mut a:State=State::Idle;
+ let previous:State=a;
+ a=State::Done;
+ let separate:Other=Other::Ready;
+ if previous!=State::Idle {return 1;}
+ if separate!=Other::Ready {return 2;}
+ match a {
+ State::Idle=>{return 0;},
+ State::Ready=>{return 3;},
+ State::Done=>{return -301;},
+ }
+}
+"#,
+        );
+        let (e, b) = candidate(&p).unwrap();
+        let actual = observe(&p, &e, &b).unwrap();
+        assert_eq!(actual.elf.exit_arg, (-301i64) as u64);
+        assert!(
+            actual
+                .events
+                .iter()
+                .any(|a| matches!(a, CopyMachineEvent::Stage { rhs, .. } if rhs == &[2]))
+        );
+        assert!(e.guards.is_empty());
+    }
+
+    #[test]
+    fn exact_unit_enum_nominal_malformed_and_paired_tag_mutation_no_launch() {
+        let tag = Ty::Enum {
+            name: "State".into(),
+            variants: vec!["Idle".into(), "Ready".into(), "Done".into()],
+        };
+        let other = Ty::Enum {
+            name: "Other".into(),
+            variants: vec!["Idle".into(), "Ready".into(), "Done".into()],
+        };
+        for malformed in [
+            Ty::Enum {
+                name: "Empty".into(),
+                variants: vec![],
+            },
+            Ty::Enum {
+                name: "Dup".into(),
+                variants: vec!["A".into(), "A".into()],
+            },
+            Ty::Enum {
+                name: "Bad".into(),
+                variants: vec!["bad-name".into()],
+            },
+            Ty::Enum {
+                name: "Big".into(),
+                variants: (0..17).map(|i| format!("V{i}")).collect(),
+            },
+        ] {
+            assert!(Shape::new(&malformed).is_err());
+        }
+        let mut planner = Planner {
+            locals: vec![],
+            nodes: 0,
+            saw_enum: false,
+        };
+        let variant = |ty: &Ty, tag| Expr {
+            ty: ty.clone(),
+            kind: ExprKind::EnumVariant(tag),
+        };
+        let binary = |op, left, right, ty| Expr {
+            ty,
+            kind: ExprKind::Binary(op, Box::new(left), Box::new(right)),
+        };
+        assert!(planner.enum_operand(&variant(&tag, 3), 0).is_err());
+        assert!(
+            planner
+                .enum_operand(
+                    &Expr {
+                        ty: tag.clone(),
+                        kind: ExprKind::Int(1)
+                    },
+                    0
+                )
+                .is_err()
+        );
+        assert!(
+            planner
+                .scalar(
+                    &binary(BinOp::Eq, variant(&tag, 0), variant(&other, 0), Ty::Bool),
+                    0
+                )
+                .is_err()
+        );
+        assert!(
+            planner
+                .scalar(
+                    &binary(BinOp::Lt, variant(&tag, 0), variant(&tag, 1), Ty::Bool),
+                    0
+                )
+                .is_err()
+        );
+        assert!(
+            planner
+                .scalar(
+                    &binary(BinOp::Add, variant(&tag, 0), variant(&tag, 1), tag.clone()),
+                    0
+                )
+                .is_err()
+        );
+        assert!(
+            planner
+                .scalar(
+                    &Expr {
+                        ty: Ty::U64,
+                        kind: ExprKind::Cast(Box::new(variant(&tag, 1)))
+                    },
+                    0
+                )
+                .is_err()
+        );
+        assert!(
+            flatten(
+                &Value::Enum {
+                    name: "Other".into(),
+                    variant: "Idle".into()
+                },
+                &tag
+            )
+            .is_err()
+        );
+        assert!(
+            flatten(
+                &Value::Enum {
+                    name: "State".into(),
+                    variant: "Absent".into()
+                },
+                &tag
+            )
+            .is_err()
+        );
+
+        let source = r#"
+enum State{Idle,Ready,Done}
+#[verified] #[total] fn main()->u64 ensures{result==42} {
+ let unused:State=State::Ready;
+ if unused==State::Idle {return 1;}
+ let a:State=State::Idle;
+ if a==State::Idle {return 42;} return 0;
+}
+"#;
+        let program = rable_mir::lower(&rable_syntax::parse(source).unwrap()).unwrap();
+        let mut malformed_tag = program.clone();
+        let value = malformed_tag
+            .functions
+            .iter_mut()
+            .flat_map(|f| &mut f.blocks)
+            .flat_map(|b| &mut b.statements)
+            .find_map(|s| match s {
+                Statement::Assign { value, .. }
+                    if matches!(value.kind, ExprKind::EnumVariant(1)) =>
+                {
+                    Some(value)
+                }
+                _ => None,
+            })
+            .unwrap();
+        value.kind = ExprKind::EnumVariant(3);
+        assert!(rable_logic::verify(&malformed_tag).verified.is_none());
+        let mut conflicting = program;
+        let local = conflicting
+            .functions
+            .iter_mut()
+            .flat_map(|f| &mut f.locals)
+            .find(|l| matches!(l.ty, Ty::Enum { .. }))
+            .unwrap();
+        let Ty::Enum { variants, .. } = &mut local.ty else {
+            unreachable!()
+        };
+        variants.swap(0, 1);
+        assert!(rable_logic::verify(&conflicting).verified.is_none());
+
+        let p = proof(source);
+        let (e, image) = candidate(&p).unwrap();
+        observe(&p, &e, &image).unwrap();
+        let mut changed_plan = e.machine.clone();
+        let init = changed_plan
+            .blocks
+            .iter_mut()
+            .flat_map(|b| &mut b.stages)
+            .flat_map(|s| &mut s.fills)
+            .find(|f| f.kind == CopyMachineFillKind::Immediate(1))
+            .unwrap();
+        let mut changed = image.clone();
+        assert_eq!(changed[193 + init.start + 2], 1);
+        changed[193 + init.start + 2] = 2;
+        assert!(model_closed_o0_sum_copy_elf(&changed, FUEL, &e.machine, &e.guards).is_err());
+        init.kind = CopyMachineFillKind::Immediate(2);
+        // Paired machine byte+descriptor mutation still returns the same
+        // scalar. The original independent source trace must reject it.
+        let wrong = model_closed_o0_sum_copy_elf(&changed, FUEL, &changed_plan, &e.guards).unwrap();
+        assert_eq!(wrong.elf.exit_arg, 42);
+        assert!(compare_source(&p, &e.sites, &wrong).is_err());
+        let reordered = proof(&source.replace("Idle,Ready,Done", "Idle,Done,Ready"));
+        assert!(observe(&reordered, &e, &image).is_err());
     }
 }

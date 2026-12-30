@@ -2774,6 +2774,147 @@ jobs:
             cargo +1.100.1 test --locked --target "$target" -p rable-codegen --no-default-features --features own-o0-typed-append-model --lib "$case" -- --exact --test-threads=1
           done
 
+  compiler_own_unit_enum:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    defaults: *rable_defaults
+    env: *rable_env
+    steps:
+      - uses: actions/checkout@v4
+      - *install_host
+      - *install_z3
+      - name: Require exact nominal enum and existing model-only aggregate boundaries
+        run: |
+          set -euo pipefail
+          target=x86_64-unknown-linux-gnu
+          own=own-o0-experimental
+          joint=own-o0-experimental,own-o0-effects-experimental
+          # Match the pinned legacy graph; the explicit backend never introduces
+          # Cranelift into either normal/build dependency graph.
+          default=$(cargo +1.100.1 tree --locked -p rable-codegen --target "$target" -e normal,build --prefix none --format '{p}')
+          for crate in cranelift-codegen cranelift-frontend cranelift-module cranelift-object; do
+            grep -E "^${crate} v0\\.116\\.1([[:space:]]|$)" <<< "$default"
+          done
+          for feat in "$own" "$joint"; do
+            graph=$(cargo +1.100.1 tree --locked -p rable-codegen --target "$target" -e normal,build --no-default-features --features "$feat" --prefix none --format '{p}')
+            if grep -E '^cranelift-' <<< "$graph"; then exit 1; fi
+            grep -E '^rable-codegen v' <<< "$graph"
+            cargo +1.100.1 check --locked --target "$target" -p rable-codegen --lib --no-default-features --features "$feat"
+            cargo +1.100.1 clippy --locked --target "$target" -p rable-codegen --all-targets --no-default-features --features "$feat" -- -D warnings
+            for integration in own_o0_feature own_o0_experimental_object; do
+              count=8
+              if [[ "$integration" == own_o0_experimental_object ]]; then count=5; fi
+              cargo +1.100.1 test --locked --target "$target" -p rable-codegen --no-default-features --features "$feat" --test "$integration" -- --list | grep -Fx "$count tests, 0 benchmarks"
+              cargo +1.100.1 test --locked --target "$target" -p rable-codegen --no-default-features --features "$feat" --test "$integration" -- --ignored --list | grep -Fx '0 tests, 0 benchmarks'
+              cargo +1.100.1 test --locked --target "$target" -p rable-codegen --no-default-features --features "$feat" --test "$integration" -- --test-threads=1
+            done
+          done
+          # Only compiler/model checks named in the exact accepted Enum gate.
+          run_exact() {
+            local package=$1 feat=$2 integration=$3
+            shift 3
+            local opts=() args=()
+            if [[ -n "$feat" ]]; then opts=(--no-default-features --features "$feat"); fi
+            if [[ "$integration" == lib ]]; then args=(--lib); else args=(--test "$integration"); fi
+            local listed ignored case
+            listed=$(cargo +1.100.1 test --locked --target "$target" -p "$package" "${opts[@]}" "${args[@]}" -- --list)
+            ignored=$(cargo +1.100.1 test --locked --target "$target" -p "$package" "${opts[@]}" "${args[@]}" -- --ignored --list)
+            for case in "$@"; do
+              [[ $(grep -Fxc "$case: test" <<< "$listed") == 1 ]]
+              [[ $(grep -Fxc "$case: test" <<< "$ignored" || true) == 0 ]]
+              cargo +1.100.1 test --locked --target "$target" -p "$package" "${opts[@]}" "${args[@]}" -- "$case" --exact --test-threads=1
+            done
+          }
+          run_exact rable-codegen "$joint" lib \
+            'o0::sum_copy::tests::exact_all_unit_enum_ordinal_equality_and_inequality_no_launch' \
+            'o0::sum_copy::tests::exact_unit_enum_nominal_malformed_and_paired_tag_mutation_no_launch' \
+            'o0::sum_copy::tests::exact_scalar_payload_sum_copy_retag_match_and_full_stage_model' \
+            'o0::sum_copy::tests::exact_all_inactive_lanes_and_distinct_equal_extent_nominals' \
+            'o0::sum_copy::tests::exact_original_layout_distinct_variant_regions_and_unsupported_shapes' \
+            'o0::copy_lower::tests::nominal_record_snapshots_have_complete_disjoint_stage_before_commit' \
+            'o0::copy_lower::tests::constant_array_read_and_store_keep_exact_bound_and_relative_projection' \
+            'o0::copy_lower::tests::materialized_projection_feeds_exact_checked_scalar_expression' \
+            'o0::copy_lower::tests::empty_array_requires_nominal_initialization_but_no_stage_lane' \
+            'o0::copy_lower::tests::same_leaf_kind_wrong_nominal_path_and_missing_stage_write_rejected' \
+            'o0::copy_lower::tests::detached_bound_site_and_duplicate_stage_lane_do_not_validate' \
+            'o0::copy_lower::tests::nested_record_array_path_retains_field_element_and_complete_record' \
+            'o0::copy_lower::tests::no_dynamic_indices_even_when_proved_and_no_plain_scalar_fallback' \
+            'o0::copy_emit::tests::exact_record_copy_and_nested_partial_commit_use_separate_stage' \
+            'o0::copy_emit::tests::exact_constant_array_projection_checks_and_self_copy_snapshot' \
+            'o0::copy_emit::tests::shared_scalar_width_emission_uses_exact_separate_scratch_bank' \
+            'o0::copy_emit::tests::empty_copy_and_len_preserve_nominal_source_without_access' \
+            'o0::copy_emit::tests::no_dynamic_index_or_scalar_fallback_to_copy_emission' \
+            'o0::copy_validate::tests::actual_copy_full_stage_trace_original_and_old_backend' \
+            'o0::copy_validate::tests::same_result_wrong_projection_lane_and_empty_metadata_rejected' \
+            'o0::copy_lower::dynamic::tests::dynamic_same_root_read_then_write_has_complete_staged_value_and_all_arms' \
+            'o0::copy_lower::dynamic::tests::signed_nested_record_arrays_have_exact_nominal_stride_and_relative_paths' \
+            'o0::copy_lower::dynamic::tests::changed_index_guard_and_same_layout_wrong_arm_are_rejected' \
+            'o0::copy_lower::dynamic::tests::dynamic_read_needs_both_index_and_complete_array_initialized' \
+            'o0::copy_lower::dynamic::tests::already_proved_other_check_kind_does_not_authorize_dynamic_index' \
+            'o0::copy_lower::dynamic::tests::fixed_route_unchanged_and_negative_index_not_proved' \
+            'o0::copy_emit::dynamic::tests::exact_dynamic_same_root_read_write_is_snapshotted_before_selection' \
+            'o0::copy_emit::dynamic::tests::signed_nested_record_array_preserves_nominal_stride_and_suffix' \
+            'o0::copy_emit::dynamic::tests::fixed_route_stays_separate_and_wrong_dynamic_guard_rejected' \
+            'o0::copy_validate::dynamic::tests::actual_dynamic_copy_full_original_selected_lane_trace_and_old_backend' \
+            'o0::copy_validate::dynamic::tests::same_result_wrong_dynamic_arm_and_upper_guard_rejected' \
+            'o0::copy_abi::tests::exact_record_array_offsets_and_nominal_words' \
+            'o0::copy_abi::tests::equal_width_nominal_types_never_interchange' \
+            'o0::copy_abi::tests::frame_banks_exact_descending_lanes_and_zero_extent' \
+            'o0::copy_abi::tests::layout_is_only_bound_proof_metadata' \
+            'o0::copy_call_abi::tests::exact_hidden_result_and_named_argument_transport' \
+            'o0::copy_call_abi::tests::exact_thirty_two_words_and_empty_hidden_result' \
+            'o0::copy_call_abi::tests::nominal_graph_and_scalar_result_fail_closed' \
+            'o0::copy_call_abi::tests::exact_sealed_source_identity_not_emission_admission' \
+            'o0::copy_call_abi::tests::real_verified_aggregate_source_is_bound_without_emitting' \
+            'o0::asm::copy_stack::tests::exact_descending_word_projection_and_single_lane_cell_geometry' \
+            'o0::asm::copy_stack::tests::exact_raw_cell_encodings_and_no_cross_lane_widening' \
+            'o0::asm::copy_stack::tests::exact_fixed_disjoint_word_copy_and_zero_without_neighbor_writes' \
+            'o0::asm::copy_stack::tests::rejects_overlap_length_layout_and_text_limit_without_partial_emission' \
+            'o0::copy_artifact::private_copy_artifact_keeps_full_original_stage_binding_no_launch' \
+            'o0::fixed_shared_array::exact_original_fixed_shared_ascending_owner_and_repeated_peer_reads' \
+            'o0::fixed_shared_array::exact_twenty_cell_copy_owner_bool_and_narrow_capability_bounds' \
+            'o0::fixed_shared_array::existing_reference_policy_does_not_authorize_other_leaf_or_source_identity' \
+            'o0::fixed_exclusive_array::tests::exact_old_scalar_write_and_repeated_distinct_owner_chronology' \
+            'o0::fixed_exclusive_array::tests::same_old_return_wrong_store_and_source_owner_rejected' \
+            'o0::fixed_exclusive_array::tests::original_valid_read_only_dynamic_and_two_write_shapes_remain_unadmitted' \
+            'o0::copy_lower::selected::tests::exact_original_raw_echo_selected_body_hidden_return_and_field_cast' \
+            'o0::copy_lower::selected::tests::original_line_exit_scalar_helpers_use_same_selected_body_plan' \
+            'o0::copy_lower::selected::tests::selected_wrong_argument_order_and_narrowing_refused' \
+            'o0::copy_lower::selected::fold::tests::original_fold_all_bodies_exact_payload_rank_and_stack' \
+            'o0::copy_lower::selected::fold::tests::separate_report_scoped_aggregate_and_source_call_witnesses' \
+            'o0::copy_lower::selected::stream::tests::exact_original_stream_shared_body_scope_state_array_and_rank' \
+            'o0::copy_call_abi::stream::tests::original_repeated_root_and_internal_wrapper_exact_thirteen_word_stack_packets' \
+            'o0::copy_call_abi::stream::tests::same_packet_geometry_reuses_original_file_fold_without_duplicate_layout' \
+            'o0::backend::tests::fixed_copy_is_explicit_and_retains_independent_original_stage_validation' \
+            'o0::backend::tests::dynamic_copy_and_wide_direct_keep_distinct_private_validated_modes' \
+            'o0::copy_fixed_smoke::fixed_copy_complete_retained_data_preflight_no_launch' \
+            'o0::dynamic_copy_fixed_smoke::fixed_dynamic_copy_complete_retained_data_preflight_no_launch'
+          run_exact rable-codegen "" lib \
+            'tests::rejects_malformed_enum_shapes_tags_scalar_operations_and_nominal_mixing' \
+            'tests::enum_helper_abi_is_one_word_without_allowing_aggregate_nesting'
+          run_exact rable-mir "" enums \
+            'nominal_tags_and_exact_equality' \
+            'match_scrutinee_once_source_order_and_final_guard' \
+            'enum_helpers_contracts_and_abi' \
+            'invalid_enum_declarations_and_nesting_rejected'
+          run_exact rable-logic "" unit_enums \
+            'full_match_proves_exhaustive_last_arm_from_domain' \
+            'singleton_and_16_variants_have_exact_domains' \
+            'enum_helper_result_and_old_are_nominal_symbolic_values' \
+            'malformed_enum_tags_and_layouts_even_in_dead_mir_are_rejected' \
+            'enum_arithmetic_cast_and_wrong_nominal_equality_are_not_admitted' \
+            'distinct_nominal_enums_do_not_share_call_abi_type' \
+            'enum_result_fresh_symbols_and_loop_entry_obey_exact_tag_domain' \
+            'ill_typed_enum_guard_cannot_be_forged_in_dead_branch'
+          run_exact rable-semantics "" reference \
+            'enum_value_cells_and_call_contracts_preserve_nominal_state' \
+            'enum_layouts_and_literal_tag_range_are_checked_before_execution' \
+            'non_nominal_integer_and_aggregate_use_of_enums_is_rejected'
+          cargo +1.100.1 clippy --locked --target "$target" -p rable-codegen --all-targets -- -D warnings
+          cargo +1.100.1 clippy --locked --target "$target" -p rable-codegen --all-targets --features "$joint" -- -D warnings
+          cargo +1.100.1 build --locked --target "$target" -p rable-codegen --lib --release --no-default-features --features "$joint"
+          cargo +1.100.1 fmt --all -- --check
+
   # Preserve the existing required-check name. No failed, cancelled or skipped
   # predecessor (including either standalone matrix member) counts as success.
   verify:
@@ -2801,6 +2942,7 @@ jobs:
       - compiler_own_only_set_cli
       - compiler_own_profile_parity
       - compiler_own_text_profile_parity
+      - compiler_own_unit_enum
       - compiler_codegen_stream_corpus
       - integration_memory
       - integration_collections
@@ -2837,6 +2979,7 @@ jobs:
           OWN_ONLY_MAP_CLI: ${{ needs.compiler_own_only_map_cli.result }}
           OWN_ONLY_TEXT_CLI: ${{ needs.compiler_own_only_text_cli.result }}
           OWN_ONLY_SET_CLI: ${{ needs.compiler_own_only_set_cli.result }}
+          OWN_UNIT_ENUM: ${{ needs.compiler_own_unit_enum.result }}
           OWN_TEXT_PROFILE_PARITY: ${{ needs.compiler_own_text_profile_parity.result }}
           OWN_PROFILE_PARITY: ${{ needs.compiler_own_profile_parity.result }}
           CODEGEN_STREAM_CORPUS: ${{ needs.compiler_codegen_stream_corpus.result }}
@@ -2854,7 +2997,7 @@ jobs:
           LEAN_OWN_O0_BRIDGES: ${{ needs.lean_own_o0_bridges.result }}
         run: |
           failed=0
-          for job in STANDALONE COMPILER COMPILER_TESTS COMPILER_LOGIC_PROOFS COMPILER_ASSOCIATIVE_MODELS CLI_TESTS CODEGEN_TESTS CODEGEN_PROOF_CORPUS CODEGEN_BOOTSTRAP_CORPUS OWN_O0_EXPERIMENTAL OWN_O0_LINKED_MODELS OWN_O0_LINKED_MODELS_JOINT OWN_O0_PREFIX_RUNTIME OWN_O0_NO_CRANELIFT OWN_ONLY_CLI OWN_ONLY_RESOURCE_CLI OWN_ONLY_MAP_CLI OWN_ONLY_TEXT_CLI OWN_ONLY_SET_CLI OWN_PROFILE_PARITY OWN_TEXT_PROFILE_PARITY CODEGEN_STREAM_CORPUS MEMORY COLLECTIONS TEXT APPLICATION LINE_STDIO LINE_OUTPUT_FIELDS LINE_REPORT TEMPERATURE_STREAM_STEP STREAM_REFERENCE STREAM_REPORT LEAN LEAN_OWN_O0_BRIDGES; do
+          for job in STANDALONE COMPILER COMPILER_TESTS COMPILER_LOGIC_PROOFS COMPILER_ASSOCIATIVE_MODELS CLI_TESTS CODEGEN_TESTS CODEGEN_PROOF_CORPUS CODEGEN_BOOTSTRAP_CORPUS OWN_O0_EXPERIMENTAL OWN_O0_LINKED_MODELS OWN_O0_LINKED_MODELS_JOINT OWN_O0_PREFIX_RUNTIME OWN_O0_NO_CRANELIFT OWN_ONLY_CLI OWN_ONLY_RESOURCE_CLI OWN_ONLY_MAP_CLI OWN_ONLY_TEXT_CLI OWN_ONLY_SET_CLI OWN_PROFILE_PARITY OWN_TEXT_PROFILE_PARITY OWN_UNIT_ENUM CODEGEN_STREAM_CORPUS MEMORY COLLECTIONS TEXT APPLICATION LINE_STDIO LINE_OUTPUT_FIELDS LINE_REPORT TEMPERATURE_STREAM_STEP STREAM_REFERENCE STREAM_REPORT LEAN LEAN_OWN_O0_BRIDGES; do
             result="${!job}"
             printf '%s: %s\n' "$job" "$result"
             if [[ "$result" != success ]]; then
