@@ -51,6 +51,8 @@ struct Candidate<'p> {
     caller: CallerPart<'p>,
     #[cfg(feature = "own-o0-prefix-model")]
     helper: CheckedCompanion<'p>,
+    #[cfg(all(test, feature = "own-o0-prefix-model"))]
+    runtime: Vec<u8>,
 }
 impl<'p> Candidate<'p> {
     fn new(proof: &'p VerifiedFilePrefixComposite) -> R<Self> {
@@ -100,6 +102,8 @@ impl<'p> Candidate<'p> {
             caller,
             #[cfg(feature = "own-o0-prefix-model")]
             helper,
+            #[cfg(all(test, feature = "own-o0-prefix-model"))]
+            runtime,
         };
         result.check_bytes()?;
         Ok(result)
@@ -831,6 +835,9 @@ fn verify(proof: &VerifiedFilePrefixComposite) -> R<Accounting> {
     Ok(report.accounting)
 }
 
+#[cfg(all(test, feature = "own-o0-prefix-model"))]
+#[path = "file_prefix_own_runtime_metadata.rs"]
+mod runtime_metadata;
 #[cfg(test)]
 #[path = "file_prefix_own_smoke.rs"]
 mod smoke;
