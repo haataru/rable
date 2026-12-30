@@ -980,7 +980,9 @@ fn exact_original_ordinary_stack32_machine_fresh_full_packet_and_hidden_chronolo
     assert!(
         matches!(actual.ordinary.events.first(),Some(Actual::Enter{id:0,function,..}) if *function==plan.root)
     );
-    for chunk in actual.stack_words.chunks_exact(26) {
+    let (chunks, remainder) = actual.stack_words.as_chunks::<26>();
+    assert!(remainder.is_empty());
+    for chunk in chunks {
         assert_eq!(
             chunk.iter().map(|x| x.ordinal).collect::<Vec<_>>(),
             (6..32).collect::<Vec<_>>()
