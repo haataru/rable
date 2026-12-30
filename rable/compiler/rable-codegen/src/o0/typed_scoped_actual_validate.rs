@@ -56,6 +56,9 @@ struct Ready {
     histories: usize,
 }
 type ResultOf<T> = Result<T, String>;
+fn err(s: &str) -> String {
+    format!("own O0 scoped model: {s}")
+}
 fn image(candidate: &Candidate<'_, '_>) -> ResultOf<Image> {
     let runtime = crate::buffer_link::compile_buffer_runtime(false, false)?;
     candidate.validate_fixed_runtime(&runtime)?;

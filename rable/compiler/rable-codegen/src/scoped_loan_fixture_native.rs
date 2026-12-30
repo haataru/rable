@@ -7,7 +7,7 @@ use rable_logic::{
 };
 use rable_mir::owned_sequence as owned;
 use rable_semantics::{
-    ResourceFixtureAllocation as A,
+    ResourceFixtureAllocation as A, ScopedMachineObservation,
     owned_sequence_reference::{Incomplete, ModuleCompletion, run_module},
     resource_reference::ReserveResponse as R,
 };
