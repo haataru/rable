@@ -224,6 +224,8 @@ mod selected_copy_callback;
 mod selected_copy_emit;
 #[cfg(test)]
 mod shared_slice;
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+pub(crate) mod single_vector_caller;
 #[cfg(any(test, feature = "own-o0-stream-report-model"))]
 mod stream_callback_plan;
 #[cfg(any(test, feature = "own-o0-stream-report-model"))]

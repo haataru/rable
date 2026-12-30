@@ -825,3 +825,100 @@ fn production_native_typed_nominal_build_publishes_only_after_exact_gate() {
 fn production_native_typed_zero_build_publishes_only_after_exact_gate() {
     published_typed_fixture(ZERO_ONLY, 0, 83);
 }
+
+#[test]
+fn private_original_single_vector_caller_captures_fixed_source_roles_calls_and_markers() {
+    use crate::o0::single_vector_caller::emit;
+
+    for (text, k) in [(SCALARS, 2), (NOMINALS, 3), (ZERO_ONLY, 0)] {
+        let module = lower(text);
+        let proof = verify_sequence_module(&module).unwrap();
+        let typed = prepare_native_sequence_layout(&proof).unwrap();
+        let graph = lower_byte_sequence_graph(&typed).unwrap();
+        let plan = prepare_typed_machine_layout(&graph).unwrap();
+        assert_eq!(plan.max_growth_responses(), k);
+        let own = emit(&proof, &plan).unwrap();
+        let descriptor = own.descriptor();
+        assert_descriptor(&plan, descriptor);
+        own.check_capture(own.text(), descriptor).unwrap();
+        // Static semantic tags, not byte addresses, agree with the original
+        // legacy fixture. The old retained image alone is CPU-replayed below.
+        let legacy = prepare_model_fixture(&plan).unwrap();
+        let logical_calls = |frame: &TypedGraphFixtureFrame| {
+            frame
+                .calls
+                .iter()
+                .map(|c| {
+                    (
+                        c.block,
+                        c.instruction,
+                        c.ordinal,
+                        c.operation,
+                        c.owner,
+                        c.lane,
+                    )
+                })
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        let logical_markers = |frame: &TypedGraphFixtureFrame| {
+            frame
+                .markers
+                .iter()
+                .map(|m| (m.block, m.instruction, m.value))
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        assert_eq!(logical_calls(descriptor), logical_calls(&legacy.frame));
+        assert_eq!(logical_markers(descriptor), logical_markers(&legacy.frame));
+        assert_eq!(descriptor.owners, legacy.frame.owners);
+        assert_eq!(descriptor.copies, legacy.frame.copies);
+        assert_eq!(descriptor.shapes, legacy.frame.shapes);
+        assert_eq!(descriptor.slot_words, legacy.frame.slot_words);
+        assert_eq!(descriptor.marker_slot, legacy.frame.marker_slot);
+        let histories =
+            compare_all(&plan, &legacy.frame, |schedule| legacy.observe(schedule)).unwrap();
+        assert_eq!(histories.len(), 1 << k);
+        legacy.check_bytes().unwrap();
+    }
+}
+
+#[test]
+fn private_original_single_vector_caller_rejects_detached_proof_and_paired_evidence() {
+    use crate::o0::single_vector_caller::emit;
+    let module = lower(SCALARS);
+    let proof = verify_sequence_module(&module).unwrap();
+    let detached = verify_sequence_module(&module).unwrap();
+    let typed = prepare_native_sequence_layout(&proof).unwrap();
+    let graph = lower_byte_sequence_graph(&typed).unwrap();
+    let plan = prepare_typed_machine_layout(&graph).unwrap();
+    assert!(emit(&detached, &plan).is_err());
+    let caller = emit(&proof, &plan).unwrap();
+    let mut descriptor = caller.descriptor().clone();
+    let mut text = caller.text().to_vec();
+    let at = descriptor.calls[0].offset as usize;
+    text[at + 1] = 1;
+    descriptor.calls[0].operation = P::Release;
+    assert!(caller.check_capture(&text, &descriptor).is_err());
+    let mut descriptor = caller.descriptor().clone();
+    let mut text = caller.text().to_vec();
+    let at = descriptor.markers[0].start as usize;
+    text[at - 8] ^= 1;
+    descriptor.markers[0].value ^= 1;
+    assert!(caller.check_capture(&text, &descriptor).is_err());
+    let mut descriptor = caller.descriptor().clone();
+    descriptor.owners[0].slot += 1;
+    assert!(caller.check_capture(caller.text(), &descriptor).is_err());
+    let peer = lower(ZERO_ONLY);
+    let peer_proof = verify_sequence_module(&peer).unwrap();
+    let peer_typed = prepare_native_sequence_layout(&peer_proof).unwrap();
+    let peer_graph = lower_byte_sequence_graph(&peer_typed).unwrap();
+    let peer_plan = prepare_typed_machine_layout(&peer_graph).unwrap();
+    let peer_caller = emit(&peer_proof, &peer_plan).unwrap();
+    assert!(
+        caller
+            .check_capture(peer_caller.text(), peer_caller.descriptor())
+            .is_err()
+    );
+    caller
+        .check_capture(caller.text(), caller.descriptor())
+        .unwrap();
+}
