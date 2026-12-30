@@ -135,6 +135,28 @@ impl Retained {
         })
     }
 
+    /// Consume the original held inode only after an exact independent final
+    /// readback; explicitly finish private-directory cleanup before returning
+    /// model data. Shared legacy and Vector observation APIs are unchanged.
+    #[cfg(feature = "own-o0-scoped-loan-model")]
+    pub(super) fn readback_and_close_scoped(self) -> R<(Vec<u8>, Vec<u8>)> {
+        let readback = self.readback()?;
+        self.check()?;
+        let Self {
+            directory,
+            directory_file,
+            file,
+            bytes,
+            ..
+        } = self;
+        drop(file);
+        drop(directory_file);
+        directory
+            .close()
+            .map_err(|why| err(&format!("private directory cleanup: {why}")))?;
+        Ok((bytes, readback))
+    }
+
     pub(super) fn observe(
         &self,
         desc: &ComposedTypedFixturePlan,
