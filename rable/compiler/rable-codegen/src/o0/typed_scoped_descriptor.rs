@@ -1,6 +1,6 @@
 //! Exact original own scoped caller descriptor from retained source roles,
 //! actual ET_REL call sites and loan markers. No fixture equality or producer.
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-scoped-original-model"))]
 use super::typed_resource_abi::LoanFormal;
 use super::{
     asm::typed_resource::Target,
@@ -10,7 +10,7 @@ use super::{
     typed_vector_reloc::{offset, phase, runtime, small},
 };
 use rable_logic::PreparedScopedLoanMachineLayout;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-scoped-original-model"))]
 use rable_logic::PreparedScopedPairMachineLayout;
 use rable_mir::owned_sequence::{LoanMode, LocalKind, OwnerFlavor};
 use rable_semantics::{
@@ -18,7 +18,7 @@ use rable_semantics::{
     ComposedTypedMarkerSite, PairMachineCallSite, ScopedMachineAccess, ScopedMachineEdge,
     ScopedMachineHelper, TypedSampleCallSite, TypedSampleCopy, TypedSampleOwner,
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-scoped-original-model"))]
 use rable_semantics::{
     PairMachineAbi, PairMachineEdge, PairMachineFrame, PairMachineHolder, PairMachinePlan,
 };
@@ -34,7 +34,7 @@ fn access(mode: LoanMode) -> ScopedMachineAccess {
         LoanMode::Exclusive => ScopedMachineAccess::Exclusive,
     }
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-scoped-original-model"))]
 fn holder(f: LoanFormal) -> ResultOf<PairMachineHolder> {
     Ok(PairMachineHolder {
         local: small(f.local)?,
@@ -244,7 +244,7 @@ pub(super) fn single(
         edges,
     })
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-scoped-original-model"))]
 pub(super) fn pair(
     candidate: &Candidate<'_, '_>,
     plan: &PreparedScopedPairMachineLayout<'_>,

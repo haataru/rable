@@ -135,6 +135,7 @@ enum Action {
     BuildText(PathBuf),
     BuildOwnText(PathBuf),
     BuildScopedLoan(PathBuf),
+    BuildOwnScopedLoan(PathBuf),
     BuildHeapMap(PathBuf),
     BuildOwnHeapMap(PathBuf),
     BuildHeapSet(PathBuf),
@@ -574,6 +575,7 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<CommandLine, S
                             | BuildProfile::HeapSet
                             | BuildProfile::HeapMap
                             | BuildProfile::Text
+                            | BuildProfile::ScopedLoan
                     )
                 ) => {}
             (true, Some(route)) if profile.is_none() => backend = Backend::Own(route),
@@ -602,9 +604,14 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<CommandLine, S
                     Action::BuildText(output)
                 }
             }
-            Some(BuildProfile::ScopedLoan) => Action::BuildScopedLoan(
-                output.ok_or("build --profile scoped-loan requires -o OUTPUT")?,
-            ),
+            Some(BuildProfile::ScopedLoan) => {
+                let output = output.ok_or("build --profile scoped-loan requires -o OUTPUT")?;
+                if own_backend {
+                    Action::BuildOwnScopedLoan(output)
+                } else {
+                    Action::BuildScopedLoan(output)
+                }
+            }
             Some(BuildProfile::HeapMap) => {
                 let output = output.ok_or("build --profile heap-map requires -o OUTPUT")?;
                 if own_backend {
@@ -1010,6 +1017,9 @@ fn dispatch(i: Invocation) -> Result<u8, String> {
         Action::BuildText(output) => sequence_module_cli::build_text(path, &output),
         Action::BuildOwnText(output) => sequence_module_cli::build_own_text_profile(path, &output),
         Action::BuildScopedLoan(output) => sequence_module_cli::build_scoped_loan(path, &output),
+        Action::BuildOwnScopedLoan(output) => {
+            sequence_module_cli::build_own_scoped_loan(path, &output)
+        }
         Action::BuildHeapMap(output) => heap_map_cli::build(path, &output),
         Action::BuildOwnHeapMap(output) => heap_map_cli::build_own_heap_map_profile(path, &output),
         Action::BuildHeapSet(output) => heap_set_cli::build(path, &output),
@@ -1141,6 +1151,8 @@ fn main() -> ExitCode {
                 print!("{}", backend_cli::TYPED_TEXT_HELP);
                 #[cfg(feature = "own-o0-text-profile-experimental")]
                 print!("{}", backend_cli::TEXT_PROFILE_HELP);
+                #[cfg(feature = "own-o0-scoped-profile-experimental")]
+                print!("{}", backend_cli::SCOPED_PROFILE_HELP);
                 #[cfg(feature = "own-o0-typed-set-experimental")]
                 print!("{}", backend_cli::TYPED_SET8_HELP);
             }

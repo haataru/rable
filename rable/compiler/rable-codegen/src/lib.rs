@@ -231,6 +231,17 @@ pub use o0::typed_scoped_model::{
     validate_experimental_own_scoped_loan_model,
 };
 #[cfg(all(
+    feature = "own-o0-scoped-original-model",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::typed_scoped_original_observe::{
+    OwnO0OriginalScopedHistory, OwnO0OriginalScopedLinkedModel, OwnO0OriginalScopedModelReport,
+    OwnO0OriginalScopedOutcome, OwnO0OriginalScopedPlan,
+    compile_experimental_own_original_scoped_linked_model,
+    prepare_experimental_own_original_scoped_plan, validate_experimental_own_original_scoped_model,
+};
+#[cfg(all(
     feature = "own-o0-typed-text-model",
     target_os = "linux",
     target_arch = "x86_64"
@@ -1740,7 +1751,25 @@ pub use typed_sequence_kernel::build_composed_mixed_mutation_elf;
     target_os = "linux",
     target_arch = "x86_64"
 ))]
-pub use typed_sequence_kernel::{ScopedLoanArtifactReport, build_scoped_loan_elf};
+pub use typed_sequence_kernel::build_scoped_loan_elf;
+#[cfg(all(
+    any(test, feature = "legacy-cranelift", feature = "own-o0-scoped-profile"),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+mod scoped_loan_profile;
+#[cfg(all(
+    feature = "own-o0-scoped-profile",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::experimental_publish::build_own_scoped_loan_profile;
+#[cfg(all(
+    any(test, feature = "legacy-cranelift", feature = "own-o0-scoped-profile"),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use scoped_loan_profile::ScopedLoanArtifactReport;
 #[cfg(all(
     any(test, feature = "legacy-cranelift"),
     target_os = "linux",
@@ -1906,7 +1935,8 @@ pub use heap_map_profile_report::HeapMapArtifactReport;
     any(
         test,
         feature = "legacy-cranelift",
-        feature = "own-o0-heap-map-profile"
+        feature = "own-o0-heap-map-profile",
+        feature = "own-o0-scoped-profile"
     ),
     target_os = "linux",
     target_arch = "x86_64"

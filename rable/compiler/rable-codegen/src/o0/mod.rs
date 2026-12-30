@@ -283,6 +283,11 @@ mod typed_scoped_actual_validate;
 mod typed_scoped_descriptor;
 #[cfg(feature = "own-o0-scoped-loan-model")]
 pub(super) mod typed_scoped_model;
+#[cfg(any(
+    all(test, feature = "own-o0-scoped-loan-model"),
+    feature = "own-o0-scoped-original-model"
+))]
+pub(super) mod typed_scoped_original_observe;
 #[cfg(feature = "own-o0-typed-sequence-profile-model")]
 pub(super) mod typed_sequence_profile_model;
 #[cfg(all(test, feature = "own-o0-typed-mutation-model"))]

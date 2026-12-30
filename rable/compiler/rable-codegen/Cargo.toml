@@ -18,6 +18,8 @@ own-o0-file-buffer-model = ["own-o0-effects-experimental"]
 own-o0-typed-vector-model = ["own-o0-effects-experimental"]
 own-o0-resource-model = ["own-o0-typed-vector-model"]
 own-o0-scoped-loan-model = ["own-o0-typed-vector-model"]
+own-o0-scoped-original-model = ["own-o0-scoped-loan-model"]
+own-o0-scoped-profile = ["own-o0-scoped-original-model"]
 own-o0-typed-mutation-model = ["own-o0-typed-vector-model"]
 own-o0-typed-sequence-profile-model = ["own-o0-typed-mutation-model"]
 own-o0-typed-heap-map-model = ["own-o0-effects-experimental"]
@@ -174,3 +176,7 @@ required-features = ["legacy-cranelift"]
 [[test]]
 name = "own_o0_legacy_heap_map_model"
 required-features = ["own-o0-legacy-map-model"]
+
+[[test]]
+name = "own_o0_original_scoped_model"
+required-features = ["own-o0-scoped-original-model"]

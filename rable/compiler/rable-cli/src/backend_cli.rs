@@ -313,3 +313,12 @@ pub(super) const TYPED_SET8_HELP: &str = "
 With own-o0-typed-set-experimental: typed-set8 (original distinct Set proof, bool/u8/i16/u64 Copy keys, capacities 0/2/4/8 and bounded status/byte return; duplicate insertion is read-only; finite model-only publication, own output mode 0755 subject to umask, not legacy mode parity; no native readiness, execution or fallback).
 Original heap-set profile: rable build FILE.rb --backend own-o0 --profile heap-set -o OUTPUT (same distinct Set proof and model-only report, exact mode 0500; no --o0-route, no fallback).
 ";
+
+#[cfg(all(
+    feature = "own-o0-scoped-profile-experimental",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub(super) const SCOPED_PROFILE_HELP: &str = "
+Original scoped-loan profile: rable build FILE.rb --backend own-o0 --profile scoped-loan -o OUTPUT (same homogeneous direct one/two-loan Unit-helper proof, exact model-only report and mode 0500; no --o0-route, no generated execution or fallback).
+";

@@ -3462,6 +3462,239 @@ jobs:
           [[ "$ran" == 57 ]]
           echo EXACT_FOLD_NORMAL_REPORT_57_MODEL_ONLY_ACCEPTED
 
+  compiler_own_scoped_original_model:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    defaults: *rable_defaults
+    env: *rable_env
+    steps:
+      - uses: actions/checkout@v4
+      - *install_host
+      - *install_z3
+      - name: Require original scoped-loan finite model data and immutable linked replay
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          c=(cargo +1.100.1)
+          h=x86_64-unknown-linux-gnu
+          single=own-o0-scoped-loan-model
+          joint=$single,own-o0-typed-mutation-model,own-o0-prefix-model,own-o0-scalar-stream-model,own-o0-file-buffer-model
+          mode(){ if [[ $1 == own ]]; then m=(--no-default-features); else m=(); fi; }
+          args(){ mode "$1"; f=(); if [[ -n "$2" ]]; then f=(--features "$2"); fi; }
+          exact(){
+           local flag=$1 feat=$2 case=$3
+           args "$flag" "$feat"
+           local cmd=("${c[@]}" test --locked --target "$h" -p rable-codegen "${m[@]}" "${f[@]}" --lib "$case")
+           echo "EXACT $flag $feat $case"
+           "${cmd[@]}" -- --exact --list | grep -Fx '1 test, 0 benchmarks'
+           "${cmd[@]}" -- --exact --ignored --list | grep -Fx '0 tests, 0 benchmarks'
+           "${cmd[@]}" -- --exact --nocapture --test-threads=1
+          }
+          iexact(){
+           local flag=$1 feat=$2 int=$3 case=$4
+           args "$flag" "$feat"
+           local cmd=("${c[@]}" test --locked --target "$h" -p rable-codegen "${m[@]}" "${f[@]}" --test "$int" "$case")
+           echo "IEXACT $flag $feat $int $case"
+           "${cmd[@]}" -- --exact --list | grep -Fx '1 test, 0 benchmarks'
+           "${cmd[@]}" -- --exact --ignored --list | grep -Fx '0 tests, 0 benchmarks'
+           "${cmd[@]}" -- --exact --nocapture --test-threads=1
+          }
+          g=$("${c[@]}" tree --locked -p rable-codegen --target "$h" -e normal,build --prefix none --format '{p}')
+          for pin in codegen frontend module object; do grep -E "^cranelift-$pin v0\.116\.1([[:space:]]|$)" <<< "$g"; done
+          for feat in "$single" "$joint"; do
+           g=$("${c[@]}" tree --locked -p rable-codegen --target "$h" -e normal,build --no-default-features --features "$feat" --prefix none --format '{p}')
+           if grep -E '^cranelift-' <<< "$g"; then exit 1; fi
+           grep -E '^rable-codegen v' <<< "$g"
+          done
+          for mode in default own; do
+           for feat in "$single" "$joint"; do
+            for case in original_single_shared_nested_and_shorter_histories_same_image_no_launch original_pair_shared_reverse_exclusive_and_shorter_histories_same_image_no_launch original_observer_preserves_narrow_a1fb_direct_exclusive_artifact_no_launch original_mixed_stored_arity_alias_and_detached_descriptor_refuse_no_link; do
+              exact "$mode" "$feat" "o0::typed_scoped_original_observe::$case"
+            done
+            for case in exact_normal_direct_exclusive_nonfixture_sources_restore_owner_on_both_growth_outcomes exact_normal_linked_direct_exclusive_same_status_distinct_source_and_restoration exact_normal_direct_exclusive_rejects_other_route_shared_and_extra_growth; do
+              iexact "$mode" "$feat" own_o0_scoped_loan_model "$case"
+            done
+            for case in direct_exclusive_linked_artifact_rejects_paired_runtime_caller_and_full_history_mutations_no_launch direct_exclusive_actual_loan_identity_restoration_and_chronology_mutations_no_launch; do
+              exact "$mode" "$feat" "o0::typed_scoped_model::model_tests::$case"
+            done
+           done
+          done
+          # Exact previous a1fb fixed controls. All are model-only; no ignored physical gate.
+          for case in o0::typed_scoped_actual_validate::own_o0_fixed_scoped_single_all_histories_model_only o0::typed_scoped_actual_validate::own_o0_fixed_scoped_pair_all_histories_model_only typed_sequence_kernel::composed_typed_fixture::scoped_loan_fixture::private_scoped_loan_machine_compares_all_histories_without_host_execution typed_sequence_kernel::composed_typed_fixture::scoped_pair_fixture::private_scoped_pair_machine_matches_all_histories_without_host_execution o0::typed_vector_runtime_binding::tests::exact_fixed_vector_runtime_binding_rejects_relocation_and_state_differences_no_launch o0::typed_vector_model::artifact_tests::exact_typed_vector_linked_artifact_rejects_detached_and_changed_evidence_no_launch o0::backend::tests::fixed_typed_vector_route_retains_all_four_original_history_sets_no_launch; do
+           exact own "$single" "$case"
+          done
+          exact own "$joint" o0::typed_vector_runtime_binding::tests::exact_typed_tail_runtime_binding_rejects_tail_relocation_state_and_mode_changes_no_launch
+          for case in public_scoped_pair_build_models_independent_sources_without_host_launch pair_preparation_refuses_aliases_forwarding_mixed_arities_and_late_occupants public_scoped_loan_build_models_independent_sources_without_host_launch shorter_prefix_must_stop_at_exact_proved_reserve scoped_loan_publication_refuses_late_occupant_and_general_abi; do
+           exact default "$single" "typed_sequence_kernel::composed_typed_fixture::scoped_loan_fixture::publication::tests::$case"
+          done
+          # Original CLI tests invoke only the compiler and inspect its output.
+          for case in scoped_loan_cli_build_publishes_only_model_validated_elf scoped_loan_cli_rejects_missing_output_broader_abi_and_false_contract scoped_pair_cli_builds_distinct_mixed_loans_without_generated_host_launch; do
+           cmd=("${c[@]}" test --locked --target "$h" -p rable-cli --test scoped_loan_build_profile "$case")
+           "${cmd[@]}" -- --exact --list | grep -Fx '1 test, 0 benchmarks'
+           "${cmd[@]}" -- --exact --ignored --list | grep -Fx '0 tests, 0 benchmarks'
+           "${cmd[@]}" -- --exact --nocapture --test-threads=1
+          done
+          # Keep every original a1fb joint target member exact; later unrelated additions
+          # are not silently included or treated as necessary for this scoped step.
+          for case in normal_library_models_nonfixture_nominal_owners_and_full_histories normal_library_models_distinct_repeated_take_graph_and_rejects_wrong_route normal_library_linked_artifacts_bind_same_result_different_exact_image_and_proof; do iexact own "$joint" own_o0_typed_vector_model "$case"; done
+          for case in normal_library_models_nonfixture_typed_mutation_nominal_peer_and_full_histories normal_library_models_nonfixture_mutation_adjacent_element_and_precise_tail_extent; do iexact own "$joint" own_o0_typed_mutation_model "$case"; done
+          for case in normal_library_source_basename_and_nonempty_destination_are_exact normal_library_file_missing_and_denied_boundaries_are_not_returns normal_library_file_model_rejects_outside_bounds_and_unconsumed_replies normal_library_explicit_raw_file_runtime_correspondence_is_not_fallback normal_library_raw_file_linked_artifact_preserves_exact_source_and_typed_pending normal_library_path_valid_runtime_report_is_exact_and_never_raw_fallback; do iexact own "$joint" own_o0_file_buffer_model "$case"; done
+          for case in different_proved_bounded_sources_and_owned_policy_bind_exactly zero_bound_and_unsupported_source_or_policy_fail_closed normal_linked_scalar_artifact_preserves_exact_source_policy_and_typed_pending; do iexact own "$joint" own_o0_scalar_stream_model "$case"; done
+          for case in normal_library_models_nonfixture_proof_and_input_without_publication normal_library_rejects_proved_but_unsupported_conditional_shape normal_library_retains_distinct_own_images_for_same_result_and_rejects_detachment; do iexact own "$joint" own_o0_prefix_model "$case"; done
+          for mode in default own; do
+           for feat in "$single" "$joint"; do
+            args "$mode" "$feat"
+            "${c[@]}" clippy --locked --target "$h" -p rable-codegen "${m[@]}" "${f[@]}" --all-targets -- -D warnings
+            "${c[@]}" check --locked --target "$h" -p rable-codegen "${m[@]}" "${f[@]}" --release --lib
+           done
+          done
+          "${c[@]}" clippy --locked --target "$h" --workspace --all-targets -- -D warnings
+          "${c[@]}" build --locked --target "$h" -p rable-codegen --no-default-features --features "$joint" --release --lib
+          "${c[@]}" fmt --all -- --check
+          echo SCOPED_ORIGINAL_OBSERVER_EXACT_ACCEPTED
+
+          echo SCOPED_ORIGINAL_NORMAL_MODEL_56_START
+          normal=own-o0-scoped-original-model
+          normal_joint=$normal,own-o0-typed-mutation-model,own-o0-prefix-model,own-o0-scalar-stream-model,own-o0-file-buffer-model
+          for feat in "$normal" "$normal_joint"; do
+           g=$("${c[@]}" tree --locked -p rable-codegen --target "$h" -e normal,build --no-default-features --features "$feat" --prefix none --format '{p}')
+           if grep -E '^cranelift-' <<< "$g"; then exit 1; fi
+           grep -E '^rable-codegen v' <<< "$g"
+           "${c[@]}" check --locked --target "$h" -p rable-codegen --no-default-features --features "$feat" --lib
+          done
+          # Every normal integration selector and genuine paired binding mutation,
+          # as well as the old narrow and general private observer controls with the
+          # new explicit feature present. No broad ignored/no generated child.
+          for mode in default own; do
+           for feat in "$normal" "$normal_joint"; do
+            for case in normal_original_scoped_single_shared_nested_and_shorter_model_data_no_launch normal_original_scoped_pair_all_access_modes_and_shorter_model_data_no_launch normal_original_scoped_same_status_distinct_source_and_detached_plan_no_launch normal_original_scoped_active_and_dormant_mixed_alias_rejected_no_retry_no_launch; do
+             iexact "$mode" "$feat" own_o0_original_scoped_model "$case"
+            done
+            exact "$mode" "$feat" o0::typed_scoped_original_observe::original_scoped_linked_model_rejects_paired_proof_report_runtime_and_image_mutations_no_launch
+            for case in original_single_shared_nested_and_shorter_histories_same_image_no_launch original_pair_shared_reverse_exclusive_and_shorter_histories_same_image_no_launch original_observer_preserves_narrow_a1fb_direct_exclusive_artifact_no_launch original_mixed_stored_arity_alias_and_detached_descriptor_refuse_no_link; do
+             exact "$mode" "$feat" "o0::typed_scoped_original_observe::$case"
+            done
+            for case in exact_normal_direct_exclusive_nonfixture_sources_restore_owner_on_both_growth_outcomes exact_normal_linked_direct_exclusive_same_status_distinct_source_and_restoration exact_normal_direct_exclusive_rejects_other_route_shared_and_extra_growth; do
+             iexact "$mode" "$feat" own_o0_scoped_loan_model "$case"
+            done
+            for case in direct_exclusive_linked_artifact_rejects_paired_runtime_caller_and_full_history_mutations_no_launch direct_exclusive_actual_loan_identity_restoration_and_chronology_mutations_no_launch; do
+             exact "$mode" "$feat" "o0::typed_scoped_model::model_tests::$case"
+            done
+            args "$mode" "$feat"
+            "${c[@]}" clippy --locked --target "$h" -p rable-codegen "${m[@]}" "${f[@]}" --all-targets -- -D warnings
+            "${c[@]}" check --locked --target "$h" -p rable-codegen "${m[@]}" "${f[@]}" --release --lib
+           done
+          done
+          for feat in "$normal" "$normal_joint"; do
+           "${c[@]}" build --locked --target "$h" -p rable-codegen --no-default-features --features "$feat" --release --lib
+          done
+          "${c[@]}" fmt --all -- --check
+          echo SCOPED_ORIGINAL_LINKED_MODEL_EXACT_ACCEPTED
+
+  compiler_own_scoped_profile_parity:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    defaults: *rable_defaults
+    env: *rable_env
+    steps:
+      - uses: actions/checkout@v4
+      - *install_host
+      - *install_z3
+      - name: Require original scoped-loan explicit own profile parity and isolated publication mode
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          c=(cargo +1.100.1)
+          base=(--locked --target x86_64-unknown-linux-gnu)
+          exact(){ local pkg=$1 sel=$2; shift 2; local cmd=("${c[@]}" test "${base[@]}" -p "$pkg" "${opts[@]}" "$@" "$sel"); "${cmd[@]}" -- --exact --list | grep -Fx '1 test, 0 benchmarks'; "${cmd[@]}" -- --exact --ignored --list | grep -Fx '0 tests, 0 benchmarks'; "${cmd[@]}" -- --exact --test-threads=1; }
+          check_graph(){ local pkg=$1; local g; g=$("${c[@]}" tree "${base[@]}" -p "$pkg" "${opts[@]}" -e normal,build --prefix none --format '{p}'); grep -E "^$pkg v" <<< "$g"; if [[ $mode == own ]]; then if grep -E '^cranelift-' <<< "$g"; then exit 1; fi; else for pin in codegen frontend module object; do grep -E "^cranelift-$pin v0\.116\.1([[:space:]]|$)" <<< "$g"; done; fi; }
+          for mode in default own; do
+            m=(); if [[ $mode == own ]]; then m=(--no-default-features); fi
+            opts=("${m[@]}")
+            exact rable-cli own_scoped_profile_rejects_mixed_route_and_missing_output --test own_o0_scoped_profile
+            exact rable-cli own_scoped_profile_disabled_after_original_proof_checks_no_fallback --test own_o0_scoped_profile
+            exact rable-cli build_help_describes_the_output_without_opening_any_input --test command_help
+            opts=("${m[@]}" --features own-o0-scoped-profile)
+            check_graph rable-codegen
+            "${c[@]}" check "${base[@]}" -p rable-codegen "${opts[@]}" --lib
+            for sel in normal_original_scoped_single_shared_nested_and_shorter_model_data_no_launch normal_original_scoped_pair_all_access_modes_and_shorter_model_data_no_launch normal_original_scoped_same_status_distinct_source_and_detached_plan_no_launch normal_original_scoped_active_and_dormant_mixed_alias_rejected_no_retry_no_launch original_scoped_profile_uses_exact_mode_report_and_no_clobber_without_launch original_scoped_profile_rejects_stored_other_arity_and_destination_before_producer; do exact rable-codegen "$sel" --test own_o0_original_scoped_model; done
+            exact rable-codegen o0::experimental_publish::original_scoped_publication_requires_exact_plan_and_refuses_late_occupant --lib
+            exact rable-codegen o0::experimental_publish::original_scoped_profile_shared_publisher_normalizes_restrictive_child_umask --lib
+            for sel in original_single_shared_nested_and_shorter_histories_same_image_no_launch original_pair_shared_reverse_exclusive_and_shorter_histories_same_image_no_launch original_observer_preserves_narrow_a1fb_direct_exclusive_artifact_no_launch original_scoped_linked_model_rejects_paired_proof_report_runtime_and_image_mutations_no_launch; do exact rable-codegen "o0::typed_scoped_original_observe::$sel" --lib; done
+            for sel in public_scoped_pair_build_models_independent_sources_without_host_launch pair_preparation_refuses_aliases_forwarding_mixed_arities_and_late_occupants public_scoped_loan_build_models_independent_sources_without_host_launch shorter_prefix_must_stop_at_exact_proved_reserve scoped_loan_publication_refuses_late_occupant_and_general_abi; do exact rable-codegen "typed_sequence_kernel::composed_typed_fixture::scoped_loan_fixture::publication::tests::$sel" --lib; done
+            exact rable-codegen typed_sequence::tests::typed_destination_rejects_existing_file_and_dangling_symlink --lib
+            "${c[@]}" clippy "${base[@]}" -p rable-codegen "${opts[@]}" --all-targets -- -D warnings
+            "${c[@]}" check "${base[@]}" -p rable-codegen "${opts[@]}" --release --lib
+            opts=("${m[@]}" --features own-o0-scoped-profile-experimental)
+            check_graph rable-cli
+            "${c[@]}" check "${base[@]}" -p rable-cli "${opts[@]}" --bin rable
+            for sel in own_scoped_profile_rejects_mixed_route_and_missing_output own_scoped_profile_exact_original_reports_mode_and_no_clobber own_scoped_profile_rejects_false_contract_broader_dormant_alias_and_dangling_output; do exact rable-cli "$sel" --test own_o0_scoped_profile; done
+            exact rable-cli build_help_describes_the_output_without_opening_any_input --test command_help
+            if [[ $mode == default ]]; then
+              for sel in scoped_loan_cli_build_publishes_only_model_validated_elf scoped_loan_cli_rejects_missing_output_broader_abi_and_false_contract scoped_pair_cli_builds_distinct_mixed_loans_without_generated_host_launch; do exact rable-cli "$sel" --test scoped_loan_build_profile; done
+            fi
+            "${c[@]}" clippy "${base[@]}" -p rable-cli "${opts[@]}" --all-targets -- -D warnings
+            "${c[@]}" check "${base[@]}" -p rable-cli "${opts[@]}" --release --bin rable
+            opts=("${m[@]}" --features own-o0-scoped-profile,own-o0-typed-append-model,own-o0-resource-model,own-o0-typed-heap-set-model,own-o0-typed-heap-map-model,own-o0-prefix-model,own-o0-file-buffer-model)
+            check_graph rable-codegen
+            "${c[@]}" clippy "${base[@]}" -p rable-codegen "${opts[@]}" --all-targets -- -D warnings
+            "${c[@]}" check "${base[@]}" -p rable-codegen "${opts[@]}" --release --lib
+            opts=("${m[@]}" --features own-o0-scoped-profile-experimental,own-o0-typed-mutation-experimental,own-o0-resource-experimental,own-o0-typed-map-experimental,own-o0-text-profile-experimental,own-o0-typed-set-experimental)
+            check_graph rable-cli
+            "${c[@]}" clippy "${base[@]}" -p rable-cli "${opts[@]}" --all-targets -- -D warnings
+            "${c[@]}" check "${base[@]}" -p rable-cli "${opts[@]}" --release --bin rable
+            exact rable-cli build_help_describes_the_output_without_opening_any_input --test command_help
+            exact rable-cli own_resource_profile_original_two_sources_exact_reports_and_0500_without_launch --test resource_build_profile
+            exact rable-cli own_text_profile_exact_original_reports_mode_and_no_clobber --test own_o0_text_profile
+            exact rable-cli enabled::own_heap_set_original_profile_exact_image_report_mode_and_collision_history_parity --test own_o0_heap_set_profile
+          done
+          "${c[@]}" fmt --all -- --check
+          echo ORIGINAL_SCOPED_PROFILE_MODE_7C3B_ACCEPTED
+
+  compiler_own_scoped_heap_map_union:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults: *rable_defaults
+    env: *rable_env
+    steps:
+      - uses: actions/checkout@v4
+      - *install_host
+      - *install_z3
+      - name: Require real scoped and original heap-map feature union without generated execution
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          c=(cargo +1.100.1)
+          base=(--locked --target x86_64-unknown-linux-gnu)
+          cg=own-o0-scoped-profile,own-o0-typed-append-model,own-o0-resource-model,own-o0-typed-heap-set-model,own-o0-typed-heap-map-model,own-o0-prefix-model,own-o0-file-buffer-model,own-o0-heap-map-profile
+          cli=own-o0-scoped-profile-experimental,own-o0-typed-mutation-experimental,own-o0-resource-experimental,own-o0-typed-map-experimental,own-o0-text-profile-experimental,own-o0-typed-set-experimental,own-o0-heap-map-profile-experimental
+          ran=0
+          exact(){ local pkg=$1 sel=$2; shift 2; local cmd=("${c[@]}" test "${base[@]}" -p "$pkg" "${opts[@]}" "$@" "$sel"); "${cmd[@]}" -- --exact --list | grep -Fx '1 test, 0 benchmarks'; "${cmd[@]}" -- --exact --ignored --list | grep -Fx '0 tests, 0 benchmarks'; "${cmd[@]}" -- --exact --test-threads=1; ((ran+=1)); }
+          check_graph(){ local pkg=$1; local g; g=$("${c[@]}" tree "${base[@]}" -p "$pkg" "${opts[@]}" -e normal,build --prefix none --format '{p}'); grep -E "^$pkg v" <<< "$g"; if [[ $mode == own ]]; then if grep -E '^cranelift-' <<< "$g"; then exit 1; fi; else for pin in codegen frontend module object; do grep -E "^cranelift-$pin v0\.116\.1([[:space:]]|$)" <<< "$g"; done; fi; }
+          for mode in default own; do
+            m=(); if [[ $mode == own ]]; then m=(--no-default-features); fi
+            opts=("${m[@]}" --features "$cg")
+            check_graph rable-codegen
+            "${c[@]}" check "${base[@]}" -p rable-codegen "${opts[@]}" --lib
+            exact rable-codegen o0::experimental_publish::original_scoped_profile_shared_publisher_normalizes_restrictive_child_umask --lib
+            "${c[@]}" clippy "${base[@]}" -p rable-codegen "${opts[@]}" --all-targets -- -D warnings
+            "${c[@]}" check "${base[@]}" -p rable-codegen "${opts[@]}" --release --lib
+            opts=("${m[@]}" --features "$cli")
+            check_graph rable-cli
+            "${c[@]}" check "${base[@]}" -p rable-cli "${opts[@]}" --bin rable
+            exact rable-cli own_scoped_profile_exact_original_reports_mode_and_no_clobber --test own_o0_scoped_profile
+            for case in own_heap_map_profile_all_five_legacy_tiers_exact_report_and_mode_no_launch own_heap_map_profile_distinct_typed_report_and_mode_no_launch own_heap_map_profile_original_source_proof_destination_rejections_no_launch; do exact rable-cli "$case" --test own_o0_heap_map_profile; done
+            exact rable-cli build_help_describes_the_output_without_opening_any_input --test command_help
+            if [[ $mode == default ]]; then
+              for case in heap_map_cli_builds_custom_sparse4096_without_execution heap_map_cli_builds_custom_typed_sources_without_execution; do exact rable-cli "$case" --test heap_map_build_profile; done
+            fi
+            "${c[@]}" clippy "${base[@]}" -p rable-cli "${opts[@]}" --all-targets -- -D warnings
+            "${c[@]}" check "${base[@]}" -p rable-cli "${opts[@]}" --release --bin rable
+          done
+          "${c[@]}" fmt --all -- --check
+          [[ "$ran" == 14 ]]
+          echo EXACT_SCOPED_ORIGINAL_MAP_UNION_14_MODEL_ONLY_ACCEPTED
+
   # Preserve the existing required-check name. No failed, cancelled or skipped
   # predecessor (including either standalone matrix member) counts as success.
   verify:
@@ -3493,6 +3726,9 @@ jobs:
       - compiler_own_ordinary_abi
       - compiler_own_typed_sequence_profile_model
       - compiler_own_file_fold_model
+      - compiler_own_scoped_original_model
+      - compiler_own_scoped_profile_parity
+      - compiler_own_scoped_heap_map_union
       - compiler_own_legacy_map_model
       - compiler_own_heap_map_profile_parity
       - compiler_codegen_stream_corpus
@@ -3535,6 +3771,9 @@ jobs:
           OWN_ORDINARY_ABI: ${{ needs.compiler_own_ordinary_abi.result }}
           OWN_TYPED_SEQUENCE_PROFILE_MODEL: ${{ needs.compiler_own_typed_sequence_profile_model.result }}
           OWN_FILE_FOLD_MODEL: ${{ needs.compiler_own_file_fold_model.result }}
+          OWN_SCOPED_ORIGINAL_MODEL: ${{ needs.compiler_own_scoped_original_model.result }}
+          OWN_SCOPED_PROFILE_PARITY: ${{ needs.compiler_own_scoped_profile_parity.result }}
+          OWN_SCOPED_HEAP_MAP_UNION: ${{ needs.compiler_own_scoped_heap_map_union.result }}
           OWN_LEGACY_MAP_MODEL: ${{ needs.compiler_own_legacy_map_model.result }}
           OWN_HEAP_MAP_PROFILE_PARITY: ${{ needs.compiler_own_heap_map_profile_parity.result }}
           OWN_TEXT_PROFILE_PARITY: ${{ needs.compiler_own_text_profile_parity.result }}
@@ -3554,7 +3793,7 @@ jobs:
           LEAN_OWN_O0_BRIDGES: ${{ needs.lean_own_o0_bridges.result }}
         run: |
           failed=0
-          for job in STANDALONE COMPILER COMPILER_TESTS COMPILER_LOGIC_PROOFS COMPILER_ASSOCIATIVE_MODELS CLI_TESTS CODEGEN_TESTS CODEGEN_PROOF_CORPUS CODEGEN_BOOTSTRAP_CORPUS OWN_O0_EXPERIMENTAL OWN_O0_LINKED_MODELS OWN_O0_LINKED_MODELS_JOINT OWN_O0_PREFIX_RUNTIME OWN_O0_NO_CRANELIFT OWN_ONLY_CLI OWN_ONLY_RESOURCE_CLI OWN_ONLY_MAP_CLI OWN_ONLY_TEXT_CLI OWN_ONLY_SET_CLI OWN_PROFILE_PARITY OWN_TEXT_PROFILE_PARITY OWN_UNIT_ENUM OWN_ORDINARY_ABI OWN_TYPED_SEQUENCE_PROFILE_MODEL OWN_FILE_FOLD_MODEL OWN_LEGACY_MAP_MODEL OWN_HEAP_MAP_PROFILE_PARITY CODEGEN_STREAM_CORPUS MEMORY COLLECTIONS TEXT APPLICATION LINE_STDIO LINE_OUTPUT_FIELDS LINE_REPORT TEMPERATURE_STREAM_STEP STREAM_REFERENCE STREAM_REPORT LEAN LEAN_OWN_O0_BRIDGES; do
+          for job in STANDALONE COMPILER COMPILER_TESTS COMPILER_LOGIC_PROOFS COMPILER_ASSOCIATIVE_MODELS CLI_TESTS CODEGEN_TESTS CODEGEN_PROOF_CORPUS CODEGEN_BOOTSTRAP_CORPUS OWN_O0_EXPERIMENTAL OWN_O0_LINKED_MODELS OWN_O0_LINKED_MODELS_JOINT OWN_O0_PREFIX_RUNTIME OWN_O0_NO_CRANELIFT OWN_ONLY_CLI OWN_ONLY_RESOURCE_CLI OWN_ONLY_MAP_CLI OWN_ONLY_TEXT_CLI OWN_ONLY_SET_CLI OWN_PROFILE_PARITY OWN_TEXT_PROFILE_PARITY OWN_UNIT_ENUM OWN_ORDINARY_ABI OWN_TYPED_SEQUENCE_PROFILE_MODEL OWN_FILE_FOLD_MODEL OWN_SCOPED_ORIGINAL_MODEL OWN_SCOPED_PROFILE_PARITY OWN_SCOPED_HEAP_MAP_UNION OWN_LEGACY_MAP_MODEL OWN_HEAP_MAP_PROFILE_PARITY CODEGEN_STREAM_CORPUS MEMORY COLLECTIONS TEXT APPLICATION LINE_STDIO LINE_OUTPUT_FIELDS LINE_REPORT TEMPERATURE_STREAM_STEP STREAM_REFERENCE STREAM_REPORT LEAN LEAN_OWN_O0_BRIDGES; do
             result="${!job}"
             printf '%s: %s\n' "$job" "$result"
             if [[ "$result" != success ]]; then

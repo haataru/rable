@@ -1014,6 +1014,14 @@ pub(super) fn build_text(_path: &Path, _output: &Path) -> Result<u8, String> {
 /// controlled host run. Other build commands retain their existing policy.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub(super) fn build_scoped_loan(path: &Path, output: &Path) -> Result<u8, String> {
+    build_scoped_loan_selected(path, output, false)
+}
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(super) fn build_own_scoped_loan(path: &Path, output: &Path) -> Result<u8, String> {
+    build_scoped_loan_selected(path, output, true)
+}
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn build_scoped_loan_selected(path: &Path, output: &Path, own: bool) -> Result<u8, String> {
     match std::fs::symlink_metadata(output) {
         Ok(_) => return Err(format!("output already exists: {}", output.display())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
@@ -1028,6 +1036,18 @@ pub(super) fn build_scoped_loan(path: &Path, output: &Path) -> Result<u8, String
             failure.describe()
         ),
     })?;
+    if own {
+        #[cfg(feature = "own-o0-scoped-profile-experimental")]
+        {
+            let report = rable_codegen::build_own_scoped_loan_profile(&proof, output)?;
+            return Ok(print_scoped_report(output, report));
+        }
+        #[cfg(not(feature = "own-o0-scoped-profile-experimental"))]
+        {
+            let _ = (proof, output);
+            return Err("own O0 scoped-loan profile unavailable: use a Linux x86-64 CLI with the own-o0-scoped-profile-experimental feature; no backend fallback".into());
+        }
+    }
     #[cfg(feature = "legacy-cranelift")]
     {
         build_legacy_scoped_loan(proof, output)
@@ -1045,6 +1065,17 @@ pub(super) fn build_scoped_loan(path: &Path, output: &Path) -> Result<u8, String
 ))]
 fn build_legacy_scoped_loan(proof: VerifiedSequenceModule, output: &Path) -> Result<u8, String> {
     let report = rable_codegen::build_scoped_loan_elf(&proof, output)?;
+    Ok(print_scoped_report(output, report))
+}
+#[cfg(all(
+    any(
+        feature = "legacy-cranelift",
+        feature = "own-o0-scoped-profile-experimental"
+    ),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+fn print_scoped_report(output: &Path, report: rable_codegen::ScopedLoanArtifactReport) -> u8 {
     println!(
         "built {}: scoped-loan profile; {} complete and {} shorter modeled allocation histories (maximum {} positive growth responses); modeled ordinary exit {}",
         output.display(),
@@ -1056,11 +1087,15 @@ fn build_legacy_scoped_loan(proof: VerifiedSequenceModule, output: &Path) -> Res
     println!(
         "Bounded scoped-loan model validation only; this build did not execute the generated ELF."
     );
-    Ok(0)
+    0
 }
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 pub(super) fn build_scoped_loan(_path: &Path, _output: &Path) -> Result<u8, String> {
     Err("build --profile scoped-loan requires Linux x86-64".into())
+}
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+pub(super) fn build_own_scoped_loan(_path: &Path, _output: &Path) -> Result<u8, String> {
+    Err("own O0 scoped-loan profile requires Linux x86-64; no backend fallback".into())
 }
 
 /// Explicit own O0 route only, after the existing implicit claims have
