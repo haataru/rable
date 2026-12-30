@@ -23,8 +23,6 @@ pub use file_fold_fixture::{
     FileFoldArtifactReport, FileFoldReportArtifact, build_file_fold_elf, build_file_report_elf,
 };
 #[cfg(test)]
-pub(crate) use file_fold_fixture::{compare_own_fold_report, compare_own_fold_trace};
-#[cfg(test)]
 mod file_validator_fixture;
 
 fn edges(exit: &Exit) -> impl Iterator<Item = usize> {

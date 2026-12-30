@@ -10,7 +10,9 @@ use super::{
 use rable_logic::file_fold::{VerifiedFileFold, VerifiedFileFoldReport};
 use rable_mir::{Function, Ty};
 use rable_semantics::{FileFoldFrame, FileFoldReportFrame, StreamFixtureScalar};
-use std::collections::{BTreeMap, BTreeSet};
+#[cfg(test)]
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
 type R<T> = Result<T, String>;
 fn err(why: &str) -> String {
@@ -56,6 +58,7 @@ pub(super) struct LinkPlan<'p> {
     pub(super) observer: Observer,
     pub(super) runtime: BTreeSet<&'static str>,
 }
+#[cfg(test)]
 impl LinkPlan<'_> {
     /// Explicit nonadmission seam. The combined object serializer requires
     /// an independently verified own conditional aggregate helper closure.
@@ -335,6 +338,7 @@ pub(super) fn plan_report(proof: &VerifiedFileFoldReport) -> R<LinkPlan<'_>> {
 }
 /// Expected original symbol→source-ID map for the *future* verified
 /// aggregate companion. It is not assembly authority or a raw byte API.
+#[cfg(test)]
 pub(super) fn companion_manifest(plan: &LinkPlan<'_>) -> BTreeMap<String, Identity> {
     plan.helpers
         .iter()

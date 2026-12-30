@@ -6,10 +6,12 @@ use super::{asm::Register, word_width::WordKind};
 use rable_logic::file_fold::{
     PrivateFileFoldAbi, PrivateFileFoldReportAbi, VerifiedFileFold, VerifiedFileFoldReport,
 };
+#[cfg(test)]
+use rable_mir::file_validator::FileValidatorPlan;
 use rable_mir::{
     Function, Ty,
     byte_buffer::{Exit, LocalType, Op, Operand},
-    file_validator::{self, FileValidatorOp, FileValidatorPlan},
+    file_validator::{self, FileValidatorOp},
 };
 use std::collections::BTreeSet;
 
@@ -94,9 +96,12 @@ pub(super) struct Call<'a> {
     pub(super) source_index: usize,
     pub(super) source: &'a Function,
     pub(super) arguments: Vec<(Arg, Transport)>,
+    #[cfg(test)]
     pub(super) result: Option<Region>,
+    #[cfg(test)]
     result_kinds: Vec<WordKind>,
 }
+#[cfg(test)]
 impl Call<'_> {
     /// Aggregate callers require full zero sentinel and a completely
     /// overwritten fresh result; no partial/old-lane reuse. Scalar Finish
@@ -399,7 +404,9 @@ fn plan<'a>(evidence: Evidence<'a>) -> R<FoldAbi<'a>> {
             source_index,
             source: f,
             arguments,
+            #[cfg(test)]
             result,
+            #[cfg(test)]
             result_kinds: match role {
                 Role::Init | Role::Step => state.clone(),
                 Role::Finish => vec![],
@@ -457,6 +464,7 @@ pub(super) fn plan_report(proof: &VerifiedFileFoldReport) -> R<FoldAbi<'_>> {
 /// Snapshot only after the actual close succeeds, and while the exact
 /// main owner is still live. The active prefix, not its reserved tail,
 /// is readable. 0/1 acquisition classifier are both binary input success.
+#[cfg(test)]
 pub(super) fn snapshot_extent(plan: &FileValidatorPlan, roles: &[u64]) -> R<Option<u64>> {
     let i = &plan.ids;
     let get = |id| {
@@ -485,6 +493,7 @@ pub(super) fn snapshot_extent(plan: &FileValidatorPlan, roles: &[u64]) -> R<Opti
     }
     Ok(Some(get(i.total)?))
 }
+#[cfg(test)]
 pub(super) fn application_extent(plan: &FileValidatorPlan, roles: &[u64], copied: u64) -> R<u64> {
     let i = &plan.ids;
     let get = |id| {
@@ -509,6 +518,7 @@ pub(super) fn application_extent(plan: &FileValidatorPlan, roles: &[u64], copied
     Ok(copied)
 }
 /// Reference-only exact positive chunk packing from actual snapshot bytes.
+#[cfg(test)]
 pub(super) fn next_chunk(snapshot: &[u8], offset: usize) -> R<Option<[u64; 3]>> {
     if snapshot.len() > 4096
         || offset > snapshot.len()
@@ -532,12 +542,14 @@ pub(super) fn next_chunk(snapshot: &[u8], offset: usize) -> R<Option<[u64; 3]>> 
 /// Report-only exact one-byte progress protocol; no subsequent request
 /// after ordinary write failure and no speculative inactive byte read.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg(test)]
 pub(super) struct ReportProgress {
     words: [u64; 3],
     application: u8,
     written: usize,
     failed: bool,
 }
+#[cfg(test)]
 impl ReportProgress {
     pub(super) fn new(
         format: &Call<'_>,

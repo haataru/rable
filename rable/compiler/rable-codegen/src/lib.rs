@@ -1938,6 +1938,27 @@ mod buffer_link;
 ))]
 mod byte_buffer;
 #[cfg(all(
+    any(test, feature = "legacy-cranelift", feature = "own-o0-file-fold-model"),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+mod file_fold_compare;
+#[cfg(all(
+    any(test, feature = "legacy-cranelift", feature = "own-o0-file-fold-model"),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+mod file_fold_report_compare;
+#[cfg(all(
+    feature = "own-o0-file-fold-model",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::file_fold_linked::{
+    OwnO0FileFoldModelReport, validate_experimental_own_file_fold_model,
+    validate_experimental_own_file_report_model,
+};
+#[cfg(all(
     any(test, feature = "legacy-cranelift", feature = "own-o0-prefix-model"),
     target_os = "linux",
     target_arch = "x86_64"

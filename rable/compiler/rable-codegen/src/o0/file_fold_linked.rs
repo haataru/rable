@@ -323,6 +323,7 @@ impl<'p> Candidate<'p> {
     }
     fn with_transport(source: Source<'p>, transport: Transport) -> R<Self> {
         let prepared = Prepared::build(source, transport)?;
+        #[cfg(test)]
         if transport == Transport::Stack12 {
             super::file_fold_stack_watch_plan::prepare(prepared.emission())?;
         }
@@ -393,6 +394,11 @@ impl<'p> Candidate<'p> {
         }
         Ok(())
     }
+    #[cfg(feature = "own-o0-file-fold-model")]
+    fn check_original_object(&self) -> R<()> {
+        self.check()?;
+        Projection::new(&self.prepared)?.readback(&self.object)
+    }
     fn run(
         &self,
         p: FileValidatorPolicy<'_>,
@@ -400,16 +406,28 @@ impl<'p> Candidate<'p> {
         fuel: u64,
     ) -> R<Observed> {
         self.check()?;
-        if p.max_bytes
-            != self
-                .prepared
-                .caller()
-                .caller
-                .abi
-                .evidence
-                .fold()
-                .acquisition()
-                .limit
+        let result = self.run_on_image(&self.bytes, p, writes, fuel);
+        self.check()?;
+        result
+    }
+    fn run_on_image(
+        &self,
+        image: &[u8],
+        p: FileValidatorPolicy<'_>,
+        writes: &[ReportWriteReply],
+        fuel: u64,
+    ) -> R<Observed> {
+        if image != self.bytes
+            || p.max_bytes
+                != self
+                    .prepared
+                    .caller()
+                    .caller
+                    .abi
+                    .evidence
+                    .fold()
+                    .acquisition()
+                    .limit
             || p.allow_mmap_at_most > 4096
             || !(1..=FUEL).contains(&fuel)
         {
@@ -456,17 +474,16 @@ impl<'p> Candidate<'p> {
             .collect::<Vec<_>>();
         let (source, plan, stack) = match self.prepared.transport() {
             Transport::Registers => {
-                let (s, p) =
-                    self.prepared
-                        .project_linked_data(&self.bytes, schedule, &writes_ref)?;
-                (s, p, None)
+                let (s, p) = self
+                    .prepared
+                    .project_linked_data(image, schedule, &writes_ref)?;
+                (s, p, None::<rable_semantics::StackedCopyPlan>)
             }
+            #[cfg(test)]
             Transport::Stack12 => {
-                let (s, p, manifest) = self.prepared.project_stacked_linked_data(
-                    &self.bytes,
-                    schedule,
-                    &writes_ref,
-                )?;
+                let (s, p, manifest) =
+                    self.prepared
+                        .project_stacked_linked_data(image, schedule, &writes_ref)?;
                 (s, p, Some(manifest))
             }
         };
@@ -493,12 +510,10 @@ impl<'p> Candidate<'p> {
         let result = match (&self.prepared.caller().observer, &source.reference) {
             (Observer::Fold(f), Reference::Fold(r)) => {
                 let a = match &stack {
-                    Some(s) => {
-                        model_closed_own_stacked_fold_copy_elf(&self.bytes, fuel, p, f, &plan, s)?
-                    }
-                    None => model_closed_own_fold_copy_elf(&self.bytes, fuel, p, f, &plan)?,
+                    Some(s) => model_closed_own_stacked_fold_copy_elf(image, fuel, p, f, &plan, s)?,
+                    None => model_closed_own_fold_copy_elf(image, fuel, p, f, &plan)?,
                 };
-                let (_, exit) = crate::byte_buffer::compare_own_fold_trace(p, r, &a.fold)?;
+                let (_, exit) = crate::file_fold_compare::compare_fold_trace(p, r, &a.fold)?;
                 if a.fold.file.elf.exit_arg != u64::from(exit) || a.fold.file.elf.exit != exit {
                     return Err(err("decoded fold exit differs"));
                 }
@@ -513,24 +528,13 @@ impl<'p> Candidate<'p> {
             (Observer::Report(f), Reference::Report(r)) => {
                 let a = match &stack {
                     Some(s) => model_closed_own_stacked_fold_copy_report_elf(
-                        &self.bytes,
-                        fuel,
-                        p,
-                        f,
-                        writes,
-                        &plan,
-                        s,
+                        image, fuel, p, f, writes, &plan, s,
                     )?,
-                    None => model_closed_own_fold_copy_report_elf(
-                        &self.bytes,
-                        fuel,
-                        p,
-                        f,
-                        writes,
-                        &plan,
-                    )?,
+                    None => {
+                        model_closed_own_fold_copy_report_elf(image, fuel, p, f, writes, &plan)?
+                    }
                 };
-                crate::byte_buffer::compare_own_fold_report(p, r, &a.report)?;
+                crate::file_fold_report_compare::compare_report(p, r, &a.report)?;
                 Observed {
                     closure: a.closure,
                     exit: a.report.fold.file.elf.exit,
@@ -547,7 +551,6 @@ impl<'p> Candidate<'p> {
             }
             _ => return Err(err("source/observer variant differs")),
         };
-        self.check()?;
         if result.instructions == 0
             || result.instructions > fuel
             || result.closure.roots != source.roots.len()
@@ -570,8 +573,18 @@ struct Observed {
     instructions: u64,
 }
 
+#[cfg(test)]
 #[path = "file_fold_smoke.rs"]
 mod smoke;
+
+#[cfg(any(test, feature = "own-o0-file-fold-model"))]
+#[path = "file_fold_generic_corpus.rs"]
+mod generic_corpus;
+#[cfg(feature = "own-o0-file-fold-model")]
+pub use generic_corpus::{
+    OwnO0FileFoldModelReport, validate_experimental_own_file_fold_model,
+    validate_experimental_own_file_report_model,
+};
 
 #[cfg(test)]
 mod tests {

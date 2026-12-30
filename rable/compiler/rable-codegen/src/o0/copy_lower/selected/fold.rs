@@ -2,7 +2,7 @@
 //! Separate root namespaces, exact contracts, full value staging and ranked
 //! CFG must-flow. Source/stack metadata only; no machine admission.
 use super::*;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-file-fold-model"))]
 use crate::o0::{copy_call_abi::fold::FoldCallAbi, file_fold_callback_plan as fc};
 use rable_mir::UnOp;
 #[derive(Debug)]
@@ -384,13 +384,13 @@ pub(in super::super::super) struct FoldBody<'p, I> {
     pub(in super::super::super) ranks: Vec<Rank<'p>>,
     pub(in super::super::super) initialized: Vec<Option<BTreeSet<usize>>>,
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-file-fold-model"))]
 struct Scope<'a, 'p> {
     plan: &'a fc::Plan<'p>,
     graph: &'a fc::Graph<'p>,
     namespace: fc::Namespace,
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-file-fold-model"))]
 impl Scope<'_, '_> {
     fn dead(&self, f: &Function, b: usize) -> bool {
         match self.namespace {
@@ -413,7 +413,7 @@ impl Scope<'_, '_> {
         }
     }
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-file-fold-model"))]
 fn contract_scratch(f: &fc::Frame<'_>) -> R<usize> {
     fn need(p: &fc::Predicate) -> usize {
         match p {
@@ -460,7 +460,7 @@ pub(super) struct CallView<'p, I> {
     pub(super) arguments: &'p [Expr],
     pub(super) requires: &'p [Expr],
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-file-fold-model"))]
 impl<'p> BodyScope<'p> for Scope<'_, 'p> {
     type Identity = fc::Identity;
     fn frame(&self, id: usize) -> R<(Self::Identity, &'p Function)> {
@@ -1176,13 +1176,13 @@ fn flow<'p, S: BodyScope<'p>>(
     Ok(())
 }
 #[derive(Debug)]
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-file-fold-model"))]
 pub(in super::super::super) struct GraphBody<'p> {
     pub(in super::super::super) bodies: BTreeMap<usize, FoldBody<'p, fc::Identity>>,
     pub(in super::super::super) abi: FoldCallAbi<'p>,
 }
 #[derive(Debug)]
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-file-fold-model"))]
 pub(in super::super::super) struct Plan<'p> {
     pub(in super::super::super) original: fc::Plan<'p>,
     pub(in super::super::super) fold: GraphBody<'p>,
@@ -1190,7 +1190,7 @@ pub(in super::super::super) struct Plan<'p> {
     /// Original driver scratch plus largest callback activation chain. Actual caller frame and outgoing stack metadata still required at machine link.
     pub(in super::super::super) scratch_plus_chain: usize,
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-file-fold-model"))]
 fn graph<'p>(scope: Scope<'_, 'p>) -> R<GraphBody<'p>> {
     let mut bodies = BTreeMap::new();
     let mut scratch = BTreeMap::new();
@@ -1226,7 +1226,7 @@ fn graph<'p>(scope: Scope<'_, 'p>) -> R<GraphBody<'p>> {
     }
     Ok(GraphBody { bodies, abi })
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-file-fold-model"))]
 pub(in super::super::super) fn prepare(source: fc::Source<'_>) -> R<Plan<'_>> {
     let original = fc::prepare(source)?;
     let fold = graph(Scope {

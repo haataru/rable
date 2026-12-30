@@ -3337,6 +3337,131 @@ jobs:
           "${c[@]}" fmt --all -- --check
           echo ORIGINAL_TYPED_SEQUENCE_MODEL_793C_ACCEPTED
 
+  compiler_own_file_fold_model:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults: *rable_defaults
+    env: *rable_env
+    steps:
+      - uses: actions/checkout@v4
+      - *install_host
+      - *install_z3
+      - name: Require 57 exact original sampled Fold and Report model controls without generated launch
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          ran=0
+          c=(cargo +1.100.1)
+          p=(--target x86_64-unknown-linux-gnu --locked -p rable-codegen)
+          own=own-o0-file-fold-model
+          joint=$own,own-o0-prefix-model,own-o0-file-buffer-model,own-o0-typed-vector-model
+          old=own-o0-stream-report-model
+          args() {
+            m=(); f=()
+            [[ "$1" != own ]] || m=(--no-default-features)
+            [[ -z "$2" ]] || f=(--features "$2")
+          }
+          exact() {
+            local mode=$1 feat=$2 target=$3 case=$4
+            args "$mode" "$feat"
+            local cmd=("${c[@]}" test "${p[@]}" "${m[@]}" "${f[@]}")
+            if [[ "$target" == lib ]]; then cmd+=(--lib); else cmd+=(--test "$target"); fi
+            "${cmd[@]}" -- "$case" --exact --list | grep -Fx '1 test, 0 benchmarks'
+            "${cmd[@]}" -- "$case" --exact --ignored --list | grep -Fx '0 tests, 0 benchmarks'
+            "${cmd[@]}" -- "$case" --exact --nocapture --test-threads=1
+            ran=$((ran+1))
+          }
+          graph() {
+            local feat=$1 g
+            g=$("${c[@]}" tree "${p[@]}" --no-default-features --features "$feat" -e normal,build --prefix none --format '{p}')
+            printf '%s\n' "$g"
+            if grep -E '^cranelift-' <<< "$g"; then exit 1; fi
+            grep -E '^rable-codegen v' <<< "$g"
+          }
+          # Early normal non-test cfg check; fail before expensive model jobs.
+          "${c[@]}" check "${p[@]}" --no-default-features --features "$own" --lib
+          "${c[@]}" check "${p[@]}" --no-default-features --features "$joint" --lib
+          g=$("${c[@]}" tree "${p[@]}" -e normal,build --prefix none --format '{p}')
+          for pin in codegen frontend module object; do grep -E "^cranelift-$pin v0\.116\.1([[:space:]]|$)" <<< "$g"; done
+          graph "$own"
+          graph "$joint"
+          normal=(
+           normal_register_fold_original_distinct_sources_and_inconclusive_cases_no_launch
+           normal_register_report_distinct_sources_exact_output_and_write_control_counts_no_launch
+           normal_register_fold_rejects_false_proof_and_original_stack12_without_retry
+          )
+          for flag in default own; do
+            for feat in "$own" "$joint"; do
+              for case in "${normal[@]}"; do exact "$flag" "$feat" own_o0_file_fold_model "$case"; done
+            done
+            args "$flag" "$old"
+            "${c[@]}" test "${p[@]}" "${m[@]}" "${f[@]}" --test own_o0_file_fold_model -- --list | grep -Fx '0 tests, 0 benchmarks'
+          done
+          # Exact legacy comparison and old no-host fixed-model source controls.
+          legacy=(
+           byte_buffer::file_fold_fixture::report_compare::report_comparator_synthetic_output_rejects_wrong_words_responses_and_combined_exit
+           byte_buffer::file_fold_fixture::model_cases::bounded_file_fold_private_same_image_source_reference_and_decoded_machine
+           byte_buffer::file_fold_fixture::build::tests::reusable_file_fold_model_gate_publishes_without_child_or_input_access
+           byte_buffer::file_fold_fixture::build::tests::sampled_candidate_identity_and_atomic_no_clobber_without_child
+           byte_buffer::file_fold_fixture::report_build::tests::reusable_file_report_empty_output_and_no_clobber_without_child
+          )
+          for case in "${legacy[@]}"; do exact default "$own" lib "$case"; done
+          # All original complete/failure corpora, never file_fold_smoke or any ignored test.
+          corpus=(
+           o0::file_fold_linked::generic_corpus::exact_register_fold_generic_nonfixture_sources_keep_inconclusive_separate
+           o0::file_fold_linked::tests::own_file_fold_original_register_corpus_no_launch
+           o0::file_fold_linked::tests::own_file_report_original_register_corpus_no_launch
+           o0::file_fold_linked::tests::own_file_fold_original_stack12_corpus_no_launch
+           o0::file_fold_linked::tests::own_file_report_original_stack12_corpus_no_launch
+           o0::stream_model_link::tests::exact_original_repeated_stream13_linked_full_corpus
+          )
+          for case in "${corpus[@]}"; do exact default '' lib "$case"; exact own "$joint" lib "$case"; done
+          static=(
+           o0::file_fold_abi::tests::exact_eight_word_nominal_state_and_max_snapshot_geometry
+           o0::file_fold_abi::tests::snapshot_cleanup_short_chunk_and_separate_formatter_region
+           o0::file_fold_callback_plan::tests::original_multi_root_conditional_fold_and_exact_observer_symbols
+           o0::file_fold_callback_plan::tests::original_separate_report_formatter_namespace_and_state_domain
+           o0::file_fold_contract_emit::tests::exact_original_state_projection_and_scalar_contract_machine_guard_model
+           o0::file_fold_contract_emit::tests::separate_formatter_root_nominal_state_requires_and_detached_lane_reject
+           o0::file_fold_contract_emit::stream_tests::exact_original_stream_nominal_canonical_and_ordered_complete_requires_diagnostic
+           o0::file_fold_contract_emit::stream_tests::detached_original_stream_field_path_fails_before_emission
+           o0::file_fold_emit::tests::exact_original_fold_loop_and_max_frame_all_relocations
+           o0::file_fold_emit::tests::exact_report_separate_formatter_and_terminal_write
+           o0::file_fold_link_plan::tests::exact_original_local_roots_and_observer_sites_fail_closed
+           o0::file_fold_link_plan::tests::formatter_namespace_and_exact_report_site_independent
+           o0::file_fold_observer_adapter::tests::exact_original_report_static_and_expected_source_chronology_no_link
+           o0::file_fold_observer_adapter::tests::original_stacked_capture_retained_but_register_only_decoded_route_closed
+           o0::file_fold_source_trace::tests::original_full_file_fold_root_and_natural_rank_chronology_no_host
+           o0::file_fold_source_trace::tests::original_separate_formatter_root_uses_reference_final_state_even_on_failed_write
+           o0::fold_aggregate_emit::tests::exact_original_fold_unlinked_conditional_bodies_and_rank
+           o0::fold_aggregate_emit::tests::exact_original_report_formatter_separate_namespace_and_hidden_lanes
+           o0::fold_aggregate_emit::tests::exact_original_eight_state_fold_stack12_full_word_bytes
+           o0::fold_aggregate_emit::tests::exact_original_repeated_stream_eight_state_stack13_and_hidden_return
+           o0::fold_aggregate_emit::tests::exact_stream_ranked_conditional_closure_array_and_hidden_transport
+           o0::copy_lower::selected::fold::tests::original_fold_all_bodies_exact_payload_rank_and_stack
+           o0::copy_lower::selected::fold::tests::separate_report_scoped_aggregate_and_source_call_witnesses
+          )
+          for case in "${static[@]}"; do exact own "$joint" lib "$case"; done
+          exact own "$joint" own_o0_stream_report_model normal_library_models_distinct_eight_state_ranked_stream_report_without_launch
+          exact own "$joint" own_o0_stream_report_model normal_library_refuses_proved_smaller_stream_shape_without_fallback
+          exact own "$joint" own_o0_stream_report_model normal_library_stream_report_retains_distinct_linked_images_for_equal_semantics
+          exact own "$joint" own_o0_line_report_model normal_library_report_observes_partial_failures_and_exact_incomplete_schedule
+          exact own "$joint" own_o0_prefix_model normal_library_rejects_proved_but_unsupported_conditional_shape
+          # Prior default and old selected feature stay intact, own-only and joint dev/release/strict.
+          for flag in default own; do
+            for feat in '' "$old" "$own" "$joint"; do
+              args "$flag" "$feat"
+              "${c[@]}" check "${p[@]}" "${m[@]}" "${f[@]}" --lib
+              "${c[@]}" check "${p[@]}" "${m[@]}" "${f[@]}" --release --lib
+              "${c[@]}" clippy "${p[@]}" "${m[@]}" "${f[@]}" --all-targets -- -D warnings
+            done
+          done
+          "${c[@]}" build "${p[@]}" --no-default-features --features "$own" --release --lib
+          "${c[@]}" build "${p[@]}" --no-default-features --features "$joint" --release --lib
+          "${c[@]}" fmt --all -- --check
+          [[ "$ran" == 57 ]]
+          echo EXACT_FOLD_NORMAL_REPORT_57_MODEL_ONLY_ACCEPTED
+
   # Preserve the existing required-check name. No failed, cancelled or skipped
   # predecessor (including either standalone matrix member) counts as success.
   verify:
@@ -3367,6 +3492,7 @@ jobs:
       - compiler_own_unit_enum
       - compiler_own_ordinary_abi
       - compiler_own_typed_sequence_profile_model
+      - compiler_own_file_fold_model
       - compiler_own_legacy_map_model
       - compiler_own_heap_map_profile_parity
       - compiler_codegen_stream_corpus
@@ -3408,6 +3534,7 @@ jobs:
           OWN_UNIT_ENUM: ${{ needs.compiler_own_unit_enum.result }}
           OWN_ORDINARY_ABI: ${{ needs.compiler_own_ordinary_abi.result }}
           OWN_TYPED_SEQUENCE_PROFILE_MODEL: ${{ needs.compiler_own_typed_sequence_profile_model.result }}
+          OWN_FILE_FOLD_MODEL: ${{ needs.compiler_own_file_fold_model.result }}
           OWN_LEGACY_MAP_MODEL: ${{ needs.compiler_own_legacy_map_model.result }}
           OWN_HEAP_MAP_PROFILE_PARITY: ${{ needs.compiler_own_heap_map_profile_parity.result }}
           OWN_TEXT_PROFILE_PARITY: ${{ needs.compiler_own_text_profile_parity.result }}
@@ -3427,7 +3554,7 @@ jobs:
           LEAN_OWN_O0_BRIDGES: ${{ needs.lean_own_o0_bridges.result }}
         run: |
           failed=0
-          for job in STANDALONE COMPILER COMPILER_TESTS COMPILER_LOGIC_PROOFS COMPILER_ASSOCIATIVE_MODELS CLI_TESTS CODEGEN_TESTS CODEGEN_PROOF_CORPUS CODEGEN_BOOTSTRAP_CORPUS OWN_O0_EXPERIMENTAL OWN_O0_LINKED_MODELS OWN_O0_LINKED_MODELS_JOINT OWN_O0_PREFIX_RUNTIME OWN_O0_NO_CRANELIFT OWN_ONLY_CLI OWN_ONLY_RESOURCE_CLI OWN_ONLY_MAP_CLI OWN_ONLY_TEXT_CLI OWN_ONLY_SET_CLI OWN_PROFILE_PARITY OWN_TEXT_PROFILE_PARITY OWN_UNIT_ENUM OWN_ORDINARY_ABI OWN_TYPED_SEQUENCE_PROFILE_MODEL OWN_LEGACY_MAP_MODEL OWN_HEAP_MAP_PROFILE_PARITY CODEGEN_STREAM_CORPUS MEMORY COLLECTIONS TEXT APPLICATION LINE_STDIO LINE_OUTPUT_FIELDS LINE_REPORT TEMPERATURE_STREAM_STEP STREAM_REFERENCE STREAM_REPORT LEAN LEAN_OWN_O0_BRIDGES; do
+          for job in STANDALONE COMPILER COMPILER_TESTS COMPILER_LOGIC_PROOFS COMPILER_ASSOCIATIVE_MODELS CLI_TESTS CODEGEN_TESTS CODEGEN_PROOF_CORPUS CODEGEN_BOOTSTRAP_CORPUS OWN_O0_EXPERIMENTAL OWN_O0_LINKED_MODELS OWN_O0_LINKED_MODELS_JOINT OWN_O0_PREFIX_RUNTIME OWN_O0_NO_CRANELIFT OWN_ONLY_CLI OWN_ONLY_RESOURCE_CLI OWN_ONLY_MAP_CLI OWN_ONLY_TEXT_CLI OWN_ONLY_SET_CLI OWN_PROFILE_PARITY OWN_TEXT_PROFILE_PARITY OWN_UNIT_ENUM OWN_ORDINARY_ABI OWN_TYPED_SEQUENCE_PROFILE_MODEL OWN_FILE_FOLD_MODEL OWN_LEGACY_MAP_MODEL OWN_HEAP_MAP_PROFILE_PARITY CODEGEN_STREAM_CORPUS MEMORY COLLECTIONS TEXT APPLICATION LINE_STDIO LINE_OUTPUT_FIELDS LINE_REPORT TEMPERATURE_STREAM_STEP STREAM_REFERENCE STREAM_REPORT LEAN LEAN_OWN_O0_BRIDGES; do
             result="${!job}"
             printf '%s: %s\n' "$job" "$result"
             if [[ "$result" != success ]]; then

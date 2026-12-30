@@ -10,7 +10,7 @@ use super::{
     stream_callback_plan as sc,
     word_width::{MathValue, Signedness, Width, WordKind},
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-file-fold-model"))]
 use super::{copy_lower::selected::fold, file_fold_callback_plan as fc};
 use std::collections::BTreeSet;
 
@@ -170,7 +170,7 @@ macro_rules! predicate_view {
         }
     };
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-file-fold-model"))]
 predicate_view!(fc);
 predicate_view!(sc);
 
@@ -237,7 +237,7 @@ fn bound(a: &mut Assembler, trap: Label, value: u64, cmp: C) -> R<usize> {
     asm(a.jcc(cmp, trap))?;
     Ok(at)
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-file-fold-model"))]
 fn graph<'a, 'p>(plan: &'a fc::Plan<'p>, ns: fc::Namespace) -> R<&'a fc::Graph<'p>> {
     match ns {
         fc::Namespace::Fold => Ok(&plan.fold),
@@ -250,7 +250,7 @@ fn graph<'a, 'p>(plan: &'a fc::Plan<'p>, ns: fc::Namespace) -> R<&'a fc::Graph<'
 /// Emit after the exact private ABI ingress has saved all incoming source
 /// words. The caller owns the one internal failure label and must bind it to
 /// a trap before finalizing. No result or guard observation is a body proof.
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-file-fold-model"))]
 pub(super) fn guard_fold_entry(
     a: &mut Assembler,
     plan: &fold::Plan<'_>,

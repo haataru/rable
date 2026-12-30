@@ -318,6 +318,7 @@ impl Predicate {
         }
         Ok(result)
     }
+    #[cfg(test)]
     fn evaluate(&self, words: &[u64]) -> R<u64> {
         Ok(match self {
             Self::Lane {
@@ -363,6 +364,7 @@ pub(super) struct Frame<'p> {
     pub(super) contracts: Vec<Contract<'p>>,
     pub(super) loop_cuts: Vec<LoopCut<'p>>,
 }
+#[cfg(test)]
 impl Frame<'_> {
     /// Conditional domain only over all complete canonical source value
     /// lanes. Hidden result pointer is not a source argument or proposition.
@@ -403,6 +405,7 @@ pub(super) struct Call<'p> {
     pub(super) hidden_result: bool,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[cfg(test)]
 pub(super) enum Pending {
     RequiresGuard(Identity),
     UnsupportedContract(Identity, usize),
@@ -416,6 +419,7 @@ pub(super) struct Graph<'p> {
     pub(super) roots: Vec<(RootRole, Identity)>,
     pub(super) frames: BTreeMap<usize, Frame<'p>>,
     pub(super) calls: Vec<Call<'p>>,
+    #[cfg(test)]
     pub(super) pending: Vec<Pending>,
 }
 fn frame<'p>(view: View<'_, 'p>, id: Identity) -> R<Frame<'p>> {
@@ -591,11 +595,14 @@ fn graph<'p>(view: View<'_, 'p>, roots: &[(RootRole, usize)]) -> R<Graph<'p>> {
         .map(|&id| Ok((id, frame(view, identities[&id])?)))
         .collect::<R<BTreeMap<_, _>>>()?;
     let mut calls = vec![];
+    #[cfg(test)]
     let mut pending = vec![];
     for (&id, f) in &frames {
+        #[cfg(test)]
         if f.wire_words > 6 {
             pending.push(Pending::StackArguments(f.identity));
         }
+        #[cfg(test)]
         if f.source
             .requires
             .iter()
@@ -603,11 +610,13 @@ fn graph<'p>(view: View<'_, 'p>, roots: &[(RootRole, usize)]) -> R<Graph<'p>> {
         {
             pending.push(Pending::RequiresGuard(f.identity));
         }
+        #[cfg(test)]
         for (i, c) in f.contracts.iter().enumerate() {
             if c.predicate.is_none() {
                 pending.push(Pending::UnsupportedContract(f.identity, i));
             }
         }
+        #[cfg(test)]
         for c in &f.loop_cuts {
             pending.push(Pending::RankedLoop(f.identity, c.block));
         }
@@ -649,6 +658,7 @@ fn graph<'p>(view: View<'_, 'p>, roots: &[(RootRole, usize)]) -> R<Graph<'p>> {
                                 "original exact aggregate call arguments/result shape differs",
                             ));
                         }
+                        #[cfg(test)]
                         if g.result.hidden()
                             || g.formals.iter().any(|p| kind(p.shape.ty()).is_err())
                         {
@@ -708,6 +718,7 @@ fn graph<'p>(view: View<'_, 'p>, roots: &[(RootRole, usize)]) -> R<Graph<'p>> {
             .collect(),
         frames,
         calls,
+        #[cfg(test)]
         pending,
     })
 }
