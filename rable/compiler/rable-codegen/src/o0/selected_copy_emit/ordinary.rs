@@ -774,7 +774,7 @@ fn original_ordinary_register_rejects_stack_and_conditional_entry_before_emissio
     assert!(OrdinaryRegisterEmission::new(&p).is_err());
     let conditional = proof(
         r#"
-#[verified] #[total] fn relay(a:[u64;2])->[u64;2] requires{a[0]==42}{return a;}
+#[verified] #[total] fn relay(a:[u64;2])->[u64;2] requires{a[0]==42} ensures{result[0]==a[0]}{return a;}
 #[verified] #[total] fn main()->u64 ensures{result==42}{let a:[u64;2]=[42,7];let b:[u64;2]=relay(a);return b[0];}
 "#,
     );
