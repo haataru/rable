@@ -3116,6 +3116,10 @@ jobs:
               for case in exact_wider_legacy_map_all_measured_fields_pair_and_mapping_mutations_no_launch exact_legacy_map_runtime_original_tier_selection_and_typed_disjoint_no_launch; do
                 exact "$mode" "$feat" "o0::legacy_heap_map_runtime_binding::tests::$case"
               done
+              for case in exact_legacy_map_linked_model_all_five_tiers_replays_original_histories_no_launch exact_legacy_map_linked_model_original_short_and_detached_proof_no_retry_no_launch; do
+                iexact "$mode" "$feat" own_o0_legacy_heap_map_model "$case"
+              done
+              exact "$mode" "$feat" o0::legacy_heap_map_model::artifact::tests::exact_legacy_map_artifact_paired_image_runtime_and_report_mutations_no_launch
               exact "$mode" "$feat" o0::legacy_heap_map_model::tests::exact_original_legacy_report_rejects_detached_candidate_and_source_no_launch
             done
           done
