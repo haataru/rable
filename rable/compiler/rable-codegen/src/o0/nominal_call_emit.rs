@@ -2000,8 +2000,15 @@ mod combined_model {
                 (actual.ordinary, actual.stack_words.len())
             }
         };
+        Ok(matched_summary(c, &actual, stack_word_events))
+    }
+    fn matched_summary(
+        c: &Candidate<'_>,
+        actual: &rable_semantics::OrdinaryCopyObservation,
+        stack_word_events: usize,
+    ) -> OwnO0NominalCallModelReport {
         let source = c.catalog.source_model();
-        Ok(OwnO0NominalCallModelReport {
+        OwnO0NominalCallModelReport {
             result: source.source_result().clone(),
             calls: source.calls().to_vec(),
             machine_events: actual.events.len(),
@@ -2011,7 +2018,7 @@ mod combined_model {
                 .iter()
                 .filter(|e| matches!(e, Actual::HiddenStore { .. }))
                 .count(),
-        })
+        }
     }
 
     /// Explicit opt-in model data only. It retains private machine bytes and
@@ -2188,6 +2195,433 @@ mod combined_model {
                 .map_err(OwnO0Error::RouteRejected)?;
             let report = observe_unified(&candidate, proof).map_err(OwnO0Error::ModelRejected)?;
             Ok(OwnO0UnifiedNominalCallModel { candidate, report })
+        }
+
+        #[cfg(all(test, feature = "own-o0-nominal-unified-held-private"))]
+        mod held {
+            use super::*;
+
+            /// Exact structural geometry/probe identity without deriving
+            /// expected values from observed machine data, or altering the
+            /// independent CPU's existing public geometry structures.
+            fn same_result(a: &OrdinaryCopyResult, b: &OrdinaryCopyResult) -> bool {
+                match (a, b) {
+                    (OrdinaryCopyResult::Scalar(x), OrdinaryCopyResult::Scalar(y)) => x == y,
+                    (
+                        OrdinaryCopyResult::Hidden {
+                            pointer: p,
+                            words: x,
+                        },
+                        OrdinaryCopyResult::Hidden {
+                            pointer: q,
+                            words: y,
+                        },
+                    ) => p == q && x == y,
+                    _ => false,
+                }
+            }
+            fn same_plan(a: &OrdinaryCopyPlan, b: &OrdinaryCopyPlan) -> bool {
+                a.root == b.root
+                    && a.frames.len() == b.frames.len()
+                    && a.frames.iter().zip(&b.frames).all(|(a, b)| {
+                        a.id == b.id
+                            && a.start == b.start
+                            && a.end == b.end
+                            && a.frame_bytes == b.frame_bytes
+                            && a.local_words == b.local_words
+                            && a.params == b.params
+                            && same_result(&a.result, &b.result)
+                            && a.ingress_end == b.ingress_end
+                            && a.blocks == b.blocks
+                            && a.local_writes == b.local_writes
+                            && a.hidden_stores == b.hidden_stores
+                            && a.returns == b.returns
+                    })
+                    && a.sites.len() == b.sites.len()
+                    && a.sites.iter().zip(&b.sites).all(|(a, b)| {
+                        a.ordinal == b.ordinal
+                            && a.caller == b.caller
+                            && a.callee == b.callee
+                            && a.offset == b.offset
+                            && a.stage == b.stage
+                            && a.hidden_base == b.hidden_base
+                            && a.destinations == b.destinations
+                            && a.commit_end == b.commit_end
+                    })
+                    && a.probes.len() == b.probes.len()
+                    && a.probes.iter().zip(&b.probes).all(|(a, b)| {
+                        a.activation == b.activation
+                            && a.function == b.function
+                            && a.offset == b.offset
+                            && a.slots == b.slots
+                            && a.rax == b.rax
+                    })
+            }
+
+            // Preserve full independently observed metadata and chronology,
+            // never flatten a register result into a synthetic Stack32 one.
+            #[derive(Debug, Eq, PartialEq)]
+            enum Observed {
+                Register(rable_semantics::OrdinaryCopyObservation),
+                Stack(rable_semantics::OrdinaryStackCopyObservation),
+            }
+            impl Observed {
+                fn ordinary(&self) -> &rable_semantics::OrdinaryCopyObservation {
+                    match self {
+                        Self::Register(o) => o,
+                        Self::Stack(o) => &o.ordinary,
+                    }
+                }
+                fn stack_count(&self) -> usize {
+                    match self {
+                        Self::Register(_) => 0,
+                        Self::Stack(o) => o.stack_words.len(),
+                    }
+                }
+            }
+            struct Evidence {
+                plan: OrdinaryCopyPlan,
+                full: u64,
+                source_trace: Vec<Event>,
+                expected: Vec<Actual>,
+                expected_stack: Vec<OrdinaryStackWord>,
+                observed: Observed,
+                report: OwnO0UnifiedNominalCallModelReport,
+            }
+            impl Evidence {
+                fn same(&self, fresh: &Self) -> bool {
+                    same_plan(&self.plan, &fresh.plan)
+                        && self.full == fresh.full
+                        && self.source_trace == fresh.source_trace
+                        && self.expected == fresh.expected
+                        && self.expected_stack == fresh.expected_stack
+                        && self.observed == fresh.observed
+                        && self.report == fresh.report
+                }
+            }
+
+            fn evaluate(
+                c: &Candidate<'_>,
+                proof: &VerifiedProgram,
+                held_image: &[u8],
+            ) -> Result<Evidence, String> {
+                if c.image != held_image {
+                    return Err(err("nominal held candidate/image differs"));
+                }
+                // Existing exact geometry verifies the retained emitted
+                // text/ELF readback and original proof; only the held image
+                // below is supplied to the independent CPU. No body
+                // emitter, fresh candidate or linker is called.
+                let mut plan = c.geometry(proof)?;
+                let (local_mode, selection) = classify(proof)?;
+                if c.local_mode != local_mode || c.mode != selection.profile.mode() {
+                    return Err(err("nominal held selected original profile differs"));
+                }
+                let (full, expected, expected_stack) = required(c, &mut plan)?;
+                let observed =
+                    match selection.profile {
+                        NominalCopyPacketProfile::Register6 => Observed::Register(
+                            compare_register(held_image, &plan, full, &expected, &expected_stack)?,
+                        ),
+                        NominalCopyPacketProfile::Stack13 | NominalCopyPacketProfile::Stack32 => {
+                            Observed::Stack(compare(
+                                held_image,
+                                &plan,
+                                full,
+                                &expected,
+                                &expected_stack,
+                            )?)
+                        }
+                    };
+                let report = OwnO0UnifiedNominalCallModelReport {
+                    route: UnifiedNominalModelRoute::from_selection(local_mode, selection.profile),
+                    largest_stored_signature_words: selection.largest_stored_signature_words,
+                    largest_live_nominal_packet_words: selection.largest_live_nominal_packet_words,
+                    matched: matched_summary(c, observed.ordinary(), observed.stack_count()),
+                    local_assignments: match local_mode {
+                        LocalMode::Nominal => vec![],
+                        LocalMode::CopyLocals => aggregate_assignments(c)?,
+                    },
+                };
+                Ok(Evidence {
+                    plan,
+                    full,
+                    source_trace: c.catalog.source_model().source_trace().to_vec(),
+                    expected,
+                    expected_stack,
+                    observed,
+                    report,
+                })
+            }
+
+            /// Private exact held artifact, deliberately no byte/path
+            /// accessors or publication interfaces. Initial image and all
+            /// evidence are captured once against the original proof.
+            struct Held<'p> {
+                proof: &'p VerifiedProgram,
+                candidate: Candidate<'p>,
+                sealed_image: Vec<u8>,
+                evidence: Evidence,
+            }
+            impl<'p> Held<'p> {
+                fn capture(proof: &'p VerifiedProgram) -> Result<Self, String> {
+                    let (local_mode, selection) = classify(proof)?;
+                    let candidate =
+                        Candidate::new_modes(proof, selection.profile.mode(), local_mode)?;
+                    let sealed_image = candidate.image.clone();
+                    let evidence = evaluate(&candidate, proof, &sealed_image)?;
+                    Ok(Self {
+                        proof,
+                        candidate,
+                        sealed_image,
+                        evidence,
+                    })
+                }
+                fn replay(&self, proof: &VerifiedProgram) -> Result<(), String> {
+                    if !std::ptr::eq(self.proof, proof) || self.candidate.image != self.sealed_image
+                    {
+                        return Err(err("nominal held original proof/image seal differs"));
+                    }
+                    let fresh = evaluate(&self.candidate, proof, &self.sealed_image)?;
+                    if !self.evidence.same(&fresh) {
+                        return Err(err(
+                            "nominal held exact source/CPU/geometry/report evidence differs",
+                        ));
+                    }
+                    Ok(())
+                }
+            }
+
+            #[test]
+            fn exact_original_unified_six_profiles_capture_and_replay_held_cpu_source_and_geometry()
+            {
+                for (src, route, full, stack) in [
+                    (
+                        register_tests::NOMINAL.to_owned(),
+                        UnifiedNominalModelRoute::PureRegister6,
+                        (-12345i64) as u64,
+                        0,
+                    ),
+                    (
+                        SOURCE.to_owned(),
+                        UnifiedNominalModelRoute::PureStack13,
+                        42,
+                        6,
+                    ),
+                    (
+                        wide_tests::source(32, -12345),
+                        UnifiedNominalModelRoute::PureStack32,
+                        (-12345i64) as u64,
+                        52,
+                    ),
+                    (
+                        register_tests::mixed(),
+                        UnifiedNominalModelRoute::CopyLocalRegister6,
+                        (-32768i64) as u64,
+                        0,
+                    ),
+                    (
+                        copy_local_tests::MIXED.to_owned(),
+                        UnifiedNominalModelRoute::CopyLocalStack13,
+                        (-32768i64) as u64,
+                        6,
+                    ),
+                    (
+                        copy_local_tests::wide_source(),
+                        UnifiedNominalModelRoute::CopyLocalStack32,
+                        (-12345i64) as u64,
+                        52,
+                    ),
+                ] {
+                    let p = proof(&src);
+                    let h = Held::capture(&p).unwrap();
+                    assert_eq!(h.evidence.report.route, route);
+                    assert_eq!(h.evidence.full, full);
+                    assert_eq!(h.evidence.observed.ordinary().elf.exit_arg, full);
+                    assert_eq!(h.evidence.observed.stack_count(), stack);
+                    assert_eq!(h.evidence.observed.ordinary().events, h.evidence.expected);
+                    assert_eq!(
+                        h.evidence.source_trace,
+                        h.candidate.catalog.source_model().source_trace()
+                    );
+                    assert_eq!(h.sealed_image, h.candidate.image);
+                    // Existing normal summary over *that same candidate*,
+                    // not a separately linked equivalent image.
+                    assert_eq!(
+                        h.evidence.report,
+                        observe_unified(&h.candidate, &p).unwrap()
+                    );
+                    h.replay(&p).unwrap();
+                    assert!(h.replay(&proof(&src)).is_err());
+                }
+            }
+
+            #[test]
+            fn exact_unified_held_replay_rejects_byte_source_geometry_report_and_cpu_history_changes()
+             {
+                let p = proof(copy_local_tests::MIXED);
+                let mut h = Held::capture(&p).unwrap();
+                h.sealed_image[0] ^= 1;
+                assert!(h.replay(&p).is_err());
+                h.sealed_image[0] ^= 1;
+                let event = h.evidence.source_trace.pop().unwrap();
+                assert!(h.replay(&p).is_err());
+                h.evidence.source_trace.push(event);
+                let event = h.evidence.expected.pop().unwrap();
+                assert!(h.replay(&p).is_err());
+                h.evidence.expected.push(event);
+                let stack = h.evidence.expected_stack.pop().unwrap();
+                assert!(h.replay(&p).is_err());
+                h.evidence.expected_stack.push(stack);
+                h.evidence.plan.probes[0].offset += 1;
+                assert!(h.replay(&p).is_err());
+                h.evidence.plan.probes[0].offset -= 1;
+                h.evidence.plan.frames[0].local_words += 1;
+                assert!(h.replay(&p).is_err());
+                h.evidence.plan.frames[0].local_words -= 1;
+                h.evidence.plan.sites[0].offset += 1;
+                assert!(h.replay(&p).is_err());
+                h.evidence.plan.sites[0].offset -= 1;
+                h.evidence.report.local_assignments[0].source_value.words[0] ^= 1;
+                assert!(h.replay(&p).is_err());
+                h.evidence.report.local_assignments[0].source_value.words[0] ^= 1;
+                h.evidence.report.route = UnifiedNominalModelRoute::CopyLocalRegister6;
+                assert!(h.replay(&p).is_err());
+                h.evidence.report.route = UnifiedNominalModelRoute::CopyLocalStack13;
+                let Observed::Stack(o) = &mut h.evidence.observed else {
+                    panic!("expected stack actual evidence")
+                };
+                o.ordinary.elf.instructions += 1;
+                assert!(h.replay(&p).is_err());
+                let Observed::Stack(o) = &mut h.evidence.observed else {
+                    unreachable!()
+                };
+                o.ordinary.elf.instructions -= 1;
+                let event = o.ordinary.events.pop().unwrap();
+                assert!(h.replay(&p).is_err());
+                let Observed::Stack(o) = &mut h.evidence.observed else {
+                    unreachable!()
+                };
+                o.ordinary.events.push(event);
+                let stack = o.stack_words.pop().unwrap();
+                assert!(h.replay(&p).is_err());
+                let Observed::Stack(o) = &mut h.evidence.observed else {
+                    unreachable!()
+                };
+                o.stack_words.push(stack);
+                h.replay(&p).unwrap();
+
+                // Different original source with same full result produces
+                // a different actual emitted body; replacing candidate text
+                // and image together does not replace the original seal.
+                let other = proof(&copy_local_tests::MIXED.replace("peer:19", "peer:23"));
+                let alien = Held::capture(&other).unwrap();
+                assert_eq!(alien.evidence.full, h.evidence.full);
+                assert_ne!(alien.sealed_image, h.sealed_image);
+                let original_text = h.candidate.text.bytes.clone();
+                h.candidate.text = Text::new(alien.candidate.text.bytes.clone(), 0).unwrap();
+                h.candidate.image = alien.sealed_image.clone();
+                assert!(h.replay(&p).is_err());
+                h.candidate.text = Text::new(original_text, 0).unwrap();
+                h.candidate.image = h.sealed_image.clone();
+                h.replay(&p).unwrap();
+            }
+
+            #[test]
+            fn exact_unified_held_paired_register_and_peer_machine_mutations_same_full_result_reject()
+             {
+                let p = proof(register_tests::NOMINAL);
+                let mut h = Held::capture(&p).unwrap();
+                let c = &mut h.candidate;
+                let s = c
+                    .catalog
+                    .sites()
+                    .iter()
+                    .find(|s| s.wire_words == 6)
+                    .unwrap();
+                let call = &c.frames[s.caller].calls[&(s.block, s.statement)];
+                let range = c
+                    .ranges
+                    .iter()
+                    .find(|r| r.function.index() == s.caller)
+                    .unwrap();
+                let at = range.start + call.opcode - 7;
+                let f = c.catalog.frame(s.caller);
+                let mut raw = c.text.bytes.clone();
+                assert_eq!(&raw[at..at + 3], &[0x4c, 0x8b, 0x8d]);
+                assert_eq!(
+                    &raw[at + 3..at + 7],
+                    &f.staging(5).unwrap().displacement().to_le_bytes()
+                );
+                raw[at + 3..at + 7]
+                    .copy_from_slice(&f.staging(4).unwrap().displacement().to_le_bytes());
+                c.text = Text::new(raw, 0).unwrap();
+                c.image = image(&c.text).unwrap();
+                // Deliberately change both image and seal: independent
+                // exact source/CPU chronology must still reject.
+                h.sealed_image = c.image.clone();
+                assert_eq!(
+                    rable_semantics::model_linux_elf(&h.sealed_image, FUEL)
+                        .unwrap()
+                        .exit_arg,
+                    h.evidence.full
+                );
+                assert_eq!(h.candidate.image, h.sealed_image);
+                assert!(h.candidate.geometry(&p).is_ok());
+                assert!(evaluate(&h.candidate, &p, &h.sealed_image).is_err());
+                assert!(h.replay(&p).is_err());
+
+                let p = proof(copy_local_tests::MIXED);
+                let mut h = Held::capture(&p).unwrap();
+                let c = &mut h.candidate;
+                let (id, block, statement) = p
+                    .program()
+                    .functions
+                    .iter()
+                    .enumerate()
+                    .find_map(|(id, f)| {
+                        f.blocks.iter().enumerate().find_map(|(block, b)| {
+                            b.statements.iter().enumerate().find_map(|(i, s)| {
+                                matches!(
+                                    s,
+                                    Statement::Assign {
+                                        value: Expr {
+                                            kind: ExprKind::Local(_),
+                                            ty: Ty::Record { .. }
+                                        },
+                                        ..
+                                    }
+                                )
+                                .then_some((id, block, i))
+                            })
+                        })
+                    })
+                    .unwrap();
+                let stage = &c.frames[id].assigns[&(block, statement)];
+                assert_eq!(stage.slots.len(), 2);
+                let range = c.ranges.iter().find(|r| r.function.index() == id).unwrap();
+                let at = range.start + stage.end + 14;
+                let mut raw = c.text.bytes.clone();
+                assert_eq!(&raw[at..at + 3], &[0x48, 0x8b, 0x85]);
+                assert_eq!(
+                    &raw[at + 3..at + 7],
+                    &stage.slots[1].displacement().to_le_bytes()
+                );
+                raw[at + 3..at + 7].copy_from_slice(&stage.slots[0].displacement().to_le_bytes());
+                c.text = Text::new(raw, 0).unwrap();
+                c.image = image(&c.text).unwrap();
+                h.sealed_image = c.image.clone();
+                assert_eq!(
+                    rable_semantics::model_linux_elf(&h.sealed_image, FUEL)
+                        .unwrap()
+                        .exit_arg,
+                    h.evidence.full
+                );
+                assert_eq!(h.candidate.image, h.sealed_image);
+                assert!(h.candidate.geometry(&p).is_ok());
+                assert!(evaluate(&h.candidate, &p, &h.sealed_image).is_err());
+                assert!(h.replay(&p).is_err());
+            }
         }
 
         #[cfg(test)]
@@ -2879,7 +3313,7 @@ struct Pair { x:i16, peer:i16 }
     match r { M::Signed(x)=>{return x;}, M::Empty=>{return 0;}, M::Flag(b)=>{return 1;} }
 }
 "#;
-    fn wide_source() -> String {
+    pub(super) fn wide_source() -> String {
         wide_tests::source(32,-12345)
             .replace("enum M {","struct Pair {x:i16,peer:i16} enum M {")
             .replace("let t:M=M::Signed(-12345);","let p2:Pair=new Pair{x:-12345,peer:5};let a:[i16;2]=[p2.x,p2.peer];let b:[i16;2]=a;let y:i16=b[0];let t:M=M::Signed(y);")
@@ -3021,7 +3455,7 @@ enum Color { Red, Blue }
  match r { M::Signed(x)=>{return x;}, M::Empty=>{return 0;}, M::Flag(b)=>{return 1;} }
 }
 "#;
-    fn mixed() -> String {
+    pub(super) fn mixed() -> String {
         copy_local_tests::MIXED
             .replace("v:M,p0:u64,p1:u64,p2:u64,p3:u64", "v:M")
             .replace("echo(n,s,7,8,9,10)", "echo(n,s)")

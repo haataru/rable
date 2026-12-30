@@ -189,3 +189,17 @@ register or stack CPU observer, returning typed call/result words and (only
 for the mixed route) checked original aggregate local assignment summaries.
 The earlier explicit narrow, wide, and Copy-local APIs remain separate.
 Neither opt-in returns bytes, a path, native or publication authority.
+
+
+The separate test-only `own-o0-nominal-unified-held-private` retains one
+original emitted image and proof identity with the full source trace,
+expected source-derived events and ordered traffic, actual independent
+register-or-stack observation (including full ELF result and instruction
+metadata), complete frame/site/probe geometry and existing typed summary.
+Replay reconstructs the original source facts/geometry and checks the exact
+retained image seal before the independent CPU sees those same bytes; no
+new body emitter, candidate or linker runs. Changes to source/probe/CPU/
+summary evidence or detached bytes/proof are rejected. Even paired changes
+to candidate text, image and seal that preserve the full scalar result
+are independently rejected by the source/CPU gate. The private held type
+has no normal byte/path or publication/native authority.
