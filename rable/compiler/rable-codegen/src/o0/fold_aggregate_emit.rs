@@ -245,6 +245,9 @@ impl<'a, 'p, I> Machine<'a, 'p, I> {
         Ok(Ingress {
             hidden,
             formal_stores,
+            // Legacy Fold/Stream retains its separate cap13 stack catalogue.
+            #[cfg(test)]
+            stack_ingress: vec![],
             end: self.scalar.position(),
         })
     }
@@ -632,6 +635,9 @@ impl<'a, 'p, I> Machine<'a, 'p, I> {
             stage_complete,
             address,
             wires,
+            // Ordinary-only capture; legacy stack_calls is unchanged.
+            #[cfg(test)]
+            stack_install: vec![],
             opcode: c.opcode_offset,
             continuation: c.return_offset,
             result_check_start,

@@ -18,7 +18,7 @@ pub enum O0WordKind {
     I64,
 }
 impl O0WordKind {
-    fn canonical(self, w: u64) -> bool {
+    pub(super) fn canonical(self, w: u64) -> bool {
         match self {
             Self::U64 | Self::I64 => true,
             Self::Bool => w <= 1,
@@ -322,7 +322,7 @@ const BASE: u64 = 0x400000 + HEADER as u64;
 const BODY: u64 = BASE + START as u64;
 const ARG: [R; 6] = [R::RDI, R::RSI, R::RDX, R::RCX, R::R8, R::R9];
 const SAVED: [R; 6] = [R::RBX, R::RBP, R::R12, R::R13, R::R14, R::R15];
-fn header(bytes: &[u8]) -> Result<(), String> {
+pub(super) fn header(bytes: &[u8]) -> Result<(), String> {
     if !(HEADER + START + 1..=1024 * 1024).contains(&bytes.len()) {
         return err("O0 call ELF size bound");
     }

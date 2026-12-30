@@ -91,7 +91,11 @@ pub use rable_x86_model::{
 #[doc(hidden)]
 pub use rable_x86_model::{
     CopyCallModelFrame, CopyCallModelObservation, CopyCallModelPlan, CopyCallModelSite,
-    CopyCheckpoint, check_selected_copy_wrapper, model_selected_copy_calls_elf,
+    CopyCheckpoint, OrdinaryCopyEvent, OrdinaryCopyFrame, OrdinaryCopyObservation,
+    OrdinaryCopyPlan, OrdinaryCopyProbe, OrdinaryCopyResult, OrdinaryCopySite,
+    OrdinaryStackCopyObservation, OrdinaryStackWord, check_selected_copy_wrapper,
+    model_ordinary_register_copy_elf, model_ordinary_stack32_copy_elf,
+    model_selected_copy_calls_elf,
 };
 pub use rable_x86_model::{
     DescriptorEvent, DescriptorRole, ElfFileObservation, ElfFileValidatorObservation,
