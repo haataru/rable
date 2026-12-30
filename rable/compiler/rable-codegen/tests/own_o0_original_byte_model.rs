@@ -109,7 +109,8 @@ fn original_byte_normal_model_refuses_limits_and_no_support_before_producer() {
         failure.contains("fixed allocation extent exceeded"),
         "{failure}"
     );
-    let scalar = proof("#[verified] fn main()->u8 ensures { result == 42 } { return 42; }");
+    let scalar =
+        proof("#[verified] fn main()->u8 effects [Alloc] ensures { result == 42 } { return 42; }");
     let failure = model_own_original_byte_buffer(&scalar).unwrap_err();
     assert!(failure.contains("mode not admitted"), "{failure}");
 }
