@@ -44,6 +44,7 @@ use std::{fs, process::Command};
     test,
     feature = "legacy-cranelift",
     feature = "own-o0-prefix-model",
+    feature = "own-o0-file-fold-model",
     feature = "own-o0-scalar-stream-model",
     feature = "own-o0-file-buffer-model",
     feature = "own-o0-typed-vector-model",
@@ -886,6 +887,7 @@ pub(super) const STREAM_READ_FUNCTION: (&str, usize) = ("rable_buffer_read_stdin
     test,
     feature = "legacy-cranelift",
     feature = "own-o0-prefix-model",
+    feature = "own-o0-file-fold-model",
     feature = "own-o0-scalar-stream-model",
     feature = "own-o0-file-buffer-model",
     feature = "own-o0-typed-vector-model"
@@ -899,6 +901,7 @@ pub(super) const FILE_FUNCTIONS: [(&str, usize); 3] = [
     test,
     feature = "legacy-cranelift",
     feature = "own-o0-prefix-model",
+    feature = "own-o0-file-fold-model",
     feature = "own-o0-scalar-stream-model",
     feature = "own-o0-file-buffer-model",
     feature = "own-o0-typed-vector-model"
@@ -919,6 +922,7 @@ pub(super) fn compile_buffer_runtime(utf8: bool, bulk: bool) -> Result<Vec<u8>, 
     test,
     feature = "legacy-cranelift",
     feature = "own-o0-prefix-model",
+    feature = "own-o0-file-fold-model",
     feature = "own-o0-scalar-stream-model",
     feature = "own-o0-file-buffer-model",
     feature = "own-o0-typed-vector-model"
