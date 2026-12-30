@@ -255,3 +255,62 @@ fn normal_library_linked_text_artifacts_bind_same_result_distinct_image_and_exac
         Err(OwnO0Error::BindingRejected(_))
     ));
 }
+
+#[test]
+fn normal_library_own_text_publication_rebinds_exact_proof_and_preserves_no_clobber() {
+    use rable_codegen::{OwnO0PublishError, publish_experimental_own_typed_text_linked};
+    use std::{
+        fs,
+        os::unix::fs::{MetadataExt, symlink},
+    };
+    let p = proof(&source(195, 169));
+    let graph = prepare_composed_text_graph(&p).unwrap();
+    let plan = prepare_composed_text_machine_layout(&graph).unwrap();
+    let detached = prepare_composed_text_machine_layout(&graph).unwrap();
+    let artifact = compile_experimental_own_typed_text_linked(&plan).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("out");
+    let missing = dir.path().join("missing");
+    assert!(matches!(
+        publish_experimental_own_typed_text_linked(&artifact, &detached, &missing.join("child")),
+        Err(OwnO0PublishError::BindingRejected(_))
+    ));
+    assert!(matches!(
+        publish_experimental_own_typed_text_linked(&artifact, &detached, &output),
+        Err(OwnO0PublishError::BindingRejected(_))
+    ));
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    let existing = dir.path().join("existing");
+    fs::write(&existing, b"keep").unwrap();
+    let previous = fs::symlink_metadata(&existing).unwrap();
+    let dangling = dir.path().join("dangling");
+    symlink(&missing, &dangling).unwrap();
+    for target in [&existing, &dangling, &missing.join("child")] {
+        assert!(matches!(
+            publish_experimental_own_typed_text_linked(&artifact, &plan, target),
+            Err(OwnO0PublishError::OutputRejected(_))
+        ));
+    }
+    let current = fs::symlink_metadata(&existing).unwrap();
+    assert_eq!(
+        (previous.dev(), previous.ino(), previous.mode()),
+        (current.dev(), current.ino(), current.mode())
+    );
+    assert_eq!(fs::read(&existing).unwrap(), b"keep");
+    assert_eq!(fs::read_link(&dangling).unwrap(), missing);
+    assert!(!missing.exists());
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+    publish_experimental_own_typed_text_linked(&artifact, &plan, &output).unwrap();
+    assert_eq!(fs::read(&output).unwrap(), artifact.bytes());
+    let meta = fs::symlink_metadata(&output).unwrap();
+    assert_eq!(meta.nlink(), 1);
+    assert_eq!(meta.mode() & 0o500, 0o500);
+    assert_eq!(meta.mode() & 0o7022, 0);
+    assert!(matches!(
+        publish_experimental_own_typed_text_linked(&artifact, &plan, &output),
+        Err(OwnO0PublishError::OutputRejected(_))
+    ));
+    assert_eq!(fs::read(&output).unwrap(), artifact.bytes());
+    assert_eq!(fs::symlink_metadata(&output).unwrap().ino(), meta.ino());
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 3);
+}

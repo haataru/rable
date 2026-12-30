@@ -1640,6 +1640,192 @@ jobs:
           run_cases rable-codegen own_only "$codegen,own-o0-resource-model" own_o0_resource_model \
             'normal_linked_byte_resource_publication_rechecks_graph_and_never_clobbers'
 
+  compiler_own_only_text_cli:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    defaults: *rable_defaults
+    env: *rable_env
+    steps:
+      - uses: actions/checkout@v4
+      - *install_host
+      - *install_z3
+      - name: Require actual Text-only and combined own-only CLI dependency and release boundaries
+        run: |
+          set -euo pipefail
+          target=x86_64-unknown-linux-gnu
+          text=own-o0-typed-text-experimental
+          joint=own-o0-typed-text-experimental,own-o0-typed-mutation-experimental,own-o0-resource-experimental
+          union="$joint,own-o0-typed-map-experimental"
+          default_cli=$(cargo +1.100.1 tree --locked -p rable-cli --target "$target" -e normal,build --prefix none --format '{p}')
+          for crate in cranelift-codegen cranelift-frontend cranelift-module cranelift-object; do
+            grep -E "^${crate} v0\.116\.1([[:space:]]|$)" <<< "$default_cli"
+          done
+          for feature in "$text" "$joint" "$union"; do
+            graph=$(cargo +1.100.1 tree --locked -p rable-cli --target "$target" -e normal,build --no-default-features --features "$feature" --prefix none --format '{p}')
+            if grep -E '^cranelift-' <<< "$graph"; then exit 1; fi
+            grep -E '^rable-cli v' <<< "$graph"
+            grep -E '^rable-codegen v' <<< "$graph"
+            printf 'Zero Cranelift normal/build dependencies in CLI: %s\n' "$feature"
+            cargo +1.100.1 build --locked --release --target "$target" -p rable-cli --bin rable --no-default-features --features "$feature"
+          done
+          # The exact audited default, proof-only, ordinary, Text and sibling
+          # modes, plus the merged CLI feature union, must compile strictly.
+          cg=own-o0-typed-text-model
+          cg_joint=own-o0-typed-text-model,own-o0-typed-mutation-model,own-o0-resource-model
+          for pkg in rable-codegen rable-cli; do
+            if [[ "$pkg" == rable-codegen ]]; then typed="$cg"; siblings="$cg_joint"; else typed="$text"; siblings="$joint"; fi
+            for feature in default none own-o0-experimental "$typed" "$siblings"; do
+              args=()
+              if [[ "$feature" != default ]]; then args+=(--no-default-features); fi
+              if [[ "$feature" != default && "$feature" != none ]]; then args+=(--features "$feature"); fi
+              cargo +1.100.1 check --locked -p "$pkg" "${args[@]}"
+              cargo +1.100.1 check --locked -p "$pkg" --release "${args[@]}"
+              cargo +1.100.1 clippy --locked -p "$pkg" --all-targets "${args[@]}" -- -D warnings
+            done
+          done
+          cargo +1.100.1 clippy --locked -p rable-cli --all-targets --no-default-features --features "$union" -- -D warnings
+          cargo +1.100.1 clippy --locked -p rable-cli --all-targets --features "$union" -- -D warnings
+          cargo +1.100.1 fmt --all -- --check
+          cargo +1.100.1 fmt --manifest-path ../x86-model/Cargo.toml --all -- --check
+      - name: Require exact typed Text publication and original compiler-only route regressions
+        run: |
+          set -euo pipefail
+          cg=own-o0-typed-text-model
+          cg_joint=own-o0-typed-text-model,own-o0-typed-mutation-model,own-o0-resource-model
+          text=own-o0-typed-text-experimental
+          joint=own-o0-typed-text-experimental,own-o0-typed-mutation-experimental,own-o0-resource-experimental
+          run_cases() {
+            local package="$1" mode="$2" feature="$3" target="$4"
+            shift 4
+            local extra=() args=(--test "$target") listed ignored name
+            if [[ "$target" == lib ]]; then args=(--lib); fi
+            case "$mode" in
+              default) ;;
+              own_only) extra+=(--no-default-features) ;;
+              *) exit 1 ;;
+            esac
+            if [[ -n "$feature" ]]; then extra+=(--features "$feature"); fi
+            listed=$(cargo +1.100.1 test --locked -p "$package" "${extra[@]}" "${args[@]}" -- --list)
+            ignored=$(cargo +1.100.1 test --locked -p "$package" "${extra[@]}" "${args[@]}" -- --list --ignored)
+            for name in "$@"; do
+              [[ $(grep -Fxc "$name: test" <<< "$listed") == 1 ]]
+              [[ $(grep -Fxc "$name: test" <<< "$ignored" || true) == 0 ]]
+              cargo +1.100.1 test --locked -p "$package" "${extra[@]}" "${args[@]}" -- "$name" --exact --test-threads=1
+            done
+          }
+          run_cases rable-codegen own_only "$cg" own_o0_typed_text_model \
+            'normal_library_models_distinct_text_proofs_owner_transfer_utf8_and_short_histories' \
+            'normal_library_models_refused_utf8_without_altering_owner_and_rejects_false_source_proof' \
+            'normal_library_linked_text_artifacts_bind_same_result_distinct_image_and_exact_proof' \
+            'normal_library_own_text_publication_rebinds_exact_proof_and_preserves_no_clobber'
+          run_cases rable-codegen own_only "$cg" lib \
+            'o0::typed_text_runtime_binding::tests::exact_text_runtime_binding_rejects_all_fields_and_paired_state_table_context_and_mode_changes_no_launch' \
+            'o0::typed_text_model::artifact_tests::exact_typed_text_linked_artifact_rejects_detached_and_changed_evidence_no_launch' \
+            'o0::typed_text_model::tests::exact_text_report_rejects_runtime_mode_and_changed_caller_startup_no_launch' \
+            'o0::typed_text_actual_validate::actual_own_o0_text_and_append_all_original_histories_no_launch'
+          run_cases rable-cli own_only "$text" own_o0_typed_text_backend \
+            'typed_text_route_requires_explicit_paired_backend_and_never_legacy_profile' \
+            'enabled::typed_text_cli_publishes_exact_distinct_model_source_images_only' \
+            'enabled::typed_text_cli_rejects_bad_proof_other_claims_append_and_unsupported_without_clobber'
+          run_cases rable-codegen own_only "$cg_joint" own_o0_typed_text_model \
+            'normal_library_models_distinct_text_proofs_owner_transfer_utf8_and_short_histories' \
+            'normal_library_models_refused_utf8_without_altering_owner_and_rejects_false_source_proof' \
+            'normal_library_linked_text_artifacts_bind_same_result_distinct_image_and_exact_proof' \
+            'normal_library_own_text_publication_rebinds_exact_proof_and_preserves_no_clobber'
+          run_cases rable-codegen own_only "$cg_joint" own_o0_resource_model \
+            'normal_nonfixture_byte_resource_graph_matches_every_complete_and_short_history' \
+            'normal_zero_reserve_uses_only_original_one_full_history' \
+            'normal_linked_byte_resource_artifacts_bind_same_result_different_exact_image_and_proof' \
+            'normal_linked_byte_resource_publication_rechecks_graph_and_never_clobbers'
+          run_cases rable-codegen own_only "$cg_joint" own_o0_typed_mutation_model \
+            'normal_library_models_nonfixture_typed_mutation_nominal_peer_and_full_histories' \
+            'normal_library_models_nonfixture_mutation_adjacent_element_and_precise_tail_extent' \
+            'normal_library_linked_mutation_artifacts_bind_same_result_different_exact_image_and_proof' \
+            'normal_library_own_mutation_publication_binds_exact_graph_route_and_preserves_no_clobber'
+          run_cases rable-codegen own_only "$cg_joint" own_o0_feature \
+            'normal_library_feature_emits_and_independently_models_original_closed_mir' \
+            'experimental_selection_is_never_an_implicit_other_producer' \
+            'normal_library_direct_and_ranked_routes_retain_actual_full_source_chronology' \
+            'normal_library_copy_routes_retain_full_stage_and_selected_index_chronology' \
+            'normal_library_sum_and_fixed_shared_array_routes_retain_exact_source_observations' \
+            'explicit_sealed_publication_preserves_all_original_modeled_artifacts' \
+            'explicit_sealed_publication_rejects_detached_routes_and_preserves_existing_paths'
+          run_cases rable-codegen own_only "$cg_joint" lib \
+            'closed_resource_fixture::graph::own_report::artifact_tests::exact_byte_resource_linked_artifact_rejects_detached_and_changed_evidence_no_launch' \
+            'o0::typed_mutation_model::artifact_tests::exact_typed_mutation_linked_artifact_rejects_detached_and_changed_evidence_no_launch'
+          run_cases rable-cli default "" own_o0_backend \
+            'backend_flags_are_reserved_and_require_explicit_paired_route' \
+            'explicit_own_backend_is_unavailable_without_feature'
+          run_cases rable-cli default "" own_o0_typed_mutation_backend \
+            'typed_mutation_route_requires_explicit_paired_backend_and_no_legacy_profile' \
+            'typed_mutation_route_unavailable_without_its_own_feature'
+          run_cases rable-cli default "" own_o0_byte_resource_backend \
+            'byte_resource_route_requires_explicit_paired_backend_and_no_legacy_profile' \
+            'byte_resource_route_unavailable_without_its_own_feature'
+          run_cases rable-cli default "" own_o0_typed_text_backend \
+            'typed_text_route_requires_explicit_paired_backend_and_never_legacy_profile' \
+            'typed_text_route_unavailable_without_its_feature'
+          run_cases rable-cli default "" own_only_cli_boundary \
+            'default_legacy_native_build_is_preserved_without_running_generated_elf'
+          run_cases rable-cli own_only "" own_o0_backend \
+            'backend_flags_are_reserved_and_require_explicit_paired_route' \
+            'explicit_own_backend_is_unavailable_without_feature'
+          run_cases rable-cli own_only "" own_o0_typed_mutation_backend \
+            'typed_mutation_route_requires_explicit_paired_backend_and_no_legacy_profile' \
+            'typed_mutation_route_unavailable_without_its_own_feature'
+          run_cases rable-cli own_only "" own_o0_byte_resource_backend \
+            'byte_resource_route_requires_explicit_paired_backend_and_no_legacy_profile' \
+            'byte_resource_route_unavailable_without_its_own_feature'
+          run_cases rable-cli own_only "" own_o0_typed_text_backend \
+            'typed_text_route_requires_explicit_paired_backend_and_never_legacy_profile' \
+            'typed_text_route_unavailable_without_its_feature'
+          run_cases rable-cli own_only "" own_only_cli_boundary \
+            'own_only_non_native_proofs_and_replay_stay_live_legacy_native_stays_closed' \
+            'own_only_standalone_build_profiles_refuse_native_and_preserve_outputs'
+          run_cases rable-cli own_only own-o0-experimental own_o0_backend \
+            'backend_flags_are_reserved_and_require_explicit_paired_route' \
+            'enabled::explicit_own_build_is_exact_and_never_uses_legacy_linker' \
+            'enabled::explicit_own_build_failures_preserve_proof_and_output' \
+            'enabled::explicit_own_build_claimed_effect_profiles_never_fall_through'
+          run_cases rable-cli own_only own-o0-experimental own_o0_typed_mutation_backend \
+            'typed_mutation_route_requires_explicit_paired_backend_and_no_legacy_profile' \
+            'typed_mutation_route_unavailable_without_its_own_feature'
+          run_cases rable-cli own_only own-o0-experimental own_o0_byte_resource_backend \
+            'byte_resource_route_requires_explicit_paired_backend_and_no_legacy_profile' \
+            'byte_resource_route_unavailable_without_its_own_feature'
+          run_cases rable-cli own_only own-o0-experimental own_o0_typed_text_backend \
+            'typed_text_route_requires_explicit_paired_backend_and_never_legacy_profile' \
+            'typed_text_route_unavailable_without_its_feature'
+          run_cases rable-cli own_only own-o0-experimental own_only_cli_boundary \
+            'own_only_non_native_proofs_and_replay_stay_live_legacy_native_stays_closed' \
+            'own_only_standalone_build_profiles_refuse_native_and_preserve_outputs'
+          run_cases rable-cli own_only "$joint" own_o0_backend \
+            'backend_flags_are_reserved_and_require_explicit_paired_route' \
+            'enabled::explicit_own_build_is_exact_and_never_uses_legacy_linker' \
+            'enabled::explicit_own_build_failures_preserve_proof_and_output' \
+            'enabled::explicit_own_build_claimed_effect_profiles_never_fall_through'
+          run_cases rable-cli own_only "$joint" own_o0_typed_mutation_backend \
+            'typed_mutation_route_requires_explicit_paired_backend_and_no_legacy_profile' \
+            'enabled::typed_mutation_cli_publishes_exact_immutable_source_bound_images_only' \
+            'enabled::typed_mutation_cli_rejects_bad_proof_and_other_profiles_without_retry_or_clobber'
+          run_cases rable-cli own_only "$joint" own_o0_byte_resource_backend \
+            'byte_resource_route_requires_explicit_paired_backend_and_no_legacy_profile' \
+            'enabled::byte_resource_cli_publishes_exact_immutable_source_bound_images_only' \
+            'enabled::byte_resource_cli_rejects_bad_proof_bounds_profiles_and_no_clobber_without_retry' \
+            'enabled::byte_resource_opt_in_does_not_replace_legacy_profile_or_default_dispatch'
+          run_cases rable-cli own_only "$joint" own_o0_typed_text_backend \
+            'typed_text_route_requires_explicit_paired_backend_and_never_legacy_profile' \
+            'enabled::typed_text_cli_publishes_exact_distinct_model_source_images_only' \
+            'enabled::typed_text_cli_rejects_bad_proof_other_claims_append_and_unsupported_without_clobber'
+          run_cases rable-cli own_only "$joint" own_only_cli_boundary \
+            'own_only_non_native_proofs_and_replay_stay_live_legacy_native_stays_closed' \
+            'own_only_standalone_build_profiles_refuse_native_and_preserve_outputs'
+          run_cases rable-cli default "" text_build_profile \
+            'text_cli_build_publishes_exact_modeled_artifact_without_execution' \
+            'text_cli_refuses_false_contract_unsupported_owner_and_dangling_output' \
+            'text_cli_append_growth_no_growth_and_bound_refusal_compile_only' \
+            'text_cli_append_false_contract_alias_scope_and_dangling_output_rejected'
+
   compiler_codegen_stream_corpus:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -2113,6 +2299,7 @@ jobs:
       - compiler_own_only_cli
       - compiler_own_only_resource_cli
       - compiler_own_only_map_cli
+      - compiler_own_only_text_cli
       - compiler_codegen_stream_corpus
       - integration_memory
       - integration_collections
@@ -2145,6 +2332,7 @@ jobs:
           OWN_ONLY_CLI: ${{ needs.compiler_own_only_cli.result }}
           OWN_ONLY_RESOURCE_CLI: ${{ needs.compiler_own_only_resource_cli.result }}
           OWN_ONLY_MAP_CLI: ${{ needs.compiler_own_only_map_cli.result }}
+          OWN_ONLY_TEXT_CLI: ${{ needs.compiler_own_only_text_cli.result }}
           CODEGEN_STREAM_CORPUS: ${{ needs.compiler_codegen_stream_corpus.result }}
           MEMORY: ${{ needs.integration_memory.result }}
           COLLECTIONS: ${{ needs.integration_collections.result }}
@@ -2159,7 +2347,7 @@ jobs:
           LEAN: ${{ needs.lean.result }}
         run: |
           failed=0
-          for job in STANDALONE COMPILER COMPILER_TESTS COMPILER_LOGIC_PROOFS COMPILER_ASSOCIATIVE_MODELS CLI_TESTS CODEGEN_TESTS CODEGEN_PROOF_CORPUS CODEGEN_BOOTSTRAP_CORPUS OWN_O0_EXPERIMENTAL OWN_O0_LINKED_MODELS OWN_O0_LINKED_MODELS_JOINT OWN_O0_NO_CRANELIFT OWN_ONLY_CLI OWN_ONLY_RESOURCE_CLI OWN_ONLY_MAP_CLI CODEGEN_STREAM_CORPUS MEMORY COLLECTIONS TEXT APPLICATION LINE_STDIO LINE_OUTPUT_FIELDS LINE_REPORT TEMPERATURE_STREAM_STEP STREAM_REFERENCE STREAM_REPORT LEAN; do
+          for job in STANDALONE COMPILER COMPILER_TESTS COMPILER_LOGIC_PROOFS COMPILER_ASSOCIATIVE_MODELS CLI_TESTS CODEGEN_TESTS CODEGEN_PROOF_CORPUS CODEGEN_BOOTSTRAP_CORPUS OWN_O0_EXPERIMENTAL OWN_O0_LINKED_MODELS OWN_O0_LINKED_MODELS_JOINT OWN_O0_NO_CRANELIFT OWN_ONLY_CLI OWN_ONLY_RESOURCE_CLI OWN_ONLY_MAP_CLI OWN_ONLY_TEXT_CLI CODEGEN_STREAM_CORPUS MEMORY COLLECTIONS TEXT APPLICATION LINE_STDIO LINE_OUTPUT_FIELDS LINE_REPORT TEMPERATURE_STREAM_STEP STREAM_REFERENCE STREAM_REPORT LEAN; do
             result="${!job}"
             printf '%s: %s\n' "$job" "$result"
             if [[ "$result" != success ]]; then

@@ -937,8 +937,8 @@ fn dispatch(i: Invocation) -> Result<u8, String> {
         return result;
     }
     // The final implicit allocation dispatcher claims every effectful
-    // source. Explicit TypedMutation and ByteResource builds select their
-    // distinct original proofs here; the specific file/bulk/scalar claims
+    // source. Explicit typed-mutation, byte-resource, Map8 and Text builds
+    // select their distinct original proofs here; the specific file/bulk/scalar claims
     // above remain terminal, and all old routes retain their prior order.
     if let (Backend::Own(OwnRoute::TypedMutation), Action::Build(output)) = (i.backend, &i.action) {
         return sequence_module_cli::build_own_typed_mutation(&i.input, output);
@@ -952,6 +952,11 @@ fn dispatch(i: Invocation) -> Result<u8, String> {
     // do not retry an unadmitted legacy Map or Set as another route.
     if let (Backend::Own(OwnRoute::TypedMap8), Action::Build(output)) = (i.backend, &i.action) {
         return heap_map_cli::build_own_typed_map8(&i.input, output);
+    }
+    // The Text-only route is distinct from legacy --profile text (including
+    // Append) and never overrides specific earlier implicit source claims.
+    if let (Backend::Own(OwnRoute::TypedText), Action::Build(output)) = (i.backend, &i.action) {
+        return sequence_module_cli::build_own_typed_text(&i.input, output);
     }
     if let Some(result) = byte_buffer_cli::dispatch(&i) {
         return result;
@@ -1087,6 +1092,8 @@ fn main() -> ExitCode {
                 print!("{}", backend_cli::BYTE_RESOURCE_HELP);
                 #[cfg(feature = "own-o0-typed-map-experimental")]
                 print!("{}", backend_cli::TYPED_MAP8_HELP);
+                #[cfg(feature = "own-o0-typed-text-experimental")]
+                print!("{}", backend_cli::TYPED_TEXT_HELP);
             }
             #[cfg(not(feature = "legacy-cranelift"))]
             if text == HELP || text.starts_with("Usage: rable build FILE.rb ") {
