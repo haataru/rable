@@ -1,0 +1,1310 @@
+//! Private direct-call nominal body emitter over actual source expressions.
+//! No native/normal route or publication. First packet envelope is <=13 words;
+//! scalar and direct nominal locals only. Independent CPU source probes below.
+use super::*;
+use crate::o0::{
+    Text,
+    asm::{FunctionId, FunctionRange, RelocatableFunction, StackSlot, link_functions},
+    copy_call_abi::{
+        CallSite, CopyCallFrame, ReturnKind, SiteResult,
+        nominal_abi_catalog::{NominalCatalog, SOURCE},
+        stack_packet::{Ingress, Packet},
+    },
+    image,
+    word_width::{Signedness, Width},
+};
+use rable_semantics::{
+    O0WordKind, OrdinaryCopyEvent as Actual, OrdinaryCopyFrame, OrdinaryCopyPlan,
+    OrdinaryCopyProbe, OrdinaryCopyResult, OrdinaryCopySite, OrdinaryStackWord,
+    SelectedCopySourceEvent as Event, model_ordinary_stack32_copy_elf,
+};
+
+struct ValuePlan<'p> {
+    source: &'p Expr,
+    fills: Vec<Fill>,
+    words: usize,
+}
+impl ValuePlan<'_> {
+    fn roots(&self) -> BTreeSet<usize> {
+        let mut roots = BTreeSet::new();
+        for fill in &self.fills {
+            match fill {
+                Fill::Word(s) => s.roots(&mut roots),
+                Fill::Whole { root, .. } => {
+                    roots.insert(*root);
+                }
+            }
+        }
+        roots
+    }
+    fn scratch(&self) -> usize {
+        self.fills
+            .iter()
+            .filter_map(|f| match f {
+                Fill::Word(s) => Some(s.scratch()),
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0)
+    }
+}
+fn value<'p>(p: &mut Planner<'p>, e: &'p Expr) -> Result<ValuePlan<'p>, String> {
+    let (fills, words) = p.value_fills(e)?;
+    Ok(ValuePlan {
+        source: e,
+        fills,
+        words,
+    })
+}
+enum Step<'p> {
+    Check,
+    Assign(usize, ValuePlan<'p>),
+    Call {
+        callee: &'p str,
+        dest: usize,
+        arguments: Vec<ValuePlan<'p>>,
+    },
+}
+enum Tail<'p> {
+    Jump(usize),
+    Branch(ValuePlan<'p>, usize, usize),
+    Return(ValuePlan<'p>),
+    Dead,
+}
+struct BodyBlock<'p> {
+    steps: Vec<(usize, Step<'p>)>,
+    tail: Tail<'p>,
+}
+struct BodyPlan<'p> {
+    source: &'p Function,
+    local_words: usize,
+    stage_words: usize,
+    scalar_words: usize,
+    blocks: Vec<BodyBlock<'p>>,
+}
+fn successors(t: &Tail<'_>) -> Vec<usize> {
+    match t {
+        Tail::Jump(x) => vec![*x],
+        Tail::Branch(_, x, y) => vec![*x, *y],
+        _ => vec![],
+    }
+}
+fn plan_body<'p>(proof: &'p VerifiedProgram, f: &'p Function) -> Result<BodyPlan<'p>, String> {
+    if f.requires
+        .iter()
+        .any(|e| e.ty != Ty::Bool || e.kind != ExprKind::Bool(true))
+    {
+        return Err(err("nominal call body requires literal true"));
+    }
+    let mut locals = vec![];
+    let mut local_words = 0usize;
+    for l in &f.locals {
+        let shape = Shape::new(&l.ty)?;
+        let first = local_words;
+        local_words = local_words
+            .checked_add(shape.words)
+            .filter(|n| *n <= LIMIT)
+            .ok_or_else(|| err("nominal body local bound"))?;
+        locals.push(Local { first, shape });
+    }
+    let mut p = Planner {
+        locals,
+        nodes: 0,
+        saw_enum: false,
+    };
+    let mut blocks = vec![];
+    let mut stage_words = 0;
+    let mut scalar_words = 0;
+    let mut expr = |p: &mut Planner<'p>, e: &'p Expr| -> Result<ValuePlan<'p>, String> {
+        let v = value(p, e)?;
+        stage_words = stage_words.max(v.words);
+        scalar_words = scalar_words.max(v.scratch());
+        Ok(v)
+    };
+    for (block, b) in f.blocks.iter().enumerate() {
+        let dead = proof.block_unreachable(&f.name, block);
+        let mut steps = vec![];
+        for (i, s) in b.statements.iter().enumerate() {
+            let op = match s {
+                Statement::Check { id, .. } if dead || proof.check_proved(&f.name, *id) => {
+                    Step::Check
+                }
+                Statement::Assign {
+                    place: Place::Local(dest),
+                    value: v,
+                } => {
+                    p.local(*dest, &v.ty)?;
+                    Step::Assign(*dest, expr(&mut p, v)?)
+                }
+                Statement::Call {
+                    function,
+                    args,
+                    dest,
+                } => Step::Call {
+                    callee: function,
+                    dest: *dest,
+                    arguments: args
+                        .iter()
+                        .map(|e| expr(&mut p, e))
+                        .collect::<Result<Vec<_>, _>>()?,
+                },
+                _ => return Err(err("unsupported nominal call body statement")),
+            };
+            steps.push((i, op));
+        }
+        let tail = match &b.terminator {
+            Terminator::Goto(to) if *to < f.blocks.len() => Tail::Jump(*to),
+            Terminator::Branch {
+                condition,
+                then_block,
+                else_block,
+            } if condition.ty == Ty::Bool
+                && *then_block < f.blocks.len()
+                && *else_block < f.blocks.len() =>
+            {
+                Tail::Branch(expr(&mut p, condition)?, *then_block, *else_block)
+            }
+            Terminator::Return(e) if e.ty == f.ret => Tail::Return(expr(&mut p, e)?),
+            Terminator::Unreachable if dead => Tail::Dead,
+            _ => return Err(err("unsupported nominal call terminator")),
+        };
+        blocks.push(if dead {
+            BodyBlock {
+                steps: vec![],
+                tail: Tail::Dead,
+            }
+        } else {
+            BodyBlock { steps, tail }
+        });
+    }
+    let mut incoming = vec![0usize; blocks.len()];
+    for b in &blocks {
+        for to in successors(&b.tail) {
+            if !matches!(blocks[to].tail, Tail::Dead) {
+                incoming[to] += 1;
+            }
+        }
+    }
+    if incoming[f.entry] != 0 || matches!(blocks[f.entry].tail, Tail::Dead) {
+        return Err(err("nominal body root chronology"));
+    }
+    let mut queue = VecDeque::from([f.entry]);
+    let mut states = vec![None; blocks.len()];
+    states[f.entry] = Some(f.params.iter().copied().collect::<BTreeSet<_>>());
+    let mut visits = 0;
+    while let Some(i) = queue.pop_front() {
+        let mut init = states[i]
+            .take()
+            .ok_or_else(|| err("nominal body init absent"))?;
+        visits += 1;
+        for (_, s) in &blocks[i].steps {
+            match s {
+                Step::Check => {}
+                Step::Assign(d, v) => {
+                    if !v.roots().is_subset(&init) {
+                        return Err(err("nominal uninitialized expression"));
+                    }
+                    init.insert(*d);
+                }
+                Step::Call {
+                    dest, arguments, ..
+                } => {
+                    if arguments.iter().any(|v| !v.roots().is_subset(&init)) {
+                        return Err(err("nominal uninitialized actual"));
+                    }
+                    init.insert(*dest);
+                }
+            }
+        }
+        if matches!(&blocks[i].tail,Tail::Return(v)|Tail::Branch(v,..) if !v.roots().is_subset(&init))
+        {
+            return Err(err("nominal uninitialized tail"));
+        }
+        for to in successors(&blocks[i].tail) {
+            if matches!(blocks[to].tail, Tail::Dead) {
+                continue;
+            }
+            if let Some(prev) = states[to].as_mut() {
+                prev.retain(|d| init.contains(d));
+            } else {
+                states[to] = Some(init.clone());
+            }
+            incoming[to] -= 1;
+            if incoming[to] == 0 {
+                queue.push_back(to);
+            }
+        }
+    }
+    if visits
+        != blocks
+            .iter()
+            .filter(|b| !matches!(b.tail, Tail::Dead))
+            .count()
+    {
+        return Err(err("nominal body disconnected/cyclic"));
+    }
+    Ok(BodyPlan {
+        source: f,
+        local_words,
+        stage_words,
+        scalar_words,
+        blocks,
+    })
+}
+#[derive(Clone, Debug)]
+struct StageFact {
+    start: usize,
+    end: usize,
+    commit_end: usize,
+    slots: Vec<StackSlot>,
+}
+#[derive(Clone, Debug)]
+struct CallFact {
+    ordinal: usize,
+    arguments: Vec<StageFact>,
+    opcode: usize,
+    continuation: usize,
+    commit_start: usize,
+    commit_end: usize,
+}
+#[derive(Clone, Debug)]
+struct ReturnFact {
+    stage: StageFact,
+    capture_end: usize,
+    return_start: usize,
+}
+struct FrameEmission {
+    function: RelocatableFunction,
+    ingress_end: usize,
+    blocks: Vec<usize>,
+    local_writes: BTreeMap<usize, i32>,
+    hidden_stores: BTreeMap<usize, usize>,
+    assigns: BTreeMap<(usize, usize), StageFact>,
+    checks: BTreeMap<(usize, usize), usize>,
+    calls: BTreeMap<(usize, usize), CallFact>,
+    branches: BTreeMap<usize, StageFact>,
+    returns: BTreeMap<usize, ReturnFact>,
+}
+struct EmitBody<'a, 'p> {
+    a: Assembler,
+    b: &'a BodyPlan<'p>,
+    f: &'a CopyCallFrame<'p>,
+    trap: Option<Label>,
+    local_writes: BTreeMap<usize, i32>,
+}
+impl EmitBody<'_, '_> {
+    fn trap_label(&mut self) -> Result<Label, String> {
+        if let Some(l) = self.trap {
+            Ok(l)
+        } else {
+            let l = self.a.new_label().map_err(ae)?;
+            self.trap = Some(l);
+            Ok(l)
+        }
+    }
+    fn load_local(&mut self, r: Register, slot: usize) -> Result<(), String> {
+        if slot >= self.b.local_words {
+            return Err(err("nominal body local load beyond original bank"));
+        }
+        self.a
+            .load(r, self.f.layout().slot(slot).map_err(ae)?)
+            .map_err(ae)
+    }
+    fn scalar(&mut self, s: &Scalar, depth: usize) -> Result<(), String> {
+        use Register::{Rax, Rcx};
+        match s {
+            Scalar::Imm(v) => self.a.mov_imm(Rax, *v).map_err(ae),
+            Scalar::Load { slot, .. } => self.load_local(Rax, *slot),
+            Scalar::Field {
+                tag,
+                variant,
+                payload,
+                ..
+            } => {
+                self.load_local(Rax, *tag)?;
+                self.a.mov_imm(Rcx, *variant as u64).map_err(ae)?;
+                self.a.cmp(Rax, Rcx).map_err(ae)?;
+                let trap = self.trap_label()?;
+                self.a.jcc(Condition::Ne, trap).map_err(ae)?;
+                self.load_local(Rax, *payload)
+            }
+            Scalar::Equal { equal, left, right } => {
+                if depth >= self.b.scalar_words {
+                    return Err(err("nominal scalar scratch"));
+                }
+                let slot = self.f.scratch(self.b.stage_words + depth)?;
+                self.scalar(left, depth)?;
+                self.a.store(slot, Rax).map_err(ae)?;
+                self.scalar(right, depth + 1)?;
+                self.a.load(Rcx, slot).map_err(ae)?;
+                self.a.cmp(Rcx, Rax).map_err(ae)?;
+                self.a
+                    .setcc(Rax, if *equal { Condition::Eq } else { Condition::Ne })
+                    .map_err(ae)
+            }
+        }
+    }
+    fn fill(&mut self, v: &ValuePlan<'_>) -> Result<StageFact, String> {
+        let start = self.a.position();
+        let mut slots = vec![];
+        for fill in &v.fills {
+            match fill {
+                Fill::Whole { from, words, .. } => {
+                    for i in 0..*words {
+                        self.load_local(Register::Rax, from + i)?;
+                        let dst = self.f.scratch(slots.len())?;
+                        self.a.store(dst, Register::Rax).map_err(ae)?;
+                        slots.push(dst);
+                    }
+                }
+                Fill::Word(s) => {
+                    self.scalar(s, 0)?;
+                    let dst = self.f.scratch(slots.len())?;
+                    self.a.store(dst, Register::Rax).map_err(ae)?;
+                    slots.push(dst);
+                }
+            }
+        }
+        if slots.len() != v.words {
+            return Err(err("nominal emitted stage extent"));
+        }
+        let end = self.a.position();
+        Ok(StageFact {
+            start,
+            end,
+            commit_end: end,
+            slots,
+        })
+    }
+    fn commit(&mut self, src: &[StackSlot], dst: &[StackSlot], local: bool) -> Result<(), String> {
+        if src.len() != dst.len() {
+            return Err(err("nominal commit shape"));
+        }
+        for (&s, &d) in src.iter().zip(dst) {
+            self.a.load(Register::Rax, s).map_err(ae)?;
+            if local
+                && self
+                    .local_writes
+                    .insert(self.a.position(), d.displacement())
+                    .is_some()
+            {
+                return Err(err("duplicate nominal local write"));
+            }
+            self.a.store(d, Register::Rax).map_err(ae)?;
+        }
+        Ok(())
+    }
+    fn assign(&mut self, dest: usize, v: &ValuePlan<'_>) -> Result<StageFact, String> {
+        if self.f.local_shape(dest)?.ty() != &v.source.ty {
+            return Err(err("nominal assignment type"));
+        }
+        let mut s = self.fill(v)?;
+        let dst = (0..v.words)
+            .map(|i| self.f.local_word(dest, i))
+            .collect::<Result<Vec<_>, _>>()?;
+        self.commit(&s.slots, &dst, true)?;
+        s.commit_end = self.a.position();
+        Ok(s)
+    }
+    fn call(
+        &mut self,
+        ordinal: usize,
+        site: &CallSite<'_>,
+        callee: &CopyCallFrame<'_>,
+        values: &[ValuePlan<'_>],
+    ) -> Result<CallFact, String> {
+        let packet = Packet::from_site(self.f, callee, site)?;
+        if packet.wire_words > 13 || site.arguments.len() != values.len() {
+            return Err(err("nominal first direct call <=13"));
+        }
+        let mut arguments = vec![];
+        for (v, arg) in values.iter().zip(&site.arguments) {
+            if !std::ptr::eq(v.source, arg.actual) || v.words != arg.shape.word_count() {
+                return Err(err("nominal actual source expression detached"));
+            }
+            let mut s = self.fill(v)?;
+            let dst = arg.lanes.iter().map(|l| l.staged_in).collect::<Vec<_>>();
+            self.commit(&s.slots, &dst, false)?;
+            s.commit_end = self.a.position();
+            arguments.push(s);
+        }
+        if let SiteResult::Hidden(h) = &site.result {
+            self.a.stage_hidden_address(self.f, h)?;
+        }
+        for n in &packet.stack_install {
+            self.a.install_copy_stack_word(self.f, callee, site, *n)?;
+        }
+        for n in &packet.register_install {
+            self.a
+                .load(
+                    Register::sysv_argument(*n).map_err(ae)?,
+                    self.f.staging(*n)?,
+                )
+                .map_err(ae)?;
+        }
+        let call = self
+            .a
+            .call_local(FunctionId::new(site.callee))
+            .map_err(ae)?;
+        let commit_start;
+        match &site.result {
+            SiteResult::Scalar { destination, .. } => {
+                commit_start = self.a.position();
+                self.local_writes
+                    .insert(commit_start, destination.displacement());
+                self.a.store(*destination, Register::Rax).map_err(ae)?;
+            }
+            SiteResult::Hidden(h) => {
+                self.a.test(Register::Rax, Register::Rax).map_err(ae)?;
+                let trap = self.trap_label()?;
+                self.a.jcc(Condition::Ne, trap).map_err(ae)?;
+                commit_start = self.a.position();
+                self.commit(&h.buffer, &h.destination, true)?;
+            }
+        }
+        Ok(CallFact {
+            ordinal,
+            arguments,
+            opcode: call.opcode_offset,
+            continuation: call.return_offset,
+            commit_start,
+            commit_end: self.a.position(),
+        })
+    }
+}
+fn emit_body(
+    id: usize,
+    b: &BodyPlan<'_>,
+    catalog: &NominalCatalog<'_>,
+) -> Result<FrameEmission, String> {
+    let f = catalog.frame(id);
+    if !std::ptr::eq(b.source, f.source()) {
+        return Err(err("nominal body original source"));
+    }
+    let ingress = Ingress::from_frame(f)?;
+    if ingress.register_ordinals.len() + ingress.stack_ordinals.len() > 13 {
+        return Err(err("nominal first ingress <=13"));
+    }
+    let mut a = Assembler::new();
+    let labels = (0..b.blocks.len())
+        .map(|_| a.new_label().map_err(ae))
+        .collect::<Result<Vec<_>, _>>()?;
+    a.prologue(f.layout()).map_err(ae)?;
+    let mut local_writes = BTreeMap::new();
+    if ingress.hidden_home.is_some() {
+        a.spill_hidden_ingress(f)?;
+    }
+    for lane in ingress.lanes.iter().filter(|l| l.ordinal < 6) {
+        local_writes.insert(a.position(), lane.home.displacement());
+        a.store(
+            lane.home,
+            Register::sysv_argument(lane.ordinal).map_err(ae)?,
+        )
+        .map_err(ae)?;
+    }
+    for &n in &ingress.stack_ordinals {
+        let l = ingress.lane(n)?;
+        let c = a.spill_stack_formal(f, l.formal, l.projection, n)?;
+        local_writes.insert(c.store, l.home.displacement());
+    }
+    let ingress_end = a.position();
+    a.jmp(labels[b.source.entry]).map_err(ae)?;
+    let mut e = EmitBody {
+        a,
+        b,
+        f,
+        trap: None,
+        local_writes,
+    };
+    let mut blocks = vec![];
+    let mut hidden_stores = BTreeMap::new();
+    let mut assigns = BTreeMap::new();
+    let mut checks = BTreeMap::new();
+    let mut calls = BTreeMap::new();
+    let mut branches = BTreeMap::new();
+    let mut returns = BTreeMap::new();
+    for (block, code) in b.blocks.iter().enumerate() {
+        e.a.bind(labels[block]).map_err(ae)?;
+        blocks.push(e.a.position());
+        for (i, step) in &code.steps {
+            match step {
+                Step::Check => {
+                    checks.insert((block, *i), e.a.position());
+                }
+                Step::Assign(d, v) => {
+                    assigns.insert((block, *i), e.assign(*d, v)?);
+                }
+                Step::Call {
+                    callee,
+                    dest,
+                    arguments,
+                } => {
+                    let (ordinal, site) = catalog
+                        .sites()
+                        .iter()
+                        .enumerate()
+                        .find(|(_, s)| s.caller == id && s.block == block && s.statement == *i)
+                        .ok_or_else(|| err("nominal original call site"))?;
+                    if catalog.frame(site.callee).source().name != *callee
+                        || site.destination != *dest
+                    {
+                        return Err(err("nominal call source target"));
+                    }
+                    calls.insert(
+                        (block, *i),
+                        e.call(ordinal, site, catalog.frame(site.callee), arguments)?,
+                    );
+                }
+            }
+        }
+        match &code.tail {
+            Tail::Jump(to) => e.a.jmp(labels[*to]).map_err(ae)?,
+            Tail::Branch(v, y, n) => {
+                let mut s = e.fill(v)?;
+                e.a.load(Register::Rax, s.slots[0]).map_err(ae)?;
+                s.commit_end = e.a.position();
+                branches.insert(block, s);
+                e.a.test(Register::Rax, Register::Rax).map_err(ae)?;
+                e.a.jcc(Condition::Ne, labels[*y]).map_err(ae)?;
+                e.a.jmp(labels[*n]).map_err(ae)?;
+            }
+            Tail::Return(v) => {
+                let stage = e.fill(v)?;
+                let capture_end;
+                match f.result_kind() {
+                    ReturnKind::Scalar(_) => {
+                        if v.words != 1 {
+                            return Err(err("nominal scalar return extent"));
+                        }
+                        e.a.load(Register::Rax, stage.slots[0]).map_err(ae)?;
+                        capture_end = e.a.position();
+                    }
+                    ReturnKind::Hidden(shape) => {
+                        if shape.ty() != &v.source.ty {
+                            return Err(err("nominal hidden source return"));
+                        }
+                        let capture = (0..v.words)
+                            .map(|i| f.result_capture(i))
+                            .collect::<Result<Vec<_>, _>>()?;
+                        e.commit(&stage.slots, &capture, false)?;
+                        capture_end = e.a.position();
+                        for i in 0..v.words {
+                            let c = e.a.write_hidden_result_lane(f, i)?;
+                            hidden_stores.insert(c.store, i);
+                        }
+                        e.a.mov_imm(Register::Rax, 0).map_err(ae)?;
+                    }
+                }
+                let return_start = e.a.position();
+                e.a.epilogue().map_err(ae)?;
+                returns.insert(
+                    block,
+                    ReturnFact {
+                        stage,
+                        capture_end,
+                        return_start,
+                    },
+                );
+            }
+            Tail::Dead => e.a.trap().map_err(ae)?,
+        }
+    }
+    if let Some(trap) = e.trap {
+        e.a.bind(trap).map_err(ae)?;
+        e.a.trap().map_err(ae)?;
+    }
+    Ok(FrameEmission {
+        function: e.a.finish_relocatable(FunctionId::new(id)).map_err(ae)?,
+        ingress_end,
+        blocks,
+        local_writes: e.local_writes,
+        hidden_stores,
+        assigns,
+        checks,
+        calls,
+        branches,
+        returns,
+    })
+}
+
+fn kind(k: WordKind) -> O0WordKind {
+    use Signedness::*;
+    use Width::*;
+    match k {
+        WordKind::Bool => O0WordKind::Bool,
+        WordKind::Integer {
+            width: W8,
+            sign: Unsigned,
+        } => O0WordKind::U8,
+        WordKind::Integer {
+            width: W16,
+            sign: Unsigned,
+        } => O0WordKind::U16,
+        WordKind::Integer {
+            width: W32,
+            sign: Unsigned,
+        } => O0WordKind::U32,
+        WordKind::Integer {
+            width: W64,
+            sign: Unsigned,
+        } => O0WordKind::U64,
+        WordKind::Integer {
+            width: W8,
+            sign: Signed,
+        } => O0WordKind::I8,
+        WordKind::Integer {
+            width: W16,
+            sign: Signed,
+        } => O0WordKind::I16,
+        WordKind::Integer {
+            width: W32,
+            sign: Signed,
+        } => O0WordKind::I32,
+        WordKind::Integer {
+            width: W64,
+            sign: Signed,
+        } => O0WordKind::I64,
+    }
+}
+struct Candidate<'p> {
+    proof: &'p VerifiedProgram,
+    catalog: NominalCatalog<'p>,
+    bodies: Vec<BodyPlan<'p>>,
+    frames: Vec<FrameEmission>,
+    ranges: Vec<FunctionRange>,
+    text: Text,
+    image: Vec<u8>,
+}
+impl<'p> Candidate<'p> {
+    fn new(proof: &'p VerifiedProgram) -> Result<Self, String> {
+        let bodies = proof
+            .program()
+            .functions
+            .iter()
+            .map(|f| plan_body(proof, f))
+            .collect::<Result<Vec<_>, _>>()?;
+        let scratch = bodies
+            .iter()
+            .map(|b| {
+                b.stage_words
+                    .checked_add(b.scalar_words)
+                    .ok_or_else(|| err("nominal body scratch extent"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let catalog = NominalCatalog::new_with_scratch(proof, &scratch)?;
+        catalog.check(proof)?;
+        let frames = (0..bodies.len())
+            .map(|id| emit_body(id, &bodies[id], &catalog))
+            .collect::<Result<Vec<_>, _>>()?;
+        let (raw, ranges, _) = link_functions(
+            frames.iter().map(|f| f.function.clone()).collect(),
+            FunctionId::new(catalog.entry()),
+        )
+        .map_err(ae)?
+        .into_parts();
+        let text = Text::new(raw, 0)?;
+        let image = image(&text)?;
+        Ok(Self {
+            proof,
+            catalog,
+            bodies,
+            frames,
+            ranges,
+            text,
+            image,
+        })
+    }
+    fn geometry(&self, proof: &VerifiedProgram) -> Result<OrdinaryCopyPlan, String> {
+        if !std::ptr::eq(proof, self.proof) || image(&self.text)? != self.image {
+            return Err(err("nominal detached proof/image"));
+        }
+        self.catalog.check(proof)?;
+        let mut frames = vec![];
+        let mut sites = vec![];
+        for r in &self.ranges {
+            let id = r.function.index();
+            let b = &self.frames[id];
+            let f = self.catalog.frame(id);
+            if b.function.identity() != r.function || b.function.frame() != f.layout() {
+                return Err(err("nominal exact linked frame"));
+            }
+            let result = match f.result_kind() {
+                ReturnKind::Scalar(k) => OrdinaryCopyResult::Scalar(kind(*k)),
+                ReturnKind::Hidden(shape) => OrdinaryCopyResult::Hidden {
+                    pointer: f.returned_pointer()?.displacement(),
+                    words: shape.lanes().iter().map(|k| kind(*k)).collect(),
+                },
+            };
+            let params = f
+                .parameters()
+                .iter()
+                .flat_map(|p| &p.lanes)
+                .map(|l| (l.received_in.displacement(), kind(l.kind)))
+                .collect();
+            for call in b.calls.values() {
+                let s = &self.catalog.sites()[call.ordinal];
+                let packet = Packet::from_site(f, self.catalog.frame(s.callee), s)?;
+                if s.caller != id || packet.wire_words > 13 {
+                    return Err(err("nominal exact linked site source"));
+                }
+                let mut stage = vec![];
+                let (hidden_base, destinations) = match &s.result {
+                    SiteResult::Hidden(h) => {
+                        stage.push(h.pointer_stage.displacement());
+                        (Some(h.base.displacement()), h.destination.clone())
+                    }
+                    SiteResult::Scalar { destination, .. } => (None, vec![*destination]),
+                };
+                stage.extend(packet.transfers.iter().map(|t| t.stage.displacement()));
+                sites.push(OrdinaryCopySite {
+                    ordinal: call.ordinal,
+                    caller: id,
+                    callee: s.callee,
+                    offset: call.opcode,
+                    stage,
+                    hidden_base,
+                    destinations: destinations.iter().map(|s| s.displacement()).collect(),
+                    commit_end: call.commit_end,
+                });
+            }
+            frames.push(OrdinaryCopyFrame {
+                id,
+                start: r.start,
+                end: r.end,
+                frame_bytes: r.frame_bytes as usize,
+                local_words: self.bodies[id].local_words,
+                params,
+                result,
+                ingress_end: b.ingress_end,
+                blocks: b.blocks.clone(),
+                local_writes: b.local_writes.clone(),
+                hidden_stores: b.hidden_stores.clone(),
+                returns: b.returns.values().map(|r| r.return_start).collect(),
+            });
+        }
+        Ok(OrdinaryCopyPlan {
+            root: self.catalog.entry(),
+            frames,
+            sites,
+            probes: vec![],
+        })
+    }
+}
+fn bits(ty: &Ty, v: &Value) -> Result<Vec<u64>, String> {
+    let words = flatten(v, ty)?;
+    crate::o0::copy_abi::CopyShape::new_nominal_boundary(ty)?.require_nominal_words(&words)?;
+    Ok(words)
+}
+fn slots(s: &[StackSlot], words: &[u64]) -> Result<Vec<(i32, u64)>, String> {
+    if s.len() != words.len() {
+        return Err(err("nominal source probe extent"));
+    }
+    Ok(s.iter()
+        .zip(words)
+        .map(|(s, w)| (s.displacement(), *w))
+        .collect())
+}
+fn snapshot(f: &CopyCallFrame<'_>, locals: &[Option<Value>]) -> Result<Vec<(i32, u64)>, String> {
+    if locals.len() != f.source().locals.len() {
+        return Err(err("nominal source snapshot extent"));
+    }
+    let mut result = vec![];
+    for (i, (l, v)) in f.source().locals.iter().zip(locals).enumerate() {
+        if let Some(v) = v {
+            for (j, w) in bits(&l.ty, v)?.into_iter().enumerate() {
+                result.push((f.local_word(i, j)?.displacement(), w));
+            }
+        }
+    }
+    Ok(result)
+}
+fn probe(
+    plan: &mut OrdinaryCopyPlan,
+    expected: &mut Vec<Actual>,
+    id: usize,
+    f: usize,
+    at: usize,
+    slots: Vec<(i32, u64)>,
+    rax: Option<u64>,
+) {
+    let ordinal = plan.probes.len();
+    let (slots, words) = slots.into_iter().unzip();
+    plan.probes.push(OrdinaryCopyProbe {
+        activation: id,
+        function: f,
+        offset: at,
+        slots,
+        rax: rax.is_some(),
+    });
+    expected.push(Actual::Probe {
+        ordinal,
+        words,
+        rax,
+    });
+}
+fn required(
+    c: &Candidate<'_>,
+    plan: &mut OrdinaryCopyPlan,
+) -> Result<(u64, Vec<Actual>, Vec<OrdinaryStackWord>), String> {
+    let trace = c.catalog.source_model().source_trace();
+    let result = c.catalog.source_model().source_result();
+    let [full] = result.words.as_slice() else {
+        return Err(err("nominal source root scalar"));
+    };
+    let mut expected = vec![];
+    let mut ids = BTreeMap::new();
+    let mut pending = BTreeMap::new();
+    for (index, event) in trace.iter().enumerate() {
+        let id = match event {
+            Event::Enter { id, .. }
+            | Event::Requires { id, .. }
+            | Event::Block { id, .. }
+            | Event::Check { id, .. }
+            | Event::Assign { id, .. }
+            | Event::Call { id, .. }
+            | Event::Destination { id, .. }
+            | Event::Branch { id, .. }
+            | Event::Return { id, .. } => *id,
+        };
+        if let Event::Enter { function, .. } = event
+            && ids.insert(id, *function).is_some()
+        {
+            return Err(err("nominal duplicate source activation"));
+        }
+        let f = *ids
+            .get(&id)
+            .ok_or_else(|| err("nominal original activation absent"))?;
+        let frame = c.catalog.frame(f);
+        let b = &c.frames[f];
+        let add = |p: &mut OrdinaryCopyPlan, x: &mut Vec<Actual>, at, s, rax| {
+            probe(p, x, id, f, at, s, rax)
+        };
+        match event {
+            Event::Enter { args, .. } => {
+                let mut words = vec![];
+                let mut locals = vec![None; frame.source().locals.len()];
+                if args.len() != frame.parameters().len() {
+                    return Err(err("nominal original arity"));
+                }
+                for (p, v) in frame.parameters().iter().zip(args) {
+                    words.extend(bits(p.shape.ty(), v)?);
+                    locals[p.formal] = Some(v.clone());
+                }
+                expected.push(Actual::Enter {
+                    id,
+                    function: f,
+                    words,
+                });
+                add(
+                    plan,
+                    &mut expected,
+                    b.ingress_end,
+                    snapshot(frame, &locals)?,
+                    None,
+                );
+            }
+            Event::Requires { index, .. } => {
+                let e = &frame.source().requires[*index];
+                if e.ty != Ty::Bool || e.kind != ExprKind::Bool(true) {
+                    return Err(err("nominal nonliteral requirement"));
+                }
+            }
+            Event::Block { block, locals, .. } => {
+                expected.push(Actual::Block { id, block: *block });
+                add(
+                    plan,
+                    &mut expected,
+                    b.blocks[*block],
+                    snapshot(frame, locals)?,
+                    None,
+                );
+            }
+            Event::Check {
+                block, statement, ..
+            } => add(
+                plan,
+                &mut expected,
+                b.checks[&(*block, *statement)],
+                vec![],
+                None,
+            ),
+            Event::Assign {
+                block,
+                statement,
+                value,
+                before,
+                after,
+                ..
+            } => {
+                let s = &b.assigns[&(*block, *statement)];
+                let Statement::Assign {
+                    value: original, ..
+                } = &frame.source().blocks[*block].statements[*statement]
+                else {
+                    return Err(err("nominal original assign absent"));
+                };
+                let w = bits(&original.ty, value)?;
+                add(plan, &mut expected, s.start, snapshot(frame, before)?, None);
+                add(plan, &mut expected, s.end, slots(&s.slots, &w)?, None);
+                add(
+                    plan,
+                    &mut expected,
+                    s.commit_end,
+                    snapshot(frame, after)?,
+                    None,
+                );
+            }
+            Event::Call {
+                block,
+                statement,
+                callee,
+                args,
+                before,
+                ..
+            } => {
+                let call = &b.calls[&(*block, *statement)];
+                let s = &c.catalog.sites()[call.ordinal];
+                let Some(Event::Enter {
+                    id: child,
+                    function,
+                    args: entered,
+                }) = trace.get(index + 1)
+                else {
+                    return Err(err("nominal original child enter"));
+                };
+                if *function != *callee
+                    || s.callee != *callee
+                    || entered != args
+                    || args.len() != s.arguments.len()
+                {
+                    return Err(err("nominal original child packet"));
+                }
+                let mut words = vec![];
+                for (i, (arg, v)) in s.arguments.iter().zip(args).enumerate() {
+                    let stage = &call.arguments[i];
+                    let w = bits(arg.shape.ty(), v)?;
+                    let bank = arg.lanes.iter().map(|l| l.staged_in).collect::<Vec<_>>();
+                    add(
+                        plan,
+                        &mut expected,
+                        stage.start,
+                        snapshot(frame, before)?,
+                        None,
+                    );
+                    add(
+                        plan,
+                        &mut expected,
+                        stage.end,
+                        slots(&stage.slots, &w)?,
+                        None,
+                    );
+                    add(
+                        plan,
+                        &mut expected,
+                        stage.commit_end,
+                        slots(&bank, &w)?,
+                        None,
+                    );
+                    words.extend(w);
+                }
+                add(
+                    plan,
+                    &mut expected,
+                    call.opcode,
+                    snapshot(frame, before)?,
+                    None,
+                );
+                expected.push(Actual::Call {
+                    id,
+                    ordinal: call.ordinal,
+                    child: *child,
+                    words,
+                });
+                if pending.insert(id, (call.ordinal, before)).is_some() {
+                    return Err(err("nominal pending overlap"));
+                }
+            }
+            Event::Destination {
+                block,
+                statement,
+                value,
+                after,
+                ..
+            } => {
+                let (ordinal, before) = pending
+                    .remove(&id)
+                    .ok_or_else(|| err("nominal original pending destination"))?;
+                let s = &c.catalog.sites()[ordinal];
+                let call = &b.calls[&(*block, *statement)];
+                if (s.block, s.statement) != (*block, *statement) || call.ordinal != ordinal {
+                    return Err(err("nominal original destination chronology"));
+                }
+                let w = bits(&frame.source().locals[s.destination].ty, value)?;
+                let mut before_words = snapshot(frame, before)?;
+                let rax = match &s.result {
+                    SiteResult::Hidden(h) => {
+                        before_words.extend(slots(&h.buffer, &w)?);
+                        0
+                    }
+                    SiteResult::Scalar { .. } => w[0],
+                };
+                add(
+                    plan,
+                    &mut expected,
+                    call.continuation,
+                    before_words,
+                    Some(rax),
+                );
+                add(
+                    plan,
+                    &mut expected,
+                    call.commit_start,
+                    snapshot(frame, before)?,
+                    None,
+                );
+                expected.push(Actual::Destination {
+                    id,
+                    ordinal,
+                    words: w,
+                });
+                add(
+                    plan,
+                    &mut expected,
+                    call.commit_end,
+                    snapshot(frame, after)?,
+                    None,
+                );
+            }
+            Event::Branch { block, value, .. } => {
+                let s = &b.branches[block];
+                let bit = u64::from(*value);
+                add(plan, &mut expected, s.end, slots(&s.slots, &[bit])?, None);
+                add(plan, &mut expected, s.commit_end, vec![], Some(bit));
+            }
+            Event::Return {
+                block,
+                value,
+                locals,
+                ..
+            } => {
+                let r = &b.returns[block];
+                let w = bits(&frame.source().ret, value)?;
+                add(
+                    plan,
+                    &mut expected,
+                    r.stage.start,
+                    snapshot(frame, locals)?,
+                    None,
+                );
+                add(
+                    plan,
+                    &mut expected,
+                    r.stage.end,
+                    slots(&r.stage.slots, &w)?,
+                    None,
+                );
+                let rax = match frame.result_kind() {
+                    ReturnKind::Scalar(_) => w[0],
+                    ReturnKind::Hidden(shape) => {
+                        let capture = (0..shape.word_count())
+                            .map(|i| frame.result_capture(i))
+                            .collect::<Result<Vec<_>, _>>()?;
+                        add(
+                            plan,
+                            &mut expected,
+                            r.capture_end,
+                            slots(&capture, &w)?,
+                            None,
+                        );
+                        for (lane, &word) in w.iter().enumerate() {
+                            expected.push(Actual::HiddenStore { id, lane, word });
+                        }
+                        0
+                    }
+                };
+                add(
+                    plan,
+                    &mut expected,
+                    r.return_start,
+                    snapshot(frame, locals)?,
+                    Some(rax),
+                );
+                expected.push(Actual::Return { id, words: w, rax });
+            }
+        }
+    }
+    if !pending.is_empty() {
+        return Err(err("nominal incomplete original calls"));
+    }
+    let mut children = BTreeMap::new();
+    let mut traffic = vec![];
+    for (event_index, event) in expected.iter().enumerate() {
+        match event {
+            Actual::Call {
+                id,
+                ordinal,
+                child,
+                words,
+            } => {
+                let s = &c.catalog.sites()[*ordinal];
+                let p = Packet::from_site(c.catalog.frame(s.caller), c.catalog.frame(s.callee), s)?;
+                let first = usize::from(p.hidden.is_some());
+                if p.wire_words != words.len() + first
+                    || children.insert(*child, (*ordinal, words)).is_some()
+                    || !matches!(
+                        expected.get(
+                            event_index
+                                .checked_sub(1)
+                                .ok_or_else(|| err("nominal call probe absent"))?
+                        ),
+                        Some(Actual::Probe { .. })
+                    )
+                {
+                    return Err(err("nominal source stack calls chronology"));
+                }
+                for n in p.stack_install {
+                    traffic.push(OrdinaryStackWord {
+                        event_index: event_index - 1,
+                        activation: *id,
+                        site: *ordinal,
+                        ordinal: n,
+                        word: words[n - first],
+                        ingress: false,
+                    });
+                }
+            }
+            Actual::Enter {
+                id,
+                function,
+                words,
+            } if *id != 0 => {
+                let (site, packet) = children
+                    .remove(id)
+                    .ok_or_else(|| err("nominal source ingress child"))?;
+                let i = Ingress::from_frame(c.catalog.frame(*function))?;
+                if packet != words || c.catalog.sites()[site].callee != *function {
+                    return Err(err("nominal source stack ingress packet"));
+                }
+                let first = usize::from(i.hidden_home.is_some());
+                for n in i.stack_ordinals {
+                    traffic.push(OrdinaryStackWord {
+                        event_index,
+                        activation: *id,
+                        site,
+                        ordinal: n,
+                        word: words[n - first],
+                        ingress: true,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    if !children.is_empty() {
+        return Err(err("nominal stack children incomplete"));
+    }
+    Ok((*full, expected, traffic))
+}
+fn compare(
+    image: &[u8],
+    plan: &OrdinaryCopyPlan,
+    result: u64,
+    expected: &[Actual],
+    traffic: &[OrdinaryStackWord],
+) -> Result<rable_semantics::OrdinaryStackCopyObservation, String> {
+    let actual = model_ordinary_stack32_copy_elf(image, FUEL, plan)?;
+    if actual.ordinary.elf.exit_arg != result
+        || actual.ordinary.events != expected
+        || actual.stack_words != traffic
+    {
+        let i = actual
+            .ordinary
+            .events
+            .iter()
+            .zip(expected)
+            .position(|(a, b)| a != b)
+            .unwrap_or(actual.ordinary.events.len().min(expected.len()));
+        return Err(err(&format!(
+            "nominal independent source/actual chronology differs at {i}: {:?} vs {:?}",
+            actual.ordinary.events.get(i),
+            expected.get(i)
+        )));
+    }
+    Ok(actual)
+}
+fn proof(source: &str) -> VerifiedProgram {
+    let p = rable_mir::lower(&rable_syntax::parse(source).unwrap()).unwrap();
+    rable_logic::verify(&p).verified.unwrap()
+}
+#[test]
+fn exact_nominal_direct_call_machine_original_abi_and_source_words_no_launch() {
+    let p = proof(SOURCE);
+    let c = Candidate::new(&p).unwrap();
+    let mut plan = c.geometry(&p).unwrap();
+    let (v, expected, traffic) = required(&c, &mut plan).unwrap();
+    let actual = compare(&c.image, &plan, v, &expected, &traffic).unwrap();
+    assert_eq!(actual.ordinary.elf.exit_arg, 42);
+    assert_eq!(actual.stack_words.len(), 6);
+    assert_eq!(
+        actual
+            .ordinary
+            .events
+            .iter()
+            .filter(|e| matches!(e, Actual::HiddenStore { .. }))
+            .count(),
+        3
+    );
+    assert!(c.geometry(&proof(SOURCE)).is_err());
+    let site = c
+        .catalog
+        .sites()
+        .iter()
+        .find(|s| s.wire_words == 9)
+        .unwrap();
+    let call = &c.frames[site.caller].calls[&(site.block, site.statement)];
+    let range = c
+        .ranges
+        .iter()
+        .find(|r| r.function.index() == site.caller)
+        .unwrap();
+    let mut wrong = c.image.clone();
+    // Last outgoing argument (unit enum) is a real source word. Redirect its
+    // load to the preceding staged u64 zero; both tags are canonical and the
+    // original callee ignores them. Only the exact source ABI gate rejects it.
+    let at = 193 + range.start + call.opcode - 42 - 14 + 3;
+    let wrong_stage = c.catalog.frame(site.caller).staging(7).unwrap();
+    wrong[at..at + 4].copy_from_slice(&wrong_stage.displacement().to_le_bytes());
+    assert_eq!(
+        rable_semantics::model_linux_elf(&wrong, FUEL)
+            .unwrap()
+            .exit_arg,
+        v
+    );
+    assert!(compare(&wrong, &plan, v, &expected, &traffic).is_err());
+}
+#[test]
+fn exact_nominal_direct_call_machine_consumes_real_returned_payload_no_launch() {
+    let src=SOURCE.replace("->M {return a;}", "->M ensures{result==old(a)} {return a;}")
+        .replace("fn main()->u8 ensures{result==42}","fn main()->i16 ensures{result==-32768}")
+        .replace("let c2:Color=color(c);return 42;", "let c2:Color=color(c);match a2 { M::Signed(v) => {return v;}, M::Empty => {return 0;}, M::Flag(b) => {return 1;} }");
+    let p = proof(&src);
+    let c = Candidate::new(&p).unwrap();
+    let mut plan = c.geometry(&p).unwrap();
+    let (v, expected, traffic) = required(&c, &mut plan).unwrap();
+    let actual = compare(&c.image, &plan, v, &expected, &traffic).unwrap();
+    assert_eq!(actual.ordinary.elf.exit_arg, (-32768i64) as u64);
+    let other = src.replace("-32768", "-12345");
+    let p2 = proof(&other);
+    let c2 = Candidate::new(&p2).unwrap();
+    let mut plan2 = c2.geometry(&p2).unwrap();
+    let (v2, expected2, traffic2) = required(&c2, &mut plan2).unwrap();
+    assert_eq!(
+        compare(&c2.image, &plan2, v2, &expected2, &traffic2)
+            .unwrap()
+            .ordinary
+            .elf
+            .exit_arg,
+        (-12345i64) as u64
+    );
+    assert_ne!(c.image, c2.image);
+}

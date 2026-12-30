@@ -1485,4 +1485,4 @@ mod tests {
 
 #[cfg(all(test, feature = "own-o0-nominal-abi-catalog"))]
 #[path = "nominal_abi_catalog.rs"]
-mod nominal_abi_catalog;
+pub(in crate::o0) mod nominal_abi_catalog;

@@ -327,12 +327,7 @@ impl<'p> Planner<'p> {
             _ => Err(err("unsupported stored scalar operation")),
         }
     }
-    fn stage(
-        &mut self,
-        e: &'p Expr,
-        site: CopySourceSite,
-        dest: Option<usize>,
-    ) -> Result<Stage<'p>, String> {
+    fn value_fills(&mut self, e: &'p Expr) -> Result<(Vec<Fill>, usize), String> {
         self.budget(0)?;
         let shape = Shape::new(&e.ty)?;
         let fills = if shape.is_sum() {
@@ -391,12 +386,21 @@ impl<'p> Planner<'p> {
         if count != shape.words {
             return Err(err("incomplete exact stage"));
         }
+        Ok((fills, shape.words))
+    }
+    fn stage(
+        &mut self,
+        e: &'p Expr,
+        site: CopySourceSite,
+        dest: Option<usize>,
+    ) -> Result<Stage<'p>, String> {
+        let (fills, words) = self.value_fills(e)?;
         Ok(Stage {
             site,
             ty: &e.ty,
             dest,
             fills,
-            words: shape.words,
+            words,
         })
     }
 }
@@ -1367,3 +1371,7 @@ enum State{Idle,Ready,Done}
         assert!(observe(&reordered, &e, &image).is_err());
     }
 }
+
+#[cfg(all(test, feature = "own-o0-nominal-call-emit"))]
+#[path = "nominal_call_emit.rs"]
+mod nominal_call_emit;

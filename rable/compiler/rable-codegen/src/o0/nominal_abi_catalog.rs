@@ -171,21 +171,24 @@ fn packet(c: &Catalog<'_>, source: &NominalSourceCall) -> Result<ObservedPacket,
         result,
     })
 }
-struct NominalCatalog<'p> {
+pub(in crate::o0) struct NominalCatalog<'p> {
     proof: &'p VerifiedProgram,
     source: OwnO0NominalCallSourceModel<'p>,
     geometry: Catalog<'p>,
     packets: Vec<ObservedPacket>,
+    scratch: Vec<usize>,
 }
 impl<'p> NominalCatalog<'p> {
     fn new(proof: &'p VerifiedProgram) -> Result<Self, String> {
+        Self::new_with_scratch(proof, &vec![0; proof.program().functions.len()])
+    }
+    pub(in crate::o0) fn new_with_scratch(
+        proof: &'p VerifiedProgram,
+        scratch: &[usize],
+    ) -> Result<Self, String> {
         let source = model_experimental_own_o0_nominal_call_source(proof)
             .map_err(|why| format!("{why:?}"))?;
-        let geometry = catalog_mode(
-            proof.program(),
-            &vec![0; proof.program().functions.len()],
-            ShapeMode::Nominal,
-        )?;
+        let geometry = catalog_mode(proof.program(), scratch, ShapeMode::Nominal)?;
         // Static packet and ingress bind every stored site, including dead.
         for f in &geometry.frames {
             Ingress::from_frame(f)?;
@@ -203,9 +206,10 @@ impl<'p> NominalCatalog<'p> {
             source,
             geometry,
             packets,
+            scratch: scratch.to_vec(),
         })
     }
-    fn check(&self, proof: &VerifiedProgram) -> Result<(), String> {
+    pub(in crate::o0) fn check(&self, proof: &VerifiedProgram) -> Result<(), String> {
         if !std::ptr::eq(self.proof, proof) {
             return Err(err("detached original nominal ABI proof"));
         }
@@ -222,7 +226,7 @@ impl<'p> NominalCatalog<'p> {
                 s,
             )?;
         }
-        let fresh = NominalCatalog::new(proof)?;
+        let fresh = NominalCatalog::new_with_scratch(proof, &self.scratch)?;
         let held = self
             .source
             .calls()
@@ -234,9 +238,25 @@ impl<'p> NominalCatalog<'p> {
         }
         Ok(())
     }
+    #[cfg(feature = "own-o0-nominal-call-emit")]
+    pub(in crate::o0) fn frame(&self, id: usize) -> &CopyCallFrame<'p> {
+        &self.geometry.frames[id]
+    }
+    #[cfg(feature = "own-o0-nominal-call-emit")]
+    pub(in crate::o0) fn sites(&self) -> &[CallSite<'p>] {
+        &self.geometry.sites
+    }
+    #[cfg(feature = "own-o0-nominal-call-emit")]
+    pub(in crate::o0) fn entry(&self) -> usize {
+        self.geometry.entry
+    }
+    #[cfg(feature = "own-o0-nominal-call-emit")]
+    pub(in crate::o0) fn source_model(&self) -> &OwnO0NominalCallSourceModel<'p> {
+        &self.source
+    }
 }
 
-const SOURCE: &str = r#"
+pub(in crate::o0) const SOURCE: &str = r#"
 enum M { Empty, Signed(i16), Flag(bool) }
 enum N { Empty, Signed(i16), Flag(bool) }
 enum Color { Red, Blue }
