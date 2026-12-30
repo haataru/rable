@@ -323,6 +323,8 @@ struct FrameEmission {
 }
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum PacketMode {
+    #[cfg(all(test, feature = "own-o0-nominal-register-private"))]
+    Register,
     Narrow,
     #[cfg(any(
         all(test, feature = "own-o0-nominal-call-wide-private"),
@@ -333,6 +335,8 @@ enum PacketMode {
 impl PacketMode {
     fn cap(self) -> usize {
         match self {
+            #[cfg(all(test, feature = "own-o0-nominal-register-private"))]
+            Self::Register => 6,
             Self::Narrow => 13,
             #[cfg(any(
                 all(test, feature = "own-o0-nominal-call-wide-private"),
@@ -341,6 +345,66 @@ impl PacketMode {
             Self::Wide => 32,
         }
     }
+}
+
+/// Source-only separate register capability; no stack encoder or arbitrary
+/// displacement authority. Every stored source signature and call packet
+/// must fit the original six-register ABI, including hidden result pointer.
+#[cfg(all(test, feature = "own-o0-nominal-register-private"))]
+fn check_register_source(
+    catalog: &NominalCatalog<'_>,
+    proof: &VerifiedProgram,
+) -> Result<(), String> {
+    catalog.check(proof)?;
+    for (id, original) in proof.program().functions.iter().enumerate() {
+        let f = catalog.frame(id);
+        let ingress = Ingress::from_frame(f)?;
+        let words = crate::signature_words(original)?;
+        if !std::ptr::eq(original, f.source())
+            || words > 6
+            || !ingress.stack_ordinals.is_empty()
+            || !ingress.register_ordinals.iter().copied().eq(0..words)
+        {
+            return Err(err("nominal register exact original ingress/source width"));
+        }
+    }
+    for s in catalog.sites() {
+        let caller = catalog.frame(s.caller);
+        let callee = catalog.frame(s.callee);
+        let packet = Packet::from_site(caller, callee, s)?;
+        let original = caller
+            .source()
+            .blocks
+            .get(s.block)
+            .and_then(|b| b.statements.get(s.statement))
+            .ok_or_else(|| err("nominal register original call absent"))?;
+        if !std::ptr::eq(packet.source, original)
+            || packet.wire_words > 6
+            || packet.wire_words != crate::signature_words(callee.source())?
+            || !packet.stack_install.is_empty()
+            || packet.transfers.iter().any(|t| t.outgoing.is_some())
+            || !packet
+                .register_install
+                .iter()
+                .copied()
+                .eq(0..packet.wire_words)
+        {
+            return Err(err(
+                "nominal register exact original packet/absence of stack",
+            ));
+        }
+    }
+    // Require actually reached original nominal boundary, not a dead
+    // declaration or a scalar-only graph.
+    if !catalog.source_model().calls().iter().any(|call| {
+        call.arguments
+            .iter()
+            .any(|a| matches!(a.ty, Ty::Enum { .. } | Ty::Sum { .. }))
+            || matches!(call.result.ty, Ty::Enum { .. } | Ty::Sum { .. })
+    }) {
+        return Err(err("nominal register route lacks live nominal boundary"));
+    }
+    Ok(())
 }
 
 struct Transport<'a, 'p> {
@@ -359,6 +423,10 @@ impl<'a, 'p> Transport<'a, 'p> {
         mode: PacketMode,
     ) -> Result<Self, String> {
         catalog.check(proof)?;
+        #[cfg(all(test, feature = "own-o0-nominal-register-private"))]
+        if mode == PacketMode::Register {
+            check_register_source(catalog, proof)?;
+        }
         Ok(Self {
             catalog,
             mode,
@@ -367,6 +435,8 @@ impl<'a, 'p> Transport<'a, 'p> {
                 feature = "own-o0-nominal-call-wide-model"
             ))]
             wide: match mode {
+                #[cfg(all(test, feature = "own-o0-nominal-register-private"))]
+                PacketMode::Register => None,
                 PacketMode::Narrow => None,
                 PacketMode::Wide => Some(crate::o0::asm::stack_copy::NominalStack32::new(
                     catalog, proof,
@@ -381,6 +451,10 @@ impl<'a, 'p> Transport<'a, 'p> {
         id: usize,
         n: usize,
     ) -> Result<crate::o0::asm::stack_copy::StackIngressCapture, String> {
+        #[cfg(all(test, feature = "own-o0-nominal-register-private"))]
+        if self.mode == PacketMode::Register {
+            return Err(err("nominal register cannot spill stack formal"));
+        }
         let f = self.catalog.frame(id);
         #[cfg(any(
             all(test, feature = "own-o0-nominal-call-wide-private"),
@@ -402,6 +476,10 @@ impl<'a, 'p> Transport<'a, 'p> {
         ordinal: usize,
         n: usize,
     ) -> Result<(), String> {
+        #[cfg(all(test, feature = "own-o0-nominal-register-private"))]
+        if self.mode == PacketMode::Register {
+            return Err(err("nominal register cannot install stack word"));
+        }
         let site = self
             .catalog
             .sites()
@@ -1487,6 +1565,36 @@ fn compare(
     Ok(actual)
 }
 
+#[cfg(all(test, feature = "own-o0-nominal-register-private"))]
+fn compare_register(
+    image: &[u8],
+    plan: &OrdinaryCopyPlan,
+    result: u64,
+    expected: &[Actual],
+    traffic: &[OrdinaryStackWord],
+) -> Result<rable_semantics::OrdinaryCopyObservation, String> {
+    if !traffic.is_empty() || plan.sites.iter().any(|s| s.stage.len() > 6) {
+        return Err(err("nominal register requires zero original stack words"));
+    }
+    // Use the independently implemented ordinary register watcher directly,
+    // not Stack32 or a fabricated empty stack report.
+    let actual = rable_semantics::model_ordinary_register_copy_elf(image, FUEL, plan)?;
+    if actual.elf.exit_arg != result || actual.events != expected {
+        let i = actual
+            .events
+            .iter()
+            .zip(expected)
+            .position(|(a, b)| a != b)
+            .unwrap_or(actual.events.len().min(expected.len()));
+        return Err(err(&format!(
+            "nominal register independent source/actual chronology differs at {i}: {:?} vs {:?}",
+            actual.events.get(i),
+            expected.get(i)
+        )));
+    }
+    Ok(actual)
+}
+
 #[cfg(feature = "own-o0-nominal-call-model")]
 mod normal_model {
     use super::*;
@@ -2043,7 +2151,7 @@ enum N {{ Empty, Signed(i16), Flag(bool) }}
 #[cfg(all(test, feature = "own-o0-nominal-copy-locals-private"))]
 mod copy_local_tests {
     use super::*;
-    const MIXED: &str = r#"
+    pub(super) const MIXED: &str = r#"
 enum M { Empty, Signed(i16), Flag(bool) }
 struct Pair { x:i16, peer:i16 }
 #[verified] #[total] fn echo(seed:i16,v:M,p0:u64,p1:u64,p2:u64,p3:u64)->M ensures{result==M::Signed(seed)} {
@@ -2182,5 +2290,181 @@ struct Pair { x:i16, peer:i16 }
         }
         let no_copy = proof(SOURCE);
         assert!(Candidate::new_modes(&no_copy, PacketMode::Narrow, LocalMode::CopyLocals).is_err());
+    }
+}
+
+#[cfg(all(test, feature = "own-o0-nominal-register-private"))]
+mod register_tests {
+    use super::*;
+    const NOMINAL: &str = r#"
+enum M { Empty, Signed(i16), Flag(bool) }
+enum Color { Red, Blue }
+#[verified] #[total] fn echo(a:M,b:u64,c:Color)->M ensures{result==old(a)}{return a;}
+#[verified] #[total] fn color(c:Color)->Color{return c;}
+#[verified] #[total] fn main()->i16 ensures{result==-12345}{
+ let a:M=M::Signed(-12345);let c:Color=Color::Blue;
+ let r:M=echo(a,0,c);let c2:Color=color(c);
+ match r { M::Signed(x)=>{return x;}, M::Empty=>{return 0;}, M::Flag(b)=>{return 1;} }
+}
+"#;
+    fn mixed() -> String {
+        copy_local_tests::MIXED
+            .replace("v:M,p0:u64,p1:u64,p2:u64,p3:u64", "v:M")
+            .replace("echo(n,s,7,8,9,10)", "echo(n,s)")
+    }
+
+    #[test]
+    fn exact_original_nominal_and_fixed_copy_register_only_source_cpu_no_launch() {
+        for (src, local_mode, wire, signed) in [
+            (NOMINAL.to_owned(), LocalMode::Nominal, 6, -12345i16),
+            (mixed(), LocalMode::CopyLocals, 5, -32768i16),
+        ] {
+            let p = proof(&src);
+            let c = Candidate::new_modes(&p, PacketMode::Register, local_mode).unwrap();
+            let mut plan = c.geometry(&p).unwrap();
+            let (v, expected, traffic) = required(&c, &mut plan).unwrap();
+            assert!(traffic.is_empty());
+            assert_eq!(
+                c.catalog.sites().iter().map(|s| s.wire_words).max(),
+                Some(wire)
+            );
+            let actual = compare_register(&c.image, &plan, v, &expected, &traffic).unwrap();
+            assert_eq!(actual.elf.exit_arg, signed as i64 as u64);
+            assert_eq!(
+                actual
+                    .events
+                    .iter()
+                    .filter(|e| matches!(e, Actual::HiddenStore { .. }))
+                    .count(),
+                3
+            );
+            let source = c.catalog.source_model();
+            assert_eq!(source.calls()[0].result.words, [1, signed as i64 as u64, 0]);
+            if local_mode == LocalMode::CopyLocals {
+                assert!(source.source_trace().iter().any(|e| matches!(
+                    e,
+                    Event::Assign {
+                        value: Value::Record { .. },
+                        ..
+                    }
+                )));
+                assert!(source.source_trace().iter().any(|e| matches!(
+                    e,
+                    Event::Assign {
+                        value: Value::Array(..),
+                        ..
+                    }
+                )));
+                assert!(
+                    p.program()
+                        .functions
+                        .iter()
+                        .flat_map(|f| &f.blocks)
+                        .flat_map(|b| &b.statements)
+                        .any(|s| matches!(
+                            s,
+                            Statement::Check {
+                                kind: rable_mir::CheckKind::Bounds,
+                                ..
+                            }
+                        ))
+                );
+            }
+            assert!(c.geometry(&proof(&src)).is_err());
+            // No implicit switch in the earlier stack-only normal APIs.
+            assert!(compare(&c.image, &plan, v, &expected, &traffic).is_err());
+            assert!(normal_model::model_experimental_own_o0_nominal_call(&p).is_err());
+            assert!(normal_model::model_experimental_own_o0_wide_nominal_call(&p).is_err());
+        }
+        let p = proof(SOURCE);
+        assert!(Candidate::new_modes(&p, PacketMode::Register, LocalMode::Nominal).is_err());
+        let p = proof(&wide_tests::source(32, -12345));
+        assert!(Candidate::new_modes(&p, PacketMode::Register, LocalMode::Nominal).is_err());
+    }
+
+    #[test]
+    fn exact_original_nominal_register_rejects_same_result_register_and_peer_copy_mutation() {
+        let p = proof(NOMINAL);
+        let c = Candidate::new_modes(&p, PacketMode::Register, LocalMode::Nominal).unwrap();
+        let mut plan = c.geometry(&p).unwrap();
+        let (v, expected, traffic) = required(&c, &mut plan).unwrap();
+        compare_register(&c.image, &plan, v, &expected, &traffic).unwrap();
+        let s = c
+            .catalog
+            .sites()
+            .iter()
+            .find(|s| s.wire_words == 6)
+            .unwrap();
+        let call = &c.frames[s.caller].calls[&(s.block, s.statement)];
+        let range = c
+            .ranges
+            .iter()
+            .find(|r| r.function.index() == s.caller)
+            .unwrap();
+        // Last genuine argument is Blue enum; replace the R9 source slot
+        // by previous scalar zero (canonical Red) without affecting result.
+        let at = 193 + range.start + call.opcode - 7;
+        let f = c.catalog.frame(s.caller);
+        assert_eq!(&c.image[at..at + 3], &[0x4c, 0x8b, 0x8d]);
+        assert_eq!(
+            &c.image[at + 3..at + 7],
+            &f.staging(5).unwrap().displacement().to_le_bytes()
+        );
+        let mut wrong = c.image.clone();
+        wrong[at + 3..at + 7].copy_from_slice(&f.staging(4).unwrap().displacement().to_le_bytes());
+        assert_eq!(
+            rable_semantics::model_linux_elf(&wrong, FUEL)
+                .unwrap()
+                .exit_arg,
+            v
+        );
+        assert!(compare_register(&wrong, &plan, v, &expected, &traffic).is_err());
+
+        let p = proof(&mixed());
+        let c = Candidate::new_modes(&p, PacketMode::Register, LocalMode::CopyLocals).unwrap();
+        let mut plan = c.geometry(&p).unwrap();
+        let (v, expected, traffic) = required(&c, &mut plan).unwrap();
+        compare_register(&c.image, &plan, v, &expected, &traffic).unwrap();
+        let (id, block, statement) = p
+            .program()
+            .functions
+            .iter()
+            .enumerate()
+            .find_map(|(id, f)| {
+                f.blocks.iter().enumerate().find_map(|(block, b)| {
+                    b.statements.iter().enumerate().find_map(|(i, s)| {
+                        matches!(
+                            s,
+                            Statement::Assign {
+                                value: Expr {
+                                    kind: ExprKind::Local(_),
+                                    ty: Ty::Record { .. }
+                                },
+                                ..
+                            }
+                        )
+                        .then_some((id, block, i))
+                    })
+                })
+            })
+            .unwrap();
+        let stage = &c.frames[id].assigns[&(block, statement)];
+        assert_eq!(stage.slots.len(), 2);
+        let range = c.ranges.iter().find(|r| r.function.index() == id).unwrap();
+        let at = 193 + range.start + stage.end + 14;
+        assert_eq!(&c.image[at..at + 3], &[0x48, 0x8b, 0x85]);
+        assert_eq!(
+            &c.image[at + 3..at + 7],
+            &stage.slots[1].displacement().to_le_bytes()
+        );
+        let mut changed = c.image.clone();
+        changed[at + 3..at + 7].copy_from_slice(&stage.slots[0].displacement().to_le_bytes());
+        assert_eq!(
+            rable_semantics::model_linux_elf(&changed, FUEL)
+                .unwrap()
+                .exit_arg,
+            v
+        );
+        assert!(compare_register(&changed, &plan, v, &expected, &traffic).is_err());
     }
 }

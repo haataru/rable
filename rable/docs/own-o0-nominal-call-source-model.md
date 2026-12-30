@@ -146,3 +146,16 @@ image. No aggregate call ABI, nested nominal payloads, uninitialized roots,
 dynamic index, partial-write or borrowed/runtime value widening is admitted.
 The narrow and wide normal model interfaces retain their original
 scalar/direct-nominal local envelope; this is a private compiler/model test.
+
+
+The separate test-only feature `own-o0-nominal-register-private` binds
+every original function signature and call packet to the six-register cap
+(including hidden result pointer), requires a live original nominal call
+and explicitly refuses stack ingress/install. Both direct nominal bodies
+and the private mixed Copy-local bodies use the existing independent
+ordinary register CPU observer on their same held images, including full
+source words and local snapshots, not a Stack32 result with fabricated
+empty traffic. Wrong register-stage and aggregate peer-slot substitutions
+are rejected even with the same full scalar result. Earlier stack-only
+normal APIs continue to refuse register-only graphs, and no new normal,
+native, publication or implicit route is exposed.
