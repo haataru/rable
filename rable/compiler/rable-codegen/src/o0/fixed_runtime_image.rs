@@ -47,6 +47,20 @@ pub(super) struct Load {
 // Independent view of the loader's extent/permissions, rather than assuming
 // a symbol's section bytes are the bytes the machine will actually see.
 pub(super) fn loads(image: &[u8]) -> R<Vec<Load>> {
+    loads_with_state_count(image, 1)
+}
+
+// The original bufferless byte-IO mode has no writable PT_LOAD. Keep
+// the previous production/stateful loader invariant unchanged.
+#[cfg(all(
+    test,
+    feature = "own-o0-scalar-stream-model",
+    feature = "own-o0-typed-append-model"
+))]
+pub(super) fn loads_bufferless_io(image: &[u8]) -> R<Vec<Load>> {
+    loads_with_state_count(image, 0)
+}
+fn loads_with_state_count(image: &[u8], writable_count: usize) -> R<Vec<Load>> {
     let phoff = scalar(image, 32, 8)?;
     let stride = scalar(image, 54, 2)?;
     let count = scalar(image, 56, 2)?;
@@ -99,7 +113,7 @@ pub(super) fn loads(image: &[u8]) -> R<Vec<Load>> {
         }
     }
     if !stack
-        || result.iter().filter(|r| r.flags == 6).count() != 1
+        || result.iter().filter(|r| r.flags == 6).count() != writable_count
         || result.iter().filter(|r| r.flags == 5).count() != 1
     {
         return Err(err("fixed private writable state/stack inventory differs"));

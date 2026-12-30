@@ -1,11 +1,11 @@
-//! Original implicit ByteBuffer runtime correspondence for five exact
+//! Original implicit ByteBuffer runtime correspondence for six exact
 //! pre-existing support configurations; source selects the mode before
 //! the producer. No new normal/public/native or linker route.
 //! The fixed support compiler/object bytes are trusted inputs, not an
 //! arbitrary object admission. Callable bytes, original text relocations,
 //! data, exact section-to-PT_LOAD identity and semantic NOP alignment gaps
 //! are checked. Linker CIE/FDE rewriting and unique NOP fill are not proved.
-//! Bufferless IO and UTF8/Append combined with IO remain out
+//! UTF8/Append combined with IO (and bulk-only+IO) remain out
 //! of scope; the old generic model is preserved, not used as a fallback.
 use super::*;
 use crate::o0::{
@@ -30,6 +30,7 @@ enum Mode {
     Utf8,
     Utf8Append,
     BulkOnly,
+    PureIo,
 }
 impl Mode {
     fn select(n: &RuntimeNeeds) -> R<Self> {
@@ -39,13 +40,14 @@ impl Mode {
             (true, true, false, false) => Ok(Self::Utf8),
             (true, true, true, false) => Ok(Self::Utf8Append),
             (true, false, true, false) => Ok(Self::BulkOnly),
+            (false, false, false, true) => Ok(Self::PureIo),
             _ => Err(err(
                 "original byte runtime correspondence mode not admitted",
             )),
         }
     }
     fn io(self) -> bool {
-        self == Self::PlainIo
+        matches!(self, Self::PlainIo | Self::PureIo)
     }
     fn utf8(self) -> bool {
         matches!(self, Self::Utf8 | Self::Utf8Append)
@@ -54,7 +56,10 @@ impl Mode {
         matches!(self, Self::Utf8Append | Self::BulkOnly)
     }
     fn names(self) -> BTreeSet<&'static str> {
-        let mut names: BTreeSet<_> = crate::buffer_link::FUNCTIONS.map(|(n, _)| n).into();
+        let mut names: BTreeSet<_> = BTreeSet::new();
+        if self != Self::PureIo {
+            names.extend(crate::buffer_link::FUNCTIONS.map(|(n, _)| n));
+        }
         if self.io() {
             names.extend(crate::io_link::IO_FUNCTIONS.map(|(n, _)| n));
         }
@@ -68,7 +73,10 @@ impl Mode {
         names
     }
     fn sections(self) -> BTreeSet<&'static str> {
-        let mut set: BTreeSet<_> = [".text", ".data", ".eh_frame"].into();
+        let mut set: BTreeSet<_> = [".text", ".eh_frame"].into();
+        if self != Self::PureIo {
+            set.insert(".data");
+        }
         if self.utf8() {
             set.insert(".rodata");
         }
@@ -81,6 +89,7 @@ impl Mode {
             Self::Utf8 => (9, 147, 16, 23, 520, 9),
             Self::Utf8Append => (11, 179, 16, 48, 520, 11),
             Self::BulkOnly => (10, 163, 16, 43, 520, 10),
+            Self::PureIo => (2, 0, 0, 0, 0, 2),
         }
     }
 }
@@ -413,6 +422,7 @@ fn bind_data(
     c.bind_linked_image(image)?;
     bind_startup_for(image, mode.names())?;
     let (functions, relative, absolute, signed, state, unwind_refs) = match mode {
+        Mode::PureIo => return Err(err("bufferless original uses separate IO-only binder")),
         Mode::Plain => {
             let f = bind_fixed_runtime(buffer, image)?;
             (
@@ -550,6 +560,9 @@ impl<'p> HeldBinding<'p> {
         let proof = prepared.proof;
         prepared.check(proof)?;
         let mode = Mode::select(&prepared.plan.payload().needs)?;
+        if mode == Mode::PureIo {
+            return Err(err("bufferless original uses separate IO-only binder"));
+        }
         let candidate = Candidate::build(proof)?;
         if candidate.needs() != &prepared.plan.payload().needs
             || Mode::select(candidate.needs())? != mode
@@ -899,17 +912,27 @@ fn original_byte_bulk_only_runtime_same_held_append_model_no_launch() {
 
 #[test]
 fn original_byte_runtime_unsupported_modes_refused_by_source_before_producer_no_launch() {
-    let pure = include_str!("../../../rable-mir/tests/fixtures/stdio/echo-byte.rb");
     let utf8_io = Case::IoWithEmptyOwner.source().replace(
         "vec_drop(v);",
         "let valid: bool = vec_utf8_valid(&v); vec_drop(v);",
     );
-    for source in [pure, utf8_io.as_str()] {
-        let proof = source_proof(source);
-        let prepared = Prepared::new(&proof).unwrap();
-        assert!(Mode::select(&prepared.plan.payload().needs).is_err());
-        let failure = HeldBinding::stage(&prepared).err().unwrap();
-        assert!(failure.contains("mode not admitted"), "{failure}");
+    let proof = source_proof(&utf8_io);
+    let prepared = Prepared::new(&proof).unwrap();
+    assert!(Mode::select(&prepared.plan.payload().needs).is_err());
+    let failure = HeldBinding::stage(&prepared).err().unwrap();
+    assert!(failure.contains("mode not admitted"), "{failure}");
+    // Explicit selector-only controls: these combined support modes have
+    // not yet been measured/bound. Do not claim a source admission result.
+    for utf8 in [false, true] {
+        assert!(
+            Mode::select(&RuntimeNeeds {
+                buffer: true,
+                utf8,
+                bulk: true,
+                io: true
+            })
+            .is_err()
+        );
     }
 }
 
@@ -918,3 +941,6 @@ mod bulk_metadata;
 
 #[path = "implicit_byte_owner_pure_io_metadata.rs"]
 mod pure_io_metadata;
+
+#[path = "implicit_byte_owner_pure_io_binding.rs"]
+mod pure_io_binding;
