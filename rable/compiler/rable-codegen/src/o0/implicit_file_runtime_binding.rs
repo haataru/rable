@@ -1,6 +1,8 @@
 //! Exact original raw, path-valid and standalone UTF-8 FileBuffer runtime correspondence.
 //! Only compiler-owned modes000,001,100, with separate closed inventories.
 //! No external runtime selection, user path, execution or publication.
+//! Separate sealed Prefix mode001 image accepts only its exact source-bound
+//! scalar companion closure; original ordinary FileBuffer gates stay closed.
 use super::fixed_runtime_image::{
     Load, bind_startup, bytes_at, elf_flags, loads, mapped, section_anchor,
     validate_unwind_and_inventory,
@@ -42,18 +44,29 @@ mod sites;
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Mode {
+    #[cfg(feature = "own-o0-file-buffer-model")]
     Raw,
     PathValid,
+    #[cfg(feature = "own-o0-file-buffer-model")]
     Utf8Valid,
 }
 impl Mode {
     fn has_tables(self) -> bool {
-        self != Self::Raw
+        #[cfg(feature = "own-o0-file-buffer-model")]
+        {
+            self != Self::Raw
+        }
+        #[cfg(not(feature = "own-o0-file-buffer-model"))]
+        {
+            matches!(self, Self::PathValid)
+        }
     }
     fn extra(self) -> Option<&'static FunctionSites> {
         match self {
+            #[cfg(feature = "own-o0-file-buffer-model")]
             Self::Raw => None,
             Self::PathValid => Some(&sites::PATH_VALID),
+            #[cfg(feature = "own-o0-file-buffer-model")]
             Self::Utf8Valid => Some(&sites::UTF8_VALID),
         }
     }
@@ -62,14 +75,19 @@ impl Mode {
     }
     fn reloc_counts(self) -> (usize, usize, usize) {
         match self {
+            #[cfg(feature = "own-o0-file-buffer-model")]
             Self::Raw => (214, 67, 24),
-            Self::PathValid | Self::Utf8Valid => (230, 67, 29),
+            Self::PathValid => (230, 67, 29),
+            #[cfg(feature = "own-o0-file-buffer-model")]
+            Self::Utf8Valid => (230, 67, 29),
         }
     }
     fn unwind_extent(self) -> u64 {
         match self {
+            #[cfg(feature = "own-o0-file-buffer-model")]
             Self::Raw => 384,
             Self::PathValid => 400,
+            #[cfg(feature = "own-o0-file-buffer-model")]
             Self::Utf8Valid => 424,
         }
     }
@@ -93,6 +111,7 @@ pub struct OwnO0RawFileRuntimeCorrespondence {
 /// Mode001 adds three separate immutable source table roles. Only the
 /// original compiler-owned path-valid runtime can produce these facts.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg(feature = "own-o0-file-buffer-model")]
 pub struct OwnO0PathValidFileRuntimeCorrespondence {
     pub functions: usize,
     pub relative_text: usize,
@@ -111,6 +130,7 @@ pub struct OwnO0PathValidFileRuntimeCorrespondence {
 /// Mode100 adds standalone UTF-8 validation with its own immutable table
 /// roles and distinct original text/relocation catalog.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg(feature = "own-o0-file-buffer-model")]
 pub struct OwnO0Utf8FileRuntimeCorrespondence {
     pub functions: usize,
     pub relative_text: usize,
@@ -238,9 +258,11 @@ fn original_tables<'a>(file: &Elf<'a>, mode: Mode) -> R<Vec<Table<'a>>> {
     for (path_name, align, expected) in TABLES {
         let name = match mode {
             Mode::PathValid => path_name.to_owned(),
+            #[cfg(feature = "own-o0-file-buffer-model")]
             Mode::Utf8Valid => {
                 path_name.replace("rable_file_path_valid", "rable_buffer_utf8_valid")
             }
+            #[cfg(feature = "own-o0-file-buffer-model")]
             Mode::Raw => return Err(err("unexpected raw readonly table role")),
         };
         let sec = file
@@ -592,19 +614,21 @@ fn bind_readonly(
 
 /// Only the existing exact compiler-created mode000 object, independently
 /// checked closed original site catalog and retained linked image.
+#[cfg(feature = "own-o0-file-buffer-model")]
 pub(super) fn bind_raw_file_runtime(
     runtime: &[u8],
     image: &[u8],
 ) -> R<OwnO0RawFileRuntimeCorrespondence> {
-    Ok(bind_fixed_file_runtime(runtime, image, Mode::Raw)?.common)
+    Ok(bind_fixed_file_runtime(runtime, image, Mode::Raw, None)?.common)
 }
 
 /// Separate explicit compiler-created mode001 object only. No raw fallback.
+#[cfg(feature = "own-o0-file-buffer-model")]
 pub(super) fn bind_path_valid_file_runtime(
     runtime: &[u8],
     image: &[u8],
 ) -> R<OwnO0PathValidFileRuntimeCorrespondence> {
-    let facts = bind_fixed_file_runtime(runtime, image, Mode::PathValid)?;
+    let facts = bind_fixed_file_runtime(runtime, image, Mode::PathValid, None)?;
     let r = facts.common;
     Ok(OwnO0PathValidFileRuntimeCorrespondence {
         functions: r.functions,
@@ -622,12 +646,24 @@ pub(super) fn bind_path_valid_file_runtime(
     })
 }
 
+/// Exact joint-feature regression: the ordinary mode001 caller envelope
+/// must still reject a Prefix image, despite the identical runtime provider.
+#[cfg(all(
+    test,
+    feature = "own-o0-prefix-model",
+    feature = "own-o0-file-buffer-model"
+))]
+pub(crate) fn ordinary_path_valid_rejects_prefix_image(runtime: &[u8], image: &[u8]) -> bool {
+    bind_path_valid_file_runtime(runtime, image).is_err()
+}
+
 /// Separate explicit compiler-created mode100 object only. No raw fallback.
+#[cfg(feature = "own-o0-file-buffer-model")]
 pub(super) fn bind_utf8_file_runtime(
     runtime: &[u8],
     image: &[u8],
 ) -> R<OwnO0Utf8FileRuntimeCorrespondence> {
-    let facts = bind_fixed_file_runtime(runtime, image, Mode::Utf8Valid)?;
+    let facts = bind_fixed_file_runtime(runtime, image, Mode::Utf8Valid, None)?;
     let r = facts.common;
     Ok(OwnO0Utf8FileRuntimeCorrespondence {
         functions: r.functions,
@@ -645,7 +681,135 @@ pub(super) fn bind_utf8_file_runtime(
     })
 }
 
-fn bind_fixed_file_runtime(runtime: &[u8], image: &[u8], mode: Mode) -> R<FixedCorrespondence> {
+// A closed companion definition catalog is constructible only by the sealed
+// Prefix adapter below. None preserves the exact original FileBuffer inventory.
+struct PrefixCompanionCatalog {
+    definitions: BTreeMap<String, bool>,
+}
+
+/// Separate mode001 Prefix runtime facts, never ordinary FileBuffer build
+/// authority, arbitrary external runtime scope or full unwind proof.
+#[cfg(feature = "own-o0-prefix-model")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct OwnO0FilePrefixRuntimeCorrespondence {
+    pub runtime_functions: usize,
+    pub relative_text: usize,
+    pub absolute_text: usize,
+    pub signed_absolute_text: usize,
+    pub state_bytes: u64,
+    pub files_bytes: u64,
+    pub original_string_bytes: usize,
+    pub linked_string_bytes: usize,
+    pub original_unwind_references: usize,
+    pub table_bytes: usize,
+    pub linked_rodata_bytes: usize,
+    pub alignment_padding_bytes: usize,
+    pub caller_relocations: usize,
+    pub companion_functions: usize,
+    pub companion_relocations: usize,
+}
+
+#[cfg(feature = "own-o0-prefix-model")]
+pub(crate) fn bind_prefix_file_runtime(
+    proof: &rable_logic::file_prefix_composite::VerifiedFilePrefixComposite,
+    caller: &super::file_prefix_reloc::CallerPart<'_>,
+    helper: &super::file_prefix_companion::Candidate<'_>,
+    runtime: &[u8],
+    image: &[u8],
+) -> R<OwnO0FilePrefixRuntimeCorrespondence> {
+    use crate::file_prefix_common::{bind_text, capture_text, check};
+    check(proof)?;
+    caller.recheck()?;
+    helper.check(proof)?;
+    let abi = proof.private_abi()?;
+    if !std::ptr::eq(caller.proof(), proof)
+        || caller.selected() != helper.selected()
+        || helper.selected() != abi.wrapper_index()
+        || abi.wrapper_index() == abi.helper_index()
+    {
+        return Err(err("exact original Prefix caller/companion proof differs"));
+    }
+    let captures = capture_text(
+        caller.object(),
+        &[("rable_main".to_owned(), true)].into(),
+        &caller
+            .imports()
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect(),
+    )?;
+    bind_text(image, &captures)?;
+    helper.audit_linked_image(proof, image)?;
+    let object = Elf::parse(helper.object()).map_err(|why| why.to_string())?;
+    let mut definitions = BTreeMap::new();
+    for s in object
+        .symbols()
+        .filter(|s| s.is_definition() && s.kind() == SymbolKind::Text)
+    {
+        if s.is_weak()
+            || s.size() == 0
+            || definitions
+                .insert(
+                    s.name().map_err(|why| why.to_string())?.to_owned(),
+                    s.is_global(),
+                )
+                .is_some()
+        {
+            return Err(err("exact original Prefix companion definition differs"));
+        }
+    }
+    let expected = [
+        ("rable_entry_scalar".to_owned(), true),
+        (format!("rable_fn_{}", abi.wrapper_index()), false),
+        (format!("rable_fn_{}", abi.helper_index()), false),
+    ]
+    .into();
+    let companion_relocations = object
+        .sections()
+        .map(|s| s.relocations().count())
+        .sum::<usize>();
+    if definitions != expected || companion_relocations != 2 {
+        return Err(err("exact sealed Prefix companion closure differs"));
+    }
+    let original_caller = Elf::parse(caller.object()).map_err(|why| why.to_string())?;
+    let caller_relocations = original_caller
+        .sections()
+        .map(|s| s.relocations().count())
+        .sum();
+    let catalog = PrefixCompanionCatalog { definitions };
+    // Existing independently measured mode001 original text/data/readonly
+    // relocation catalog. The only extra linked functions are the sealed
+    // exact companion definitions, each checked above and mapped below.
+    let facts = bind_fixed_file_runtime(runtime, image, Mode::PathValid, Some(&catalog))?;
+    let r = facts.common;
+    Ok(OwnO0FilePrefixRuntimeCorrespondence {
+        runtime_functions: r.functions,
+        relative_text: r.relative_text,
+        absolute_text: r.absolute_text,
+        signed_absolute_text: r.signed_absolute_text,
+        state_bytes: r.state_bytes,
+        files_bytes: r.files_bytes,
+        original_string_bytes: r.original_string_bytes,
+        linked_string_bytes: r.linked_string_bytes,
+        original_unwind_references: r.original_unwind_references,
+        table_bytes: facts.table_bytes,
+        linked_rodata_bytes: facts.linked_rodata_bytes,
+        alignment_padding_bytes: facts.alignment_padding_bytes,
+        caller_relocations,
+        companion_functions: catalog.definitions.len(),
+        companion_relocations,
+    })
+}
+
+fn bind_fixed_file_runtime(
+    runtime: &[u8],
+    image: &[u8],
+    mode: Mode,
+    companion: Option<&PrefixCompanionCatalog>,
+) -> R<FixedCorrespondence> {
+    if companion.is_some() && mode != Mode::PathValid {
+        return Err(err("Prefix companion requires exact mode001 runtime"));
+    }
     let raw = original_runtime(runtime, mode)?;
     bind_startup(image)?;
     let file = Elf::parse(image).map_err(|why| why.to_string())?;
@@ -748,8 +912,9 @@ fn bind_fixed_file_runtime(runtime: &[u8], image: &[u8], mode: Mode) -> R<FixedC
         let end = address
             .checked_add(s.size())
             .ok_or_else(|| err("linked function extent"))?;
+        let companion_scope = companion.and_then(|catalog| catalog.definitions.get(name));
         if !seen.insert(name)
-            || !s.is_global()
+            || s.is_global() != companion_scope.copied().unwrap_or(true)
             || s.is_weak()
             || s.size() == 0
             || s.section_index() != Some(text.index())
@@ -813,13 +978,23 @@ fn bind_fixed_file_runtime(runtime: &[u8], image: &[u8], mode: Mode) -> R<FixedC
                 ));
             }
             facts.functions += 1;
-        } else if name != "_start" && name != "rable_main" {
+        } else if name != "_start" && name != "rable_main" && companion_scope.is_none() {
             return Err(err("unexpected linked raw File executable function"));
         }
     }
     if facts.functions != raw.text.len()
         || !seen.contains("_start")
         || !seen.contains("rable_main")
+        || companion.is_some_and(|catalog| {
+            catalog
+                .definitions
+                .keys()
+                .any(|name| !seen.contains(name.as_str()))
+                || catalog.definitions.keys().any(|name| {
+                    raw.text.contains_key(name.as_str()) || name == "_start" || name == "rable_main"
+                })
+                || seen.len() != raw.text.len() + 2 + catalog.definitions.len()
+        })
         || (
             facts.relative_text,
             facts.absolute_text,
@@ -839,6 +1014,65 @@ fn bind_fixed_file_runtime(runtime: &[u8], image: &[u8], mode: Mode) -> R<FixedC
             != unwind.data().map_err(|why| why.to_string())?
     {
         return Err(err("linked unwind metadata is not read-only data"));
+    }
+    if companion.is_some() {
+        // Measured Prefix envelope: headers R, complete text RX, existing
+        // merged tables/strings and unwind R, exact state/files RW. No
+        // additional load or allocated section. Do not equate unwind extent
+        // with a complete CIE/FDE relocation certificate.
+        let ro_end = unwind
+            .address()
+            .checked_add(unwind.size())
+            .ok_or_else(|| err("Prefix readonly extent overflow"))?;
+        let ro_len = ro_end
+            .checked_sub(strings.address())
+            .ok_or_else(|| err("Prefix readonly ordering"))?;
+        let (ro_off, _) = strings
+            .file_range()
+            .ok_or_else(|| err("Prefix readonly file extent"))?;
+        let (unwind_off, _) = unwind
+            .file_range()
+            .ok_or_else(|| err("Prefix unwind file extent"))?;
+        let readonly_loads = loads.iter().filter(|r| r.flags == 4).collect::<Vec<_>>();
+        let headers = super::fixed_runtime_image::scalar(image, 32, 8)?
+            .checked_add(
+                super::fixed_runtime_image::scalar(image, 54, 2)?
+                    * super::fixed_runtime_image::scalar(image, 56, 2)?,
+            )
+            .ok_or_else(|| err("Prefix header extent overflow"))?;
+        let ro = readonly_loads
+            .iter()
+            .filter(|r| r.address == strings.address())
+            .copied()
+            .collect::<Vec<_>>();
+        if loads.len() != 4
+            || readonly_loads.len() != 2
+            || unwind.size() != 400
+            || readonly.strings_len != 14
+            || readonly.table_bytes != 63
+            || readonly.alignment_padding_bytes != 2
+            || string_data.len() != 79
+            || unwind.address()
+                != strings
+                    .address()
+                    .checked_add(strings.size())
+                    .and_then(|a| a.checked_add(7))
+                    .map(|a| a & !7)
+                    .ok_or_else(|| err("Prefix unwind alignment"))?
+            || unwind_off.checked_sub(ro_off) != unwind.address().checked_sub(strings.address())
+            || !matches!(ro.as_slice(), [r] if r.offset == ro_off && r.end == ro_end && r.file_size == ro_len)
+            || readonly_loads
+                .iter()
+                .filter(|r| {
+                    r.offset == 0
+                        && r.file_size == headers
+                        && r.end.checked_sub(r.address) == Some(headers)
+                })
+                .count()
+                != 1
+        {
+            return Err(err("measured Prefix linked load envelope differs"));
+        }
     }
     for sec in file.sections() {
         if let SectionFlags::Elf { sh_flags } = sec.flags()

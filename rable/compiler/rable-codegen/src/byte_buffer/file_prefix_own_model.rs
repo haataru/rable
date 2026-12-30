@@ -7,10 +7,18 @@ use crate::o0::{
     file_prefix_companion::Candidate as CheckedCompanion, file_prefix_reloc::caller_part,
 };
 #[cfg(feature = "own-o0-prefix-model")]
-use crate::{OwnO0Error, o0::file_prefix_reloc::CallerPart};
+use crate::{
+    OwnO0Error,
+    o0::{
+        file_prefix_reloc::CallerPart,
+        implicit_file_runtime_binding::{
+            OwnO0FilePrefixRuntimeCorrespondence, bind_prefix_file_runtime,
+        },
+    },
+};
 use crate::{
     buffer_link,
-    file_prefix_common::{FUEL, bind_text, capture_text, check, read_image},
+    file_prefix_common::{FUEL, MAX_IMAGE, bind_text, capture_text, check},
     file_prefix_compare as compare, file_prefix_corpus as corpus,
     native_link::link_file_prefix_parts,
 };
@@ -29,8 +37,8 @@ use rable_semantics::{
 };
 use std::{
     collections::BTreeSet,
-    fs,
-    os::unix::fs::{MetadataExt, PermissionsExt},
+    fs::{self, File, OpenOptions},
+    os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     path::PathBuf,
 };
 
@@ -44,6 +52,8 @@ struct Candidate<'p> {
     proof: &'p VerifiedFilePrefixComposite,
     bytes: Vec<u8>,
     directory: tempfile::TempDir,
+    directory_file: File,
+    file: File,
     path: PathBuf,
     device: u64,
     inode: u64,
@@ -51,7 +61,7 @@ struct Candidate<'p> {
     caller: CallerPart<'p>,
     #[cfg(feature = "own-o0-prefix-model")]
     helper: CheckedCompanion<'p>,
-    #[cfg(all(test, feature = "own-o0-prefix-model"))]
+    #[cfg(feature = "own-o0-prefix-model")]
     runtime: Vec<u8>,
 }
 impl<'p> Candidate<'p> {
@@ -78,23 +88,48 @@ impl<'p> Candidate<'p> {
             &targets,
         )?;
         let runtime = buffer_link::compile_buffer_runtime_config(false, false, true, true)?;
-        let directory = tempfile::tempdir().map_err(|why| why.to_string())?;
+        // The fixed compiler artifacts must live under an owner-only
+        // directory from creation, not the process umask default.
+        let directory = tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .map_err(|why| why.to_string())?;
+        const NOFOLLOW: i32 = 0o400000;
+        const DIRECTORY: i32 = 0o200000;
+        let directory_file = OpenOptions::new()
+            .read(true)
+            .custom_flags(NOFOLLOW | DIRECTORY)
+            .open(directory.path())
+            .map_err(|why| why.to_string())?;
         let output = directory.path().join("model-only-own-prefix");
         link_file_prefix_parts(caller.object(), &runtime, helper.object(), &output)?;
         // No physical-execution authority. Original held candidate path
         // must be a read-only non-executable regular file.
-        fs::set_permissions(&output, fs::Permissions::from_mode(0o400))
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(NOFOLLOW)
+            .open(&output)
+            .map_err(|why| why.to_string())?;
+        file.set_permissions(fs::Permissions::from_mode(0o400))
             .map_err(|why| why.to_string())?;
         let path = fs::canonicalize(&output).map_err(|why| why.to_string())?;
-        let bytes = read_image(&path)?;
+        let meta = file.metadata().map_err(|why| why.to_string())?;
+        if !meta.is_file() || meta.nlink() != 1 || meta.len() == 0 || meta.len() > MAX_IMAGE {
+            return Err(err("original retained image extent/identity differs"));
+        }
+        let mut bytes =
+            vec![0; usize::try_from(meta.len()).map_err(|_| err("retained image length"))?];
+        file.read_exact_at(&mut bytes, 0)
+            .map_err(|why| why.to_string())?;
         bind_text(&bytes, &captures)?;
         helper.audit_linked_image(proof, &bytes)?;
         caller.recheck()?;
-        let meta = fs::symlink_metadata(&path).map_err(|why| why.to_string())?;
         let result = Self {
             proof,
             bytes,
             directory,
+            directory_file,
+            file,
             path,
             device: meta.dev(),
             inode: meta.ino(),
@@ -102,7 +137,7 @@ impl<'p> Candidate<'p> {
             caller,
             #[cfg(feature = "own-o0-prefix-model")]
             helper,
-            #[cfg(all(test, feature = "own-o0-prefix-model"))]
+            #[cfg(feature = "own-o0-prefix-model")]
             runtime,
         };
         result.check_bytes()?;
@@ -112,11 +147,40 @@ impl<'p> Candidate<'p> {
         self.check_mode(0o400)
     }
     fn check_mode(&self, mode: u32) -> R<()> {
-        let meta = fs::symlink_metadata(&self.path).map_err(|why| why.to_string())?;
-        if !meta.is_file()
-            || meta.dev() != self.device
-            || meta.ino() != self.inode
-            || meta.permissions().mode() & 0o7777 != mode
+        self.readback(mode).map(|_| ())
+    }
+    fn readback(&self, mode: u32) -> R<Vec<u8>> {
+        if mode != 0o400 && !(cfg!(test) && mode == 0o500) {
+            return Err(err("unexpected model file mode"));
+        }
+        let dir = self
+            .directory_file
+            .metadata()
+            .map_err(|why| why.to_string())?;
+        let named_dir =
+            fs::symlink_metadata(self.directory.path()).map_err(|why| why.to_string())?;
+        let held = self.file.metadata().map_err(|why| why.to_string())?;
+        let named = fs::symlink_metadata(&self.path).map_err(|why| why.to_string())?;
+        if !dir.is_dir()
+            || !named_dir.is_dir()
+            || (dir.dev(), dir.ino(), dir.uid())
+                != (named_dir.dev(), named_dir.ino(), named_dir.uid())
+            || dir.mode() & 0o7777 != 0o700
+            || named_dir.mode() & 0o7777 != 0o700
+            || !held.is_file()
+            || !named.is_file()
+            || held.dev() != self.device
+            || held.ino() != self.inode
+            || (held.dev(), held.ino(), held.uid()) != (named.dev(), named.ino(), named.uid())
+            || held.uid() != dir.uid()
+            || held.nlink() != 1
+            || named.nlink() != 1
+            || held.mode() & 0o7777 != mode
+            || named.mode() & 0o7777 != mode
+            || held.len() != self.bytes.len() as u64
+            || named.len() != held.len()
+            || held.len() == 0
+            || held.len() > MAX_IMAGE
             || fs::canonicalize(&self.path).map_err(|why| why.to_string())? != self.path
             || self.path.parent()
                 != Some(
@@ -124,13 +188,47 @@ impl<'p> Candidate<'p> {
                         .map_err(|why| why.to_string())?
                         .as_path(),
                 )
-            || read_image(&self.path)? != self.bytes
         {
             return Err(err(
-                "held own image changed or escaped model-only directory",
+                "held own image or private directory identity/mode/extent differs",
             ));
         }
-        Ok(())
+        let mut actual = vec![0; self.bytes.len()];
+        self.file
+            .read_exact_at(&mut actual, 0)
+            .map_err(|why| why.to_string())?;
+        if actual != self.bytes {
+            return Err(err("held own image exact readback differs"));
+        }
+        Ok(actual)
+    }
+    #[cfg(feature = "own-o0-prefix-model")]
+    fn bind_runtime(&self) -> R<OwnO0FilePrefixRuntimeCorrespondence> {
+        self.check_bytes()?;
+        let result = bind_prefix_file_runtime(
+            self.proof,
+            &self.caller,
+            &self.helper,
+            &self.runtime,
+            &self.bytes,
+        )?;
+        self.check_bytes()?;
+        Ok(result)
+    }
+    #[cfg(feature = "own-o0-prefix-model")]
+    fn close(self) -> R<()> {
+        self.check_bytes()?;
+        let Self {
+            directory,
+            directory_file,
+            file,
+            ..
+        } = self;
+        drop(file);
+        drop(directory_file);
+        directory
+            .close()
+            .map_err(|why| err(&format!("private directory cleanup: {why}")))
     }
     fn observe(
         &self,
@@ -565,6 +663,8 @@ pub struct OwnO0FilePrefixModelReport<'p> {
     proof: &'p VerifiedFilePrefixComposite,
     data: ReportData,
     seal: Box<ReportData>,
+    runtime: OwnO0FilePrefixRuntimeCorrespondence,
+    runtime_seal: OwnO0FilePrefixRuntimeCorrespondence,
 }
 #[cfg(feature = "own-o0-prefix-model")]
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -587,7 +687,7 @@ impl OwnO0FilePrefixModelReport<'_> {
         if supplied.len() != self.data.input_partitions {
             return Err(err("supplied input partition count differs"));
         }
-        if self.data != *self.seal {
+        if self.data != *self.seal || self.runtime != self.runtime_seal {
             return Err(err("private exact report seal differs"));
         }
         self.data.accounting.finish(proof)
@@ -602,6 +702,10 @@ impl OwnO0FilePrefixModelReport<'_> {
             return Err(err("same-image original ordered corpus replay differs"));
         }
         Ok(())
+    }
+    /// Exact separately measured mode001 runtime and sealed caller/companion facts.
+    pub fn runtime_correspondence(&self) -> &OwnO0FilePrefixRuntimeCorrespondence {
+        &self.runtime
     }
     pub fn complete_cases(&self) -> usize {
         self.data.accounting.complete
@@ -673,15 +777,29 @@ fn checked_model_candidate<'p>(
     let n = check(proof).map_err(OwnO0Error::RouteRejected)?.limit;
     corpus::for_scratch(n, input).map_err(OwnO0Error::RouteRejected)?;
     let candidate = Candidate::new(proof).map_err(OwnO0Error::RouteRejected)?;
+    let runtime = candidate
+        .bind_runtime()
+        .map_err(OwnO0Error::BindingRejected)?;
     let data = collect_report(proof, input, &mut |p, fuel| candidate.observe(p, fuel))
         .map_err(OwnO0Error::ModelRejected)?;
     candidate
         .check_bytes()
         .map_err(OwnO0Error::BindingRejected)?;
+    if candidate
+        .bind_runtime()
+        .map_err(OwnO0Error::BindingRejected)?
+        != runtime
+    {
+        return Err(OwnO0Error::BindingRejected(err(
+            "Prefix runtime correspondence changed during original model gate",
+        )));
+    }
     let result = OwnO0FilePrefixModelReport {
         proof,
         seal: Box::new(data.clone()),
         data,
+        runtime,
+        runtime_seal: runtime,
     };
     result
         .check_binding(proof)
@@ -702,12 +820,28 @@ pub fn verify_experimental_own_file_prefix_model<'p>(
     // Preserve the existing report-only signature and diagnostic strings.
     checked_model_candidate(proof, input)
         .and_then(|(candidate, report)| {
+            if candidate
+                .bind_runtime()
+                .map_err(OwnO0Error::BindingRejected)?
+                != report.runtime
+            {
+                return Err(OwnO0Error::BindingRejected(err(
+                    "Prefix runtime correspondence differs before replay",
+                )));
+            }
             report
                 .replay(proof, &candidate.bytes)
                 .map_err(OwnO0Error::BindingRejected)?;
-            candidate
-                .check_bytes()
-                .map_err(OwnO0Error::BindingRejected)?;
+            if candidate
+                .bind_runtime()
+                .map_err(OwnO0Error::BindingRejected)?
+                != report.runtime
+            {
+                return Err(OwnO0Error::BindingRejected(err(
+                    "Prefix runtime correspondence differs after replay",
+                )));
+            }
+            candidate.close().map_err(OwnO0Error::BindingRejected)?;
             Ok(report)
         })
         .map_err(|why| match why {
@@ -726,6 +860,8 @@ pub struct OwnO0FilePrefixLinkedArtifact<'p> {
     report: OwnO0FilePrefixModelReport<'p>,
     caller: CallerPart<'p>,
     helper: CheckedCompanion<'p>,
+    runtime: Box<[u8]>,
+    original_runtime: Box<[u8]>,
     bytes: Box<[u8]>,
     // Exact independent whole-file readback after all model observations.
     // Keep a bounded byte-for-byte seal, not a collision-prone fingerprint.
@@ -755,6 +891,7 @@ impl<'p> OwnO0FilePrefixLinkedArtifact<'p> {
         let check = || -> R<()> {
             self.report.check_binding(proof)?;
             if self.bytes != self.readback
+                || self.runtime != self.original_runtime
                 || !std::ptr::eq(self.caller.proof(), proof)
                 || self.caller.selected() != self.helper.selected()
             {
@@ -762,21 +899,23 @@ impl<'p> OwnO0FilePrefixLinkedArtifact<'p> {
                     "retained whole image or original object binding differs",
                 ));
             }
-            self.caller.recheck()?;
-            let targets = self
-                .caller
-                .imports()
-                .iter()
-                .map(|name| (*name).to_owned())
-                .collect();
-            let captures = capture_text(
-                self.caller.object(),
-                &[("rable_main".to_owned(), true)].into(),
-                &targets,
-            )?;
-            bind_text(&self.bytes, &captures)?;
-            self.helper.audit_linked_image(proof, &self.bytes)?;
-            self.report.replay(proof, &self.bytes)
+            let bind = || {
+                bind_prefix_file_runtime(
+                    proof,
+                    &self.caller,
+                    &self.helper,
+                    &self.runtime,
+                    &self.bytes,
+                )
+            };
+            if bind()? != self.report.runtime {
+                return Err(err("retained Prefix runtime facts differ before replay"));
+            }
+            self.report.replay(proof, &self.bytes)?;
+            if bind()? != self.report.runtime {
+                return Err(err("retained Prefix runtime facts differ after replay"));
+            }
+            Ok(())
         };
         check().map_err(OwnO0Error::BindingRejected)
     }
@@ -798,7 +937,9 @@ pub fn compile_experimental_own_file_prefix_linked<'p>(
     candidate
         .check_bytes()
         .map_err(OwnO0Error::BindingRejected)?;
-    let readback = read_image(&candidate.path).map_err(OwnO0Error::BindingRejected)?;
+    let readback = candidate
+        .readback(0o400)
+        .map_err(OwnO0Error::BindingRejected)?;
     candidate
         .check_bytes()
         .map_err(OwnO0Error::BindingRejected)?;
@@ -810,10 +951,15 @@ pub fn compile_experimental_own_file_prefix_linked<'p>(
     let Candidate {
         caller,
         helper,
+        runtime,
         bytes,
         directory,
+        directory_file,
+        file,
         ..
     } = candidate;
+    drop(file);
+    drop(directory_file);
     directory
         .close()
         .map_err(|why| OwnO0Error::BindingRejected(format!("own prefix private cleanup: {why}")))?;
@@ -821,6 +967,8 @@ pub fn compile_experimental_own_file_prefix_linked<'p>(
         report,
         caller,
         helper,
+        original_runtime: runtime.clone().into_boxed_slice(),
+        runtime: runtime.into_boxed_slice(),
         bytes: bytes.into_boxed_slice(),
         readback: readback.into_boxed_slice(),
     };
@@ -883,6 +1031,190 @@ mod tests {
         assert!(exact_decoder_error("read at 0x1234 (Syscall)", "read"));
         assert!(!exact_decoder_error("fuel exhausted", "read"));
     }
+    #[cfg(feature = "own-o0-prefix-model")]
+    #[test]
+    fn exact_prefix_runtime_companion_loader_and_held_inode_mutations_no_launch() {
+        use object_reader::{
+            Object, ObjectSection, ObjectSymbol, SectionKind, SymbolKind, read::elf::ElfFile64,
+        };
+        let a = include_str!(
+            "../../../rable-mir/tests/fixtures/file-prefix/acquire-prefix-draft.rb.txt"
+        );
+        let b = include_str!(
+            "../../../rable-mir/tests/fixtures/file-prefix/composite-entry-draft.rb.txt"
+        );
+        let original =
+            check_file_prefix_composite_source(&rable_syntax::parse(&format!("{a}\n{b}")).unwrap())
+                .unwrap();
+        let proof = verify_file_prefix_composite(&original).unwrap();
+        let candidate = Candidate::new(&proof).unwrap();
+        let facts = candidate.bind_runtime().unwrap();
+        assert_eq!(
+            (
+                facts.runtime_functions,
+                facts.relative_text,
+                facts.absolute_text,
+                facts.signed_absolute_text
+            ),
+            (12, 230, 67, 29)
+        );
+        assert_eq!(
+            (
+                facts.state_bytes,
+                facts.files_bytes,
+                facts.original_string_bytes,
+                facts.linked_string_bytes,
+                facts.original_unwind_references
+            ),
+            (520, 392, 15, 14, 12)
+        );
+        assert_eq!(
+            (
+                facts.table_bytes,
+                facts.linked_rodata_bytes,
+                facts.alignment_padding_bytes,
+                facts.caller_relocations,
+                facts.companion_functions,
+                facts.companion_relocations
+            ),
+            (63, 79, 2, 74, 3, 2)
+        );
+        let bind = |runtime: &[u8], image: &[u8]| {
+            bind_prefix_file_runtime(&proof, &candidate.caller, &candidate.helper, runtime, image)
+        };
+        assert_eq!(bind(&candidate.runtime, &candidate.bytes).unwrap(), facts);
+        #[cfg(feature = "own-o0-file-buffer-model")]
+        assert!(
+            crate::o0::implicit_file_runtime_binding::ordinary_path_valid_rejects_prefix_image(
+                &candidate.runtime,
+                &candidate.bytes
+            )
+        );
+        let elf = ElfFile64::<object_reader::Endianness>::parse(&*candidate.bytes).unwrap();
+        let arc = |file: &ElfFile64<'_, object_reader::Endianness>, name: &str| {
+            let s = file.symbols().find(|s| s.name() == Ok(name)).unwrap();
+            let sec = file.section_by_index(s.section_index().unwrap()).unwrap();
+            usize::try_from(sec.file_range().unwrap().0 + s.address() - sec.address()).unwrap()
+        };
+        let org = ElfFile64::<object_reader::Endianness>::parse(&*candidate.runtime).unwrap();
+        let state_names = org
+            .symbols()
+            .filter(|s| s.kind() == SymbolKind::Data && s.is_definition())
+            .map(|s| s.name().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(state_names.len(), 2);
+        let ro = elf.section_by_name(".rodata").unwrap();
+        let ro_at = usize::try_from(ro.file_range().unwrap().0).unwrap();
+        // Every measured text relocation field from all three separate
+        // retained originals independently located in its exact named linked
+        // function. No guessed table address or fallback symbol scope.
+        for (object, expected) in [
+            (candidate.runtime.as_slice(), 326),
+            (candidate.caller.object(), 74),
+            (candidate.helper.object(), 2),
+        ] {
+            let original = ElfFile64::<object_reader::Endianness>::parse(object).unwrap();
+            let mut offsets = BTreeSet::new();
+            for sec in original
+                .sections()
+                .filter(|s| s.kind() == SectionKind::Text)
+            {
+                for (offset, _) in sec.relocations() {
+                    let address = sec.address() + offset;
+                    let mut owners = original.symbols().filter(|s| {
+                        s.is_definition()
+                            && s.kind() == SymbolKind::Text
+                            && s.section_index() == Some(sec.index())
+                            && s.address() <= address
+                            && address < s.address() + s.size()
+                    });
+                    let owner = owners.next().unwrap();
+                    assert!(owners.next().is_none());
+                    let destination = arc(&elf, owner.name().unwrap())
+                        + usize::try_from(address - owner.address()).unwrap();
+                    assert!(offsets.insert(destination));
+                }
+            }
+            assert_eq!(offsets.len(), expected);
+            let mut changed = candidate.bytes.clone();
+            for at in offsets {
+                changed[at] ^= 1;
+                assert!(
+                    bind(&candidate.runtime, &changed).is_err(),
+                    "changed original relocation site {at:#x}"
+                );
+                changed[at] ^= 1;
+            }
+        }
+        // Independently changed original runtime body, actual initializer,
+        // readonly table/string bytes, START and program-header permissions.
+        let mut runtime = candidate.runtime.clone();
+        runtime[arc(&org, "rable_file_path_valid")] ^= 1;
+        assert!(bind(&runtime, &candidate.bytes).is_err());
+        let phoff = usize::try_from(u64::from_le_bytes(
+            candidate.bytes[32..40].try_into().unwrap(),
+        ))
+        .unwrap();
+        let mut changed = candidate.bytes.clone();
+        for at in [
+            arc(&elf, "_start") + 1,
+            arc(&elf, "rable_main"),
+            arc(&elf, "rable_entry_scalar"),
+            arc(&elf, "rable_fn_0"),
+            arc(&elf, "rable_fn_1"),
+            arc(&elf, state_names[0]),
+            arc(&elf, state_names[1]),
+            phoff + 56 + 4,
+            phoff + 2 * 56 + 4,
+            phoff + 3 * 56 + 4,
+            phoff + 4 * 56 + 4,
+        ]
+        .into_iter()
+        .chain(ro_at..ro_at + usize::try_from(ro.size()).unwrap())
+        {
+            changed[at] ^= 1;
+            assert!(
+                bind(&candidate.runtime, &changed).is_err(),
+                "changed linked source/state/table/load byte {at:#x}"
+            );
+            changed[at] ^= 1;
+        }
+        assert_eq!(bind(&candidate.runtime, &changed).unwrap(), facts);
+        // Held path substitution, permissions and external alias inside this
+        // one private test directory, without running any generated code.
+        candidate
+            .directory_file
+            .set_permissions(fs::Permissions::from_mode(0o755))
+            .unwrap();
+        assert!(candidate.check_bytes().is_err());
+        candidate
+            .directory_file
+            .set_permissions(fs::Permissions::from_mode(0o700))
+            .unwrap();
+        candidate
+            .file
+            .set_permissions(fs::Permissions::from_mode(0o600))
+            .unwrap();
+        assert!(candidate.check_bytes().is_err());
+        candidate
+            .file
+            .set_permissions(fs::Permissions::from_mode(0o400))
+            .unwrap();
+        let alias = candidate.directory.path().join("test-private-alias");
+        fs::hard_link(&candidate.path, &alias).unwrap();
+        assert!(candidate.check_bytes().is_err());
+        fs::remove_file(alias).unwrap();
+        let saved = candidate.directory.path().join("test-private-original");
+        fs::rename(&candidate.path, &saved).unwrap();
+        fs::write(&candidate.path, &candidate.bytes).unwrap();
+        fs::set_permissions(&candidate.path, fs::Permissions::from_mode(0o400)).unwrap();
+        assert!(candidate.check_bytes().is_err());
+        fs::remove_file(&candidate.path).unwrap();
+        fs::rename(saved, &candidate.path).unwrap();
+        assert_eq!(candidate.readback(0o400).unwrap(), candidate.bytes);
+        candidate.close().unwrap();
+    }
+
     #[cfg(feature = "own-o0-prefix-model")]
     #[test]
     fn exact_same_image_report_replay_rejects_paired_inventory_and_input_mutations_no_launch() {
@@ -1024,6 +1356,30 @@ mod tests {
         let mut artifact =
             compile_experimental_own_file_prefix_linked(&proof, Some(b"AB")).unwrap();
         assert!(artifact.check_binding(&proof).is_ok());
+        // Paired runtime fact substitution still fails independent binding.
+        artifact.report.runtime.runtime_functions ^= 1;
+        artifact.report.runtime_seal.runtime_functions ^= 1;
+        assert!(artifact.check_binding(&proof).is_err());
+        artifact.report.runtime.runtime_functions ^= 1;
+        artifact.report.runtime_seal.runtime_functions ^= 1;
+        // Retained original runtime copies cannot both differ from the actual
+        // linked bytes and retain correspondence (no relink).
+        use object_reader::{Object, ObjectSection, ObjectSymbol, read::elf::ElfFile64};
+        let raw = ElfFile64::<object_reader::Endianness>::parse(&*artifact.runtime).unwrap();
+        let function = raw
+            .symbols()
+            .find(|f| f.name() == Ok("rable_file_path_valid"))
+            .unwrap();
+        let sec = raw
+            .section_by_index(function.section_index().unwrap())
+            .unwrap();
+        let at = usize::try_from(sec.file_range().unwrap().0 + function.address() - sec.address())
+            .unwrap();
+        artifact.runtime[at] ^= 1;
+        artifact.original_runtime[at] ^= 1;
+        assert!(artifact.check_binding(&proof).is_err());
+        artifact.runtime[at] ^= 1;
+        artifact.original_runtime[at] ^= 1;
         let last = artifact.bytes.len() - 1;
         artifact.bytes[last] ^= 1;
         assert!(matches!(
@@ -1034,7 +1390,6 @@ mod tests {
         assert!(artifact.check_binding(&proof).is_ok());
         // Even a coordinated byte/readback substitution cannot alter the
         // admitted linked caller text and survive independent object audit.
-        use object_reader::{Object, ObjectSection, ObjectSymbol, read::elf::ElfFile64};
         let elf = ElfFile64::<object_reader::Endianness>::parse(artifact.bytes()).unwrap();
         let main = elf
             .symbols()

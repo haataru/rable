@@ -7,14 +7,12 @@ use object_reader::{
 };
 use rable_logic::file_prefix_composite::VerifiedFilePrefixComposite;
 use rable_mir::file_prefix::{self, FilePrefixPlan, MAX_PREFIX_BYTES};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    fs,
-    path::Path,
-};
+use std::collections::{BTreeMap, BTreeSet};
+#[cfg(any(test, feature = "legacy-cranelift"))]
+use std::{fs, path::Path};
 
 pub(super) const FUEL: u64 = 5_000_000;
-const MAX_IMAGE: u64 = 16 * 1024 * 1024;
+pub(super) const MAX_IMAGE: u64 = 16 * 1024 * 1024;
 
 pub(super) fn check(proof: &VerifiedFilePrefixComposite) -> Result<&FilePrefixPlan, String> {
     let source = proof.source();
@@ -213,6 +211,7 @@ pub(super) fn bind_text(image: &[u8], bindings: &[TextBinding]) -> Result<(), St
     Ok(())
 }
 
+#[cfg(any(test, feature = "legacy-cranelift"))]
 pub(super) fn read_image(path: &Path) -> Result<Vec<u8>, String> {
     use std::io::Read;
     if !fs::symlink_metadata(path)

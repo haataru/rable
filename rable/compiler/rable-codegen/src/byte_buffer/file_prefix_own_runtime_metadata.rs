@@ -300,6 +300,7 @@ fn exact_fixed_own_file_prefix_runtime_companion_linked_metadata_no_launch() {
     assert_eq!((fm.dev(), fm.ino()), (nm.dev(), nm.ino()));
     assert_eq!((fm.dev(), fm.ino()), (candidate.device, candidate.inode));
     assert_eq!(fm.mode() & 0o7777, 0o400);
+    assert_eq!(dm.mode() & 0o7777, 0o700);
     assert_eq!(fm.nlink(), 1);
     assert_eq!(fm.len(), candidate.bytes.len() as u64);
     let mut readback = vec![0; candidate.bytes.len()];
@@ -315,7 +316,7 @@ fn exact_fixed_own_file_prefix_runtime_companion_linked_metadata_no_launch() {
     );
     drop(file);
     drop(dir);
-    candidate.directory.close().unwrap();
+    candidate.close().unwrap();
     println!(
         "PREFIX-METADATA-END exact private directory cleanup completed; no generated process; no correspondence/publication authority"
     );

@@ -1643,6 +1643,12 @@ pub use byte_buffer::{
     FileFoldArtifactReport, FileFoldReportArtifact, FilePrefixArtifactReport, build_file_fold_elf,
     build_file_prefix_elf, build_file_report_elf,
 };
+#[cfg(all(
+    feature = "own-o0-prefix-model",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::implicit_file_runtime_binding::OwnO0FilePrefixRuntimeCorrespondence;
 // The normal own Prefix producer does not live under legacy byte-buffer
 // lowering. Unit tests use the same source file, once, at its original
 // namespace so the exact model and opt-in physical test gates stay stable.

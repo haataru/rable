@@ -38,11 +38,45 @@ fn analyze(lo:u64, hi:u64, used:u64) -> u8
 }
 "#;
 
+fn exact_prefix_runtime(facts: &rable_codegen::OwnO0FilePrefixRuntimeCorrespondence) {
+    assert_eq!(
+        (
+            facts.runtime_functions,
+            facts.relative_text,
+            facts.absolute_text,
+            facts.signed_absolute_text
+        ),
+        (12, 230, 67, 29)
+    );
+    assert_eq!(
+        (
+            facts.state_bytes,
+            facts.files_bytes,
+            facts.original_string_bytes,
+            facts.linked_string_bytes,
+            facts.original_unwind_references
+        ),
+        (520, 392, 15, 14, 12)
+    );
+    assert_eq!(
+        (
+            facts.table_bytes,
+            facts.linked_rodata_bytes,
+            facts.alignment_padding_bytes,
+            facts.companion_functions,
+            facts.companion_relocations
+        ),
+        (63, 79, 2, 3, 2)
+    );
+    assert!(facts.caller_relocations > 0);
+}
+
 #[test]
 fn normal_library_models_nonfixture_proof_and_input_without_publication() {
     let proof = prove(HELPER);
     let detached = prove(HELPER);
     let report = verify_experimental_own_file_prefix_model(&proof, Some(b"AB")).unwrap();
+    exact_prefix_runtime(report.runtime_correspondence());
     assert_eq!(report.input_exit(), 7);
     assert_eq!(report.input_partitions(), 2);
     assert_eq!(report.negative_cases(), 7);
@@ -85,6 +119,7 @@ fn normal_library_retains_distinct_own_images_for_same_result_and_rejects_detach
     let first = compile_experimental_own_file_prefix_linked(&a, Some(b"AB")).unwrap();
     let second = compile_experimental_own_file_prefix_linked(&b, Some(b"AB")).unwrap();
     for artifact in [&first, &second] {
+        exact_prefix_runtime(artifact.report().runtime_correspondence());
         assert_eq!(artifact.report().input_exit(), 7);
         assert_eq!(artifact.report().input_partitions(), 2);
         assert_eq!(artifact.report().negative_cases(), 7);
@@ -104,6 +139,7 @@ fn normal_library_retains_distinct_own_images_for_same_result_and_rejects_detach
     ));
     // A modeled transport status is still a valid finite artifact result.
     let missing = compile_experimental_own_file_prefix_linked(&a, None).unwrap();
+    exact_prefix_runtime(missing.report().runtime_correspondence());
     assert_eq!(missing.report().input_exit(), 131);
     assert!(missing.check_binding(&a).is_ok());
 }
