@@ -2974,6 +2974,29 @@ jobs:
           )
           run_exact default "" "${ordinary[@]}"
           run_exact own "$joint" "${ordinary[@]}"
+          # The original private ordinary source-facts route is compiled in
+          # normal feature builds. Keep the public no-call dispatch unchanged.
+          private_case=o0::selected_copy_emit::ordinary::observation::exact_normal_feature_private_ordinary_register_and_stack32_source_facts_no_launch
+          run_exact own own-o0-experimental "$private_case"
+          run_exact own "$joint" "$private_case"
+          run_normal_exact() {
+            local feat=$1 test_target=$2 case
+            shift 2
+            local listed ignored
+            listed=$(cargo +1.100.1 test --locked --target "$target" -p rable-codegen --no-default-features --features "$feat" --test "$test_target" -- --list)
+            ignored=$(cargo +1.100.1 test --locked --target "$target" -p rable-codegen --no-default-features --features "$feat" --test "$test_target" -- --ignored --list)
+            for case in "$@"; do
+              [[ $(grep -Fxc "$case: test" <<< "$listed") == 1 ]]
+              [[ $(grep -Fxc "$case: test" <<< "$ignored" || true) == 0 ]]
+              cargo +1.100.1 test --locked --target "$target" -p rable-codegen --no-default-features --features "$feat" --test "$test_target" -- "$case" --exact --test-threads=1
+            done
+          }
+          for feat in own-o0-experimental "$joint"; do
+            run_normal_exact "$feat" own_o0_feature experimental_selection_is_never_an_implicit_other_producer normal_library_copy_routes_retain_full_stage_and_selected_index_chronology
+          done
+          run_normal_exact "$joint" own_o0_line_model normal_library_line_models_original_nonfixture_sources_without_launch normal_library_rejects_proved_but_unsupported_aggregate_line_shape normal_library_retains_distinct_linked_images_for_equal_line_semantics
+          run_normal_exact "$joint" own_o0_line_report_model normal_library_report_observes_partial_failures_and_exact_incomplete_schedule normal_library_report_uses_original_aggregate_source_and_varying_extent normal_library_report_retains_distinct_linked_images_for_equal_line_semantics
+          run_normal_exact "$joint" own_o0_stream_report_model normal_library_models_distinct_eight_state_ranked_stream_report_without_launch normal_library_refuses_proved_smaller_stream_shape_without_fallback normal_library_stream_report_retains_distinct_linked_images_for_equal_semantics
           # Preserve the accepted preexisting selected-copy, FileFold and
           # Stream13 controls in the combined ordinary feature set.
           controls=(
@@ -3044,6 +3067,7 @@ jobs:
           run_exact own "$joint" "${controls[@]}"
           cargo +1.100.1 clippy --locked --target "$target" -p rable-codegen --all-targets -- -D warnings
           cargo +1.100.1 clippy --locked --target "$target" -p rable-codegen --all-targets --features "$joint" -- -D warnings
+          cargo +1.100.1 build --locked --target "$target" -p rable-codegen --lib --release --no-default-features --features own-o0-experimental
           cargo +1.100.1 build --locked --target "$target" -p rable-codegen --lib --release --no-default-features --features "$joint"
           cargo +1.100.1 fmt --all -- --check
 
@@ -3089,6 +3113,9 @@ jobs:
               for case in exact_all_five_original_classified_legacy_map_model_reports_no_launch exact_legacy_map_report_keeps_typed_source_disjoint_and_no_retry_no_launch exact_legacy_map_model_original_zero_and_short_completed_schedules_no_launch; do
                 iexact "$mode" "$feat" own_o0_legacy_heap_map_model "$case"
               done
+              for case in exact_wider_legacy_map_all_measured_fields_pair_and_mapping_mutations_no_launch exact_legacy_map_runtime_original_tier_selection_and_typed_disjoint_no_launch; do
+                exact "$mode" "$feat" "o0::legacy_heap_map_runtime_binding::tests::$case"
+              done
               exact "$mode" "$feat" o0::legacy_heap_map_model::tests::exact_original_legacy_report_rejects_detached_candidate_and_source_no_launch
             done
           done
@@ -3129,6 +3156,7 @@ jobs:
            typed_selected_public_rejects_mixed_false_and_changed_artifact_without_launch
           )
           for case in "${typed[@]}"; do exact default "$a" "typed_heap_map_gate::$case"; done
+          exact own "$b" o0::typed_heap_map_runtime_binding::tests::exact_typed_map_slots8_runtime_correspondence_rejects_pair_and_mapping_mutations_no_launch
           for case in o0::typed_heap_map_model::tests::linked_typed_map_artifact_rechecks_proof_runtime_and_all_report_histories_no_launch o0::typed_heap_map_runtime_binding::tests::exact_typed_map_slots8_runtime_correspondence_rejects_pair_and_mapping_mutations_no_launch o0::wide_map_validate::exact_own_o0_wide_map_all_original_tiered_and_typed_linked_histories_without_launch o0::heap_associative_validate::exact_own_o0_map_and_set_all_eighty_two_linked_histories_without_launch; do exact own "$j" "$case"; done
           for feat in '' "$a" "$b" "$j"; do
             for mode in default own; do
