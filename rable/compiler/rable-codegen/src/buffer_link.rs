@@ -14,7 +14,8 @@ use super::*;
     feature = "own-o0-scalar-stream-model",
     feature = "own-o0-file-buffer-model",
     feature = "own-o0-typed-vector-model",
-    feature = "own-o0-typed-heap-map-model"
+    feature = "own-o0-typed-heap-map-model",
+    feature = "own-o0-typed-heap-set-model"
 ))]
 use crate::native_link::run;
 #[cfg(test)]
@@ -32,7 +33,8 @@ use std::collections::BTreeSet;
     feature = "own-o0-scalar-stream-model",
     feature = "own-o0-file-buffer-model",
     feature = "own-o0-typed-vector-model",
-    feature = "own-o0-typed-heap-map-model"
+    feature = "own-o0-typed-heap-map-model",
+    feature = "own-o0-typed-heap-set-model"
 ))]
 use std::{fs, process::Command};
 
@@ -43,7 +45,8 @@ use std::{fs, process::Command};
     feature = "own-o0-scalar-stream-model",
     feature = "own-o0-file-buffer-model",
     feature = "own-o0-typed-vector-model",
-    feature = "own-o0-typed-heap-map-model"
+    feature = "own-o0-typed-heap-map-model",
+    feature = "own-o0-typed-heap-set-model"
 ))]
 const RUNTIME_SOURCE: &str = include_str!("../../rable-runtime/native/linux-buffer.rs");
 
@@ -78,7 +81,11 @@ fn validate_object_kind(
 // inferred from exports. Legacy callers retain the original validator API.
 enum ObjectMode {
     MapOrBuffer(Option<u64>),
-    #[cfg(any(test, feature = "legacy-cranelift"))]
+    #[cfg(any(
+        test,
+        feature = "legacy-cranelift",
+        feature = "own-o0-typed-heap-set-model"
+    ))]
     Set,
     #[cfg(test)]
     PathPair,
@@ -107,7 +114,11 @@ fn validate_object_mode(
                 map_tier.filter(|&n| n != 8).map(|n| ("rable_map_tier", n)),
             )
         }
-        #[cfg(any(test, feature = "legacy-cranelift"))]
+        #[cfg(any(
+            test,
+            feature = "legacy-cranelift",
+            feature = "own-o0-typed-heap-set-model"
+        ))]
         ObjectMode::Set => (true, false, Some(("rable_set_mode", 1u64))),
         #[cfg(test)]
         ObjectMode::PathPair => (false, false, None),
@@ -320,7 +331,7 @@ impl HeapMapRuntimeTier {
 }
 /// Private validation seam for the own-O0 associative caller. The original
 /// compiler-owned runtime catalog and exact storage marker checks are reused.
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-typed-heap-set-model"))]
 pub(super) fn validate_narrow_heap_runtime(bytes: &[u8], set: bool) -> Result<(), String> {
     if set {
         validate_object_mode(bytes, &BTreeSet::new(), &set_exports(), ObjectMode::Set)
@@ -356,7 +367,8 @@ pub(super) fn compile_heap_map_runtime_tier(tier: HeapMapRuntimeTier) -> Result<
 #[cfg(any(
     test,
     feature = "legacy-cranelift",
-    feature = "own-o0-typed-heap-map-model"
+    feature = "own-o0-typed-heap-map-model",
+    feature = "own-o0-typed-heap-set-model"
 ))]
 fn compile_collection_runtime_object(
     optional_cfg: Option<&str>,
@@ -399,7 +411,8 @@ fn compile_collection_runtime_object(
 #[cfg(any(
     test,
     feature = "legacy-cranelift",
-    feature = "own-o0-typed-heap-map-model"
+    feature = "own-o0-typed-heap-map-model",
+    feature = "own-o0-typed-heap-set-model"
 ))]
 fn map_exports() -> BTreeSet<&'static str> {
     [
@@ -413,7 +426,11 @@ fn map_exports() -> BTreeSet<&'static str> {
     .into()
 }
 
-#[cfg(any(test, feature = "legacy-cranelift"))]
+#[cfg(any(
+    test,
+    feature = "legacy-cranelift",
+    feature = "own-o0-typed-heap-set-model"
+))]
 fn set_exports() -> BTreeSet<&'static str> {
     [
         "rable_map_create",
@@ -426,7 +443,11 @@ fn set_exports() -> BTreeSet<&'static str> {
     .into()
 }
 
-#[cfg(any(test, feature = "legacy-cranelift"))]
+#[cfg(any(
+    test,
+    feature = "legacy-cranelift",
+    feature = "own-o0-typed-heap-set-model"
+))]
 pub(super) fn compile_heap_set_runtime() -> Result<Vec<u8>, String> {
     let bytes = compile_collection_runtime_object(Some("rable_buffer_heap_set"), false)?;
     validate_object_mode(&bytes, &BTreeSet::new(), &set_exports(), ObjectMode::Set)?;

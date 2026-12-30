@@ -45,7 +45,8 @@ pub(super) fn link(object: &[u8], output: &Path) -> Result<(), String> {
     feature = "own-o0-stream-report-model",
     feature = "own-o0-file-buffer-model",
     feature = "own-o0-typed-vector-model",
-    feature = "own-o0-typed-heap-map-model"
+    feature = "own-o0-typed-heap-map-model",
+    feature = "own-o0-typed-heap-set-model"
 ))]
 pub(super) fn link_parts(
     object: &[u8],
@@ -64,7 +65,8 @@ pub(super) fn link_parts(
     feature = "own-o0-stream-report-model",
     feature = "own-o0-file-buffer-model",
     feature = "own-o0-typed-vector-model",
-    feature = "own-o0-typed-heap-map-model"
+    feature = "own-o0-typed-heap-map-model",
+    feature = "own-o0-typed-heap-set-model"
 ))]
 pub(super) fn link_parts_with_helper(
     object: &[u8],

@@ -152,6 +152,15 @@ pub use o0::typed_heap_map_model::{
     compile_experimental_own_typed_heap_map_linked, validate_experimental_own_typed_heap_map,
 };
 #[cfg(all(
+    feature = "own-o0-typed-heap-set-model",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::typed_heap_set_model::{
+    OwnO0TypedHeapSetHistory, OwnO0TypedHeapSetLinkedArtifact, OwnO0TypedHeapSetModelReport,
+    compile_experimental_own_typed_heap_set_linked, validate_experimental_own_typed_heap_set,
+};
+#[cfg(all(
     feature = "own-o0-typed-mutation-model",
     target_os = "linux",
     target_arch = "x86_64"
@@ -214,7 +223,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
             feature = "own-o0-scalar-stream-model",
             feature = "own-o0-file-buffer-model",
             feature = "own-o0-typed-vector-model",
-            feature = "own-o0-typed-heap-map-model"
+            feature = "own-o0-typed-heap-map-model",
+            feature = "own-o0-typed-heap-set-model"
         )
     )
 ))]
@@ -242,7 +252,8 @@ use native_link::link_file_prefix_parts;
             feature = "own-o0-stream-report-model",
             feature = "own-o0-file-buffer-model",
             feature = "own-o0-typed-vector-model",
-            feature = "own-o0-typed-heap-map-model"
+            feature = "own-o0-typed-heap-map-model",
+            feature = "own-o0-typed-heap-set-model"
         ),
         target_os = "linux",
         target_arch = "x86_64"

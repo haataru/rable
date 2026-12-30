@@ -1,17 +1,19 @@
-//! Independent linked own O0 Map/Set gate on six fixed original sources.
+//! Independent linked own O0 associative private retained image.
 //! Compiler-owned unchanged runtime, exact linker bytes, old model/reference
 //! all histories. Retained data has no executable permission or process API.
-use super::{
-    asm::heap_associative::ObserverPlan, heap_associative_lower::SourceProof,
-    heap_associative_reloc::HeapAssociativeObject,
-};
+use super::heap_associative_reloc::HeapAssociativeObject;
+#[cfg(test)]
+use super::{asm::heap_associative::ObserverPlan, heap_associative_lower::SourceProof};
+#[cfg(test)]
 use object_reader::{Object, ObjectSection, ObjectSymbol, read::elf::ElfFile64};
+#[cfg(test)]
 use rable_logic::heap_map_proof;
 use std::{
     fs::{self, File, OpenOptions},
     os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     path::PathBuf,
 };
+#[cfg(test)]
 const MAP: [(&str, &str, usize, u8); 4] = [
     (
         "collision",
@@ -38,6 +40,7 @@ const MAP: [(&str, &str, usize, u8); 4] = [
         81,
     ),
 ];
+#[cfg(test)]
 const SET: [(&str, &str); 2] = [
     (
         "collision",
@@ -58,17 +61,17 @@ fn err(s: &str) -> String {
 fn io(e: std::io::Error) -> String {
     e.to_string()
 }
-struct Retained {
+pub(super) struct Retained {
     directory: tempfile::TempDir,
     dir: File,
     path: PathBuf,
     file: File,
-    bytes: Vec<u8>,
+    pub(super) bytes: Vec<u8>,
     id: (u64, u64, u32),
     dir_id: (u64, u64, u32),
 }
 impl Retained {
-    fn link(c: &HeapAssociativeObject<'_>, runtime: &[u8]) -> R<Self> {
+    pub(super) fn link(c: &HeapAssociativeObject<'_>, runtime: &[u8]) -> R<Self> {
         c.validate_fixed_runtime(runtime)?;
         let directory = tempfile::Builder::new()
             .permissions(fs::Permissions::from_mode(0o700))
@@ -80,7 +83,8 @@ impl Retained {
             .open(directory.path())
             .map_err(io)?;
         let path = directory.path().join("private-own-o0-associative-model");
-        if fs::symlink_metadata(&path).is_ok() {
+        if !matches!(fs::symlink_metadata(&path), Err(e) if e.kind()==std::io::ErrorKind::NotFound)
+        {
             return Err(err("unexpected existing output"));
         }
         crate::link_parts(c.object(), Some(runtime), None, &path)?;
@@ -115,7 +119,10 @@ impl Retained {
         retained.check()?;
         Ok(retained)
     }
-    fn check(&self) -> R<()> {
+    pub(super) fn check(&self) -> R<()> {
+        self.readback().map(|_| ())
+    }
+    fn readback(&self) -> R<Vec<u8>> {
         let named_dir = fs::symlink_metadata(self.directory.path()).map_err(io)?;
         let held_dir = self.dir.metadata().map_err(io)?;
         let named = fs::symlink_metadata(&self.path).map_err(io)?;
@@ -139,11 +146,41 @@ impl Retained {
         }
         let mut actual = vec![0; self.bytes.len()];
         self.file.read_exact_at(&mut actual, 0).map_err(io)?;
-        if actual != self.bytes || !exact_file(&self.file.metadata().map_err(io)?) {
-            return Err(err("retained held original bytes changed"));
+        if actual != self.bytes
+            || !exact_file(&self.file.metadata().map_err(io)?)
+            || !exact_file(&fs::symlink_metadata(&self.path).map_err(io)?)
+            || !exact_dir(&self.dir.metadata().map_err(io)?)
+            || !exact_dir(&fs::symlink_metadata(self.directory.path()).map_err(io)?)
+        {
+            return Err(err("retained original bytes or named identity changed"));
         }
-        Ok(())
+        Ok(actual)
     }
+    #[cfg(feature = "own-o0-typed-heap-set-model")]
+    pub(super) fn finish(self) -> R<()> {
+        self.finish_image().map(|_| ())
+    }
+    #[cfg(feature = "own-o0-typed-heap-set-model")]
+    pub(super) fn finish_image(self) -> R<(Vec<u8>, Vec<u8>)> {
+        self.check()?;
+        let readback = self.readback()?;
+        self.check()?;
+        if readback != self.bytes {
+            return Err(err("final whole associative image readback differs"));
+        }
+        let Self {
+            directory,
+            file,
+            dir,
+            bytes,
+            ..
+        } = self;
+        drop(file);
+        drop(dir);
+        directory.close().map_err(io)?;
+        Ok((bytes, readback))
+    }
+    #[cfg(test)]
     fn check_mutation_refusal(&self, c: &HeapAssociativeObject<'_>) -> R<()> {
         let f = ElfFile64::<object_reader::Endianness>::parse(&*self.bytes)
             .map_err(|why| why.to_string())?;
@@ -234,5 +271,6 @@ fn exact_own_o0_map_and_set_all_eighty_two_linked_histories_without_launch() {
     assert_eq!(normal, [93, 41, 0, 81, 1, 1]);
 }
 
+#[cfg(test)]
 #[path = "heap_associative_fixed_smoke.rs"]
 mod fixed_smoke;

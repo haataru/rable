@@ -85,7 +85,8 @@ mod fixed_exclusive_array;
     feature = "own-o0-typed-vector-model",
     feature = "own-o0-scalar-stream-model",
     feature = "own-o0-file-buffer-model",
-    feature = "own-o0-typed-heap-map-model"
+    feature = "own-o0-typed-heap-map-model",
+    feature = "own-o0-typed-heap-set-model"
 ))]
 mod fixed_runtime_image;
 #[cfg(any(test, feature = "own-o0-experimental"))]
@@ -104,7 +105,7 @@ mod heap_associative_emit;
 mod heap_associative_lower;
 #[cfg(any(test, feature = "own-o0-effects-experimental"))]
 mod heap_associative_reloc;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-typed-heap-set-model"))]
 mod heap_associative_validate;
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod implicit_bulk_stream_link;
@@ -235,6 +236,12 @@ pub(super) mod typed_heap_map_model;
 mod typed_heap_map_runtime_binding;
 #[cfg(all(test, feature = "own-o0-typed-heap-map-model"))]
 mod typed_heap_map_runtime_metadata;
+#[cfg(feature = "own-o0-typed-heap-set-model")]
+pub(super) mod typed_heap_set_model;
+#[cfg(feature = "own-o0-typed-heap-set-model")]
+mod typed_heap_set_runtime_binding;
+#[cfg(all(test, feature = "own-o0-typed-heap-set-model"))]
+mod typed_heap_set_runtime_metadata;
 #[cfg(any(test, feature = "own-o0-effects-experimental"))]
 mod typed_mutation_emit;
 #[cfg(feature = "own-o0-typed-mutation-model")]
