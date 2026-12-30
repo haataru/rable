@@ -905,6 +905,12 @@ jobs:
             'normal_library_models_nonfixture_proof_and_input_without_publication' \
             'normal_library_rejects_proved_but_unsupported_conditional_shape' \
             'normal_library_retains_distinct_own_images_for_same_result_and_rejects_detachment'
+          run_cases own-o0-prefix-model lib \
+            'byte_buffer::file_prefix_composite_fixture::own_model::tests::exact_original_same_image_all_complete_negative_and_scratch_rows' \
+            'byte_buffer::file_prefix_composite_fixture::own_model::tests::exact_same_image_report_replay_rejects_paired_inventory_and_input_mutations_no_launch' \
+            'byte_buffer::file_prefix_composite_fixture::own_model::tests::exact_linked_artifact_rejects_internal_changed_bytes_even_with_same_report'
+          # Optional exact metadata-only diagnostic (not a launch or an admission gate):
+          # cargo +1.100.1 test --locked -p rable-codegen --lib --no-default-features --features own-o0-prefix-model -- byte_buffer::file_prefix_composite_fixture::own_model::runtime_metadata::exact_fixed_own_file_prefix_runtime_companion_linked_metadata_no_launch --exact --ignored --nocapture
           run_cases own-o0-scalar-stream-model own_o0_scalar_stream_model \
             'different_proved_bounded_sources_and_owned_policy_bind_exactly' \
             'zero_bound_and_unsupported_source_or_policy_fail_closed'
@@ -991,12 +997,16 @@ jobs:
             'o0::typed_text_model::artifact_tests::exact_typed_text_linked_artifact_rejects_detached_and_changed_evidence_no_launch' \
             'o0::typed_text_actual_validate::actual_own_o0_text_and_append_all_original_histories_no_launch'
           run_cases own-o0-scoped-loan-model own_o0_scoped_loan_model \
+            'exact_normal_linked_direct_exclusive_same_status_distinct_source_and_restoration' \
             'exact_normal_direct_exclusive_nonfixture_sources_restore_owner_on_both_growth_outcomes' \
             'exact_normal_direct_exclusive_rejects_other_route_shared_and_extra_growth'
           run_cases own-o0-scoped-loan-model lib \
+            'o0::typed_scoped_model::model_tests::direct_exclusive_linked_artifact_rejects_paired_runtime_caller_and_full_history_mutations_no_launch' \
             'o0::typed_scoped_model::model_tests::direct_exclusive_actual_loan_identity_restoration_and_chronology_mutations_no_launch' \
             'o0::typed_scoped_actual_validate::own_o0_fixed_scoped_single_all_histories_model_only' \
-            'o0::typed_scoped_actual_validate::own_o0_fixed_scoped_pair_all_histories_model_only'
+            'o0::typed_scoped_actual_validate::own_o0_fixed_scoped_pair_all_histories_model_only' \
+            'typed_sequence_kernel::composed_typed_fixture::scoped_loan_fixture::private_scoped_loan_machine_compares_all_histories_without_host_execution' \
+            'typed_sequence_kernel::composed_typed_fixture::scoped_pair_fixture::private_scoped_pair_machine_matches_all_histories_without_host_execution'
 
   compiler_own_o0_linked_models_joint:
     runs-on: ubuntu-24.04
@@ -1013,6 +1023,7 @@ jobs:
           features=own-o0-line-model,own-o0-prefix-model,own-o0-line-report-model,own-o0-scalar-stream-model,own-o0-file-buffer-model,own-o0-typed-vector-model,own-o0-stream-report-model,own-o0-typed-mutation-model,own-o0-resource-model,own-o0-typed-heap-map-model,own-o0-typed-heap-set-model,own-o0-typed-text-model,own-o0-scoped-loan-model
           cargo +1.100.1 check --locked --release -p rable-codegen --lib --no-default-features --features "$features"
           cargo +1.100.1 clippy --locked -p rable-codegen --all-targets --no-default-features --features "$features" -- -D warnings
+          cargo +1.100.1 clippy --locked -p rable-codegen --all-targets --features "$features" -- -D warnings
           run_exact() {
             local target="$1"
             shift
@@ -1069,6 +1080,7 @@ jobs:
             'normal_library_own_mutation_publication_binds_exact_graph_route_and_preserves_no_clobber'
           run_exact lib \
             'o0::line_exit_linked::tests::linked_line_artifact_rechecks_exact_proof_image_and_report_binding' \
+            'byte_buffer::file_prefix_composite_fixture::own_model::tests::exact_same_image_report_replay_rejects_paired_inventory_and_input_mutations_no_launch' \
             'byte_buffer::file_prefix_composite_fixture::own_model::tests::exact_linked_artifact_rejects_internal_changed_bytes_even_with_same_report' \
             'o0::line_callback_plan::tests::original_report_retains_real_aggregate_callee_and_selector_domain' \
             'o0::line_callback_scalar::tests::aggregate_report_rejected_without_fallback' \
@@ -1128,6 +1140,7 @@ jobs:
             'normal_library_models_refused_utf8_without_altering_owner_and_rejects_false_source_proof' \
             'normal_library_linked_text_artifacts_bind_same_result_distinct_image_and_exact_proof'
           run_exact own_o0_scoped_loan_model \
+            'exact_normal_linked_direct_exclusive_same_status_distinct_source_and_restoration' \
             'exact_normal_direct_exclusive_nonfixture_sources_restore_owner_on_both_growth_outcomes' \
             'exact_normal_direct_exclusive_rejects_other_route_shared_and_extra_growth'
           run_exact lib \
@@ -1138,6 +1151,7 @@ jobs:
             'o0::typed_text_runtime_binding::tests::exact_text_runtime_binding_rejects_all_fields_and_paired_state_table_context_and_mode_changes_no_launch' \
             'o0::typed_text_model::tests::exact_text_report_rejects_runtime_mode_and_changed_caller_startup_no_launch' \
             'o0::typed_text_model::artifact_tests::exact_typed_text_linked_artifact_rejects_detached_and_changed_evidence_no_launch' \
+            'o0::typed_scoped_model::model_tests::direct_exclusive_linked_artifact_rejects_paired_runtime_caller_and_full_history_mutations_no_launch' \
             'o0::typed_scoped_model::model_tests::direct_exclusive_actual_loan_identity_restoration_and_chronology_mutations_no_launch' \
             'o0::typed_scoped_actual_validate::own_o0_fixed_scoped_single_all_histories_model_only' \
             'o0::typed_scoped_actual_validate::own_o0_fixed_scoped_pair_all_histories_model_only'
@@ -1211,6 +1225,8 @@ jobs:
             'normal_library_line_models_original_nonfixture_sources_without_launch'
           run_cases "$all8" own_o0_prefix_model \
             'normal_library_models_nonfixture_proof_and_input_without_publication'
+          run_cases "$all8" lib \
+            'byte_buffer::file_prefix_composite_fixture::own_model::tests::exact_same_image_report_replay_rejects_paired_inventory_and_input_mutations_no_launch'
           run_cases "$all8" own_o0_line_report_model \
             'normal_library_report_observes_partial_failures_and_exact_incomplete_schedule'
           run_cases "$all8" own_o0_scalar_stream_model \
@@ -1278,6 +1294,7 @@ jobs:
             'normal_library_models_refused_utf8_without_altering_owner_and_rejects_false_source_proof' \
             'normal_library_linked_text_artifacts_bind_same_result_distinct_image_and_exact_proof'
           run_cases "$all13" own_o0_scoped_loan_model \
+            'exact_normal_linked_direct_exclusive_same_status_distinct_source_and_restoration' \
             'exact_normal_direct_exclusive_nonfixture_sources_restore_owner_on_both_growth_outcomes' \
             'exact_normal_direct_exclusive_rejects_other_route_shared_and_extra_growth'
           run_cases "$all13" lib \
@@ -1288,6 +1305,7 @@ jobs:
             'o0::typed_text_runtime_binding::tests::exact_text_runtime_binding_rejects_all_fields_and_paired_state_table_context_and_mode_changes_no_launch' \
             'o0::typed_text_model::tests::exact_text_report_rejects_runtime_mode_and_changed_caller_startup_no_launch' \
             'o0::typed_text_model::artifact_tests::exact_typed_text_linked_artifact_rejects_detached_and_changed_evidence_no_launch' \
+            'o0::typed_scoped_model::model_tests::direct_exclusive_linked_artifact_rejects_paired_runtime_caller_and_full_history_mutations_no_launch' \
             'o0::typed_scoped_model::model_tests::direct_exclusive_actual_loan_identity_restoration_and_chronology_mutations_no_launch' \
             'o0::typed_scoped_actual_validate::own_o0_fixed_scoped_single_all_histories_model_only' \
             'o0::typed_scoped_actual_validate::own_o0_fixed_scoped_pair_all_histories_model_only'

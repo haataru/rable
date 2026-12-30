@@ -51,6 +51,8 @@ struct Candidate<'p> {
     caller: CallerPart<'p>,
     #[cfg(feature = "own-o0-prefix-model")]
     helper: CheckedCompanion<'p>,
+    #[cfg(all(test, feature = "own-o0-prefix-model"))]
+    runtime: Vec<u8>,
 }
 impl<'p> Candidate<'p> {
     fn new(proof: &'p VerifiedFilePrefixComposite) -> R<Self> {
@@ -100,6 +102,8 @@ impl<'p> Candidate<'p> {
             caller,
             #[cfg(feature = "own-o0-prefix-model")]
             helper,
+            #[cfg(all(test, feature = "own-o0-prefix-model"))]
+            runtime,
         };
         result.check_bytes()?;
         Ok(result)
@@ -134,18 +138,29 @@ impl<'p> Candidate<'p> {
         fuel: u64,
     ) -> R<ElfFilePrefixCompositeObservation> {
         self.check_bytes()?;
-        let n = self.proof.acquisition().plan().limit;
-        let k = if n == 0 { 2 } else { 3 };
-        if p.max_bytes != n || p.allocations.len() > k {
-            return Err("file prefix candidate policy outside exact sealed bounds".into());
-        }
-        if fuel == 0 || fuel > FUEL {
-            return Err(err("model fuel outside existing bound"));
-        }
-        let observed = model_closed_file_prefix_composite_elf(&self.bytes, fuel, p);
+        let observed = observe_bytes(self.proof, &self.bytes, p, fuel);
         self.check_bytes()?;
         observed
     }
+}
+
+// Independent replay uses the same held bytes; it does not assemble, link,
+// reopen an input file or invoke an executable.
+fn observe_bytes(
+    proof: &VerifiedFilePrefixComposite,
+    bytes: &[u8],
+    p: FilePrefixCompositePolicy<'_>,
+    fuel: u64,
+) -> R<ElfFilePrefixCompositeObservation> {
+    let n = proof.acquisition().plan().limit;
+    let k = if n == 0 { 2 } else { 3 };
+    if p.max_bytes != n || p.allocations.len() > k {
+        return Err("file prefix candidate policy outside exact sealed bounds".into());
+    }
+    if fuel == 0 || fuel > FUEL {
+        return Err(err("model fuel outside existing bound"));
+    }
+    model_closed_file_prefix_composite_elf(bytes, fuel, p)
 }
 fn reason(report: &Report) -> Option<Reason> {
     if report.path_reserved == Some(false) {
@@ -170,7 +185,74 @@ fn reason(report: &Report) -> Option<Reason> {
         _ => return None,
     })
 }
-#[derive(Debug, Default)]
+// Full finite matched observations (not merely equal statuses). Only successful
+// source completions have an entry; incomplete/fault cases use NegativeEvidence.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CompleteEvidence {
+    source: Report,
+    source_application: bool,
+    source_status: u8,
+    helper_calls: u8,
+    helper_input: Option<rable_semantics::file_prefix_reference::CopyPrefix>,
+    decoded: ElfFilePrefixCompositeObservation,
+    exit: u8,
+}
+impl CompleteEvidence {
+    fn from_matched(matched: &compare::Matched) -> R<Self> {
+        let (source_application, source_status) = match &matched.reference.completion {
+            CompositeCompletion::Application(v) => (true, v.value()),
+            CompositeCompletion::Transport(v) => (false, *v as u8),
+            _ => return Err(err("nonterminal source cannot seal complete evidence")),
+        };
+        Ok(Self {
+            source: matched.reference.acquisition.clone(),
+            source_application,
+            source_status,
+            helper_calls: matched.reference.helper_calls,
+            helper_input: matched.reference.helper_input,
+            decoded: matched.actual.clone(),
+            exit: matched.exit,
+        })
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum NegativeClass {
+    Incomplete(Incomplete),
+    Fault(Fault),
+    Policy(&'static str),
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct NegativeEvidence {
+    kind: corpus::Negative,
+    reference: NegativeClass,
+    decoder: String,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Phase {
+    Complete,
+    Negative,
+    Scratch {
+        content: usize,
+        partition: usize,
+    },
+    #[cfg(feature = "own-o0-prefix-model")]
+    Supplied {
+        partition: usize,
+    },
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Observation {
+    Complete(Box<CompleteEvidence>),
+    Negative(NegativeEvidence),
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Row {
+    ordinal: usize,
+    phase: Phase,
+    policy: corpus::Case,
+    observation: Observation,
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Accounting {
     complete: usize,
     application: usize,
@@ -179,9 +261,19 @@ struct Accounting {
     work: u64,
     covered: Vec<(Reason, Option<CloseOutcome>)>,
     exits: BTreeSet<u8>,
+    inventory: Vec<Row>,
 }
 impl Accounting {
-    fn complete(&mut self, candidate: &Candidate<'_>, case: &corpus::Case) -> R<compare::Matched> {
+    fn complete(
+        &mut self,
+        proof: &VerifiedFilePrefixComposite,
+        phase: Phase,
+        case: &corpus::Case,
+        observe: &mut impl FnMut(
+            FilePrefixCompositePolicy<'_>,
+            u64,
+        ) -> R<ElfFilePrefixCompositeObservation>,
+    ) -> R<compare::Matched> {
         if self.complete >= corpus::MAX_COMPLETE {
             return Err(err("existing complete corpus budget exceeded"));
         }
@@ -194,9 +286,8 @@ impl Accounting {
         }
         let reads = case.reads();
         let policy = case.policy(&reads);
-        let matched =
-            compare::compare_complete(candidate.proof, policy, |p| candidate.observe(p, fuel))
-                .map_err(|why| format!("{why}"))?;
+        let matched = compare::compare_complete(proof, policy, |p| observe(p, fuel))
+            .map_err(|why| format!("{why}"))?;
         let report = &matched.reference.acquisition;
         let reason = reason(report).ok_or_else(|| err("actual source terminal reason absent"))?;
         let close = report.close.map(|c| match c {
@@ -206,8 +297,7 @@ impl Accounting {
         if (reason, close) != (case.reason, case.close) {
             return Err(err("exact corpus terminal reason differs"));
         }
-        let mut rows = candidate
-            .proof
+        let mut rows = proof
             .cases()
             .iter()
             .filter(|row| row.reason == reason && row.close == close);
@@ -264,6 +354,12 @@ impl Accounting {
         if !self.covered.contains(&(reason, close)) {
             self.covered.push((reason, close));
         }
+        self.inventory.push(Row {
+            ordinal: self.inventory.len(),
+            phase,
+            policy: case.clone(),
+            observation: Observation::Complete(Box::new(CompleteEvidence::from_matched(&matched)?)),
+        });
         Ok(matched)
     }
     fn finish(&self, proof: &VerifiedFilePrefixComposite) -> R<()> {
@@ -278,6 +374,12 @@ impl Accounting {
             || self.negative != corpus::NEGATIVE_CASES
             || self.negative > corpus::MAX_NEGATIVE
             || self.work > MODEL_WORK
+            || self.inventory.len() != self.complete + self.negative
+            || self
+                .inventory
+                .iter()
+                .enumerate()
+                .any(|(i, row)| row.ordinal != i)
         {
             return Err(err("exact original terminal/negative coverage incomplete"));
         }
@@ -294,41 +396,53 @@ fn exact_decoder_error(actual: &str, expected: &str) -> bool {
                 !address.is_empty() && address.bytes().all(|b| b.is_ascii_hexdigit())
             })
 }
-fn negative(candidate: &Candidate<'_>, kind: corpus::Negative, case: &corpus::Case) -> R<()> {
+fn negative(
+    proof: &VerifiedFilePrefixComposite,
+    kind: corpus::Negative,
+    case: &corpus::Case,
+    observe: &mut impl FnMut(FilePrefixCompositePolicy<'_>, u64) -> R<ElfFilePrefixCompositeObservation>,
+) -> R<NegativeEvidence> {
     use compare::CompareFailure;
     use corpus::Negative as N;
     let reads = case.reads();
     let p = case.policy(&reads);
-    let n = candidate.proof.acquisition().plan().limit;
+    let n = proof.acquisition().plan().limit;
     let mut called = false;
-    let result = compare::compare_complete(candidate.proof, p, |_| {
+    let result = compare::compare_complete(proof, p, |_| {
         called = true;
         Err(err("negative reference must not invoke decoder"))
     });
-    let correct = match (kind, result) {
+    let reference = match (kind, result) {
         (
             N::MissingAllocation,
-            Err(CompareFailure::Incomplete(Incomplete::Buffer(Inconclusive::Reservation))),
-        ) => true,
-        (N::MissingRead, Err(CompareFailure::Incomplete(Incomplete::MissingReadResponse))) => true,
+            Err(CompareFailure::Incomplete(v @ Incomplete::Buffer(Inconclusive::Reservation))),
+        )
+        | (N::MissingRead, Err(CompareFailure::Incomplete(v @ Incomplete::MissingReadResponse))) => {
+            NegativeClass::Incomplete(v)
+        }
         (
             N::MalformedEmpty,
-            Err(CompareFailure::Policy("supplied data outside bounded profile")),
-        ) => true,
+            Err(CompareFailure::Policy(v @ "supplied data outside bounded profile")),
+        )
+        | (
+            N::ExcessAllocation,
+            Err(CompareFailure::Policy(v @ "supplied schedule exceeds bound")),
+        )
+        | (N::WrongBound, Err(CompareFailure::Policy(v @ "bound differs from exact candidate"))) => {
+            NegativeClass::Policy(v)
+        }
         (
             N::MalformedCount,
-            Err(CompareFailure::Fault(Fault::MalformedData { requested, actual })),
-        ) => requested == n.max(1) && actual == requested + 1,
-        (N::ExcessAllocation, Err(CompareFailure::Policy("supplied schedule exceeds bound"))) => {
-            true
+            Err(CompareFailure::Fault(v @ Fault::MalformedData { requested, actual })),
+        ) if requested == n.max(1) && actual == requested + 1 => NegativeClass::Fault(v),
+        _ => {
+            return Err(err(
+                "exact original negative reference classification differs",
+            ));
         }
-        (N::WrongBound, Err(CompareFailure::Policy("bound differs from exact candidate"))) => true,
-        _ => false,
     };
-    if called || !correct {
-        return Err(err(
-            "exact original negative reference classification differs",
-        ));
+    if called {
+        return Err(err("negative reference unexpectedly invoked decoder"));
     }
     let expected = match kind {
         N::MissingAllocation => "resource fixture allocation schedule exhausted (inconclusive)",
@@ -339,8 +453,12 @@ fn negative(candidate: &Candidate<'_>, kind: corpus::Negative, case: &corpus::Ca
             "file prefix candidate policy outside exact sealed bounds"
         }
     };
-    match candidate.observe(p, FUEL) {
-        Err(actual) if exact_decoder_error(&actual, expected) => Ok(()),
+    match observe(p, FUEL) {
+        Err(actual) if exact_decoder_error(&actual, expected) => Ok(NegativeEvidence {
+            kind,
+            reference,
+            decoder: actual,
+        }),
         Err(actual) => Err(format!("own prefix negative {kind:?} differs: {actual}")),
         Ok(_) => Err(err("negative unexpectedly completed")),
     }
@@ -358,19 +476,33 @@ struct Preflight {
     #[cfg(test)]
     cases: Vec<Scratch>,
 }
+#[cfg(test)]
 fn preflight(candidate: &Candidate<'_>) -> R<Preflight> {
     candidate.check_bytes()?;
-    let proof = candidate.proof;
+    let observed = preflight_observed(candidate.proof, &mut |p, fuel| candidate.observe(p, fuel));
+    candidate.check_bytes()?;
+    observed
+}
+fn preflight_observed(
+    proof: &VerifiedFilePrefixComposite,
+    observe: &mut impl FnMut(FilePrefixCompositePolicy<'_>, u64) -> R<ElfFilePrefixCompositeObservation>,
+) -> R<Preflight> {
     let n = proof.acquisition().plan().limit;
     let mut accounting = Accounting::default();
     for case in corpus::complete(n)? {
-        accounting.complete(candidate, &case)?;
+        accounting.complete(proof, Phase::Complete, &case, observe)?;
     }
     for (kind, case) in corpus::negatives(n)? {
         if accounting.negative >= corpus::MAX_NEGATIVE {
             return Err(err("negative corpus budget exceeded"));
         }
-        negative(candidate, kind, &case)?;
+        let observation = negative(proof, kind, &case, observe)?;
+        accounting.inventory.push(Row {
+            ordinal: accounting.inventory.len(),
+            phase: Phase::Negative,
+            policy: case,
+            observation: Observation::Negative(observation),
+        });
         accounting.negative += 1;
     }
     #[cfg(test)]
@@ -381,8 +513,19 @@ fn preflight(candidate: &Candidate<'_>) -> R<Preflight> {
             return Err(err("fixed scratch case count exceeded"));
         }
         let mut expected = None;
-        for case in corpus::for_scratch(n, content.as_deref())? {
-            let matched = accounting.complete(candidate, &case)?;
+        for (partition, case) in corpus::for_scratch(n, content.as_deref())?
+            .into_iter()
+            .enumerate()
+        {
+            let matched = accounting.complete(
+                proof,
+                Phase::Scratch {
+                    content: count,
+                    partition,
+                },
+                &case,
+                observe,
+            )?;
             if expected.is_some_and(|previous| previous != matched.exit) {
                 return Err(err("scratch partition returned different status"));
             }
@@ -404,7 +547,6 @@ fn preflight(candidate: &Candidate<'_>) -> R<Preflight> {
         cases.push(Scratch { content, expected });
     }
     accounting.finish(proof)?;
-    candidate.check_bytes()?;
     if count == 0 {
         return Err(err("fixed scratch corpus absent"));
     }
@@ -421,6 +563,13 @@ fn preflight(candidate: &Candidate<'_>) -> R<Preflight> {
 #[derive(Debug)]
 pub struct OwnO0FilePrefixModelReport<'p> {
     proof: &'p VerifiedFilePrefixComposite,
+    data: ReportData,
+    seal: Box<ReportData>,
+}
+#[cfg(feature = "own-o0-prefix-model")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ReportData {
+    input: Option<Vec<u8>>,
     accounting: Accounting,
     input_exit: u8,
     input_partitions: usize,
@@ -433,37 +582,85 @@ impl OwnO0FilePrefixModelReport<'_> {
         if !std::ptr::eq(self.proof, proof) {
             return Err(err("detached model report proof"));
         }
-        self.accounting.finish(proof)
+        let n = check(proof)?.limit;
+        let supplied = corpus::for_scratch(n, self.data.input.as_deref())?;
+        if supplied.len() != self.data.input_partitions {
+            return Err(err("supplied input partition count differs"));
+        }
+        if self.data != *self.seal {
+            return Err(err("private exact report seal differs"));
+        }
+        self.data.accounting.finish(proof)
+    }
+    fn replay(&self, proof: &VerifiedFilePrefixComposite, bytes: &[u8]) -> R<()> {
+        self.check_binding(proof)?;
+        let regenerated =
+            collect_report(proof, self.data.input.as_deref(), &mut |policy, fuel| {
+                observe_bytes(proof, bytes, policy, fuel)
+            })?;
+        if regenerated != self.data {
+            return Err(err("same-image original ordered corpus replay differs"));
+        }
+        Ok(())
     }
     pub fn complete_cases(&self) -> usize {
-        self.accounting.complete
+        self.data.accounting.complete
     }
     pub fn application_cases(&self) -> usize {
-        self.accounting.application
+        self.data.accounting.application
     }
     pub fn transport_cases(&self) -> usize {
-        self.accounting.transport
+        self.data.accounting.transport
     }
     pub fn negative_cases(&self) -> usize {
-        self.accounting.negative
+        self.data.accounting.negative
     }
     pub fn covered_terminals(&self) -> usize {
-        self.accounting.covered.len()
+        self.data.accounting.covered.len()
     }
     pub fn decoded_instructions(&self) -> u64 {
-        self.accounting.work
+        self.data.accounting.work
     }
     pub fn observed_statuses(&self) -> &BTreeSet<u8> {
-        &self.accounting.exits
+        &self.data.accounting.exits
     }
     /// Exact result for the supplied simulated input under the bounded
     /// successful-transport partitions (or simulated missing input).
     pub fn input_exit(&self) -> u8 {
-        self.input_exit
+        self.data.input_exit
     }
     pub fn input_partitions(&self) -> usize {
-        self.input_partitions
+        self.data.input_partitions
     }
+}
+
+/// Collect the original ordered corpus and the separately supplied finite
+/// input on a single image. The exact same limits apply on independent replay.
+#[cfg(feature = "own-o0-prefix-model")]
+fn collect_report(
+    proof: &VerifiedFilePrefixComposite,
+    input: Option<&[u8]>,
+    observe: &mut impl FnMut(FilePrefixCompositePolicy<'_>, u64) -> R<ElfFilePrefixCompositeObservation>,
+) -> R<ReportData> {
+    let n = check(proof)?.limit;
+    let rows = corpus::for_scratch(n, input)?;
+    let input = input.map(<[u8]>::to_vec);
+    let mut accounting = preflight_observed(proof, observe)?.accounting;
+    let mut expected = None;
+    for (partition, case) in rows.iter().enumerate() {
+        let matched = accounting.complete(proof, Phase::Supplied { partition }, case, observe)?;
+        if expected.is_some_and(|prior| prior != matched.exit) {
+            return Err(err("supplied input partition status differs"));
+        }
+        expected = Some(matched.exit);
+    }
+    accounting.finish(proof)?;
+    Ok(ReportData {
+        input,
+        accounting,
+        input_exit: expected.ok_or_else(|| err("missing supplied input observation"))?,
+        input_partitions: rows.len(),
+    })
 }
 
 /// Shared full model gate: never link, decode or account for a second
@@ -474,32 +671,17 @@ fn checked_model_candidate<'p>(
     input: Option<&[u8]>,
 ) -> Result<(Candidate<'p>, OwnO0FilePrefixModelReport<'p>), OwnO0Error> {
     let n = check(proof).map_err(OwnO0Error::RouteRejected)?.limit;
-    let rows = corpus::for_scratch(n, input).map_err(OwnO0Error::RouteRejected)?;
+    corpus::for_scratch(n, input).map_err(OwnO0Error::RouteRejected)?;
     let candidate = Candidate::new(proof).map_err(OwnO0Error::RouteRejected)?;
-    let mut accounting = preflight(&candidate)
-        .map_err(OwnO0Error::ModelRejected)?
-        .accounting;
-    let mut expected = None;
-    for case in &rows {
-        let matched = accounting
-            .complete(&candidate, case)
-            .map_err(OwnO0Error::ModelRejected)?;
-        if expected.is_some_and(|prior| prior != matched.exit) {
-            return Err(OwnO0Error::ModelRejected(err(
-                "supplied input partition status differs",
-            )));
-        }
-        expected = Some(matched.exit);
-    }
+    let data = collect_report(proof, input, &mut |p, fuel| candidate.observe(p, fuel))
+        .map_err(OwnO0Error::ModelRejected)?;
     candidate
         .check_bytes()
         .map_err(OwnO0Error::BindingRejected)?;
     let result = OwnO0FilePrefixModelReport {
         proof,
-        accounting,
-        input_exit: expected
-            .ok_or_else(|| OwnO0Error::ModelRejected(err("missing supplied input observation")))?,
-        input_partitions: rows.len(),
+        seal: Box::new(data.clone()),
+        data,
     };
     result
         .check_binding(proof)
@@ -519,7 +701,15 @@ pub fn verify_experimental_own_file_prefix_model<'p>(
 ) -> R<OwnO0FilePrefixModelReport<'p>> {
     // Preserve the existing report-only signature and diagnostic strings.
     checked_model_candidate(proof, input)
-        .map(|(_, report)| report)
+        .and_then(|(candidate, report)| {
+            report
+                .replay(proof, &candidate.bytes)
+                .map_err(OwnO0Error::BindingRejected)?;
+            candidate
+                .check_bytes()
+                .map_err(OwnO0Error::BindingRejected)?;
+            Ok(report)
+        })
         .map_err(|why| match why {
             OwnO0Error::RouteRejected(s)
             | OwnO0Error::ModelRejected(s)
@@ -586,7 +776,7 @@ impl<'p> OwnO0FilePrefixLinkedArtifact<'p> {
             )?;
             bind_text(&self.bytes, &captures)?;
             self.helper.audit_linked_image(proof, &self.bytes)?;
-            Ok(())
+            self.report.replay(proof, &self.bytes)
         };
         check().map_err(OwnO0Error::BindingRejected)
     }
@@ -645,6 +835,9 @@ fn verify(proof: &VerifiedFilePrefixComposite) -> R<Accounting> {
     Ok(report.accounting)
 }
 
+#[cfg(all(test, feature = "own-o0-prefix-model"))]
+#[path = "file_prefix_own_runtime_metadata.rs"]
+mod runtime_metadata;
 #[cfg(test)]
 #[path = "file_prefix_own_smoke.rs"]
 mod smoke;
@@ -690,6 +883,131 @@ mod tests {
         assert!(exact_decoder_error("read at 0x1234 (Syscall)", "read"));
         assert!(!exact_decoder_error("fuel exhausted", "read"));
     }
+    #[cfg(feature = "own-o0-prefix-model")]
+    #[test]
+    fn exact_same_image_report_replay_rejects_paired_inventory_and_input_mutations_no_launch() {
+        let a = include_str!(
+            "../../../rable-mir/tests/fixtures/file-prefix/acquire-prefix-draft.rb.txt"
+        );
+        let b = include_str!(
+            "../../../rable-mir/tests/fixtures/file-prefix/composite-entry-draft.rb.txt"
+        );
+        let source = format!("{a}\n{b}")
+            .replace("\r\n", "\n")
+            .replace(
+                "vec_try_reserve(&mut main_bytes, 16)",
+                "vec_try_reserve(&mut main_bytes, 1)",
+            )
+            .replace("total < 16", "total < 1")
+            .replace("total <= 16", "total <= 1")
+            .replace(
+                "proof_cap(&main_bytes) == 16",
+                "proof_cap(&main_bytes) == 1",
+            )
+            .replace("16 - total", "1 - total")
+            .replace("total == 16", "total == 1");
+        let original =
+            check_file_prefix_composite_source(&rable_syntax::parse(&source).unwrap()).unwrap();
+        let proof = verify_file_prefix_composite(&original).unwrap();
+        let mut input = vec![b'A'];
+        let (candidate, mut report) = checked_model_candidate(&proof, Some(&input)).unwrap();
+        input[0] = b'B';
+        assert_eq!(report.data.input.as_deref(), Some(b"A".as_slice()));
+        report.replay(&proof, &candidate.bytes).unwrap();
+        let good = report.data.clone();
+        let inv = &good.accounting.inventory;
+        let complete = corpus::complete(1).unwrap();
+        let negatives = corpus::negatives(1).unwrap();
+        let physical = corpus::physical(1).unwrap();
+        let mut expected = Vec::new();
+        for case in complete {
+            expected.push((Phase::Complete, case));
+        }
+        for (_, case) in negatives {
+            expected.push((Phase::Negative, case));
+        }
+        for (content, bytes) in physical.iter().enumerate() {
+            for (partition, case) in corpus::for_scratch(1, bytes.as_deref())
+                .unwrap()
+                .into_iter()
+                .enumerate()
+            {
+                expected.push((Phase::Scratch { content, partition }, case));
+            }
+        }
+        for (partition, case) in corpus::for_scratch(1, Some(b"A"))
+            .unwrap()
+            .into_iter()
+            .enumerate()
+        {
+            expected.push((Phase::Supplied { partition }, case));
+        }
+        assert_eq!(inv.len(), expected.len());
+        for (ordinal, (row, (phase, policy))) in inv.iter().zip(expected).enumerate() {
+            assert_eq!(row.ordinal, ordinal);
+            assert_eq!(row.phase, phase);
+            assert_eq!(row.policy, policy);
+            assert_eq!(
+                matches!(row.observation, Observation::Negative(_)),
+                row.phase == Phase::Negative
+            );
+        }
+        let first_negative = inv
+            .iter()
+            .position(|row| row.phase == Phase::Negative)
+            .unwrap();
+        // Missing-allocation rows are distinct policies with the same class;
+        // duplicate status/class does not justify collapsing or swapping them.
+        assert_ne!(inv[first_negative].policy, inv[first_negative + 1].policy);
+        assert_eq!(report.negative_cases(), 7);
+        assert_eq!(report.input_partitions(), 1);
+        let last = inv.len() - 1;
+        // First prove that the private seal itself rejects unpaired changes.
+        report.data.input_exit ^= 1;
+        assert!(report.check_binding(&proof).is_err());
+        report.data = good.clone();
+        for mutate in [
+            (|data: &mut ReportData| data.input = Some(vec![b'B'])) as fn(&mut ReportData),
+            |data| data.input_exit ^= 1,
+            |data| data.input_partitions += 1,
+            |data| data.accounting.complete += 1,
+            |data| data.accounting.inventory[0].ordinal += 1,
+        ] {
+            mutate(&mut report.data);
+            *report.seal = report.data.clone();
+            assert!(report.replay(&proof, &candidate.bytes).is_err());
+            report.data = good.clone();
+        }
+        // A coordinated negative-policy substitution cannot pass a fresh
+        // execution of the original ordered corpus on exactly the old bytes.
+        report.data.accounting.inventory[first_negative].policy =
+            inv[first_negative + 1].policy.clone();
+        *report.seal = report.data.clone();
+        assert!(report.replay(&proof, &candidate.bytes).is_err());
+        report.data = good.clone();
+        let Observation::Negative(negative) =
+            &mut report.data.accounting.inventory[first_negative].observation
+        else {
+            panic!("negative evidence absent")
+        };
+        negative.reference = NegativeClass::Incomplete(Incomplete::MissingReadResponse);
+        *report.seal = report.data.clone();
+        assert!(report.replay(&proof, &candidate.bytes).is_err());
+        report.data = good.clone();
+        let Observation::Complete(complete) =
+            &mut report.data.accounting.inventory[last].observation
+        else {
+            panic!("supplied complete evidence absent")
+        };
+        complete.decoded.file.elf.instructions += 1;
+        *report.seal = report.data.clone();
+        assert!(report.replay(&proof, &candidate.bytes).is_err());
+        report.data = good.clone();
+        *report.seal = good;
+        report.replay(&proof, &candidate.bytes).unwrap();
+        candidate.check_bytes().unwrap();
+    }
+
     #[cfg(feature = "own-o0-prefix-model")]
     #[test]
     fn exact_linked_artifact_rejects_internal_changed_bytes_even_with_same_report() {

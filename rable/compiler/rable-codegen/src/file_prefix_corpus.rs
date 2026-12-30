@@ -11,13 +11,13 @@ pub(super) const MAX_COMPLETE: usize = 96;
 pub(super) const MAX_NEGATIVE: usize = 8;
 pub(super) const NEGATIVE_CASES: usize = 7;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Reply {
     Data(Vec<u8>),
     Eof,
     Error,
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Case {
     pub(super) n: u64,
     pub(super) reason: Reason,
