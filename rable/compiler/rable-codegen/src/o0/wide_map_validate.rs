@@ -123,11 +123,17 @@ impl Retained {
         }
         Ok(actual)
     }
-    #[cfg(feature = "own-o0-typed-heap-map-model")]
+    #[cfg(any(
+        feature = "own-o0-typed-heap-map-model",
+        feature = "own-o0-legacy-map-model"
+    ))]
     pub(super) fn finish(self) -> R<()> {
         self.finish_image().map(|_| ())
     }
-    #[cfg(feature = "own-o0-typed-heap-map-model")]
+    #[cfg(any(
+        feature = "own-o0-typed-heap-map-model",
+        feature = "own-o0-legacy-map-model"
+    ))]
     pub(super) fn finish_image(self) -> R<(Vec<u8>, Vec<u8>)> {
         self.check()?;
         let readback = self.readback()?;

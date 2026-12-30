@@ -151,6 +151,8 @@ pub(super) mod implicit_stream_loop_link;
 mod implicit_stream_loop_reloc;
 #[cfg(any(test, feature = "own-o0-prefix-model", feature = "own-o0-line-model"))]
 mod io_abi;
+#[cfg(feature = "own-o0-legacy-map-model")]
+pub(super) mod legacy_heap_map_model;
 #[cfg(any(test, feature = "own-o0-line-model"))]
 mod line_callback_plan;
 #[cfg(any(test, feature = "own-o0-line-model"))]
@@ -306,7 +308,14 @@ mod wide_map_abi;
 mod wide_map_emit;
 #[cfg(any(test, feature = "own-o0-effects-experimental"))]
 mod wide_map_reloc;
-#[cfg(all(any(test, feature = "own-o0-typed-heap-map-model"), unix))]
+#[cfg(all(
+    any(
+        test,
+        feature = "own-o0-typed-heap-map-model",
+        feature = "own-o0-legacy-map-model"
+    ),
+    unix
+))]
 mod wide_map_validate;
 mod wide_validate;
 mod width;

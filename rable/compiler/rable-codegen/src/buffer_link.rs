@@ -14,6 +14,7 @@ use super::*;
     feature = "own-o0-scalar-stream-model",
     feature = "own-o0-file-buffer-model",
     feature = "own-o0-typed-vector-model",
+    feature = "own-o0-legacy-map-model",
     feature = "own-o0-typed-heap-map-model",
     feature = "own-o0-typed-heap-set-model"
 ))]
@@ -33,6 +34,7 @@ use std::collections::BTreeSet;
     feature = "own-o0-scalar-stream-model",
     feature = "own-o0-file-buffer-model",
     feature = "own-o0-typed-vector-model",
+    feature = "own-o0-legacy-map-model",
     feature = "own-o0-typed-heap-map-model",
     feature = "own-o0-typed-heap-set-model"
 ))]
@@ -45,6 +47,7 @@ use std::{fs, process::Command};
     feature = "own-o0-scalar-stream-model",
     feature = "own-o0-file-buffer-model",
     feature = "own-o0-typed-vector-model",
+    feature = "own-o0-legacy-map-model",
     feature = "own-o0-typed-heap-map-model",
     feature = "own-o0-typed-heap-set-model"
 ))]
@@ -307,6 +310,7 @@ pub(super) enum HeapMapRuntimeTier {
 #[cfg(any(
     test,
     feature = "legacy-cranelift",
+    feature = "own-o0-legacy-map-model",
     feature = "own-o0-typed-heap-map-model"
 ))]
 impl HeapMapRuntimeTier {
@@ -342,7 +346,11 @@ pub(super) fn validate_narrow_heap_runtime(bytes: &[u8], set: bool) -> Result<()
 
 /// Reuse the exact original fixed-tier validator; there is no new runtime
 /// implementation or user-selected marker. Call only with a sealed source tier.
-#[cfg(any(test, feature = "own-o0-typed-heap-map-model"))]
+#[cfg(any(
+    test,
+    feature = "own-o0-typed-heap-map-model",
+    feature = "own-o0-legacy-map-model"
+))]
 pub(super) fn validate_tier_heap_runtime(
     bytes: &[u8],
     tier: HeapMapRuntimeTier,
@@ -357,6 +365,7 @@ pub(super) fn compile_heap_map_runtime() -> Result<Vec<u8>, String> {
 #[cfg(any(
     test,
     feature = "legacy-cranelift",
+    feature = "own-o0-legacy-map-model",
     feature = "own-o0-typed-heap-map-model"
 ))]
 pub(super) fn compile_heap_map_runtime_tier(tier: HeapMapRuntimeTier) -> Result<Vec<u8>, String> {
@@ -367,6 +376,7 @@ pub(super) fn compile_heap_map_runtime_tier(tier: HeapMapRuntimeTier) -> Result<
 #[cfg(any(
     test,
     feature = "legacy-cranelift",
+    feature = "own-o0-legacy-map-model",
     feature = "own-o0-typed-heap-map-model",
     feature = "own-o0-typed-heap-set-model"
 ))]
@@ -411,6 +421,7 @@ fn compile_collection_runtime_object(
 #[cfg(any(
     test,
     feature = "legacy-cranelift",
+    feature = "own-o0-legacy-map-model",
     feature = "own-o0-typed-heap-map-model",
     feature = "own-o0-typed-heap-set-model"
 ))]
