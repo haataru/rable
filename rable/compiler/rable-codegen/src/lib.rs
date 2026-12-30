@@ -75,6 +75,12 @@ pub use o0::experimental_publish::publish_experimental_own_byte_resource_linked;
 ))]
 pub use o0::experimental_publish::publish_experimental_own_typed_mutation_linked;
 #[cfg(all(
+    feature = "own-o0-typed-text-model",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::experimental_publish::publish_experimental_own_typed_text_linked;
+#[cfg(all(
     feature = "own-o0-experimental",
     target_os = "linux",
     target_arch = "x86_64"

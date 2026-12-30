@@ -1084,6 +1084,82 @@ pub(super) fn build_own_typed_mutation(_path: &Path, _output: &Path) -> Result<u
     Err("own O0 typed-mutation unavailable".into())
 }
 
+/// Explicit original Text-only proof route. No Append or legacy producer:
+/// use the same checked sequence proof and the original distinct Text graph
+/// classification, then require the exact bounded sealed Text layout.
+#[cfg(all(
+    feature = "own-o0-typed-text-experimental",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub(super) fn build_own_typed_text(path: &Path, output: &Path) -> Result<u8, String> {
+    use rable_codegen::{
+        compile_experimental_own_typed_text_linked, publish_experimental_own_typed_text_linked,
+    };
+    use rable_logic::{
+        prepare_composed_byte_graph, prepare_composed_text_graph,
+        prepare_composed_text_machine_layout, prepare_native_sequence_layout,
+    };
+    let proof = checked(path).map_err(|why| match why {
+        Failure::Source(error) => error.human(path),
+        Failure::Proof(failure) => format!(
+            "{}: {}: {}",
+            path.display(),
+            failure.status(),
+            failure.describe()
+        ),
+    })?;
+    // Classify all stored operations, including dormant blocks/functions.
+    // The original legacy route selects a separate Append gate; this
+    // explicit own route does not implement that gate and must refuse it.
+    if proof
+        .module()
+        .functions
+        .iter()
+        .flat_map(|f| &f.blocks)
+        .flat_map(|b| &b.ops)
+        .any(|op| matches!(op, rable_mir::owned_sequence::Op::TextAppend { .. }))
+    {
+        return Err("own O0 typed-text does not admit Append; no backend fallback".into());
+    }
+    if prepare_composed_byte_graph(&proof).is_ok() || prepare_native_sequence_layout(&proof).is_ok()
+    {
+        return Err(
+            "own O0 typed-text requires a distinct checked text graph; no backend fallback".into(),
+        );
+    }
+    let graph =
+        prepare_composed_text_graph(&proof).map_err(|why| format!("text graph: {why:?}"))?;
+    let plan = prepare_composed_text_machine_layout(&graph)
+        .map_err(|why| format!("text machine layout: {why:?}"))?;
+    // The immutable artifact additionally enforces the original narrow
+    // independent check_scope and all proof/source/decoded/runtime histories.
+    let artifact = compile_experimental_own_typed_text_linked(&plan)
+        .map_err(|why| format!("codegen: {why}"))?;
+    publish_experimental_own_typed_text_linked(&artifact, &plan, output)
+        .map_err(|why| format!("codegen: {why}"))?;
+    let (full, short) = artifact.report().history_counts();
+    println!(
+        "built {} with explicit own O0 route typed-text ({full} full and {short} shorter modeled allocation histories, modeled statuses {:?}; finite model-only, no native readiness or generated process)",
+        output.display(),
+        artifact.report().checked_statuses()
+    );
+    println!(
+        "Bounded Text conversion/move/UTF8 only; output mode 0755 subject to umask, not legacy text profile parity."
+    );
+    Ok(0)
+}
+
+#[cfg(not(all(
+    feature = "own-o0-typed-text-experimental",
+    target_os = "linux",
+    target_arch = "x86_64"
+)))]
+pub(super) fn build_own_typed_text(_path: &Path, _output: &Path) -> Result<u8, String> {
+    super::Backend::Own(super::OwnRoute::TypedText).check_available()?;
+    Err("own O0 typed-text unavailable".into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

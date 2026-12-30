@@ -22,6 +22,7 @@ pub(super) enum OwnRoute {
     FixedSharedArray,
     TypedMutation,
     ByteResource,
+    TypedText,
 }
 
 impl OwnRoute {
@@ -38,6 +39,7 @@ impl OwnRoute {
             Some("fixed-shared-array") => Ok(Self::FixedSharedArray),
             Some("typed-mutation") => Ok(Self::TypedMutation),
             Some("byte-resource") => Ok(Self::ByteResource),
+            Some("typed-text") => Ok(Self::TypedText),
             _ => Err(
                 "unknown --o0-route; select an explicitly supported ordinary own O0 route".into(),
             ),
@@ -57,6 +59,7 @@ impl OwnRoute {
             Self::FixedSharedArray => "fixed-shared-array",
             Self::TypedMutation => "typed-mutation",
             Self::ByteResource => "byte-resource",
+            Self::TypedText => "typed-text",
         }
     }
 
@@ -79,6 +82,10 @@ impl OwnRoute {
             Self::FixedSharedArray => Route::FixedSharedArray,
             Self::TypedMutation => return Err(
                 "own O0 typed-mutation requires its original sequence proof; no backend fallback"
+                    .into(),
+            ),
+            Self::TypedText => return Err(
+                "own O0 typed-text requires its original Text-only sequence proof; no backend fallback"
                     .into(),
             ),
             Self::ByteResource => return Err(
@@ -123,6 +130,15 @@ impl Backend {
             ))
         {
             return Err("own O0 route byte-resource unavailable: use a Linux x86-64 CLI with the own-o0-resource-experimental feature".into());
+        }
+        if matches!(self, Self::Own(OwnRoute::TypedText))
+            && !cfg!(all(
+                feature = "own-o0-typed-text-experimental",
+                target_os = "linux",
+                target_arch = "x86_64"
+            ))
+        {
+            return Err("own O0 route typed-text unavailable: use a Linux x86-64 CLI with the own-o0-typed-text-experimental feature".into());
         }
         if let Self::Own(route) = self
             && !cfg!(all(
@@ -217,4 +233,13 @@ With own-o0-typed-mutation-experimental: typed-mutation (bounded composed mixed 
 ))]
 pub(super) const BYTE_RESOURCE_HELP: &str = "
 With own-o0-resource-experimental: byte-resource (bounded closed Vec<u8> resource graph, finite model-only publication; own output mode 0755 subject to umask, not legacy mode parity; no native readiness, execution or fallback).
+";
+
+#[cfg(all(
+    feature = "own-o0-typed-text-experimental",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub(super) const TYPED_TEXT_HELP: &str = "
+With own-o0-typed-text-experimental: typed-text (bounded String conversion/move/UTF8, not Append or full legacy text parity; finite model-only publication, own output mode 0755 subject to umask; no native readiness, execution or fallback).
 ";

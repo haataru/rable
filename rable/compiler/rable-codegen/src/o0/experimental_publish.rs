@@ -77,6 +77,20 @@ pub fn publish_experimental_own_byte_resource_linked(
 ) -> Result<(), OwnO0PublishError> {
     publish_checked(artifact.bytes(), output, || artifact.check_binding(proof))
 }
+/// Explicit finite Text conversion/move/UTF8 model-only publication for its
+/// original sealed proof, not Append or full legacy text-profile parity.
+/// Replay every source/decoded history and exact runtime/caller/readback
+/// before staging and immediately pre-link. The existing own O0 mode
+/// 0755-with-umask policy is used, not native readiness or fallback.
+#[cfg(feature = "own-o0-typed-text-model")]
+pub fn publish_experimental_own_typed_text_linked(
+    artifact: &super::typed_text_model::OwnO0TypedTextLinkedArtifact<'_>,
+    proof: &rable_logic::PreparedComposedTextMachineLayout<'_>,
+    output: &Path,
+) -> Result<(), OwnO0PublishError> {
+    publish_checked(artifact.bytes(), output, || artifact.check_binding(proof))
+}
+
 // Keep this staging operation private to the typed publication wrappers in
 // this module. Only immutable bytes from an existing proof-bound artifact
 // and that same artifact's exact binding check may enter it. There is no
