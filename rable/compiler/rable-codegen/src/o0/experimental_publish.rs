@@ -77,6 +77,23 @@ pub fn publish_experimental_own_byte_resource_linked(
 ) -> Result<(), OwnO0PublishError> {
     publish_checked(artifact.bytes(), output, || artifact.check_binding(proof))
 }
+/// Explicit finite model-only publication for a sealed typed Map8 artifact.
+/// Recheck the same typed proof and route, caller/runtime correspondence,
+/// complete/short/missing-response histories and independent image readback
+/// before staging and immediately before atomic no-clobber publication.
+/// The own 0755-with-umask policy is not legacy profile mode parity.
+/// Neither a legacy Map nor Set route can publish through this wrapper.
+#[cfg(feature = "own-o0-typed-heap-map-model")]
+pub fn publish_experimental_own_typed_heap_map_linked(
+    artifact: &crate::OwnO0TypedHeapMapLinkedArtifact<'_>,
+    proof: &rable_logic::heap_map_proof::VerifiedTypedHeapMap,
+    route: super::experimental_heap::OwnO0HeapObjectRoute,
+    output: &Path,
+) -> Result<(), OwnO0PublishError> {
+    publish_checked(artifact.bytes(), output, || {
+        artifact.check_binding(proof, route)
+    })
+}
 // Keep this staging operation private to the typed publication wrappers in
 // this module. Only immutable bytes from an existing proof-bound artifact
 // and that same artifact's exact binding check may enter it. There is no

@@ -1519,6 +1519,127 @@ jobs:
           run_cases rable-cli own_only "$joint" resource_proof_only \
             'modular_resource_contracts_are_checked_without_executable_admission'
 
+  compiler_own_only_map_cli:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    defaults: *rable_defaults
+    env: *rable_env
+    steps:
+      - uses: actions/checkout@v4
+      - *install_host
+      - *install_z3
+      - name: Require actual Map8-only and triple own-only CLI dependency and release boundaries
+        run: |
+          set -euo pipefail
+          target=x86_64-unknown-linux-gnu
+          map=own-o0-typed-map-experimental
+          joint=own-o0-typed-mutation-experimental,own-o0-resource-experimental,own-o0-typed-map-experimental
+          default_cli=$(cargo +1.100.1 tree --locked -p rable-cli --target "$target" -e normal,build --prefix none --format '{p}')
+          for crate in cranelift-codegen cranelift-frontend cranelift-module cranelift-object; do
+            grep -E "^${crate} v0\.116\.1([[:space:]]|$)" <<< "$default_cli"
+          done
+          for feature in "$map" "$joint"; do
+            graph=$(cargo +1.100.1 tree --locked -p rable-cli --target "$target" -e normal,build --no-default-features --features "$feature" --prefix none --format '{p}')
+            if grep -E '^cranelift-' <<< "$graph"; then exit 1; fi
+            grep -E '^rable-cli v' <<< "$graph"
+            grep -E '^rable-codegen v' <<< "$graph"
+            printf 'Zero Cranelift normal/build dependencies in CLI: %s\n' "$feature"
+            for mode in default own_only; do
+              extra=(); [[ "$mode" != own_only ]] || extra+=(--no-default-features)
+              cargo +1.100.1 build --locked --release --target "$target" -p rable-cli --bin rable "${extra[@]}" --features "$feature"
+              cargo +1.100.1 clippy --locked -p rable-cli --all-targets "${extra[@]}" --features "$feature" -- -D warnings
+            done
+          done
+          cargo +1.100.1 clippy --locked -p rable-codegen --all-targets --no-default-features --features own-o0-typed-heap-map-model -- -D warnings
+          cargo +1.100.1 clippy --locked -p rable-cli --all-targets -- -D warnings
+      - name: Require exact typed Map8 publication and original compiler-only route regressions
+        run: |
+          set -euo pipefail
+          map=own-o0-typed-map-experimental
+          joint=own-o0-typed-mutation-experimental,own-o0-resource-experimental,own-o0-typed-map-experimental
+          codegen=own-o0-typed-heap-map-model
+          run_cases() {
+            local package="$1" mode="$2" feature="$3" target="$4"
+            shift 4
+            local extra=() args=(--test "$target") listed ignored name
+            if [[ "$target" == lib ]]; then args=(--lib); fi
+            case "$mode" in
+              default) ;;
+              own_only) extra+=(--no-default-features) ;;
+              *) exit 1 ;;
+            esac
+            if [[ -n "$feature" ]]; then extra+=(--features "$feature"); fi
+            listed=$(cargo +1.100.1 test --locked -p "$package" "${extra[@]}" "${args[@]}" -- --list)
+            ignored=$(cargo +1.100.1 test --locked -p "$package" "${extra[@]}" "${args[@]}" -- --list --ignored)
+            for name in "$@"; do
+              [[ $(grep -Fxc "$name: test" <<< "$listed") == 1 ]]
+              [[ $(grep -Fxc "$name: test" <<< "$ignored" || true) == 0 ]]
+              cargo +1.100.1 test --locked -p "$package" "${extra[@]}" "${args[@]}" -- "$name" --exact --test-threads=1
+            done
+          }
+          run_cases rable-codegen own_only "$codegen" own_o0_typed_heap_map_model \
+            'normal_typed_map_original_short_complete_and_incomplete_histories_without_launch' \
+            'normal_typed_map_zero_response_and_distinct_source_values' \
+            'normal_typed_map_explicit_route_and_source_return_fail_closed' \
+            'normal_typed_map_retains_distinct_linked_images_and_replays_short_histories' \
+            'normal_linked_typed_map8_publication_rechecks_classified_proof_route_and_never_clobbers'
+          run_cases rable-codegen default "$codegen" own_o0_typed_heap_map_model \
+            'normal_linked_typed_map8_publication_rechecks_classified_proof_route_and_never_clobbers'
+          run_cases rable-codegen own_only "$codegen" lib \
+            'o0::typed_heap_map_model::tests::linked_typed_map_artifact_rechecks_proof_runtime_and_all_report_histories_no_launch' \
+            'o0::typed_heap_map_runtime_binding::tests::exact_typed_map_slots8_runtime_correspondence_rejects_pair_and_mapping_mutations_no_launch' \
+            'o0::wide_map_validate::exact_own_o0_wide_map_all_original_tiered_and_typed_linked_histories_without_launch' \
+            'o0::heap_associative_validate::exact_own_o0_map_and_set_all_eighty_two_linked_histories_without_launch'
+          for mode in default own_only; do
+            run_cases rable-cli "$mode" "" own_o0_typed_map8_backend \
+              'typed_map8_route_requires_explicit_paired_backend_and_no_legacy_profile' \
+              'typed_map8_route_unavailable_without_its_own_feature'
+            run_cases rable-cli "$mode" "" own_o0_byte_resource_backend \
+              'byte_resource_route_requires_explicit_paired_backend_and_no_legacy_profile' \
+              'byte_resource_route_unavailable_without_its_own_feature'
+            run_cases rable-cli "$mode" "" own_o0_backend \
+              'backend_flags_are_reserved_and_require_explicit_paired_route' \
+              'explicit_own_backend_is_unavailable_without_feature'
+            run_cases rable-cli "$mode" "" own_o0_typed_mutation_backend \
+              'typed_mutation_route_requires_explicit_paired_backend_and_no_legacy_profile' \
+              'typed_mutation_route_unavailable_without_its_own_feature'
+            run_cases rable-cli "$mode" "$map" own_o0_typed_map8_backend \
+              'typed_map8_route_requires_explicit_paired_backend_and_no_legacy_profile' \
+              'enabled::typed_map8_cli_publishes_exact_classified_immutable_source_bound_images_only' \
+              'enabled::typed_map8_cli_rejects_bad_proof_bounds_wrong_dialect_and_profiles_without_retry_or_clobber' \
+              'enabled::typed_map8_opt_in_does_not_replace_legacy_profile_or_default_dispatch'
+            run_cases rable-cli "$mode" "$joint" own_o0_backend \
+              'backend_flags_are_reserved_and_require_explicit_paired_route' \
+              'enabled::explicit_own_build_is_exact_and_never_uses_legacy_linker' \
+              'enabled::explicit_own_build_failures_preserve_proof_and_output' \
+              'enabled::explicit_own_build_claimed_effect_profiles_never_fall_through'
+            run_cases rable-cli "$mode" "$joint" own_o0_typed_mutation_backend \
+              'typed_mutation_route_requires_explicit_paired_backend_and_no_legacy_profile' \
+              'enabled::typed_mutation_cli_publishes_exact_immutable_source_bound_images_only' \
+              'enabled::typed_mutation_cli_rejects_bad_proof_and_other_profiles_without_retry_or_clobber'
+            run_cases rable-cli "$mode" "$joint" own_o0_byte_resource_backend \
+              'byte_resource_route_requires_explicit_paired_backend_and_no_legacy_profile' \
+              'enabled::byte_resource_cli_publishes_exact_immutable_source_bound_images_only' \
+              'enabled::byte_resource_cli_rejects_bad_proof_bounds_profiles_and_no_clobber_without_retry' \
+              'enabled::byte_resource_opt_in_does_not_replace_legacy_profile_or_default_dispatch'
+            run_cases rable-cli "$mode" "$joint" own_o0_typed_map8_backend \
+              'typed_map8_route_requires_explicit_paired_backend_and_no_legacy_profile' \
+              'enabled::typed_map8_cli_publishes_exact_classified_immutable_source_bound_images_only' \
+              'enabled::typed_map8_cli_rejects_bad_proof_bounds_wrong_dialect_and_profiles_without_retry_or_clobber' \
+              'enabled::typed_map8_opt_in_does_not_replace_legacy_profile_or_default_dispatch'
+          done
+          run_cases rable-cli default "" heap_map_build_profile \
+            'heap_map_cli_builds_two_custom_sources_without_execution' \
+            'heap_map_cli_refuses_unsupported_source_no_fallback_and_no_clobber' \
+            'heap_map_cli_builds_custom_sparse4096_without_execution' \
+            'heap_map_cli_sparse4096_rejects_work_capacity_and_bad_source_without_execution' \
+            'heap_map_cli_builds_custom_wider_tiers_without_execution' \
+            'heap_map_cli_wider_sources_reject_unsupported_capacity_and_no_fallback' \
+            'heap_map_cli_builds_custom_typed_sources_without_execution' \
+            'heap_map_cli_rejects_typed_mixed_or_unsupported_sources_no_fallback'
+          run_cases rable-codegen own_only "$codegen,own-o0-resource-model" own_o0_resource_model \
+            'normal_linked_byte_resource_publication_rechecks_graph_and_never_clobbers'
+
   compiler_codegen_stream_corpus:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -1991,6 +2112,7 @@ jobs:
       - compiler_own_o0_no_cranelift
       - compiler_own_only_cli
       - compiler_own_only_resource_cli
+      - compiler_own_only_map_cli
       - compiler_codegen_stream_corpus
       - integration_memory
       - integration_collections
@@ -2022,6 +2144,7 @@ jobs:
           OWN_O0_NO_CRANELIFT: ${{ needs.compiler_own_o0_no_cranelift.result }}
           OWN_ONLY_CLI: ${{ needs.compiler_own_only_cli.result }}
           OWN_ONLY_RESOURCE_CLI: ${{ needs.compiler_own_only_resource_cli.result }}
+          OWN_ONLY_MAP_CLI: ${{ needs.compiler_own_only_map_cli.result }}
           CODEGEN_STREAM_CORPUS: ${{ needs.compiler_codegen_stream_corpus.result }}
           MEMORY: ${{ needs.integration_memory.result }}
           COLLECTIONS: ${{ needs.integration_collections.result }}
@@ -2036,7 +2159,7 @@ jobs:
           LEAN: ${{ needs.lean.result }}
         run: |
           failed=0
-          for job in STANDALONE COMPILER COMPILER_TESTS COMPILER_LOGIC_PROOFS COMPILER_ASSOCIATIVE_MODELS CLI_TESTS CODEGEN_TESTS CODEGEN_PROOF_CORPUS CODEGEN_BOOTSTRAP_CORPUS OWN_O0_EXPERIMENTAL OWN_O0_LINKED_MODELS OWN_O0_LINKED_MODELS_JOINT OWN_O0_NO_CRANELIFT OWN_ONLY_CLI OWN_ONLY_RESOURCE_CLI CODEGEN_STREAM_CORPUS MEMORY COLLECTIONS TEXT APPLICATION LINE_STDIO LINE_OUTPUT_FIELDS LINE_REPORT TEMPERATURE_STREAM_STEP STREAM_REFERENCE STREAM_REPORT LEAN; do
+          for job in STANDALONE COMPILER COMPILER_TESTS COMPILER_LOGIC_PROOFS COMPILER_ASSOCIATIVE_MODELS CLI_TESTS CODEGEN_TESTS CODEGEN_PROOF_CORPUS CODEGEN_BOOTSTRAP_CORPUS OWN_O0_EXPERIMENTAL OWN_O0_LINKED_MODELS OWN_O0_LINKED_MODELS_JOINT OWN_O0_NO_CRANELIFT OWN_ONLY_CLI OWN_ONLY_RESOURCE_CLI OWN_ONLY_MAP_CLI CODEGEN_STREAM_CORPUS MEMORY COLLECTIONS TEXT APPLICATION LINE_STDIO LINE_OUTPUT_FIELDS LINE_REPORT TEMPERATURE_STREAM_STEP STREAM_REFERENCE STREAM_REPORT LEAN; do
             result="${!job}"
             printf '%s: %s\n' "$job" "$result"
             if [[ "$result" != success ]]; then
