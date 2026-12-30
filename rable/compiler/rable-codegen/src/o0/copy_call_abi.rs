@@ -807,6 +807,7 @@ impl<'p> CopyCallPlan<'p> {
 
 /// Separate original checked callback ABI. Stored source IDs remain original
 /// and sparse. The existing closed parameterless catalog is not widened.
+#[cfg(any(test, feature = "own-o0-line-report-model"))]
 #[derive(Debug)]
 pub(super) struct SelectedCallAbi<'p> {
     proof: &'p VerifiedProgram,
@@ -817,6 +818,7 @@ pub(super) struct SelectedCallAbi<'p> {
     depth: usize,
     chain_bytes: usize,
 }
+#[cfg(any(test, feature = "own-o0-line-report-model"))]
 impl<'p> SelectedCallAbi<'p> {
     pub(super) fn from_line(
         source: super::line_callback_plan::Source<'p>,

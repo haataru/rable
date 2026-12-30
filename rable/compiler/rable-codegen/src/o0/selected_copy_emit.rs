@@ -10,16 +10,21 @@ use super::{
         sret::{AddressCapture, StoreCapture},
     },
     copy_call_abi::{CallSite, CopyCallFrame, ReturnKind, SiteResult, WirePosition},
+    copy_contract_evidence::ContractEmission,
     copy_emit::{RegionWitness, mark_lanes, scalar_guard},
     copy_lower::{
         Fill, Region,
-        selected::{self, Body, SelectedBodyPlan, Step, Tail, Value},
+        selected::{Body, Step, Tail, Value},
     },
-    line_callback_plan as line,
-    line_contract_emit::{ContractEmission, guard_selected_copy_entry},
     width_emit::{CheckSite, Emitter, GuardEmission},
     width_lower::GuardSite,
     word_width::{MathValue, Signedness, Width, WordKind},
+};
+#[cfg(any(test, feature = "own-o0-line-report-model"))]
+use super::{
+    copy_lower::selected::{self, SelectedBodyPlan},
+    line_callback_plan as line,
+    line_contract_emit::guard_selected_copy_entry,
 };
 use rable_logic::VerifiedProgram;
 use rable_mir::{CheckKind, Ty};
@@ -127,6 +132,7 @@ pub(super) struct BodyEmission {
     pub(super) calls: Vec<CallCapture>,
     pub(super) returns: Vec<ReturnCapture>,
 }
+#[cfg(any(test, feature = "own-o0-line-report-model"))]
 #[derive(Debug)]
 pub(super) struct SelectedCopyEmission<'p> {
     pub(super) plan: SelectedBodyPlan<'p>,
@@ -656,6 +662,7 @@ impl<'a, 'p> Machine<'a, 'p> {
         Ok(())
     }
 }
+#[cfg(any(test, feature = "own-o0-line-report-model"))]
 fn emit_body<'p>(plan: &SelectedBodyPlan<'p>, id: usize) -> R<BodyEmission> {
     let body = plan
         .bodies
@@ -798,6 +805,7 @@ fn emit_body_core<'a, 'p>(
         returns: m.returns,
     })
 }
+#[cfg(any(test, feature = "own-o0-line-report-model"))]
 pub(super) fn emit_selected_copy(source: line::Source<'_>) -> R<SelectedCopyEmission<'_>> {
     let plan = selected::plan_selected(source)?;
     let entry = plan.selected.selected;

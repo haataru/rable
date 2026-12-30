@@ -25,12 +25,16 @@ mod copy_abi;
 mod copy_artifact;
 #[cfg(any(test, feature = "own-o0-line-report-model"))]
 mod copy_call_abi;
+#[cfg(any(test, feature = "own-o0-line-model"))]
+mod copy_contract_evidence;
 #[cfg(any(test, feature = "own-o0-experimental"))]
 mod copy_emit;
 #[cfg(test)]
 mod copy_fixed_smoke;
 #[cfg(any(test, feature = "own-o0-experimental"))]
 mod copy_lower;
+#[cfg(any(test, feature = "own-o0-line-report-model"))]
+mod copy_source_facts;
 #[cfg(any(test, feature = "own-o0-experimental"))]
 mod copy_validate;
 mod direct;

@@ -4,8 +4,8 @@
 use super::{
     asm::{FunctionId, FunctionRange, link_functions},
     checked_scalar_wrapper::{IngressGuard, line_scalar_wrapper},
+    copy_contract_evidence::{ContractEmission, GuardKind},
     line_callback_plan::{ScalarLine, Source},
-    line_contract_emit::{ContractEmission, GuardKind},
     object::SCALAR_WRAPPER_ID,
     reloc_object::word,
     reloc_object::{CallSite as ObjectCall, Definition, Flavor, RelocObject, RelocText, Signature},
