@@ -147,7 +147,7 @@ impl WordKind {
         }
     }
 
-    #[cfg(any(test, feature = "own-o0-line-model"))]
+    #[cfg(any(test, feature = "own-o0-experimental"))]
     pub(super) fn decode(self, raw: u64) -> Result<MathValue> {
         if !self.canonical(raw) {
             return Err(WordError::Noncanonical);
