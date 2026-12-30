@@ -1,6 +1,6 @@
 use super::*;
 
-// Private-only, nonpublishable artifact. Captured original ELF bytes are
+// Private sealed data behind the optional opaque nonpublishable handle. Captured original ELF bytes are
 // obtained from one inode after the accepted source/CPU/policy gate, with
 // independent compiler support object and caller metadata seals. This is
 // not an executable artifact or full linker/unwind theorem; no raw data
@@ -89,6 +89,7 @@ impl<'p> Artifact<'p> {
             &prepared,
             &bound.candidate,
             &bound.held,
+            #[cfg(test)]
             &mut Negatives::default(),
         )?;
         if bound.check(&prepared)? != facts {
@@ -181,6 +182,7 @@ impl<'p> Artifact<'p> {
             &self.candidate,
             &self.image,
             || self.seals(),
+            #[cfg(test)]
             &mut Negatives::default(),
         )?;
         if actual != self.report.actual || self.check_data(proof, &prepared)? != before {
@@ -188,6 +190,39 @@ impl<'p> Artifact<'p> {
         }
         Ok(actual)
     }
+}
+
+/// Opaque original ByteBuffer model replay handle. The retained original
+/// compiler-generated data is private and nonpublishable; this type has
+/// deliberately no bytes, path, executable, conversion, Clone or Debug API.
+/// The original verified proof remains borrowed for the handle's lifetime.
+#[cfg(feature = "own-o0-original-byte-replay")]
+pub struct OwnO0OriginalByteModelArtifact<'p> {
+    inner: Artifact<'p>,
+}
+
+#[cfg(feature = "own-o0-original-byte-replay")]
+impl OwnO0OriginalByteModelArtifact<'_> {
+    /// Re-evaluate the exact retained data with the original proof and
+    /// return only finite model correspondence counts. Does not emit, link,
+    /// compile a runtime, access a file, or launch any generated program.
+    pub fn replay(&self, proof: &VerifiedByteBuffer) -> R<crate::OwnO0OriginalByteModelReport> {
+        let actual = self.inner.replay(proof)?;
+        checked_summary(self.inner.mode, &actual, &self.inner.facts)
+    }
+}
+
+/// Capture one exact verified original ByteBuffer artifact privately,
+/// checking source, support objects, caller, model histories and policy
+/// rows against the one held original image, then closing its private inode.
+/// No path or executable is returned. Existing bounds are unchanged.
+#[cfg(feature = "own-o0-original-byte-replay")]
+pub fn capture_own_original_byte_model(
+    proof: &VerifiedByteBuffer,
+) -> R<OwnO0OriginalByteModelArtifact<'_>> {
+    Ok(OwnO0OriginalByteModelArtifact {
+        inner: Artifact::stage(proof)?,
+    })
 }
 
 #[test]

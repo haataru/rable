@@ -30,6 +30,7 @@ own-o0-typed-heap-set-model = ["own-o0-effects-experimental"]
 own-o0-typed-text-model = ["own-o0-typed-vector-model"]
 own-o0-typed-append-model = ["own-o0-typed-text-model"]
 own-o0-original-byte-model = ["own-o0-scalar-stream-model", "own-o0-typed-append-model"]
+own-o0-original-byte-replay = ["own-o0-original-byte-model"]
 
 [dependencies]
 rable-mir = { path = "../rable-mir" }
@@ -185,3 +186,7 @@ required-features = ["own-o0-scoped-original-model"]
 [[test]]
 name = "own_o0_original_byte_model"
 required-features = ["own-o0-original-byte-model"]
+
+[[test]]
+name = "own_o0_original_byte_replay"
+required-features = ["own-o0-original-byte-replay"]

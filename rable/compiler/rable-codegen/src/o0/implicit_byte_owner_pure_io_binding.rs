@@ -205,13 +205,14 @@ impl<'p> HeldPureIo<'p> {
         self.held.check()?;
         Ok(facts)
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-original-byte-replay"))]
     pub(super) fn capture(self, prepared: Prepared<'p>) -> R<super::sealed_replay::Artifact<'p>> {
         let facts = self.check(&prepared)?;
         let actual = observe_held(
             &prepared,
             &self.candidate,
             &self.held,
+            #[cfg(test)]
             &mut Negatives::default(),
         )?;
         if self.check(&prepared)? != facts {

@@ -726,7 +726,6 @@ impl<'p> HeldBinding<'p> {
 
 #[cfg(feature = "own-o0-original-byte-model")]
 pub(crate) fn summary(proof: &VerifiedByteBuffer) -> R<crate::OwnO0OriginalByteModelReport> {
-    use crate::{OwnO0OriginalByteModelMode as PublicMode, OwnO0OriginalByteModelReport};
     let prepared = Prepared::new(proof)?;
     // Select before either producer; no retry/fallback between modes.
     prepared.check(proof)?;
@@ -750,6 +749,16 @@ pub(crate) fn summary(proof: &VerifiedByteBuffer) -> R<crate::OwnO0OriginalByteM
     // object(s) and held image before/after model replay and close its
     // private directory before returning internal evidence.
     report.check_source(proof)?;
+    checked_summary(mode, &report.actual, &facts)
+}
+
+#[cfg(feature = "own-o0-original-byte-model")]
+fn checked_summary(
+    mode: Mode,
+    actual: &ActualSummary,
+    facts: &Facts,
+) -> R<crate::OwnO0OriginalByteModelReport> {
+    use crate::{OwnO0OriginalByteModelMode as PublicMode, OwnO0OriginalByteModelReport};
     if facts.mode != mode {
         return Err(err("detached selected model summary mode"));
     }
@@ -766,15 +775,15 @@ pub(crate) fn summary(proof: &VerifiedByteBuffer) -> R<crate::OwnO0OriginalByteM
     };
     Ok(OwnO0OriginalByteModelReport {
         mode,
-        complete_histories: report.actual.complete,
-        missing_histories: report.actual.missing,
-        deterministic_policy_rows: report.actual.policies,
-        runtime_calls: report.actual.runtime_calls,
-        storage_writes: report.actual.writes,
-        storage_releases: report.actual.releases,
-        utf8_true_calls: report.actual.utf8_true,
-        utf8_false_calls: report.actual.utf8_false,
-        completed_instructions: report.actual.completed_instructions,
+        complete_histories: actual.complete,
+        missing_histories: actual.missing,
+        deterministic_policy_rows: actual.policies,
+        runtime_calls: actual.runtime_calls,
+        storage_writes: actual.writes,
+        storage_releases: actual.releases,
+        utf8_true_calls: actual.utf8_true,
+        utf8_false_calls: actual.utf8_false,
+        completed_instructions: actual.completed_instructions,
         support_functions: facts.functions,
         relative_text_relocations: facts.relative,
         absolute_text_relocations: facts.absolute,
@@ -1676,6 +1685,9 @@ mod bulk_io_metadata;
 #[path = "implicit_byte_owner_utf8_append_io_metadata.rs"]
 mod utf8_append_io_metadata;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-original-byte-replay"))]
 #[path = "implicit_byte_owner_sealed_replay.rs"]
 mod sealed_replay;
+
+#[cfg(feature = "own-o0-original-byte-replay")]
+pub use sealed_replay::{OwnO0OriginalByteModelArtifact, capture_own_original_byte_model};
