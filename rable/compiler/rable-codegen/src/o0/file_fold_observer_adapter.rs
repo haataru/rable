@@ -34,12 +34,14 @@ fn err(s: &str) -> String {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Transport {
     Registers,
+    #[cfg(test)]
     Stack12,
 }
 impl Transport {
     fn wire_limit(self) -> usize {
         match self {
             Self::Registers => 6,
+            #[cfg(test)]
             Self::Stack12 => 12,
         }
     }
@@ -121,6 +123,7 @@ impl<'p> Prepared<'p> {
         };
         let emission = match transport {
             Transport::Registers => emit::emit(source)?,
+            #[cfg(test)]
             Transport::Stack12 => emit::emit_stacked_fold(source)?,
         };
         let s = Self {
@@ -141,7 +144,44 @@ impl<'p> Prepared<'p> {
     pub(super) fn emission(&self) -> &FoldEmission<'p> {
         &self.emission
     }
+    pub(super) fn check_source(&self, source: fc::Source<'_>) -> R<()> {
+        let same = match (self.source, source) {
+            (fc::Source::Fold(a), fc::Source::Fold(b)) => std::ptr::eq(a, b),
+            (fc::Source::Report(a), fc::Source::Report(b)) => std::ptr::eq(a, b),
+            _ => false,
+        };
+        if !same {
+            return Err(err("retained original proof differs"));
+        }
+        Ok(())
+    }
     fn check_inventory(&self) -> R<()> {
+        let plan = &self.emission.plan;
+        self.check_source(plan.original.source)?;
+        let frame = &self.caller.caller.abi.frame;
+        if !std::ptr::eq(
+            self.caller.caller.abi.state_type,
+            plan.original.fold_abi().entries().state_ty,
+        ) || frame.slot_offset.checked_add(frame.slot_bytes) != Some(frame.roles.offset)
+            || u32::try_from(frame.locals)
+                .ok()
+                .and_then(|n| n.checked_mul(8))
+                != Some(frame.roles.active)
+            || !(1..=32768).contains(&plan.scratch_plus_chain)
+            || plan.fold.abi.depth == 0
+            || plan.formatter.as_ref().is_some_and(|p| p.abi.depth == 0)
+            || self
+                .caller
+                .caller
+                .blocks
+                .iter()
+                .enumerate()
+                .any(|(i, &(block, start, end))| {
+                    i != block || start > end || end > self.caller.caller.bytes.len()
+                })
+        {
+            return Err(err("retained original proof/caller geometry differs"));
+        }
         let mut names = BTreeSet::new();
         for b in self.emission.fold.iter().chain(&self.emission.formatter) {
             let (g, body, _) = scope(&self.emission, b.identity.namespace)?;
@@ -254,6 +294,7 @@ impl<'p> Prepared<'p> {
     }
     /// Distinct admission for the original eight-state program. Register
     /// callers cannot opt into the wider watch through their legacy entry.
+    #[cfg(test)]
     pub(super) fn project_stacked_linked_data<'w>(
         &self,
         image: &[u8],
@@ -410,6 +451,13 @@ impl<'p> Prepared<'p> {
         }
         if frames.len() != ranges.len() {
             return Err(err("incomplete exact linked helper ranges"));
+        }
+        if observed
+            .roots
+            .iter()
+            .any(|r| (r.role == fc::RootRole::Step) != r.chunk.is_some())
+        {
+            return Err(err("retained source root chunk identity differs"));
         }
         let activities = observed
             .roots

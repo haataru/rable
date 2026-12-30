@@ -19,8 +19,6 @@ pub use file_prefix_composite_fixture::{
     compile_experimental_own_file_prefix_linked, verify_experimental_own_file_prefix_model,
 };
 mod file_fold_fixture;
-#[cfg(test)]
-pub(crate) use file_fold_fixture::compare_own_fold_report;
 pub use file_fold_fixture::{
     FileFoldArtifactReport, FileFoldReportArtifact, build_file_fold_elf, build_file_report_elf,
 };

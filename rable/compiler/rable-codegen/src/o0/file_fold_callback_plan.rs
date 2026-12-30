@@ -318,6 +318,7 @@ impl Predicate {
         }
         Ok(result)
     }
+    #[cfg(test)]
     fn evaluate(&self, words: &[u64]) -> R<u64> {
         Ok(match self {
             Self::Lane {
@@ -363,6 +364,7 @@ pub(super) struct Frame<'p> {
     pub(super) contracts: Vec<Contract<'p>>,
     pub(super) loop_cuts: Vec<LoopCut<'p>>,
 }
+#[cfg(test)]
 impl Frame<'_> {
     /// Conditional domain only over all complete canonical source value
     /// lanes. Hidden result pointer is not a source argument or proposition.

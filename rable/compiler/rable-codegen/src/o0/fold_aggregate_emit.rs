@@ -28,7 +28,7 @@ use super::{
     width_emit::{CheckSite, Emitter, GuardEmission, LoopEdge, LoopEdgeKind},
     width_lower::{Action, GuardSite},
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-file-fold-model"))]
 use super::{
     copy_lower::selected::fold::{self, Plan},
     file_fold_callback_plan as fc,
@@ -44,7 +44,7 @@ fn asm<T>(r: Result<T, super::asm::AsmError>) -> R<T> {
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Mode {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-file-fold-model"))]
     Registers,
     #[cfg(test)]
     Stack12,
@@ -53,7 +53,7 @@ enum Mode {
 impl Mode {
     fn wire_limit(self) -> usize {
         match self {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "own-o0-file-fold-model"))]
             Self::Registers => 6,
             #[cfg(test)]
             Self::Stack12 => 12,
@@ -62,7 +62,7 @@ impl Mode {
     }
     fn stacked(self) -> bool {
         match self {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "own-o0-file-fold-model"))]
             Self::Registers => false,
             #[cfg(test)]
             Self::Stack12 => true,
@@ -96,7 +96,7 @@ pub(super) struct FrameEmission<I> {
     pub(super) stack_calls: Vec<StackCallCapture>,
 }
 #[derive(Debug)]
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-file-fold-model"))]
 pub(super) struct FoldEmission<'p> {
     pub(super) plan: Plan<'p>,
     pub(super) fold: Vec<FrameEmission<fc::Identity>>,
@@ -246,7 +246,7 @@ impl<'a, 'p, I> Machine<'a, 'p, I> {
             hidden,
             formal_stores,
             // Legacy Fold/Stream retains its separate cap13 stack catalogue.
-            #[cfg(test)]
+            #[cfg(any(test, feature = "own-o0-file-fold-model"))]
             stack_ingress: vec![],
             end: self.scalar.position(),
         })
@@ -636,7 +636,7 @@ impl<'a, 'p, I> Machine<'a, 'p, I> {
             address,
             wires,
             // Ordinary-only capture; legacy stack_calls is unchanged.
-            #[cfg(test)]
+            #[cfg(any(test, feature = "own-o0-file-fold-model"))]
             stack_install: vec![],
             opcode: c.opcode_offset,
             continuation: c.return_offset,
@@ -693,7 +693,7 @@ impl<'a, 'p, I> Machine<'a, 'p, I> {
         Ok(())
     }
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-file-fold-model"))]
 fn emit_body<'p>(
     plan: &Plan<'p>,
     identity: fc::Identity,
@@ -716,6 +716,7 @@ fn emit_body<'p>(
             "scoped stack argument encoding not admitted in first FileFold machine subset",
         ));
     }
+    #[cfg(test)]
     if mode == Mode::Stack12
         && (source_graph.frames.values().any(|f| f.wire_words > 12)
             || source_graph.calls.iter().any(|c| c.wire_words > 12))
@@ -942,16 +943,17 @@ fn emit_machine<'a, 'p, I: Copy + Eq>(
 pub(super) fn emit_stacked_fold(source: fc::Source<'_>) -> R<FoldEmission<'_>> {
     emit_mode(source, Mode::Stack12)
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-file-fold-model"))]
 pub(super) fn emit(source: fc::Source<'_>) -> R<FoldEmission<'_>> {
     emit_mode(source, Mode::Registers)
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-file-fold-model"))]
 fn emit_mode(source: fc::Source<'_>, mode: Mode) -> R<FoldEmission<'_>> {
     if mode == Mode::Stream13 {
         return Err(err("Stream13 requires original Stream proof"));
     }
     let plan = fold::prepare(source)?;
+    #[cfg(test)]
     if mode == Mode::Stack12
         && plan.fold.abi.stack_arguments.is_empty()
         && plan

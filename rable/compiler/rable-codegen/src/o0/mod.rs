@@ -59,21 +59,21 @@ pub(super) mod experimental_object;
 pub(super) mod experimental_publish;
 #[cfg(feature = "own-o0-effects-experimental")]
 pub(super) mod experimental_scoped;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-file-fold-model"))]
 mod file_fold_abi;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-file-fold-model"))]
 mod file_fold_callback_plan;
 #[cfg(any(test, feature = "own-o0-stream-report-model"))]
 mod file_fold_contract_emit;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-file-fold-model"))]
 mod file_fold_emit;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-file-fold-model"))]
 mod file_fold_link_plan;
-#[cfg(test)]
-mod file_fold_linked;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-file-fold-model"))]
+pub(crate) mod file_fold_linked;
+#[cfg(any(test, feature = "own-o0-file-fold-model"))]
 mod file_fold_observer_adapter;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-file-fold-model"))]
 mod file_fold_source_trace;
 #[cfg(test)]
 mod file_fold_stack_watch_plan;

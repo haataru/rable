@@ -286,6 +286,3 @@ mod report_compare;
 #[cfg(test)]
 #[path = "file_fold_report_machine_cases.rs"]
 mod report_machine_cases;
-
-#[cfg(test)]
-pub(crate) use report_compare::compare_report as compare_own_fold_report;

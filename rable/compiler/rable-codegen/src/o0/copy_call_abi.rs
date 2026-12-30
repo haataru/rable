@@ -4,7 +4,7 @@
 //! returns. This module keeps that convention without exposing pointers as
 //! source values. It produces no instructions and authorizes no native file.
 use super::asm::{FrameLayout, StackSlot};
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-file-fold-model"))]
 pub(super) mod fold;
 #[cfg(any(test, feature = "own-o0-stream-report-model"))]
 pub(super) mod stack_packet;
