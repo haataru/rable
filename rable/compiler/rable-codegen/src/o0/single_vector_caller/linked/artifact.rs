@@ -198,6 +198,20 @@ impl<'a, 'g> Linked<'a, 'g> {
         artifact.check_replay(proof, plan)?;
         Ok(artifact)
     }
+    // The closed artifact and exact original borrowed source/plan remain
+    // scoped to this call. The replay callback can only return model results.
+    #[cfg(feature = "own-o0-single-typed-sequence-artifact")]
+    pub(in crate::o0) fn with_closed_model<T>(
+        self,
+        f: impl FnOnce(&Rows, &dyn Fn() -> ModelResult<()>) -> ModelResult<T>,
+    ) -> ModelResult<T> {
+        let artifact = self.into_artifact()?;
+        let plan = artifact.caller.plan;
+        let proof = plan.graph().prepared().verified_module();
+        let replay = || artifact.check_replay(proof, plan);
+        f(&artifact.report.rows, &replay)
+    }
+
     // The existing opt-in summary obtains rows only, after the complete
     // immutable replay. The private artifact never crosses this boundary.
     pub(in crate::o0) fn sealed_rows(self) -> ModelResult<Rows> {

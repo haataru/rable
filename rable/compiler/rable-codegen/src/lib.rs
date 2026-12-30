@@ -268,6 +268,16 @@ pub use o0::typed_sequence_profile_model::{
     validate_experimental_own_original_typed_sequence_model,
 };
 
+#[cfg(all(
+    feature = "own-o0-single-typed-sequence-artifact",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::typed_sequence_profile_model::{
+    OwnO0OriginalSingleTypedSequenceModelArtifact,
+    with_experimental_own_original_single_typed_sequence_model_artifact,
+};
+
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod path_pair_start_fixture;
 #[cfg(any(test, feature = "legacy-cranelift"))]

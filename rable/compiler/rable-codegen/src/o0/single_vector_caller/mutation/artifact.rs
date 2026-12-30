@@ -221,26 +221,46 @@ impl<'a, 'g> LinkedMutation<'a, 'g> {
         artifact.check_replay(proof, plan, profile)?;
         Ok(artifact)
     }
+    #[cfg(feature = "own-o0-single-typed-sequence-artifact")]
+    pub(super) fn with_closed_model<T>(
+        self,
+        f: impl FnOnce(MutationRows, &dyn Fn() -> ModelResult<()>) -> ModelResult<T>,
+    ) -> ModelResult<T> {
+        let artifact = self.into_artifact()?;
+        let plan = artifact.plan;
+        let proof = plan.verified_module();
+        let profile = artifact.profile;
+        let replay = || artifact.check_replay(proof, plan, profile);
+        let rows = artifact.summary_rows();
+        f(rows, &replay)
+    }
+
     // Only summary data, after closed byte/model replay. No artifact accessor.
     pub(super) fn sealed_rows(self) -> ModelResult<MutationRows> {
         let artifact = self.into_artifact()?;
-        let growth = artifact.plan.max_growth_responses();
-        let statuses = artifact
+        Ok(artifact.summary_rows())
+    }
+}
+
+impl Artifact<'_, '_> {
+    fn summary_rows(&self) -> MutationRows {
+        let growth = self.plan.max_growth_responses();
+        let statuses = self
             .report
             .iter()
             .filter(|(s, _)| s.len() == growth)
             .filter_map(|(_, a)| a.as_ref().ok().map(|a| a.elf.exit))
             .collect();
-        let rows = artifact
+        let rows = self
             .report
-            .into_iter()
-            .map(|(s, a)| (s, a.ok().map(|a| a.elf.exit_arg)))
+            .iter()
+            .map(|(s, a)| (s.clone(), a.as_ref().ok().map(|a| a.elf.exit_arg)))
             .collect();
-        Ok(MutationRows {
+        MutationRows {
             growth,
             rows,
             statuses,
-        })
+        }
     }
 }
 

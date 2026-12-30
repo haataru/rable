@@ -177,6 +177,16 @@ fn single_ordinary(
     let image = Linked::new(proof, &plan).map_err(OwnO0Error::BindingRejected)?;
     let rows = image.sealed_rows()?;
     let k = plan.max_growth_responses();
+    summarize_single_ordinary(proof, k, &rows)
+}
+
+type SingleSummaryRows = [(Vec<A>, Option<(u8, usize)>)];
+
+fn summarize_single_ordinary<'p>(
+    proof: &'p VerifiedSequenceModule,
+    k: usize,
+    rows: &SingleSummaryRows,
+) -> Result<OwnO0OriginalTypedSequenceModelReport<'p>, OwnO0Error> {
     let statuses = rows
         .iter()
         .filter(|(s, _)| s.len() == k)
@@ -198,6 +208,14 @@ fn single_mutation(
     selected: TypedMutationProfile,
 ) -> Result<OwnO0OriginalTypedSequenceModelReport<'_>, OwnO0Error> {
     let report = model_rows(proof, selected)?;
+    summarize_single_mutation(proof, route, &report)
+}
+
+fn summarize_single_mutation<'p>(
+    proof: &'p VerifiedSequenceModule,
+    route: Route,
+    report: &super::single_vector_caller::mutation::MutationRows,
+) -> Result<OwnO0OriginalTypedSequenceModelReport<'p>, OwnO0Error> {
     summarize(
         proof,
         route,
@@ -289,5 +307,103 @@ pub fn validate_experimental_own_original_typed_sequence_model(
         Route::SingleMixed => {
             single_mutation(proof, Route::SingleMixed, TypedMutationProfile::Mixed)
         }
+    }
+}
+
+/// Opaque, nonpublishable snapshot of one original single-frame model.
+/// The exact original prepared plan and closed image are retained only for
+/// the callback's lifetime. There is no raw byte, path, executable capability
+/// or conversion accessor. Only its finite-model summary can be examined.
+#[cfg(feature = "own-o0-single-typed-sequence-artifact")]
+pub struct OwnO0OriginalSingleTypedSequenceModelArtifact<'p, 'a> {
+    report: OwnO0OriginalTypedSequenceModelReport<'p>,
+    replay: &'a dyn Fn() -> Result<(), OwnO0Error>,
+}
+#[cfg(feature = "own-o0-single-typed-sequence-artifact")]
+impl<'p> OwnO0OriginalSingleTypedSequenceModelArtifact<'p, '_> {
+    pub fn report(&self) -> &OwnO0OriginalTypedSequenceModelReport<'p> {
+        &self.report
+    }
+    /// Recheck the original proof and route, then independently replay every
+    /// completion and strict prefix on the already-closed immutable bytes.
+    /// No new proof classification, code generation, runtime compilation,
+    /// linker invocation, host process or publication occurs.
+    pub fn check_binding(
+        &self,
+        proof: &VerifiedSequenceModule,
+        route: Route,
+    ) -> Result<(), OwnO0Error> {
+        self.report.check_proof_identity(proof, route)?;
+        (self.replay)()
+    }
+}
+
+/// Construct exactly one selected original single-frame model and keep its
+/// source-bound immutable data only inside a callback. The callback may
+/// independently replay that same closed data repeatedly. Composed routes
+/// have separate existing APIs and are rejected here before any producer.
+///
+/// The borrowed artifact itself cannot escape the callback:
+/// ```compile_fail
+/// use rable_codegen::with_experimental_own_original_single_typed_sequence_model_artifact;
+/// use rable_logic::VerifiedSequenceModule;
+/// fn escape(proof: &VerifiedSequenceModule) {
+///     let _escaped = with_experimental_own_original_single_typed_sequence_model_artifact(
+///         proof, |artifact| Ok(artifact));
+/// }
+/// ```
+/// The opaque model has no raw image access:
+/// ```compile_fail
+/// use rable_codegen::with_experimental_own_original_single_typed_sequence_model_artifact;
+/// use rable_logic::VerifiedSequenceModule;
+/// fn raw(proof: &VerifiedSequenceModule) {
+///     let _ = with_experimental_own_original_single_typed_sequence_model_artifact(
+///         proof, |artifact| Ok(artifact.bytes()));
+/// }
+/// ```
+#[cfg(feature = "own-o0-single-typed-sequence-artifact")]
+pub fn with_experimental_own_original_single_typed_sequence_model_artifact<'p, T>(
+    proof: &'p VerifiedSequenceModule,
+    f: impl for<'a> FnOnce(
+        &OwnO0OriginalSingleTypedSequenceModelArtifact<'p, 'a>,
+    ) -> Result<T, OwnO0Error>,
+) -> Result<T, OwnO0Error> {
+    use super::single_vector_caller::mutation::with_model_artifact;
+    let route = classify_experimental_own_original_typed_sequence(proof)
+        .map_err(OwnO0Error::RouteRejected)?;
+    match route {
+        Route::SingleOrdinary => {
+            let typed = prepare_native_sequence_layout(proof).map_err(|why| {
+                OwnO0Error::RouteRejected(format!("single typed layout: {why:?}"))
+            })?;
+            let graph = lower_byte_sequence_graph(&typed).map_err(|why| {
+                OwnO0Error::RouteRejected(format!("single typed byte graph: {why:?}"))
+            })?;
+            let plan = prepare_typed_machine_layout(&graph).map_err(|why| {
+                OwnO0Error::RouteRejected(format!("single typed machine preparation: {why:?}"))
+            })?;
+            let k = plan.max_growth_responses();
+            Linked::new(proof, &plan)
+                .map_err(OwnO0Error::BindingRejected)?
+                .with_closed_model(|rows, replay| {
+                    let report = summarize_single_ordinary(proof, k, rows)?;
+                    f(&OwnO0OriginalSingleTypedSequenceModelArtifact { report, replay })
+                })
+        }
+        Route::SinglePop | Route::SingleReplace | Route::SingleMixed => {
+            let selected = match route {
+                Route::SinglePop => TypedMutationProfile::Pop,
+                Route::SingleReplace => TypedMutationProfile::Replace,
+                Route::SingleMixed => TypedMutationProfile::Mixed,
+                _ => unreachable!(),
+            };
+            with_model_artifact(proof, selected, |rows, replay| {
+                let report = summarize_single_mutation(proof, route, &rows)?;
+                f(&OwnO0OriginalSingleTypedSequenceModelArtifact { report, replay })
+            })
+        }
+        Route::ComposedOrdinary | Route::ComposedMixed => Err(OwnO0Error::RouteRejected(
+            "original scoped artifact requires exactly one stored function".into(),
+        )),
     }
 }

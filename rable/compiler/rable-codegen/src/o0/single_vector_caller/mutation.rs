@@ -1001,3 +1001,24 @@ pub(in crate::o0) fn model_rows(
     })
     .map_err(OwnO0Error::RouteRejected)?
 }
+
+// The selected route comes exclusively from the original stored-site
+// classifier. Keep the exact prepared plan and immutable model data in scope
+// during the callback; a replay cannot call this producer again.
+#[cfg(feature = "own-o0-single-typed-sequence-artifact")]
+pub(in crate::o0) fn with_model_artifact<T>(
+    proof: &VerifiedSequenceModule,
+    selected: Profile,
+    f: impl FnOnce(
+        MutationRows,
+        &dyn Fn() -> std::result::Result<(), OwnO0Error>,
+    ) -> std::result::Result<T, OwnO0Error>,
+) -> std::result::Result<T, OwnO0Error> {
+    with_selected_caller(proof, selected, |caller| {
+        let result = LinkedMutation::new(caller)
+            .map_err(OwnO0Error::BindingRejected)
+            .and_then(|linked| linked.with_closed_model(f));
+        Ok(result)
+    })
+    .map_err(OwnO0Error::RouteRejected)?
+}
