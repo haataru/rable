@@ -26,7 +26,7 @@ fn alloc(flags: SectionFlags) -> bool {
 
 /// In-process readback from exactly one retained compiler-produced ET_REL.
 /// This is an observed metadata inventory, not a relocation verifier.
-fn observe(bytes: &[u8]) {
+pub(super) fn observe_catalog(bytes: &[u8], exports: &BTreeSet<&str>, label: &str) {
     assert!(!bytes.is_empty() && bytes.len() <= MAX_OBJECT);
     let file = ElfFile64::<object_reader::Endianness>::parse(bytes).unwrap();
     assert_eq!(file.kind(), ObjectKind::Relocatable);
@@ -34,11 +34,9 @@ fn observe(bytes: &[u8]) {
     assert!(file.is_64() && file.is_little_endian() && file.dynamic_symbols().next().is_none());
     assert!(file.sections().count() <= MAX_SECTIONS && file.symbols().count() <= MAX_SYMBOLS);
     // Revalidate the exact mode catalog independently of the compile helper.
-    let mut exports: BTreeSet<_> = crate::buffer_link::FUNCTIONS.map(|(name, _)| name).into();
-    exports.insert(crate::buffer_link::UTF8_FUNCTION.0);
-    crate::buffer_link::validate_object(bytes, &BTreeSet::new(), &exports).unwrap();
+    crate::buffer_link::validate_object(bytes, &BTreeSet::new(), exports).unwrap();
     println!(
-        "FIXED-TEXT-RUNTIME bytes={} sections={} symbols={}",
+        "{label} bytes={} sections={} symbols={}",
         bytes.len(),
         file.sections().count(),
         file.symbols().count()
@@ -77,7 +75,7 @@ fn observe(bytes: &[u8]) {
             }
         }
     }
-    assert_eq!(globals, exports);
+    assert_eq!(&globals, exports);
 
     let mut relocations = 0usize;
     let mut counts = BTreeMap::<String, usize>::new();
@@ -156,7 +154,7 @@ fn observe(bytes: &[u8]) {
         }
     }
     assert_eq!(counts.values().sum::<usize>(), relocations);
-    println!("FIXED-TEXT-RUNTIME relocation counts={counts:?} total={relocations}");
+    println!("{label} relocation counts={counts:?} total={relocations}");
 }
 
 #[test]
@@ -167,5 +165,7 @@ fn exact_fixed_typed_text_runtime_metadata_no_launch() {
     // metadata, not a proved alias of File mode100: file=false, path-valid=false,
     // UTF-8=true, bulk=false, stream=false. Compile exactly ONCE; no link.
     let bytes = crate::buffer_link::compile_buffer_runtime(true, false).unwrap();
-    observe(&bytes);
+    let mut exports: BTreeSet<_> = crate::buffer_link::FUNCTIONS.map(|(name, _)| name).into();
+    exports.insert(crate::buffer_link::UTF8_FUNCTION.0);
+    observe_catalog(&bytes, &exports, "FIXED-TEXT-RUNTIME");
 }

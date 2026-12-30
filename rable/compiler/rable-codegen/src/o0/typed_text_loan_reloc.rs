@@ -606,13 +606,28 @@ impl<'a, 'g> Candidate<'a, 'g> {
     /// separately for object relocation and STATE/readonly correspondence.
     #[cfg(feature = "own-o0-typed-text-model")]
     pub(super) fn bind_text_report_image(&self, image: &[u8]) -> R<()> {
+        if self.kind() != Kind::Text {
+            return Err(err("not the exact Text-only report profile"));
+        }
+        self.bind_text_family_report_image(image)
+    }
+
+    /// Append-only caller/startup and mapped export envelope; not an
+    /// independent runtime object-to-image relocation/data certificate.
+    #[cfg(feature = "own-o0-typed-append-model")]
+    pub(super) fn bind_append_report_image(&self, image: &[u8]) -> R<()> {
+        if self.kind() != Kind::TextAppend {
+            return Err(err("not the exact TextAppend report profile"));
+        }
+        self.bind_text_family_report_image(image)
+    }
+
+    #[cfg(feature = "own-o0-typed-text-model")]
+    fn bind_text_family_report_image(&self, image: &[u8]) -> R<()> {
         use super::fixed_runtime_image::{bind_startup, loads, mapped};
         use object_reader::{
             Object, ObjectSection, ObjectSymbol, SectionKind, SymbolKind, read::elf::ElfFile64,
         };
-        if self.kind() != Kind::Text {
-            return Err(err("not the exact Text-only report profile"));
-        }
         self.bind_linked_image(image)?;
         bind_startup(image)?;
         let load = loads(image)?;
@@ -632,6 +647,13 @@ impl<'a, 'g> Candidate<'a, 'g> {
         }
         if names.insert(TYPED_UTF8_NAME, true).is_some() {
             return Err(err("duplicate exact UTF8 export identity"));
+        }
+        if self.kind() == Kind::TextAppend {
+            for name in ["rable_buffer_reserve_additional", TYPED_APPEND_NAME] {
+                if names.insert(name, true).is_some() {
+                    return Err(err("duplicate exact Append runtime export identity"));
+                }
+            }
         }
         let mut extents = Vec::new();
         for (name, global) in names {

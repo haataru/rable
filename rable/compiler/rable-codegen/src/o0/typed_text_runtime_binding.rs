@@ -1,5 +1,6 @@
-//! Exact compiler-owned non-File Text runtime correspondence. This uses
-//! the separately measured Text-only ET_REL inventory, not File mode100.
+//! Exact compiler-owned non-File Text and TextAppend runtime correspondence.
+//! Each entry point selects its own fixed catalog; neither accepts the other
+//! object mode or the File runtime. Only the relocation algorithm is shared.
 //! No external object input, executable admission or generated execution.
 //! The Rust runtime is trusted compiler input; unwind references are
 //! accounted for but linker CIE/FDE rewriting is not independently proved.
@@ -29,8 +30,40 @@ enum Anchor {
 }
 type Site = (usize, u32, Anchor, i64, [u8; 3], u8);
 type FunctionSites = (&'static str, usize, &'static [Site]);
+#[cfg(feature = "own-o0-typed-append-model")]
+#[path = "typed_append_runtime_sites.rs"]
+mod append_sites;
 #[path = "typed_text_runtime_sites.rs"]
 mod sites;
+
+// Chosen by the entry point, never inferred from untrusted object contents.
+struct Catalog {
+    extra: &'static [FunctionSites],
+    sections: usize,
+    symbols: usize,
+    functions: usize,
+    unwind_bytes: u64,
+    field_counts: (usize, usize, usize),
+}
+
+const TEXT: Catalog = Catalog {
+    extra: &[],
+    sections: 29,
+    symbols: 24,
+    functions: 9,
+    unwind_bytes: 280,
+    field_counts: (147, 16, 23),
+};
+
+#[cfg(feature = "own-o0-typed-append-model")]
+const APPEND: Catalog = Catalog {
+    extra: &append_sites::EXTRA,
+    sections: 33,
+    symbols: 28,
+    functions: 11,
+    unwind_bytes: 432,
+    field_counts: (179, 16, 48),
+};
 
 // Measured directly in the non-File Text object, section roles distinct.
 const TABLES: [(&str, u64, [u8; 21]); 3] = [
@@ -92,9 +125,10 @@ struct Runtime<'a> {
     text: BTreeMap<&'static str, Text<'a>>,
 }
 
-fn original_runtime(bytes: &[u8]) -> R<Runtime<'_>> {
+fn original_runtime<'a>(bytes: &'a [u8], catalog: &Catalog) -> R<Runtime<'a>> {
     let mut names: BTreeSet<_> = crate::buffer_link::FUNCTIONS.map(|(n, _)| n).into();
     names.insert(crate::buffer_link::UTF8_FUNCTION.0);
+    names.extend(catalog.extra.iter().map(|(name, _, _)| *name));
     crate::buffer_link::validate_object(bytes, &BTreeSet::new(), &names)?;
     let file = Elf::parse(bytes).map_err(|why| why.to_string())?;
     if file.kind() != ObjectKind::Relocatable
@@ -102,13 +136,13 @@ fn original_runtime(bytes: &[u8]) -> R<Runtime<'_>> {
         || !file.is_64()
         || !file.is_little_endian()
         || file.dynamic_symbols().next().is_some()
-        || file.sections().count() != 29
-        || file.symbols().count() != 24
+        || file.sections().count() != catalog.sections
+        || file.symbols().count() != catalog.symbols
         || file
             .symbols()
             .filter(|s| s.is_definition() && s.kind() == SymbolKind::Text)
             .count()
-            != 9
+            != catalog.functions
     {
         return Err(err("original Text object inventory differs"));
     }
@@ -180,7 +214,7 @@ fn original_runtime(bytes: &[u8]) -> R<Runtime<'_>> {
         .map(|(table, role)| Ok((section_anchor(&file, table.section)?, role)))
         .collect::<R<Vec<_>>>()?;
     let mut text = BTreeMap::new();
-    for (name, len, expected) in sites::TEXT {
+    for &(name, len, expected) in sites::TEXT.iter().chain(catalog.extra) {
         let mut symbols = file.symbols().filter(|s| s.name() == Ok(name));
         let s = symbols
             .next()
@@ -265,7 +299,7 @@ fn original_runtime(bytes: &[u8]) -> R<Runtime<'_>> {
     if text.keys().copied().collect::<BTreeSet<_>>() != names
         || file
             .section_by_name(".eh_frame")
-            .is_none_or(|s| s.size() != 280 || s.align() != 8)
+            .is_none_or(|s| s.size() != catalog.unwind_bytes || s.align() != 8)
     {
         return Err(err("original Text function/unwind inventory differs"));
     }
@@ -306,7 +340,19 @@ pub(super) fn bind_text_runtime(
     runtime: &[u8],
     image: &[u8],
 ) -> R<OwnO0TypedTextRuntimeCorrespondence> {
-    let raw = original_runtime(runtime)?;
+    bind(runtime, image, &TEXT)
+}
+
+#[cfg(feature = "own-o0-typed-append-model")]
+pub(super) fn bind_append_runtime(
+    runtime: &[u8],
+    image: &[u8],
+) -> R<OwnO0TypedTextRuntimeCorrespondence> {
+    bind(runtime, image, &APPEND)
+}
+
+fn bind(runtime: &[u8], image: &[u8], catalog: &Catalog) -> R<OwnO0TypedTextRuntimeCorrespondence> {
+    let raw = original_runtime(runtime, catalog)?;
     bind_startup(image)?;
     let file = Elf::parse(image).map_err(|why| why.to_string())?;
     let loads = loads(image)?;
@@ -486,16 +532,16 @@ pub(super) fn bind_text_runtime(
             return Err(err("unexpected linked executable function"));
         }
     }
-    if facts.functions != 9
+    if facts.functions != catalog.functions
         || !seen.contains("_start")
         || !seen.contains("rable_main")
         || (
             facts.relative_text,
             facts.absolute_text,
             facts.signed_absolute_text,
-        ) != (147, 16, 23)
+        ) != catalog.field_counts
         || facts.table_bytes != 63
-        || facts.original_unwind_references != 9
+        || facts.original_unwind_references != catalog.functions
     {
         return Err(err("linked exact Text runtime inventory differs"));
     }
@@ -600,9 +646,68 @@ ensures{result==11 || result==57 || result==58}
             assert!(bind(&other, &held.bytes).is_err());
         }
         assert!(bind_fixed_runtime(&runtime, &held.bytes).is_err());
-        let original = Elf::parse(&*runtime).unwrap();
+        exercise_field_and_data_mutations(&runtime, &held, &TEXT, 186, facts, bind);
+    }
+
+    #[cfg(feature = "own-o0-typed-append-model")]
+    #[test]
+    fn exact_append_runtime_binding_rejects_all_fields_and_paired_state_table_context_and_mode_changes_no_launch()
+     {
+        let (source, _) = crate::typed_sequence_kernel::own_append_sources()[0];
+        let source = ir::lower_module(&rable_syntax::parse(source).unwrap()).unwrap();
+        let verified = verify_sequence_module(&source).unwrap();
+        let graph = prepare_composed_text_graph(&verified).unwrap();
+        let proof = rable_logic::prepare_composed_text_append_layout(&graph).unwrap();
+        let abi = TypedResourceAbi::new(TypedProfile::TextAppend(&proof)).unwrap();
+        let candidate = Candidate::build(&abi).unwrap();
+        let runtime = crate::buffer_link::compile_buffer_runtime(true, true).unwrap();
+        candidate.validate_fixed_runtime(&runtime).unwrap();
+        let held = Retained::link(candidate.object(), &runtime).unwrap();
+        let bind = |original: &[u8], image: &[u8]| {
+            candidate.bind_append_report_image(image)?;
+            bind_append_runtime(original, image)
+        };
+        let facts = bind(&runtime, &held.bytes).unwrap();
+        assert_eq!(
+            facts,
+            OwnO0TypedTextRuntimeCorrespondence {
+                functions: 11,
+                relative_text: 179,
+                absolute_text: 16,
+                signed_absolute_text: 48,
+                state_bytes: 520,
+                table_bytes: 63,
+                linked_rodata_bytes: 63,
+                alignment_padding_bytes: 0,
+                original_unwind_references: 11,
+            }
+        );
+        for (utf8, bulk, file, path) in [
+            (true, false, false, false),
+            (false, true, false, false),
+            (true, true, true, false),
+            (true, true, true, true),
+        ] {
+            let other =
+                crate::buffer_link::compile_buffer_runtime_config(utf8, bulk, file, path).unwrap();
+            assert!(bind(&other, &held.bytes).is_err());
+        }
+        assert!(bind_text_runtime(&runtime, &held.bytes).is_err());
+        assert!(bind_fixed_runtime(&runtime, &held.bytes).is_err());
+        exercise_field_and_data_mutations(&runtime, &held, &APPEND, 243, facts, bind);
+    }
+
+    fn exercise_field_and_data_mutations(
+        runtime: &[u8],
+        held: &Retained,
+        catalog: &Catalog,
+        expected_field_count: usize,
+        facts: OwnO0TypedTextRuntimeCorrespondence,
+        bind: impl Fn(&[u8], &[u8]) -> R<OwnO0TypedTextRuntimeCorrespondence>,
+    ) {
+        let original = Elf::parse(runtime).unwrap();
         let linked = Elf::parse(&*held.bytes).unwrap();
-        let raw = original_runtime(&runtime).unwrap();
+        let raw = original_runtime(runtime, catalog).unwrap();
         let linked_offset = |name: &str| {
             let s = linked.symbols().find(|s| s.name() == Ok(name)).unwrap();
             let sec = linked.section_by_index(s.section_index().unwrap()).unwrap();
@@ -628,29 +733,43 @@ ensures{result==11 || result==57 || result==58}
             for &(at, _, _, _, _, _) in t.sites {
                 let mut changed = held.bytes.clone();
                 changed[linked_offset(name) + at] ^= 1;
-                assert!(bind(&runtime, &changed).is_err());
+                assert!(bind(runtime, &changed).is_err());
                 count += 1;
             }
         }
-        assert_eq!(count, 186);
-        let mut changed_original = runtime.clone();
+        assert_eq!(count, expected_field_count);
+        // For each bulk-only function, changing matching linked and object
+        // bytes beside a relocation must still fail the independently measured
+        // context. A mere equality of the two unrelocated byte regions is not
+        // a sufficient check.
+        for &(name, _, extra_sites) in catalog.extra {
+            let original_off = original_offset(&format!(".text.{name}"));
+            for &(at, _, _, _, _, _) in extra_sites {
+                let mut changed_original = runtime.to_vec();
+                let mut changed = held.bytes.clone();
+                changed_original[original_off + at - 1] ^= 1;
+                changed[linked_offset(name) + at - 1] ^= 1;
+                assert!(bind(&changed_original, &changed).is_err());
+            }
+        }
+        let mut changed_original = runtime.to_vec();
         let mut changed = held.bytes.clone();
         changed_original[old_state + STATE_NEXT] = 2;
         changed[linked_state + STATE_NEXT] = 2;
-        assert!(bind(&runtime, &changed).is_err());
+        assert!(bind(runtime, &changed).is_err());
         assert!(bind(&changed_original, &held.bytes).is_err());
         assert!(bind(&changed_original, &changed).is_err());
         for (i, (name, _, _)) in TABLES.iter().enumerate() {
-            let mut changed_original = runtime.clone();
+            let mut changed_original = runtime.to_vec();
             let mut changed = held.bytes.clone();
             changed_original[original_offset(name)] ^= 1;
             changed[linked_ro_off + 21 * i] ^= 1;
-            assert!(bind(&runtime, &changed).is_err());
+            assert!(bind(runtime, &changed).is_err());
             assert!(bind(&changed_original, &held.bytes).is_err());
             assert!(bind(&changed_original, &changed).is_err());
         }
         for at in [0x111, 0x122, 0x178, 0x180, 0x188] {
-            let mut changed_original = runtime.clone();
+            let mut changed_original = runtime.to_vec();
             let mut changed = held.bytes.clone();
             let offset = at - 3;
             changed_original[original_offset(".text.rable_buffer_utf8_valid") + offset] ^= 1;
@@ -665,10 +784,10 @@ ensures{result==11 || result==57 || result==58}
         let (base, len) = rela.file_range().unwrap();
         let rec = (0..len / 24)
             .map(|i| base + i * 24)
-            .find(|at| scalar(&runtime, *at, 8).unwrap() == 0x178)
+            .find(|at| scalar(runtime, *at, 8).unwrap() == 0x178)
             .unwrap() as usize;
         let table1_anchor = section_anchor(&original, raw.tables[1].section).unwrap().0 as u64;
-        let mut changed_original = runtime.clone();
+        let mut changed_original = runtime.to_vec();
         let mut changed = held.bytes.clone();
         let info = (table1_anchor << 32) | u64::from(ABS32S);
         changed_original[rec + 8..rec + 16].copy_from_slice(&info.to_le_bytes());
@@ -678,7 +797,7 @@ ensures{result==11 || result==57 || result==58}
         assert!(bind(&changed_original, &changed).is_err());
 
         for (offset, value) in [(0usize, 0x180u64), (8, 1u64), (16, 1u64)] {
-            let mut changed_original = runtime.clone();
+            let mut changed_original = runtime.to_vec();
             changed_original[rec + offset..rec + offset + 8].copy_from_slice(&value.to_le_bytes());
             assert!(bind(&changed_original, &held.bytes).is_err());
         }
@@ -708,18 +827,18 @@ ensures{result==11 || result==57 || result==58}
         for header in [data_header, ro_header] {
             let mut changed = held.bytes.clone();
             changed[header + 4] = 7;
-            assert!(bind(&runtime, &changed).is_err());
+            assert!(bind(runtime, &changed).is_err());
         }
         let mut changed = held.bytes.clone();
         let size = scalar(&changed, data_header as u64 + 40, 8).unwrap();
         changed[data_header + 40..data_header + 48].copy_from_slice(&(size + 8).to_le_bytes());
-        assert!(bind(&runtime, &changed).is_err());
+        assert!(bind(runtime, &changed).is_err());
         for name in ["_start", "rable_main", "rable_buffer_write"] {
             let mut changed = held.bytes.clone();
             changed[linked_offset(name)] ^= 1;
-            assert!(bind(&runtime, &changed).is_err());
+            assert!(bind(runtime, &changed).is_err());
         }
         held.check().unwrap();
-        assert_eq!(bind(&runtime, &held.bytes).unwrap(), facts);
+        assert_eq!(bind(runtime, &held.bytes).unwrap(), facts);
     }
 }

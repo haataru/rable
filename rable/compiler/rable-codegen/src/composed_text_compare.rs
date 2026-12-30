@@ -420,7 +420,11 @@ pub(crate) fn compare_all(
 // Separate append gate. Source/byte proof conversion uses exact append
 // transitions, while the independent decoder observes the actual linked
 // bulk call, both owner roles, allocation and prefix/suffix accesses.
-#[cfg(any(test, feature = "legacy-cranelift"))]
+#[cfg(any(
+    test,
+    feature = "legacy-cranelift",
+    feature = "own-o0-typed-append-model"
+))]
 pub(crate) fn check_append_descriptor(
     plan: &rable_logic::PreparedComposedTextAppendLayout<'_>,
     desc: &rable_semantics::TextTypedAppendFixturePlan,
@@ -451,7 +455,11 @@ pub(crate) fn check_append_descriptor(
     }
     Ok(())
 }
-#[cfg(any(test, feature = "legacy-cranelift"))]
+#[cfg(any(
+    test,
+    feature = "legacy-cranelift",
+    feature = "own-o0-typed-append-model"
+))]
 fn compare_append_history(
     plan: &rable_logic::PreparedComposedTextAppendLayout<'_>,
     desc: &rable_semantics::TextTypedAppendFixturePlan,
@@ -492,7 +500,11 @@ fn compare_append_history(
     )?;
     Ok(History::Complete(fact))
 }
-#[cfg(any(test, feature = "legacy-cranelift"))]
+#[cfg(any(
+    test,
+    feature = "legacy-cranelift",
+    feature = "own-o0-typed-append-model"
+))]
 pub(crate) fn compare_all_append(
     plan: &rable_logic::PreparedComposedTextAppendLayout<'_>,
     desc: &rable_semantics::TextTypedAppendFixturePlan,
