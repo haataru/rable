@@ -726,7 +726,11 @@ impl Group<'_, '_> {
 // Scoped holders use the same physical local byte ABI as owners. This
 // separate bridge shares the exact per-lane correspondence without
 // admitting a scoped source through the old composed owner profile.
-#[cfg(any(test, feature = "legacy-cranelift"))]
+#[cfg(any(
+    test,
+    feature = "legacy-cranelift",
+    feature = "own-o0-scoped-loan-model"
+))]
 pub(super) fn compare_scoped_local_group<'a>(
     module: &ir::SequenceModule,
     prior: &[ComposedByteOwner],
