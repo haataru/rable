@@ -165,7 +165,7 @@ impl<'p> OrdinaryRegisterEmission<'p> {
                 .frame(frame.id)
                 .ok_or_else(|| err("ordinary ABI frame absent"))?;
             let body = &self.plan.bodies()[&frame.id];
-            let local = frame.function.bytes();
+            let local = frame.function.raw_text();
             if range.function != FunctionId::new(frame.id)
                 || frame.function.identity() != range.function
                 || range.start != cursor
@@ -466,7 +466,7 @@ fn check_body(
     frame: &BodyEmission,
     transport: Option<&OrdinaryStack32<'_, '_>>,
 ) -> R<()> {
-    let raw = frame.function.bytes();
+    let raw = frame.function.raw_text();
     if frame.id != body.id
         || !std::ptr::eq(body.source, abi.source())
         || frame.blocks.len() != body.blocks.len()

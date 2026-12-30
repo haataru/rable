@@ -2,7 +2,9 @@
 //! from retained nominal source values and the original frame layout, not
 //! from any selected callback, runtime wrapper, emitter or machine result.
 //! Keep the existing diagnostic prefix stable for the selected consumers.
-use super::{asm::StackSlot, copy_call_abi::CopyCallFrame};
+#[cfg(any(test, feature = "own-o0-line-report-model"))]
+use super::asm::StackSlot;
+use super::copy_call_abi::CopyCallFrame;
 use rable_mir::Ty;
 use rable_semantics::Value;
 type R<T> = Result<T, String>;

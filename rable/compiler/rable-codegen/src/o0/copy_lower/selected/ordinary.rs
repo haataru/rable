@@ -3,10 +3,9 @@
 //! stored CopyCallPlan supply source facts; independent decoded machine
 //! observation must still compare the actual image with them.
 use super::*;
-use crate::o0::{
-    copy_call_abi::{CopyCallPlan, WirePosition},
-    copy_source_facts::flat,
-};
+#[cfg(test)]
+use crate::o0::copy_call_abi::WirePosition;
+use crate::o0::{copy_call_abi::CopyCallPlan, copy_source_facts::flat};
 use rable_semantics::{
     SelectedCopySourceEvent as Event, Value as SourceValue, trace_selected_copy,
 };
