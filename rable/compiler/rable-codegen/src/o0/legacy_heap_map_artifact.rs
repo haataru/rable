@@ -360,6 +360,15 @@ pub fn compile_experimental_own_legacy_heap_map_linked<'p>(
         )));
     }
     require_original_classification(proof).map_err(OwnO0Error::RouteRejected)?;
+    compile_original_legacy(proof)
+}
+
+// Only the public borrowed-proof entry above (which reclassifies exactly once)
+// or the original selected-profile seam below may reach this constructor.
+fn compile_original_legacy(
+    proof: &VerifiedHeapMap,
+) -> Result<OwnO0LegacyHeapMapLinkedArtifact<'_>, OwnO0Error> {
+    let route = OwnO0HeapObjectRoute::LegacyMap;
     let candidate =
         WideMapObject::build(Proof::Legacy(proof)).map_err(OwnO0Error::RouteRejected)?;
     let runtime = crate::buffer_link::compile_heap_map_runtime_tier(candidate.runtime().tier)
@@ -410,6 +419,24 @@ pub fn compile_experimental_own_legacy_heap_map_linked<'p>(
     Ok(artifact)
 }
 
+// Consume the original sealed classification before any emitter is consulted.
+// Preserve the old source/reference preparation order, then release that
+// corpus before constructing the single streamed actual report. The callback
+// receives the original borrowed proof and artifact together; neither can
+// escape this scope or trigger a second classification.
+#[cfg(feature = "own-o0-heap-map-profile")]
+pub(in crate::o0) fn with_selected_legacy_artifact<T>(
+    source: &str,
+    classified: rable_logic::heap_map_proof::ClassifiedMapProof,
+    finish: impl FnOnce(&VerifiedHeapMap, &OwnO0LegacyHeapMapLinkedArtifact<'_>) -> Result<T, String>,
+) -> Result<T, String> {
+    let inputs = crate::heap_map_compare::prepare_classified_legacy(source, classified)?;
+    let proof = inputs.verified;
+    drop(inputs.histories);
+    let artifact = compile_original_legacy(&proof).map_err(|why| why.to_string())?;
+    finish(&proof, &artifact)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -431,6 +458,35 @@ mod tests {
             .position(|row| u64::from_le_bytes(row[..8].try_into().unwrap()) == field)
             .unwrap();
         base + index * 24
+    }
+
+    #[cfg(feature = "own-o0-heap-map-profile")]
+    #[test]
+    fn exact_classified_legacy_profile_refuses_wrong_source_and_typed_before_link_no_launch() {
+        let source = include_str!("../../tests/fixtures/public_heap_map_collision.rb");
+        let typed = include_str!("../../tests/fixtures/public_typed_heap_map_status.rb");
+        for (requested, classified_source, expected) in [
+            (source, typed, "map proof missing legacy graph"),
+            (typed, source, "heap map source proof coverage mismatch"),
+        ] {
+            let classified = classify_source(classified_source).unwrap();
+            let err = with_selected_legacy_artifact::<()>(requested, classified, |_, _| {
+                panic!("rejected classified proof reached model artifact")
+            })
+            .unwrap_err();
+            assert_eq!(err, expected);
+        }
+        let classified = classify_source(source).unwrap();
+        let checked = with_selected_legacy_artifact(source, classified, |proof, artifact| {
+            assert_eq!(proof.graph().source(), source);
+            assert_eq!(artifact.report().history_counts(), (2, 0, 1));
+            assert_eq!(artifact.report().normal_status(), 37);
+            artifact
+                .check_binding(proof, OwnO0HeapObjectRoute::LegacyMap)
+                .map_err(|why| why.to_string())?;
+            Ok(())
+        });
+        checked.unwrap();
     }
 
     #[test]

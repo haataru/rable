@@ -1,5 +1,6 @@
 //! Exact source/independent reference/decoded image admission for the first
 //! heap map. Public compilation is model-only; no generated host process.
+use crate::HeapMapArtifactReport;
 use crate::heap_map_compare::{
     FUEL, GateInputs, check_altered_machine_history, classify_source, compare_catalog,
     compare_machine_history, compare_observed_extent, decoded_tier, observe,
@@ -222,21 +223,6 @@ fn fixed_heap_map_rejects_bad_contract_capacity_and_ownership_before_emission() 
             Err(proof::ProofError::Projection(_))
         ));
     }
-}
-
-/// Bounded exact finite model evidence for an emitted one-frame heap map.
-/// This does not claim complete OS/allocator refinement or generated host
-/// execution during compilation.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct HeapMapArtifactReport {
-    pub typed: bool,
-    pub max_table_slots: u64,
-    pub max_positive_reserve_sites: usize,
-    pub modeled_full_histories: usize,
-    pub modeled_short_complete: usize,
-    pub modeled_short_incomplete: usize,
-    pub modeled_normal_status: u8,
-    pub modeled_exit_codes: Vec<u8>,
 }
 
 type Linked = crate::typed_sequence_kernel::heap_map_fixture::LinkedHeapMap;

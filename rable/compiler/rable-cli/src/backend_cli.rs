@@ -278,6 +278,15 @@ With own-o0-typed-map-experimental: typed-map8 (source-classified typed bool/u8/
 ";
 
 #[cfg(all(
+    feature = "own-o0-heap-map-profile-experimental",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub(super) const HEAP_MAP_PROFILE_HELP: &str = "
+Original heap-map profile: rable build FILE.rb --backend own-o0 --profile heap-map -o OUTPUT (same classified typed Map8 or bounded legacy 8/16/64/256/sparse4096, exact model-only report and mode 0500; no --o0-route, no fallback).
+";
+
+#[cfg(all(
     feature = "own-o0-typed-text-experimental",
     target_os = "linux",
     target_arch = "x86_64"

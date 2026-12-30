@@ -1830,7 +1830,43 @@ mod typed_map_compare;
     target_os = "linux",
     target_arch = "x86_64"
 ))]
-pub use heap_map_gate::{HeapMapArtifactReport, build_heap_map_elf};
+pub use heap_map_gate::build_heap_map_elf;
+#[cfg(all(
+    any(
+        test,
+        feature = "legacy-cranelift",
+        feature = "own-o0-heap-map-profile"
+    ),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+mod heap_map_profile_report;
+#[cfg(all(
+    any(
+        test,
+        feature = "legacy-cranelift",
+        feature = "own-o0-heap-map-profile"
+    ),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use heap_map_profile_report::HeapMapArtifactReport;
+#[cfg(all(
+    any(
+        test,
+        feature = "legacy-cranelift",
+        feature = "own-o0-heap-map-profile"
+    ),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+mod typed_profile_destination;
+#[cfg(all(
+    feature = "own-o0-heap-map-profile",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::experimental_publish::build_own_heap_map_profile;
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod typed_sample_fixture;
 

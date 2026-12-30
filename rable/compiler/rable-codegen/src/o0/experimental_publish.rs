@@ -197,6 +197,106 @@ pub fn publish_experimental_own_typed_heap_map_linked(
     })
 }
 
+/// Original bounded heap-map profile, explicitly selecting the own producer.
+/// One original classified source proof owns either the typed Map8 or the
+/// exact minimum-tier legacy graph; no alternate projection or retry.
+/// Preserve destination preflight, exact finite report and mode 0500,
+/// with a fresh independent replay before staging and immediately pre-link.
+/// This does not execute the generated image.
+#[cfg(feature = "own-o0-heap-map-profile")]
+pub fn build_own_heap_map_profile(
+    source: &str,
+    output: &Path,
+) -> Result<crate::HeapMapArtifactReport, String> {
+    use crate::typed_profile_destination::destination;
+    use crate::{HeapMapArtifactReport, OwnO0HeapObjectRoute as Route};
+    use rable_mir::heap_map_graph::{HeapMapTier, MAX_POSITIVE_RESERVE_SITES};
+
+    fn summary(
+        typed: bool,
+        tier: HeapMapTier,
+        k: usize,
+        counts: (usize, usize, usize),
+        normal: u8,
+        exits: &std::collections::BTreeSet<u8>,
+    ) -> Result<HeapMapArtifactReport, String> {
+        let (full, short_complete, short_incomplete) = counts;
+        if k > tier.max_positive_reserve_sites()
+            || full != 1usize << k
+            || short_complete.checked_add(short_incomplete) != Some(full - 1)
+            || !exits.contains(&normal)
+        {
+            return Err("heap map source-derived history bounds differ".into());
+        }
+        Ok(HeapMapArtifactReport {
+            typed,
+            max_table_slots: tier.max_slots(),
+            max_positive_reserve_sites: k,
+            modeled_full_histories: full,
+            modeled_short_complete: short_complete,
+            modeled_short_incomplete: short_incomplete,
+            modeled_normal_status: normal,
+            modeled_exit_codes: exits.iter().copied().collect(),
+        })
+    }
+
+    let output = destination(output)?;
+    let classified = crate::heap_map_compare::classify_source(source)?;
+    if let Some(proof) = classified.typed() {
+        // Original selected typed path repeats the destination preflight.
+        let output = destination(&output)?;
+        let graph = proof.graph();
+        let k = graph.positive_reserve_sites();
+        if graph.source() != source
+            || graph.tier() != HeapMapTier::Slots8
+            || k > MAX_POSITIVE_RESERVE_SITES
+            || proof.histories().len() != (1usize << (k + 1)) - 1
+            || proof.references().len() != proof.histories().len()
+        {
+            return Err("selected typed map source/tier/proof coverage differs".into());
+        }
+        // The existing typed binder additionally rechecks its exact typed
+        // proof/reference. It cannot retry or select another dialect/tier.
+        let artifact =
+            crate::compile_experimental_own_typed_heap_map_linked(proof, Route::TypedMap)
+                .map_err(|why| why.to_string())?;
+        let report = artifact.report();
+        let result = summary(
+            true,
+            report.tier(),
+            report.reserve_bound(),
+            report.history_counts(),
+            report.normal_status(),
+            report.checked_statuses(),
+        )?;
+        publish_checked_profile(artifact.bytes(), &output, || {
+            artifact.check_binding(proof, Route::TypedMap)
+        })
+        .map_err(|why| why.to_string())?;
+        return Ok(result);
+    }
+    super::legacy_heap_map_model::with_selected_legacy_artifact(
+        source,
+        classified,
+        |proof, artifact| {
+            let report = artifact.report();
+            let result = summary(
+                false,
+                report.tier(),
+                report.reserve_bound(),
+                report.history_counts(),
+                report.normal_status(),
+                report.checked_statuses(),
+            )?;
+            publish_checked_profile(artifact.bytes(), &output, || {
+                artifact.check_binding(proof, Route::LegacyMap)
+            })
+            .map_err(|why| why.to_string())?;
+            Ok(result)
+        },
+    )
+}
+
 /// Explicit finite Text conversion/move/UTF8 model-only publication for its
 /// original sealed proof, not Append or full legacy text-profile parity.
 /// Replay every source/decoded history and exact runtime/caller/readback
@@ -415,7 +515,8 @@ fn publish_checked(
 #[cfg(any(
     feature = "own-o0-resource-model",
     feature = "own-o0-typed-heap-set-model",
-    feature = "own-o0-typed-append-model"
+    feature = "own-o0-typed-append-model",
+    feature = "own-o0-heap-map-profile"
 ))]
 fn publish_checked_profile(
     bytes: &[u8],

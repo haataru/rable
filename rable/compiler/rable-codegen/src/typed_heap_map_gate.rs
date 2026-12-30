@@ -1,6 +1,6 @@
 //! Bounded typed heap-map machine admission. No generated process during
 //! build, no legacy graph conversion. One retained image for every history.
-use crate::heap_map_gate::HeapMapArtifactReport;
+use crate::HeapMapArtifactReport;
 use crate::typed_map_compare::{FUEL, compare_decoded, compare_plan};
 #[cfg(test)]
 use crate::typed_sequence_kernel::heap_map_fixture::link_typed_heap_map;
