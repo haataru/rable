@@ -14,6 +14,7 @@ own-o0-typed-mutation-experimental = ["own-o0-experimental", "rable-codegen/own-
 own-o0-resource-experimental = ["own-o0-experimental", "rable-codegen/own-o0-resource-model"]
 own-o0-typed-map-experimental = ["own-o0-experimental", "rable-codegen/own-o0-typed-heap-map-model"]
 own-o0-typed-text-experimental = ["own-o0-experimental", "rable-codegen/own-o0-typed-text-model"]
+own-o0-typed-set-experimental = ["own-o0-experimental", "rable-codegen/own-o0-typed-heap-set-model"]
 [dependencies]
 rable-syntax = { path = "../rable-syntax" }
 rable-mir = { path = "../rable-mir" }

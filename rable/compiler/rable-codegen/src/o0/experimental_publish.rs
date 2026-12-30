@@ -109,6 +109,24 @@ pub fn publish_experimental_own_typed_text_linked(
     publish_checked(artifact.bytes(), output, || artifact.check_binding(proof))
 }
 
+/// Explicit finite model-only publication for a sealed typed Set8 artifact.
+/// Recheck the distinct Set proof and route, measured Set runtime/mode marker,
+/// complete/short/missing-response histories (including read-only duplicates)
+/// and independent image readback before staging and immediately pre-link.
+/// The own 0755-with-umask policy is not legacy profile mode parity.
+/// No Map proof, native readiness or fallback is admitted by this wrapper.
+#[cfg(feature = "own-o0-typed-heap-set-model")]
+pub fn publish_experimental_own_typed_heap_set_linked(
+    artifact: &crate::OwnO0TypedHeapSetLinkedArtifact<'_>,
+    proof: &rable_logic::heap_map_proof::VerifiedHeapSet,
+    route: super::experimental_heap::OwnO0HeapObjectRoute,
+    output: &Path,
+) -> Result<(), OwnO0PublishError> {
+    publish_checked(artifact.bytes(), output, || {
+        artifact.check_binding(proof, route)
+    })
+}
+
 // Keep this staging operation private to the typed publication wrappers in
 // this module. Only immutable bytes from an existing proof-bound artifact
 // and that same artifact's exact binding check may enter it. There is no

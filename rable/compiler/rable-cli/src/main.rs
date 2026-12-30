@@ -958,6 +958,11 @@ fn dispatch(i: Invocation) -> Result<u8, String> {
     if let (Backend::Own(OwnRoute::TypedText), Action::Build(output)) = (i.backend, &i.action) {
         return sequence_module_cli::build_own_typed_text(&i.input, output);
     }
+    // Set keeps its own original proof and mode; preserve every specific
+    // claim above and never fall through to the broad allocation dispatcher.
+    if let (Backend::Own(OwnRoute::TypedSet8), Action::Build(output)) = (i.backend, &i.action) {
+        return heap_set_cli::build_own_typed_set8(&i.input, output);
+    }
     if let Some(result) = byte_buffer_cli::dispatch(&i) {
         return result;
     }
@@ -1094,6 +1099,8 @@ fn main() -> ExitCode {
                 print!("{}", backend_cli::TYPED_MAP8_HELP);
                 #[cfg(feature = "own-o0-typed-text-experimental")]
                 print!("{}", backend_cli::TYPED_TEXT_HELP);
+                #[cfg(feature = "own-o0-typed-set-experimental")]
+                print!("{}", backend_cli::TYPED_SET8_HELP);
             }
             #[cfg(not(feature = "legacy-cranelift"))]
             if text == HELP || text.starts_with("Usage: rable build FILE.rb ") {
