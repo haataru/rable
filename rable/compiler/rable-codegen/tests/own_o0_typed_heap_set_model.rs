@@ -287,3 +287,45 @@ fn normal_linked_typed_set8_publication_rechecks_distinct_proof_route_and_never_
     assert!(!missing.exists());
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
 }
+
+#[test]
+fn own_heap_set_profile_publication_matches_original_mode_and_sealed_bytes() {
+    use rable_codegen::{OwnO0PublishError, publish_own_heap_set_profile_linked};
+    use std::{
+        fs,
+        os::unix::fs::{MetadataExt, symlink},
+    };
+    let proof = verify_set(REPEAT).unwrap();
+    let detached = verify_set(REPEAT).unwrap();
+    let a = compile_experimental_own_typed_heap_set_linked(&proof, Route::TypedSet).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("out");
+    assert!(matches!(
+        publish_own_heap_set_profile_linked(&a, &detached, &path),
+        Err(OwnO0PublishError::BindingRejected(_))
+    ));
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    publish_own_heap_set_profile_linked(&a, &proof, &path).unwrap();
+    let meta = fs::symlink_metadata(&path).unwrap();
+    assert_eq!(meta.mode() & 0o7777, 0o500);
+    assert_eq!(meta.nlink(), 1);
+    assert_eq!(fs::read(&path).unwrap(), a.bytes());
+    let missing = dir.path().join("missing");
+    let dangling = dir.path().join("dangling");
+    symlink(&missing, &dangling).unwrap();
+    for target in [&path, &dangling, &missing.join("child")] {
+        assert!(matches!(
+            publish_own_heap_set_profile_linked(&a, &proof, target),
+            Err(OwnO0PublishError::OutputRejected(_))
+        ));
+    }
+    let now = fs::symlink_metadata(&path).unwrap();
+    assert_eq!(
+        (now.dev(), now.ino(), now.mode(), now.nlink()),
+        (meta.dev(), meta.ino(), meta.mode(), meta.nlink())
+    );
+    assert_eq!(fs::read(&path).unwrap(), a.bytes());
+    assert_eq!(fs::read_link(&dangling).unwrap(), missing);
+    assert!(!missing.exists());
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+}

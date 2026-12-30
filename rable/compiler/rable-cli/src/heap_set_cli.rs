@@ -98,3 +98,94 @@ pub(super) fn build_own_typed_set8(_path: &Path, _output: &Path) -> Result<u8, S
     super::Backend::Own(super::OwnRoute::TypedSet8).check_available()?;
     Err("own O0 typed-set8 unavailable".into())
 }
+
+// Keep the legacy profile's destination validation order/diagnostics even
+// without the legacy codegen feature. In particular this canonicalizes and
+// checks the final destination before proving, after the CLI source snapshot.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn profile_destination(output: &Path) -> Result<std::path::PathBuf, String> {
+    let name = output
+        .file_name()
+        .ok_or("typed-sequence output requires a file name")?;
+    let parent = output
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let parent = std::fs::canonicalize(parent).map_err(|why| format!("output directory: {why}"))?;
+    let output = parent.join(name);
+    match std::fs::symlink_metadata(&output) {
+        Ok(_) => Err(format!("output already exists: {}", output.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(output),
+        Err(e) => Err(format!("cannot check output {}: {e}", output.display())),
+    }
+}
+
+/// Explicit backend selection for the *original* bounded heap-set profile.
+/// The original source, proof/tier and complete/short history gates remain;
+/// only the producer is selected differently. Preserve 0500 publication and
+/// exact original report, without fallback, Map projection or generated launch.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(super) fn build_own_heap_set_profile(path: &Path, output: &Path) -> Result<u8, String> {
+    let source = checked_build_snapshot(path, output)?;
+    let rejected = |why: String| format!("{}: heap-set rejected: {why}", path.display());
+    let destination = profile_destination(output).map_err(rejected)?;
+    let proof = rable_logic::heap_map_proof::verify_set(&source)
+        .map_err(|why| rejected(format!("set proof: {why:?}")))?;
+    let graph = proof.graph();
+    let k = graph.positive_reserve_sites();
+    if graph.source() != source
+        || graph.tier() != rable_mir::heap_map_graph::HeapMapTier::Slots8
+        || k > rable_mir::heap_map_graph::MAX_POSITIVE_RESERVE_SITES
+        || proof.histories().len() != (1usize << (k + 1)) - 1
+        || proof.histories().len() != proof.references().len()
+    {
+        return Err(rejected(
+            "selected set source/tier/proof coverage differs".into(),
+        ));
+    }
+    #[cfg(not(feature = "own-o0-typed-set-experimental"))]
+    {
+        // The original proof still governs admission; no producer is retried.
+        let _ = destination;
+        Err("own O0 heap-set profile unavailable: use a Linux x86-64 CLI with the own-o0-typed-set-experimental feature; no backend fallback".into())
+    }
+    #[cfg(feature = "own-o0-typed-set-experimental")]
+    {
+        use rable_codegen::{
+            OwnO0HeapObjectRoute, compile_experimental_own_typed_heap_set_linked,
+            publish_own_heap_set_profile_linked,
+        };
+        let artifact =
+            compile_experimental_own_typed_heap_set_linked(&proof, OwnO0HeapObjectRoute::TypedSet)
+                .map_err(|why| rejected(why.to_string()))?;
+        publish_own_heap_set_profile_linked(&artifact, &proof, &destination)
+            .map_err(|why| rejected(why.to_string()))?;
+        let report = artifact.report();
+        let (full, short_complete, short_incomplete) = report.history_counts();
+        let exits = report
+            .checked_statuses()
+            .iter()
+            .copied()
+            .collect::<Vec<_>>();
+        println!(
+            "built {}: bounded heap-set profile; bool/u8/i16/u64 Copy keys, capacities 0/2/4/8; selected tier {} slots; {} full modeled allocation histories (maximum {} positive reserve sites), {} shorter complete and {} shorter incomplete histories; modeled ordinary exit {}; modeled exits {:?}",
+            output.display(),
+            8,
+            full,
+            report.reserve_bound(),
+            short_complete,
+            short_incomplete,
+            report.normal_status(),
+            exits,
+        );
+        println!(
+            "Exact finite source/reference/decoded image validation; the generated ELF was not executed during compilation. Duplicate insertion is read-only. Not arbitrary heap, generic HashSet, or OS/allocator refinement."
+        );
+        Ok(0)
+    }
+}
+
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+pub(super) fn build_own_heap_set_profile(_path: &Path, _output: &Path) -> Result<u8, String> {
+    Err("build --profile heap-set requires Linux x86-64".into())
+}

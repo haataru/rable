@@ -69,12 +69,6 @@ pub use o0::experimental_object::{
 ))]
 pub use o0::experimental_publish::publish_experimental_own_typed_heap_map_linked;
 #[cfg(all(
-    feature = "own-o0-typed-heap-set-model",
-    target_os = "linux",
-    target_arch = "x86_64"
-))]
-pub use o0::experimental_publish::publish_experimental_own_typed_heap_set_linked;
-#[cfg(all(
     feature = "own-o0-typed-mutation-model",
     target_os = "linux",
     target_arch = "x86_64"
@@ -99,6 +93,14 @@ pub use o0::experimental_publish::{OwnO0PublishError, publish_experimental_own_o
 ))]
 pub use o0::experimental_publish::{
     build_own_resource_profile, publish_experimental_own_byte_resource_linked,
+};
+#[cfg(all(
+    feature = "own-o0-typed-heap-set-model",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::experimental_publish::{
+    publish_experimental_own_typed_heap_set_linked, publish_own_heap_set_profile_linked,
 };
 #[cfg(all(
     feature = "own-o0-effects-experimental",

@@ -396,6 +396,24 @@ fn own_resource_profile_syntax_is_explicit_and_never_uses_an_ordinary_route() {
         assert!(result.stdout.is_empty());
         assert!(!output.exists());
     }
+    for unsupported in [
+        "typed-sequence",
+        "text",
+        "scoped-loan",
+        "heap-map",
+        "file-prefix",
+        "file-fold",
+        "file-report",
+    ] {
+        let result = run(
+            "build",
+            &source,
+            &["--backend", "own-o0", "--profile", unsupported, "-o", out],
+        );
+        assert_eq!(result.status.code(), Some(2), "{}", text(&result));
+        assert!(result.stdout.is_empty());
+        assert!(!output.exists());
+    }
     for action in ["run", "validate", "verify", "build-linear"] {
         let result = run(
             action,
