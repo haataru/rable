@@ -189,10 +189,16 @@ impl<'p> Candidate<'p> {
         Ok(c)
     }
     pub(super) fn check(&self, proof: &VerifiedByteBuffer) -> R<()> {
-        if !std::ptr::eq(proof, self.proof)
-            || machine::emit(proof)? != self.emission
-            || view(&self.plan, &self.emission)? != self.view
-        {
+        if !std::ptr::eq(proof, self.proof) || machine::emit(proof)? != self.emission {
+            return Err(err("detached original source/step/emission"));
+        }
+        self.check_stored(proof)
+    }
+    // A held candidate has already passed the fresh machine producer check.
+    // Recheck stored exact source plan, call/step metadata and read-only
+    // relocatable bytes without re-emitting a caller or creating any object.
+    pub(super) fn check_stored(&self, proof: &VerifiedByteBuffer) -> R<()> {
+        if !std::ptr::eq(proof, self.proof) || view(&self.plan, &self.emission)? != self.view {
             return Err(err("detached original source/step/emission"));
         }
         self.plan.check(proof)?;
@@ -212,6 +218,13 @@ impl<'p> Candidate<'p> {
     /// The future linked gate uses compiler-owned support object bytes only.
     pub(super) fn validate_fixed_runtime(&self, buffer: Option<&[u8]>, io: Option<&[u8]>) -> R<()> {
         self.check(self.proof)?;
+        self.validate_fixed_runtime_bound(buffer, io)
+    }
+    pub(super) fn validate_fixed_runtime_bound(
+        &self,
+        buffer: Option<&[u8]>,
+        io: Option<&[u8]>,
+    ) -> R<()> {
         let (buffer_names, io_names) = exports(self.needs());
         for (bytes, names) in [(buffer, buffer_names), (io, io_names)] {
             match bytes {
@@ -225,11 +238,14 @@ impl<'p> Candidate<'p> {
         Ok(())
     }
     pub(super) fn bind_linked_image(&self, image: &[u8]) -> R<()> {
+        self.check(self.proof)?;
+        self.bind_linked_image_bound(image)
+    }
+    pub(super) fn bind_linked_image_bound(&self, image: &[u8]) -> R<()> {
         use object_reader::{
             Architecture, Object, ObjectKind, ObjectSection, ObjectSymbol, SectionKind, SymbolKind,
             read::elf::ElfFile64,
         };
-        self.check(self.proof)?;
         let file = ElfFile64::<object_reader::Endianness>::parse(image)
             .map_err(|why| err(&why.to_string()))?;
         if file.kind() != ObjectKind::Executable

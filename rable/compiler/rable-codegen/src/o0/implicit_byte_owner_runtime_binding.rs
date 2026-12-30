@@ -439,6 +439,19 @@ fn bind_data(
     }
     c.validate_fixed_runtime(Some(buffer), io)?;
     c.bind_linked_image(image)?;
+    bind_data_correspondence(c, mode, buffer, io, image)
+}
+
+fn bind_data_correspondence(
+    c: &Candidate<'_>,
+    mode: Mode,
+    buffer: &[u8],
+    io: Option<&[u8]>,
+    image: &[u8],
+) -> R<Facts> {
+    if Mode::select(c.needs())? != mode || mode.io() != io.is_some() {
+        return Err(err("original byte detached runtime mode/support selection"));
+    }
     bind_startup_for(image, mode.names())?;
     let (functions, relative, absolute, signed, state, unwind_refs) = match mode {
         Mode::PureIo => return Err(err("bufferless original uses separate IO-only binder")),
@@ -1662,3 +1675,7 @@ mod bulk_io_metadata;
 #[cfg(test)]
 #[path = "implicit_byte_owner_utf8_append_io_metadata.rs"]
 mod utf8_append_io_metadata;
+
+#[cfg(test)]
+#[path = "implicit_byte_owner_sealed_replay.rs"]
+mod sealed_replay;

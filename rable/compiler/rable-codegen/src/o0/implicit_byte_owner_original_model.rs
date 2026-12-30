@@ -323,8 +323,32 @@ fn observe_held(
     held: &Retained,
     #[cfg(test)] negatives: &mut Negatives,
 ) -> R<ActualSummary> {
+    c.check(prepared.proof)?;
+    let summary = observe_image(
+        prepared,
+        c,
+        &held.bytes,
+        || held.check(),
+        #[cfg(test)]
+        negatives,
+    )?;
+    c.bind_linked_image(&held.bytes)?;
+    held.check()?;
+    Ok(summary)
+}
+
+// Independent observer over one byte slice. The caller must bind the actual
+// original source/caller/support/loader before and after the full replay;
+// the supplied checker verifies immutable data or the actual held inode
+// around every row. No producer or link operation occurs in this function.
+fn observe_image(
+    prepared: &Prepared<'_>,
+    c: &Candidate<'_>,
+    bytes: &[u8],
+    mut check_image: impl FnMut() -> R<()>,
+    #[cfg(test)] negatives: &mut Negatives,
+) -> R<ActualSummary> {
     let proof = prepared.proof;
-    c.check(proof)?;
     let owner_locals = proof
         .function()
         .locals
@@ -334,7 +358,7 @@ fn observe_held(
         .collect::<Vec<_>>();
     let mut summary = ActualSummary::default();
     for h in &prepared.histories {
-        held.check()?;
+        check_image()?;
         let replies = m::Replies {
             allocations: h
                 .replies
@@ -355,8 +379,7 @@ fn observe_held(
                 .write
                 .map(|r| if r { Stdout::Success } else { Stdout::Error }),
         };
-        let actual =
-            m::model_implicit_byte_owner(&held.bytes, FUEL, plan(c.emission(), h)?, replies)?;
+        let actual = m::model_implicit_byte_owner(bytes, FUEL, plan(c.emission(), h)?, replies)?;
         let decoded = decoded(c.emission(), &actual)?;
         c::compare(h, &decoded, &owner_locals)?;
         compare_calls(proof, c.emission(), h, &actual, &decoded)?;
@@ -397,20 +420,20 @@ fn observe_held(
                 }
             }
         }
-        held.check()?;
+        check_image()?;
     }
     for row in &prepared.rows {
-        held.check()?;
+        check_image()?;
         match row.policy {
             Policy::AllocatorThreshold(n) => {
-                row.compare_allocator(&model_linux_byte_buffer_elf(&held.bytes, FUEL, n)?)?
+                row.compare_allocator(&model_linux_byte_buffer_elf(bytes, FUEL, n)?)?
             }
             Policy::Stdio(policy) => {
-                row.compare_stdio(&model_linux_stdio_elf(&held.bytes, FUEL, policy)?)?
+                row.compare_stdio(&model_linux_stdio_elf(bytes, FUEL, policy)?)?
             }
         }
         summary.policies += 1;
-        held.check()?;
+        check_image()?;
     }
     if summary.complete != prepared.full
         || summary.missing != prepared.missing
@@ -418,8 +441,6 @@ fn observe_held(
     {
         return Err(err("actual exact model row inventory differs"));
     }
-    c.bind_linked_image(&held.bytes)?;
-    held.check()?;
     Ok(summary)
 }
 fn finish_report<'p>(

@@ -76,6 +76,14 @@ fn bind(c: &Candidate<'_>, io: &[u8], image: &[u8]) -> R<Facts> {
     }
     c.validate_fixed_runtime(None, Some(io))?;
     c.bind_linked_image(image)?;
+    bind_correspondence(c, io, image)
+}
+
+pub(super) fn bind_correspondence(c: &Candidate<'_>, io: &[u8], image: &[u8]) -> R<Facts> {
+    let mode = Mode::PureIo;
+    if Mode::select(c.needs())? != mode {
+        return Err(err("bufferless source-selected proof differs"));
+    }
     let original = original_io(io)?;
     bind_startup_for(image, mode.names())?;
     let file = Elf::parse(image).map_err(|why| why.to_string())?;
@@ -197,6 +205,35 @@ impl<'p> HeldPureIo<'p> {
         self.held.check()?;
         Ok(facts)
     }
+    #[cfg(test)]
+    pub(super) fn capture(self, prepared: Prepared<'p>) -> R<super::sealed_replay::Artifact<'p>> {
+        let facts = self.check(&prepared)?;
+        let actual = observe_held(
+            &prepared,
+            &self.candidate,
+            &self.held,
+            &mut Negatives::default(),
+        )?;
+        if self.check(&prepared)? != facts {
+            return Err(err("bufferless same held runtime changed"));
+        }
+        super::sealed_replay::capture(
+            prepared,
+            super::sealed_replay::Parts {
+                candidate: self.candidate,
+                mode: Mode::PureIo,
+                buffer: None,
+                buffer_seal: None,
+                io: Some(self.io),
+                io_seal: Some(self.io_seal),
+                image_seal: self.image_seal,
+                held: self.held,
+            },
+            facts,
+            actual,
+        )
+    }
+
     pub(super) fn run(
         self,
         prepared: Prepared<'p>,
