@@ -224,7 +224,7 @@ mod selected_copy_callback;
 mod selected_copy_emit;
 #[cfg(test)]
 mod shared_slice;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-typed-sequence-profile-model"))]
 mod single_mutation_caller;
 #[cfg(all(
     any(test, feature = "own-o0-typed-sequence-profile-model"),

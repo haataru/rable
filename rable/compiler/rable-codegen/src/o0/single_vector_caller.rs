@@ -113,42 +113,60 @@ impl<'a, 'g> SingleVectorCaller<'a, 'g> {
 #[derive(Clone, Copy)]
 enum OriginalLayout<'a, 'g> {
     Ordinary(&'a PreparedTypedMachineLayout<'g>),
-    #[cfg(all(test, feature = "own-o0-typed-mutation-model"))]
+    #[cfg(any(
+        all(test, feature = "own-o0-typed-mutation-model"),
+        feature = "own-o0-typed-sequence-profile-model"
+    ))]
     Mutation(&'a rable_logic::PreparedTypedMutationMachineLayout<'g>),
 }
 impl OriginalLayout<'_, '_> {
     fn slots(&self) -> &[rable_logic::TypedMachineSlot] {
         match self {
             Self::Ordinary(p) => p.slots(),
-            #[cfg(all(test, feature = "own-o0-typed-mutation-model"))]
+            #[cfg(any(
+                all(test, feature = "own-o0-typed-mutation-model"),
+                feature = "own-o0-typed-sequence-profile-model"
+            ))]
             Self::Mutation(p) => p.slots(),
         }
     }
     fn layout(&self, shape: usize) -> Option<&rable_logic::NativeSequenceLayout<'_>> {
         match self {
             Self::Ordinary(p) => p.graph().prepared().layout(shape),
-            #[cfg(all(test, feature = "own-o0-typed-mutation-model"))]
+            #[cfg(any(
+                all(test, feature = "own-o0-typed-mutation-model"),
+                feature = "own-o0-typed-sequence-profile-model"
+            ))]
             Self::Mutation(p) => p.layout(shape),
         }
     }
     fn frame_bytes(&self) -> u32 {
         match self {
             Self::Ordinary(p) => p.frame_bytes(),
-            #[cfg(all(test, feature = "own-o0-typed-mutation-model"))]
+            #[cfg(any(
+                all(test, feature = "own-o0-typed-mutation-model"),
+                feature = "own-o0-typed-sequence-profile-model"
+            ))]
             Self::Mutation(p) => p.frame_bytes(),
         }
     }
     fn reserve_byte_target(&self, block: usize, op: usize) -> Option<u64> {
         match self {
             Self::Ordinary(p) => p.reserve_byte_target(block, op),
-            #[cfg(all(test, feature = "own-o0-typed-mutation-model"))]
+            #[cfg(any(
+                all(test, feature = "own-o0-typed-mutation-model"),
+                feature = "own-o0-typed-sequence-profile-model"
+            ))]
             Self::Mutation(p) => p.reserve_byte_target(block, op),
         }
     }
     fn read_byte_range(&self, block: usize, op: usize) -> Option<std::ops::Range<u64>> {
         match self {
             Self::Ordinary(p) => p.read_byte_range(block, op),
-            #[cfg(all(test, feature = "own-o0-typed-mutation-model"))]
+            #[cfg(any(
+                all(test, feature = "own-o0-typed-mutation-model"),
+                feature = "own-o0-typed-sequence-profile-model"
+            ))]
             Self::Mutation(p) => p.read_byte_range(block, op),
         }
     }
@@ -756,5 +774,8 @@ pub(crate) fn emit<'a, 'g>(
 #[cfg(feature = "own-o0-typed-vector-model")]
 pub(crate) mod linked;
 
-#[cfg(all(test, feature = "own-o0-typed-mutation-model"))]
+#[cfg(any(
+    all(test, feature = "own-o0-typed-mutation-model"),
+    feature = "own-o0-typed-sequence-profile-model"
+))]
 pub(crate) mod mutation;

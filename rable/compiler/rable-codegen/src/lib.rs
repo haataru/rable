@@ -1801,10 +1801,14 @@ mod typed_mutation_common;
     target_os = "linux",
     target_arch = "x86_64"
 ))]
-// The neutral one-frame comparator is staged before its own emitter caller.
+// The one-frame comparator is also used by the opted-in original profile.
 #[cfg_attr(
-    not(any(test, feature = "legacy-cranelift")),
-    allow(dead_code, reason = "one-frame own caller is not admitted yet")
+    not(any(
+        test,
+        feature = "legacy-cranelift",
+        feature = "own-o0-typed-sequence-profile-model"
+    )),
+    allow(dead_code, reason = "one-frame original profile model is not enabled")
 )]
 mod typed_mutation_compare;
 #[cfg(all(

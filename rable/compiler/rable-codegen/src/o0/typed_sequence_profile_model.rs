@@ -3,7 +3,7 @@
 use super::{
     experimental::OwnO0Error,
     experimental_effect::OwnO0EffectObjectRoute,
-    single_vector_caller::linked::Linked,
+    single_vector_caller::{linked::Linked, mutation::model_rows},
     typed_mutation_model::{
         OwnO0TypedMutationOutcome, compile_experimental_own_typed_mutation_linked,
     },
@@ -238,9 +238,27 @@ fn single_ordinary(
     )
 }
 
+fn single_mutation(
+    proof: &VerifiedSequenceModule,
+    route: Route,
+    selected: TypedMutationProfile,
+) -> Result<OwnO0OriginalTypedSequenceModelReport<'_>, OwnO0Error> {
+    let report = model_rows(proof, selected)?;
+    summarize(
+        proof,
+        route,
+        report.growth,
+        report
+            .rows
+            .iter()
+            .map(|(schedule, status)| (schedule.as_slice(), *status)),
+        &report.statuses,
+    )
+}
+
 /// Authenticate one original classification before any producer. Ordinary
-/// single, composed ordinary and composed mixed have exact linked model
-/// binders. The three single mutation routes remain explicitly unavailable;
+/// single, single Pop/Replace, composed ordinary and composed mixed have exact
+/// linked model binders. SingleMixed remains explicitly unavailable;
 /// never prepare a composed source/graph as a substitute for one frame.
 /// This cannot replace the original controlled native observation gate.
 pub fn validate_experimental_own_original_typed_sequence_model(
@@ -310,10 +328,12 @@ pub fn validate_experimental_own_original_typed_sequence_model(
                 report.checked_statuses(),
             )
         }
-        Route::SinglePop | Route::SingleReplace | Route::SingleMixed => {
-            Err(OwnO0Error::RouteRejected(format!(
-                "original {route:?} typed-sequence model unavailable"
-            )))
+        Route::SinglePop => single_mutation(proof, Route::SinglePop, TypedMutationProfile::Pop),
+        Route::SingleReplace => {
+            single_mutation(proof, Route::SingleReplace, TypedMutationProfile::Replace)
         }
+        Route::SingleMixed => Err(OwnO0Error::RouteRejected(format!(
+            "original {route:?} typed-sequence model unavailable"
+        ))),
     }
 }

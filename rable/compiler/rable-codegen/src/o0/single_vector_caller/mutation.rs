@@ -1,6 +1,10 @@
 //! Original one-frame Pop/Replace caller, not a composed adapter.
 //! Private model-only, never an executable admission or host launch.
 use super::{Lower, OriginalLayout, PRIVATE_WORDS, asm, err, linked, narrow, target};
+#[cfg(test)]
+use crate::o0::single_mutation_caller::with_caller;
+#[cfg(feature = "own-o0-typed-sequence-profile-model")]
+use crate::o0::{experimental::OwnO0Error, single_mutation_caller::with_selected_caller};
 use crate::{
     o0::{
         asm::{
@@ -13,7 +17,7 @@ use crate::{
             TYPED_TRUNCATE_TAIL_IMPORT, TYPED_TRUNCATE_TAIL_NAME, Word,
             typed_truncate_tail_signature,
         },
-        single_mutation_caller::{SingleMutationCaller, with_caller},
+        single_mutation_caller::SingleMutationCaller,
         typed_vector_retained::{FUEL, Retained},
         typed_vector_runtime_binding::{
             RuntimeCorrespondence, bind_fixed_runtime, bind_startup, bind_typed_tail_runtime,
@@ -24,7 +28,10 @@ use crate::{
         model_site,
     },
 };
-use object_reader::{Object, ObjectSection, ObjectSymbol, SymbolKind, read::elf::ElfFile64};
+
+#[cfg(test)]
+use object_reader::ObjectSection;
+use object_reader::{Object, ObjectSymbol, SymbolKind, read::elf::ElfFile64};
 use rable_logic::{
     ByteMutationExit, ByteSequenceExit, PreparedTypedMutationMachineLayout, TypedMachineRole,
     TypedMutationCallGuard as G, TypedMutationExitOperation as E, TypedMutationMachineSite as S,
@@ -472,6 +479,7 @@ struct Emitted {
     frame: TypedMutationFixtureFrame,
 }
 fn emit(caller: &SingleMutationCaller<'_, '_>) -> Result<Emitted> {
+    caller.check_inventory()?;
     let plan = caller.plan();
     let profile = match plan.profile() {
         Profile::Pop => model::TypedMutationProfile::Pop,
@@ -848,6 +856,15 @@ impl<'a, 'g> LinkedMutation<'a, 'g> {
         self.check()?;
         outcome
     }
+    fn finish(self) -> Result<()> {
+        self.check()?;
+        let closed = self.held.readback_and_close()?;
+        if closed.bytes != closed.readback {
+            return Err(err("mutation final held readback differs"));
+        }
+        Ok(())
+    }
+    #[cfg(test)]
     pub(crate) fn runtime_counts(&self) -> (usize, usize, usize, usize, u64, usize) {
         let f = self.facts;
         (
@@ -859,6 +876,7 @@ impl<'a, 'g> LinkedMutation<'a, 'g> {
             f.unwind_relocations,
         )
     }
+    #[cfg(test)]
     pub(crate) fn rejection_controls(&self) {
         let image = &self.held.bytes;
         let file = ElfFile64::<object_reader::Endianness>::parse(image).unwrap();
@@ -941,6 +959,7 @@ impl<'a, 'g> LinkedMutation<'a, 'g> {
 
 /// Select the genuine one-frame original layout once. No alternative producer,
 /// combined graph adapter, output file or generated host launch.
+#[cfg(test)]
 pub(crate) fn with_linked<T>(
     proof: &VerifiedSequenceModule,
     f: impl FnOnce(&PreparedTypedMutationMachineLayout<'_>, &LinkedMutation<'_, '_>) -> Result<T>,
@@ -948,11 +967,142 @@ pub(crate) fn with_linked<T>(
     with_caller(proof, |caller| {
         let linked = LinkedMutation::new(caller)?;
         let value = f(caller.plan(), &linked)?;
-        linked.check()?;
-        let closed = linked.held.readback_and_close()?;
-        if closed.bytes != closed.readback {
-            return Err(err("mutation final held readback differs"));
-        }
+        linked.finish()?;
         Ok(value)
     })
+}
+
+// Private model evidence only. Keep the actual full decoded observations and
+// exact incomplete diagnostics until the second same-image replay agrees;
+// only then reduce them to nonpublishable summary rows.
+#[cfg(feature = "own-o0-typed-sequence-profile-model")]
+type MutationEvidence = Vec<(Vec<A>, Result<TypedMutationObservation>)>;
+#[cfg(feature = "own-o0-typed-sequence-profile-model")]
+pub(in crate::o0) struct MutationRows {
+    pub(in crate::o0) growth: usize,
+    pub(in crate::o0) rows: Vec<(Vec<A>, Option<u64>)>,
+    pub(in crate::o0) statuses: BTreeSet<u8>,
+}
+#[cfg(feature = "own-o0-typed-sequence-profile-model")]
+fn replay(linked: &LinkedMutation<'_, '_>) -> std::result::Result<MutationEvidence, OwnO0Error> {
+    use crate::typed_mutation_compare::{
+        CompareFailure, compare_all, compare_case, is_exhausted_diagnostic,
+    };
+    let plan = linked.plan;
+    let k = plan.max_growth_responses();
+    let mut called = false;
+    let excess = vec![A::Available; k + 1];
+    if !matches!(
+        compare_case(plan, linked.descriptor(), &excess, |_| {
+            called = true;
+            Err("unexpected excessive callback".into())
+        }),
+        Err(CompareFailure::OutsideSchedule)
+    ) || called
+    {
+        return Err(OwnO0Error::ModelRejected(err(
+            "mutation excessive preflight did not reject before decode",
+        )));
+    }
+    let mut evidence = MutationEvidence::new();
+    let coverage = compare_all(plan, linked.descriptor(), |schedule| {
+        let actual = linked.observe(schedule);
+        evidence.push((schedule.to_vec(), actual.clone()));
+        actual
+    })
+    .map_err(|why| OwnO0Error::ModelRejected(why.to_string()))?;
+    // The original comparator admits a negative decoder result only for the
+    // independently established exact missing-response case. Check the
+    // callback inventory, including full-value and consumption evidence.
+    let mut seen = BTreeSet::new();
+    let mut complete = 0;
+    let mut incomplete = 0;
+    for (schedule, actual) in &evidence {
+        let mask = schedule.iter().fold(0usize, |n, &response| {
+            2 * n + usize::from(response == A::Available)
+        });
+        if schedule.len() > k || !seen.insert((schedule.len(), mask)) {
+            return Err(OwnO0Error::BindingRejected(err(
+                "mutation replay schedule inventory differs",
+            )));
+        }
+        if schedule.len() == k {
+            let Some(full) = coverage.full.iter().find(|f| f.schedule == *schedule) else {
+                return Err(OwnO0Error::BindingRejected(err(
+                    "mutation full proof history absent",
+                )));
+            };
+            let Ok(a) = actual else {
+                return Err(OwnO0Error::ModelRejected(err("mutation full row rejected")));
+            };
+            if a.elf.exit_arg != u64::from(full.status) || a.allocations_consumed != full.consumed {
+                return Err(OwnO0Error::BindingRejected(err(
+                    "mutation full actual/proof row differs",
+                )));
+            }
+        } else {
+            match actual {
+                Ok(_) => complete += 1,
+                Err(why) if is_exhausted_diagnostic(why) => incomplete += 1,
+                Err(_) => {
+                    return Err(OwnO0Error::ModelRejected(err(
+                        "mutation nonexhaustion rejection in replay",
+                    )));
+                }
+            }
+        }
+    }
+    if evidence.len() != (1usize << (k + 1)) - 1
+        || coverage.full.len() != 1usize << k
+        || (complete, incomplete) != (coverage.shorter_complete, coverage.shorter_incomplete)
+    {
+        return Err(OwnO0Error::BindingRejected(err(
+            "mutation exact complete/prefix coverage differs",
+        )));
+    }
+    Ok(evidence)
+}
+
+#[cfg(feature = "own-o0-typed-sequence-profile-model")]
+pub(in crate::o0) fn model_rows(
+    proof: &VerifiedSequenceModule,
+    selected: Profile,
+) -> std::result::Result<MutationRows, OwnO0Error> {
+    if !matches!(selected, Profile::Pop | Profile::Replace) {
+        return Err(OwnO0Error::RouteRejected(err(
+            "original SingleMixed model unavailable",
+        )));
+    }
+    // The enclosing original typed-sequence dispatch selected the stored-site
+    // route already; prepare only that plan. Separate preflight/binding/model
+    // diagnostics without retrying another producer.
+    with_selected_caller(proof, selected, |caller| {
+        let result = (|| {
+            let linked = LinkedMutation::new(caller).map_err(OwnO0Error::BindingRejected)?;
+            let evidence = replay(&linked)?;
+            if replay(&linked)? != evidence {
+                return Err(OwnO0Error::BindingRejected(err(
+                    "mutation exact same-held replay differs",
+                )));
+            }
+            let growth = linked.plan.max_growth_responses();
+            let statuses = evidence
+                .iter()
+                .filter(|(s, _)| s.len() == growth)
+                .filter_map(|(_, a)| a.as_ref().ok().map(|a| a.elf.exit))
+                .collect();
+            let rows = evidence
+                .into_iter()
+                .map(|(s, actual)| (s, actual.ok().map(|a| a.elf.exit_arg)))
+                .collect();
+            linked.finish().map_err(OwnO0Error::BindingRejected)?;
+            Ok(MutationRows {
+                growth,
+                rows,
+                statuses,
+            })
+        })();
+        Ok(result)
+    })
+    .map_err(OwnO0Error::RouteRejected)?
 }

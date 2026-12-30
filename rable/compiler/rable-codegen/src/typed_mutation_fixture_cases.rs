@@ -612,3 +612,25 @@ fn original_one_frame_own_mutation_examples_old_value_and_no_alternative_route_n
         assert!(!called);
     }
 }
+
+#[cfg(feature = "own-o0-typed-sequence-profile-model")]
+#[test]
+fn original_single_mutation_normal_summary_all_maximal_full_and_short_histories() {
+    use crate::{
+        OwnO0OriginalTypedSequenceRoute as R,
+        validate_experimental_own_original_typed_sequence_model as validate,
+    };
+    for (source, route, status) in [(POP, R::SinglePop, 73), (REPLACE, R::SingleReplace, 42)] {
+        let p = proof(source);
+        let report = validate(&p).unwrap();
+        assert_eq!(report.route(), route);
+        assert_eq!(report.max_growth_responses(), 3);
+        assert_eq!(report.history_counts(), (8, 3, 4));
+        assert_eq!(report.modeled_normal_status(), status);
+        assert_eq!(
+            report.checked_full_statuses(),
+            &BTreeSet::from([17, status])
+        );
+        report.check_proof_identity(&p, route).unwrap();
+    }
+}

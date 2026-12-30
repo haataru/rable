@@ -69,12 +69,7 @@ fn original_profile_model_compares_two_distinct_composed_sources_and_all_schedul
 fn original_profile_model_never_substitutes_composed_authority_for_single_frame() {
     let dormant=POP.replace("match vec_try_pop", "let dormant:bool=false; if dormant { let oversized:bool=vec_try_reserve(&mut codes,65); match vec_try_replace(&mut codes,0,9){ Option::<u8>::Some(prior)=>{}, Option::<u8>::None=>{}, } } else {} match vec_try_pop");
     assert_ne!(dormant, POP);
-    for (s, route) in [
-        (POP, R::SinglePop),
-        (REPLACE, R::SingleReplace),
-        (BOTH, R::SingleMixed),
-        (&dormant, R::SingleMixed),
-    ] {
+    for (s, route) in [(BOTH, R::SingleMixed), (&dormant, R::SingleMixed)] {
         let p = proof(s);
         assert_eq!(classify(&p).unwrap(), route);
         assert!(
@@ -155,4 +150,66 @@ fn original_profile_model_keeps_selected_single_machine_failure_without_retry() 
     assert!(
         matches!(validate(&p), Err(OwnO0Error::RouteRejected(e)) if e.starts_with("single typed machine preparation: "))
     );
+}
+
+#[test]
+fn original_profile_model_single_pop_replace_same_result_distinct_old_payload_and_source() {
+    // Replace the returned old code in the original nominal source so success
+    // agrees with Pop despite a different layout, mutation, and old payload.
+    let same_status = REPLACE.replace("137", "93");
+    for (s, route, status) in [
+        (POP, R::SinglePop, 93),
+        (REPLACE, R::SingleReplace, 137),
+        (&same_status, R::SingleReplace, 93),
+    ] {
+        let p = proof(s);
+        assert_eq!(classify(&p).unwrap(), route);
+        let report = validate(&p).unwrap();
+        assert_eq!(report.route(), route);
+        assert_eq!(report.max_growth_responses(), 1);
+        assert_eq!(report.history_counts(), (2, 0, 1));
+        assert_eq!(report.modeled_normal_status(), status);
+        assert_eq!(
+            report.checked_full_statuses(),
+            &BTreeSet::from([17, status])
+        );
+        report.check_proof_identity(&p, route).unwrap();
+        assert!(matches!(
+            report.check_proof_identity(&proof(s), route),
+            Err(OwnO0Error::BindingRejected(_))
+        ));
+        let other = if route == R::SinglePop {
+            R::SingleReplace
+        } else {
+            R::SinglePop
+        };
+        assert!(matches!(
+            report.check_proof_identity(&p, other),
+            Err(OwnO0Error::BindingRejected(_))
+        ));
+    }
+}
+
+#[test]
+fn original_profile_model_selected_single_mutation_graph_refuses_dynamic_sites_before_link() {
+    let pop = POP.replace(
+        "let ready:bool=vec_try_reserve(&mut codes,1);",
+        "let target:u64=1;let ready:bool=vec_try_reserve(&mut codes,target);",
+    );
+    let replace = REPLACE.replace(
+        "match vec_try_replace(&mut rows,0,next)",
+        "let index:u64=0;match vec_try_replace(&mut rows,index,next)",
+    );
+    assert_ne!(pop, POP);
+    assert_ne!(replace, REPLACE);
+    for (s, route, expected) in [
+        (&pop, R::SinglePop, "typed Pop byte graph: "),
+        (&replace, R::SingleReplace, "typed Replace byte graph: "),
+    ] {
+        let p = proof(s);
+        assert_eq!(classify(&p).unwrap(), route);
+        assert!(
+            matches!(validate(&p),Err(OwnO0Error::RouteRejected(e)) if e.starts_with(expected))
+        );
+    }
 }

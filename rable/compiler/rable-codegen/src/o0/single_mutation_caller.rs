@@ -1,7 +1,9 @@
 //! Private one-frame caller plan over the genuine sealed mutation layout.
 //! No composed frame, synthetic OwnerCall, code, relocation, runtime, native
 //! descriptor, execution or publication is constructed here.
-use crate::{typed_mutation_common::PRIMITIVES, typed_mutation_profile::typed_mutation_profile};
+use crate::typed_mutation_common::PRIMITIVES;
+#[cfg(test)]
+use crate::typed_mutation_profile::typed_mutation_profile;
 use rable_logic::{
     ByteMutationBlock, ByteMutationExit, ByteSequenceExit, ByteSequenceInstruction,
     PreparedTypedMutationMachineLayout, TypedMachineRole, TypedMachineSlot, TypedMutationCallSite,
@@ -77,18 +79,112 @@ impl<'a, 'g> SingleMutationCaller<'a, 'g> {
         self.plan
     }
 
+    // Recheck the retained source views before the actual emitter consumes
+    // them. This is the original source/site catalog, not emitter metadata.
+    #[cfg(feature = "own-o0-typed-mutation-model")]
+    pub(super) fn check_inventory(&self) -> R<()> {
+        let source = &self.plan.verified_module().module().functions[0];
+        if !std::ptr::eq(source, self.source)
+            || source.params.len() != Self::ARGUMENT_WORDS
+            || Self::RETURN_WORDS != 1
+            || self.roles.len() != source.locals.len()
+            || self.blocks.len() != source.blocks.len()
+        {
+            return Err(error("retained source inventory differs"));
+        }
+        for (i, role) in self.roles.iter().enumerate() {
+            if !std::ptr::eq(role.original, &source.locals[i])
+                || !std::ptr::eq(role.slot, &self.plan.slots()[i])
+            {
+                return Err(error("retained source role differs"));
+            }
+        }
+        let mut count = 0;
+        for (id, block) in self.blocks.iter().enumerate() {
+            if !std::ptr::eq(block.original, &source.blocks[id])
+                || !std::ptr::eq(block.byte, &self.plan.blocks()[id])
+                || block.emit != self.plan.schedule().contains(&id)
+                || Some(block.successors) != self.plan.successors(id)
+                || block.mutation != self.plan.mutation_exit(id)
+                || block.operations.len() != block.original.ops.len()
+            {
+                return Err(error("retained source block differs"));
+            }
+            for (op, operation) in block.operations.iter().enumerate() {
+                if !std::ptr::eq(operation.original, &block.original.ops[op])
+                    || !std::ptr::eq(operation.byte, &block.byte.instructions[op])
+                    || operation.reserve_target != self.plan.reserve_byte_target(id, op)
+                    || operation.read_range != self.plan.read_byte_range(id, op)
+                    || operation.tags.site
+                        != (Site::Instruction {
+                            block: narrow(id)?,
+                            op: narrow(op)?,
+                        })
+                {
+                    return Err(error("retained source instruction differs"));
+                }
+            }
+            for tags in block
+                .operations
+                .iter()
+                .map(|op| &op.tags)
+                .chain(block.exit_tags.iter())
+            {
+                for marker in &tags.markers {
+                    if !self
+                        .plan
+                        .marker(tags.site, marker.outcome)
+                        .is_some_and(|m| std::ptr::eq(m, *marker))
+                    {
+                        return Err(error("retained source marker differs"));
+                    }
+                }
+                for (ordinal, call) in tags.calls.iter().enumerate() {
+                    let actual = self
+                        .plan
+                        .call_sites(tags.site)
+                        .get(ordinal)
+                        .ok_or_else(|| error("retained source primitive absent"))?;
+                    if !std::ptr::eq(actual, call.original)
+                        || !PRIMITIVES.iter().any(|&(p, name, argc)| {
+                            p == actual.primitive && name == call.symbol && argc == call.argc
+                        })
+                    {
+                        return Err(error("retained source primitive differs"));
+                    }
+                }
+                count += tags.markers.len() + tags.calls.len();
+            }
+        }
+        if count != self.plan.tag_bound() {
+            return Err(error("retained source tag extent differs"));
+        }
+        Ok(())
+    }
+
     // Closed zero-argument entry, one canonical u8 result in the private
     // word ABI. Do not invent a parameter or an owner-return carrier.
     pub(super) const ARGUMENT_WORDS: usize = 0;
     pub(super) const RETURN_WORDS: usize = 1;
 
+    #[cfg(test)]
     pub(super) fn from_exact(
         proof: &'a VerifiedSequenceModule,
         plan: &'a PreparedTypedMutationMachineLayout<'g>,
     ) -> R<Self> {
+        let selected =
+            typed_mutation_profile(proof)?.ok_or_else(|| error("no original mutation profile"))?;
+        Self::from_selected(proof, plan, selected)
+    }
+
+    fn from_selected(
+        proof: &'a VerifiedSequenceModule,
+        plan: &'a PreparedTypedMutationMachineLayout<'g>,
+        selected: Profile,
+    ) -> R<Self> {
         let module = proof.module();
         if !std::ptr::eq(proof, plan.verified_module())
-            || typed_mutation_profile(proof)? != Some(plan.profile())
+            || selected != plan.profile()
             || module.functions.len() != 1
             || module.entry != 0
             || plan.capacity_limit() != 64
@@ -340,31 +436,50 @@ fn collect_tags<'a>(
 
 /// Build exactly one original sealed layout after the original stored-site
 /// classifier chooses the family. No retry or alternative classifier.
+#[cfg(test)]
 pub(super) fn with_caller<T>(
     proof: &VerifiedSequenceModule,
     f: impl FnOnce(&SingleMutationCaller<'_, '_>) -> R<T>,
 ) -> R<T> {
-    match typed_mutation_profile(proof)?.ok_or_else(|| error("no original mutation profile"))? {
+    let selected =
+        typed_mutation_profile(proof)?.ok_or_else(|| error("no original mutation profile"))?;
+    with_selected_caller(proof, selected, f)
+}
+
+// The normal dispatcher has already selected the original stored-site route.
+// This private helper prepares exactly that family once; no alternative.
+pub(super) fn with_selected_caller<T>(
+    proof: &VerifiedSequenceModule,
+    selected: Profile,
+    f: impl FnOnce(&SingleMutationCaller<'_, '_>) -> R<T>,
+) -> R<T> {
+    match selected {
         Profile::Pop => {
             let graph = prepare_byte_pop_graph(proof)
                 .map_err(|e| format!("typed Pop byte graph: {e:?}"))?;
             let layout = prepare_typed_pop_machine_layout(&graph)
                 .map_err(|e| format!("typed Pop machine preparation: {e:?}"))?;
-            f(&SingleMutationCaller::from_exact(proof, &layout)?)
+            f(&SingleMutationCaller::from_selected(
+                proof, &layout, selected,
+            )?)
         }
         Profile::Replace => {
             let graph = prepare_byte_replace_graph(proof)
                 .map_err(|e| format!("typed Replace byte graph: {e:?}"))?;
             let layout = prepare_typed_replace_machine_layout(&graph)
                 .map_err(|e| format!("typed Replace machine preparation: {e:?}"))?;
-            f(&SingleMutationCaller::from_exact(proof, &layout)?)
+            f(&SingleMutationCaller::from_selected(
+                proof, &layout, selected,
+            )?)
         }
         Profile::Mixed => {
             let graph = prepare_byte_mixed_graph(proof)
                 .map_err(|e| format!("typed Mixed byte graph: {e:?}"))?;
             let layout = prepare_typed_mixed_machine_layout(&graph)
                 .map_err(|e| format!("typed Mixed machine preparation: {e:?}"))?;
-            f(&SingleMutationCaller::from_exact(proof, &layout)?)
+            f(&SingleMutationCaller::from_selected(
+                proof, &layout, selected,
+            )?)
         }
     }
 }
