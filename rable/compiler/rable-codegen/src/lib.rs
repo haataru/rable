@@ -139,6 +139,15 @@ pub use o0::implicit_stream_loop_link::{
     validate_experimental_own_scalar_stream,
 };
 #[cfg(all(
+    feature = "own-o0-legacy-map-model",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::legacy_heap_map_model::{
+    OwnO0LegacyHeapMapHistory, OwnO0LegacyHeapMapModelReport,
+    validate_experimental_own_legacy_heap_map,
+};
+#[cfg(all(
     feature = "own-o0-line-model",
     target_os = "linux",
     target_arch = "x86_64"
@@ -283,6 +292,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
             feature = "own-o0-scalar-stream-model",
             feature = "own-o0-file-buffer-model",
             feature = "own-o0-typed-vector-model",
+            feature = "own-o0-legacy-map-model",
             feature = "own-o0-typed-heap-map-model",
             feature = "own-o0-typed-heap-set-model"
         )
@@ -312,6 +322,7 @@ use native_link::link_file_prefix_parts;
             feature = "own-o0-stream-report-model",
             feature = "own-o0-file-buffer-model",
             feature = "own-o0-typed-vector-model",
+            feature = "own-o0-legacy-map-model",
             feature = "own-o0-typed-heap-map-model",
             feature = "own-o0-typed-heap-set-model"
         ),
@@ -1763,6 +1774,23 @@ pub use typed_mutation_fixture::{
     MixedMutationArtifactReport, TypedMutationArtifactReport, build_mixed_mutation_elf,
     build_typed_mutation_elf, typed_mutation_profile,
 };
+#[cfg(all(
+    any(
+        test,
+        feature = "legacy-cranelift",
+        feature = "own-o0-legacy-map-seams"
+    ),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+#[cfg_attr(
+    not(any(test, feature = "legacy-cranelift")),
+    allow(
+        dead_code,
+        reason = "neutral legacy Map seam staged before its own caller"
+    )
+)]
+mod heap_map_compare;
 #[cfg(all(
     any(test, feature = "legacy-cranelift"),
     target_os = "linux",

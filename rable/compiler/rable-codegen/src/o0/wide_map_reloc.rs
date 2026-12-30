@@ -4,7 +4,11 @@
 //! linkage, public selection or execution.
 use super::asm::wide_map::{RuntimeSelection, Stores};
 use super::heap_associative_reloc::runtime;
-#[cfg(any(test, feature = "own-o0-typed-heap-map-model"))]
+#[cfg(any(
+    test,
+    feature = "own-o0-typed-heap-map-model",
+    feature = "own-o0-legacy-map-model"
+))]
 use super::heap_associative_reloc::{RuntimeMarker, bind_fixed_heap_caller};
 use super::reloc_object::{
     CallSite, Definition, Flavor, Import, RelocObject, RelocText, Signature, Word,
@@ -241,12 +245,20 @@ impl<'p> WideMapObject<'p> {
             &["rable_main"].into(),
         )
     }
-    #[cfg(any(test, feature = "own-o0-typed-heap-map-model"))]
+    #[cfg(any(
+        test,
+        feature = "own-o0-typed-heap-map-model",
+        feature = "own-o0-legacy-map-model"
+    ))]
     pub(super) fn validate_fixed_runtime(&self, bytes: &[u8]) -> R<()> {
         self.check(self.proof)?;
         crate::buffer_link::validate_tier_heap_runtime(bytes, self.runtime().tier)
     }
-    #[cfg(any(test, feature = "own-o0-typed-heap-map-model"))]
+    #[cfg(any(
+        test,
+        feature = "own-o0-typed-heap-map-model",
+        feature = "own-o0-legacy-map-model"
+    ))]
     pub(super) fn bind_linked_image(&self, image: &[u8]) -> R<&HeapMapPlan> {
         self.check(self.proof)?;
         bind_fixed_heap_caller(

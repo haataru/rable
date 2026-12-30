@@ -277,6 +277,7 @@ impl<'p> HeapAssociativeObject<'p> {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[cfg(any(
     test,
+    feature = "own-o0-legacy-map-model",
     feature = "own-o0-typed-heap-map-model",
     feature = "own-o0-typed-heap-set-model"
 ))]
@@ -286,6 +287,7 @@ pub(super) enum RuntimeMarker {
 }
 #[cfg(any(
     test,
+    feature = "own-o0-legacy-map-model",
     feature = "own-o0-typed-heap-map-model",
     feature = "own-o0-typed-heap-set-model"
 ))]

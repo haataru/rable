@@ -19,6 +19,8 @@ own-o0-resource-model = ["own-o0-typed-vector-model"]
 own-o0-scoped-loan-model = ["own-o0-typed-vector-model"]
 own-o0-typed-mutation-model = ["own-o0-typed-vector-model"]
 own-o0-typed-heap-map-model = ["own-o0-effects-experimental"]
+own-o0-legacy-map-seams = ["own-o0-effects-experimental"]
+own-o0-legacy-map-model = ["own-o0-legacy-map-seams"]
 own-o0-typed-heap-set-model = ["own-o0-effects-experimental"]
 own-o0-typed-text-model = ["own-o0-typed-vector-model"]
 own-o0-typed-append-model = ["own-o0-typed-text-model"]
@@ -165,3 +167,7 @@ required-features = ["legacy-cranelift"]
 [[test]]
 name = "utf8_window_model"
 required-features = ["legacy-cranelift"]
+
+[[test]]
+name = "own_o0_legacy_heap_map_model"
+required-features = ["own-o0-legacy-map-model"]
