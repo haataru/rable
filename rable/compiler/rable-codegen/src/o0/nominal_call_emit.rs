@@ -285,6 +285,95 @@ struct FrameEmission {
     branches: BTreeMap<usize, StageFact>,
     returns: BTreeMap<usize, ReturnFact>,
 }
+#[derive(Clone, Copy)]
+enum PacketMode {
+    Narrow,
+    #[cfg(all(test, feature = "own-o0-nominal-call-wide-private"))]
+    Wide,
+}
+impl PacketMode {
+    fn cap(self) -> usize {
+        match self {
+            Self::Narrow => 13,
+            #[cfg(all(test, feature = "own-o0-nominal-call-wide-private"))]
+            Self::Wide => 32,
+        }
+    }
+}
+
+struct Transport<'a, 'p> {
+    catalog: &'a NominalCatalog<'p>,
+    mode: PacketMode,
+    #[cfg(all(test, feature = "own-o0-nominal-call-wide-private"))]
+    wide: Option<crate::o0::asm::stack_copy::NominalStack32<'a, 'p>>,
+}
+impl<'a, 'p> Transport<'a, 'p> {
+    fn new(
+        catalog: &'a NominalCatalog<'p>,
+        proof: &VerifiedProgram,
+        mode: PacketMode,
+    ) -> Result<Self, String> {
+        catalog.check(proof)?;
+        Ok(Self {
+            catalog,
+            mode,
+            #[cfg(all(test, feature = "own-o0-nominal-call-wide-private"))]
+            wide: match mode {
+                PacketMode::Narrow => None,
+                PacketMode::Wide => Some(crate::o0::asm::stack_copy::NominalStack32::new(
+                    catalog, proof,
+                )?),
+            },
+        })
+    }
+
+    fn spill(
+        &self,
+        a: &mut Assembler,
+        id: usize,
+        n: usize,
+    ) -> Result<crate::o0::asm::stack_copy::StackIngressCapture, String> {
+        let f = self.catalog.frame(id);
+        #[cfg(all(test, feature = "own-o0-nominal-call-wide-private"))]
+        if let Some(wide) = &self.wide {
+            return wide.spill(a, id, f, n);
+        }
+        let l = Ingress::from_frame(f)?.lane(n)?;
+        a.spill_stack_formal(f, l.formal, l.projection, n)
+    }
+
+    fn install(
+        &self,
+        a: &mut Assembler,
+        frame: &CopyCallFrame<'p>,
+        callee_frame: &CopyCallFrame<'p>,
+        actual: &CallSite<'p>,
+        ordinal: usize,
+        n: usize,
+    ) -> Result<(), String> {
+        let site = self
+            .catalog
+            .sites()
+            .get(ordinal)
+            .ok_or_else(|| err("nominal transport exact site"))?;
+        let caller = self.catalog.frame(site.caller);
+        let callee = self.catalog.frame(site.callee);
+        if !std::ptr::eq(frame, caller)
+            || !std::ptr::eq(callee_frame, callee)
+            || !std::ptr::eq(actual, site)
+        {
+            return Err(err("nominal transport detached original frame/site"));
+        }
+        #[cfg(all(test, feature = "own-o0-nominal-call-wide-private"))]
+        if let Some(wide) = &self.wide {
+            wide.install(a, caller, callee, site, ordinal, n)?;
+            return Ok(());
+        }
+        a.install_copy_stack_word(caller, callee, site, n)?;
+        Ok(())
+    }
+}
+
 struct EmitBody<'a, 'p> {
     a: Assembler,
     b: &'a BodyPlan<'p>,
@@ -292,7 +381,7 @@ struct EmitBody<'a, 'p> {
     trap: Option<Label>,
     local_writes: BTreeMap<usize, i32>,
 }
-impl EmitBody<'_, '_> {
+impl<'p> EmitBody<'_, 'p> {
     fn trap_label(&mut self) -> Result<Label, String> {
         if let Some(l) = self.trap {
             Ok(l)
@@ -409,13 +498,14 @@ impl EmitBody<'_, '_> {
     fn call(
         &mut self,
         ordinal: usize,
-        site: &CallSite<'_>,
-        callee: &CopyCallFrame<'_>,
-        values: &[ValuePlan<'_>],
+        site: &CallSite<'p>,
+        callee: &CopyCallFrame<'p>,
+        values: &[ValuePlan<'p>],
+        transport: &Transport<'_, 'p>,
     ) -> Result<CallFact, String> {
         let packet = Packet::from_site(self.f, callee, site)?;
-        if packet.wire_words > 13 || site.arguments.len() != values.len() {
-            return Err(err("nominal first direct call <=13"));
+        if packet.wire_words > transport.mode.cap() || site.arguments.len() != values.len() {
+            return Err(err("nominal exact direct call envelope"));
         }
         let mut arguments = vec![];
         for (v, arg) in values.iter().zip(&site.arguments) {
@@ -432,7 +522,7 @@ impl EmitBody<'_, '_> {
             self.a.stage_hidden_address(self.f, h)?;
         }
         for n in &packet.stack_install {
-            self.a.install_copy_stack_word(self.f, callee, site, *n)?;
+            transport.install(&mut self.a, self.f, callee, site, ordinal, *n)?;
         }
         for n in &packet.register_install {
             self.a
@@ -472,18 +562,19 @@ impl EmitBody<'_, '_> {
         })
     }
 }
-fn emit_body(
+fn emit_body<'p>(
     id: usize,
-    b: &BodyPlan<'_>,
-    catalog: &NominalCatalog<'_>,
+    b: &BodyPlan<'p>,
+    transport: &Transport<'_, 'p>,
 ) -> Result<FrameEmission, String> {
+    let catalog = transport.catalog;
     let f = catalog.frame(id);
     if !std::ptr::eq(b.source, f.source()) {
         return Err(err("nominal body original source"));
     }
     let ingress = Ingress::from_frame(f)?;
-    if ingress.register_ordinals.len() + ingress.stack_ordinals.len() > 13 {
-        return Err(err("nominal first ingress <=13"));
+    if ingress.register_ordinals.len() + ingress.stack_ordinals.len() > transport.mode.cap() {
+        return Err(err("nominal exact ingress envelope"));
     }
     let mut a = Assembler::new();
     let labels = (0..b.blocks.len())
@@ -504,7 +595,7 @@ fn emit_body(
     }
     for &n in &ingress.stack_ordinals {
         let l = ingress.lane(n)?;
-        let c = a.spill_stack_formal(f, l.formal, l.projection, n)?;
+        let c = transport.spill(&mut a, id, n)?;
         local_writes.insert(c.store, l.home.displacement());
     }
     let ingress_end = a.position();
@@ -552,7 +643,13 @@ fn emit_body(
                     }
                     calls.insert(
                         (block, *i),
-                        e.call(ordinal, site, catalog.frame(site.callee), arguments)?,
+                        e.call(
+                            ordinal,
+                            site,
+                            catalog.frame(site.callee),
+                            arguments,
+                            transport,
+                        )?,
                     );
                 }
             }
@@ -668,6 +765,7 @@ fn kind(k: WordKind) -> O0WordKind {
 }
 struct Candidate<'p> {
     proof: &'p VerifiedProgram,
+    mode: PacketMode,
     catalog: NominalCatalog<'p>,
     bodies: Vec<BodyPlan<'p>>,
     frames: Vec<FrameEmission>,
@@ -677,6 +775,9 @@ struct Candidate<'p> {
 }
 impl<'p> Candidate<'p> {
     fn new(proof: &'p VerifiedProgram) -> Result<Self, String> {
+        Self::new_mode(proof, PacketMode::Narrow)
+    }
+    fn new_mode(proof: &'p VerifiedProgram, mode: PacketMode) -> Result<Self, String> {
         let bodies = proof
             .program()
             .functions
@@ -692,9 +793,9 @@ impl<'p> Candidate<'p> {
             })
             .collect::<Result<Vec<_>, _>>()?;
         let catalog = NominalCatalog::new_with_scratch(proof, &scratch)?;
-        catalog.check(proof)?;
+        let transport = Transport::new(&catalog, proof, mode)?;
         let frames = (0..bodies.len())
-            .map(|id| emit_body(id, &bodies[id], &catalog))
+            .map(|id| emit_body(id, &bodies[id], &transport))
             .collect::<Result<Vec<_>, _>>()?;
         let (raw, ranges, _) = link_functions(
             frames.iter().map(|f| f.function.clone()).collect(),
@@ -706,6 +807,7 @@ impl<'p> Candidate<'p> {
         let image = image(&text)?;
         Ok(Self {
             proof,
+            mode,
             catalog,
             bodies,
             frames,
@@ -718,7 +820,7 @@ impl<'p> Candidate<'p> {
         if !std::ptr::eq(proof, self.proof) || image(&self.text)? != self.image {
             return Err(err("nominal detached proof/image"));
         }
-        self.catalog.check(proof)?;
+        let _transport = Transport::new(&self.catalog, proof, self.mode)?;
         let mut frames = vec![];
         let mut sites = vec![];
         for r in &self.ranges {
@@ -744,7 +846,7 @@ impl<'p> Candidate<'p> {
             for call in b.calls.values() {
                 let s = &self.catalog.sites()[call.ordinal];
                 let packet = Packet::from_site(f, self.catalog.frame(s.callee), s)?;
-                if s.caller != id || packet.wire_words > 13 {
+                if s.caller != id || packet.wire_words > self.mode.cap() {
                     return Err(err("nominal exact linked site source"));
                 }
                 let mut stage = vec![];
@@ -1448,4 +1550,164 @@ fn exact_nominal_direct_call_machine_consumes_real_returned_payload_no_launch() 
         (-12345i64) as u64
     );
     assert_ne!(c.image, c2.image);
+}
+
+#[cfg(all(test, feature = "own-o0-nominal-call-wide-private"))]
+mod wide_tests {
+    use super::*;
+    fn source(words: usize, signed: i16) -> String {
+        // Hidden result + M + N + padding scalars + last M = 10 + padding.
+        let mut extra_formals = String::new();
+        let mut extra_values = String::new();
+        for n in 0..words - 10 {
+            extra_formals.push_str(&format!(",p{n}:u64"));
+            extra_values.push_str(&format!(",{}", n + 100));
+        }
+        format!(
+            r#"
+enum M {{ Empty, Signed(i16), Flag(bool) }}
+enum N {{ Empty, Signed(i16), Flag(bool) }}
+#[verified] #[total] fn echo(a:M,b:N{extra_formals},last:M)->M ensures{{result==old(last)}}{{return last;}}
+#[verified] #[total] fn main()->i16 ensures{{result=={signed}}}{{
+    let h:M=M::Flag(false);let p:N=N::Flag(true);let t:M=M::Signed({signed});
+    let v:M=echo(h,p{extra_values},t);
+    match v {{ M::Signed(x) => {{return x;}}, M::Empty => {{return 0;}}, M::Flag(b) => {{return 1;}} }}
+}}
+"#
+        )
+    }
+
+    #[test]
+    fn exact_original_wide_nominal_call_14_and_32_full_cpu_chronology_no_launch() {
+        for (width, signed) in [(14, -32768i16), (32, -12345i16)] {
+            let src = source(width, signed);
+            let p = proof(&src);
+            let c = Candidate::new_mode(&p, PacketMode::Wide).unwrap();
+            let mut plan = c.geometry(&p).unwrap();
+            let (v, expected, traffic) = required(&c, &mut plan).unwrap();
+            let actual = compare(&c.image, &plan, v, &expected, &traffic).unwrap();
+            assert_eq!(actual.ordinary.elf.exit_arg, signed as i64 as u64);
+            assert_eq!(actual.stack_words.len(), (width - 6) * 2);
+            let (send, recv) = actual.stack_words.split_at(width - 6);
+            for (i, (a, b)) in send.iter().zip(recv).enumerate() {
+                assert_eq!((a.ordinal, b.ordinal), (i + 6, i + 6));
+                assert!(!a.ingress && b.ingress);
+                assert_eq!(a.word, b.word);
+            }
+            assert_eq!(
+                send[send.len() - 3..]
+                    .iter()
+                    .map(|w| w.word)
+                    .collect::<Vec<_>>(),
+                [1, signed as i64 as u64, 0]
+            );
+            assert_eq!(
+                actual
+                    .ordinary
+                    .events
+                    .iter()
+                    .filter(|e| matches!(e, Actual::HiddenStore { .. }))
+                    .count(),
+                3
+            );
+            let call = &c.catalog.source_model().calls()[0];
+            assert_eq!(call.arguments[0].words, [2, 0, 0]);
+            assert_eq!(call.arguments[1].words, [2, 0, 1]);
+            assert_ne!(call.arguments[0].ty, call.arguments[1].ty);
+            assert_eq!(call.result.words, [1, signed as i64 as u64, 0]);
+            assert!(c.geometry(&proof(&src)).is_err());
+            // The normal <=13 route still rejects precisely these original
+            // wider source graphs, never silently selecting the wide profile.
+            assert!(normal_model::model_experimental_own_o0_nominal_call(&p).is_err());
+        }
+        let p = proof(SOURCE);
+        assert!(Candidate::new_mode(&p, PacketMode::Wide).is_err());
+        assert!(normal_model::model_experimental_own_o0_nominal_call(&p).is_ok());
+        // Original stored wide call in an unreachable branch, but the
+        // actual completed source chronology only crosses a narrow boundary.
+        let dead=source(14,-12345)
+            .replace("#[verified] #[total] fn main()", "#[verified] #[total] fn small(x:M)->M ensures{result==old(x)}{return x;} #[verified] #[total] fn main()")
+            .replace("let v:M=echo(h,p,100,101,102,103,t);", "if false {let unused:M=echo(h,p,100,101,102,103,t);} let v:M=small(t);");
+        let p_dead = proof(&dead);
+        let source_only=crate::o0::ordinary_nominal_source_model::model_experimental_own_o0_nominal_call_source(&p_dead).unwrap();
+        assert_eq!(source_only.calls().len(), 1);
+        assert!(
+            p_dead
+                .program()
+                .functions
+                .iter()
+                .flat_map(|f| &f.blocks)
+                .flat_map(|b| &b.statements)
+                .any(|s| matches!(s, Statement::Call {function,..} if function=="echo"))
+        );
+        assert!(Candidate::new_mode(&p_dead, PacketMode::Wide).is_err());
+        let src = source(33, -12345);
+        let diagnostics = rable_mir::lower(&rable_syntax::parse(&src).unwrap()).unwrap_err();
+        assert!(
+            diagnostics
+                .iter()
+                .any(|d| d.message.contains("exceeds 32 flattened ABI words")),
+            "{diagnostics:?}"
+        );
+    }
+
+    #[test]
+    fn exact_original_wide_nominal_rejects_same_result_outgoing_and_ingress_substitution() {
+        let p = proof(&source(32, -12345));
+        let c = Candidate::new_mode(&p, PacketMode::Wide).unwrap();
+        let mut plan = c.geometry(&p).unwrap();
+        let (v, expected, traffic) = required(&c, &mut plan).unwrap();
+        compare(&c.image, &plan, v, &expected, &traffic).unwrap();
+        let site = c
+            .catalog
+            .sites()
+            .iter()
+            .find(|s| s.wire_words == 32)
+            .unwrap();
+        let call = &c.frames[site.caller].calls[&(site.block, site.statement)];
+        let caller_range = c
+            .ranges
+            .iter()
+            .find(|r| r.function.index() == site.caller)
+            .unwrap();
+        let callee_range = c
+            .ranges
+            .iter()
+            .find(|r| r.function.index() == site.callee)
+            .unwrap();
+        let ordinal = 28;
+        let old_stage = c
+            .catalog
+            .frame(site.caller)
+            .staging(ordinal)
+            .unwrap()
+            .displacement();
+        let prev_stage = c
+            .catalog
+            .frame(site.caller)
+            .staging(ordinal - 1)
+            .unwrap()
+            .displacement();
+        let out_at = 193 + caller_range.start + call.opcode - 42 - 14 * (32 - ordinal);
+        let in_at =
+            193 + callee_range.start + c.frames[site.callee].ingress_end - 14 * (32 - ordinal);
+        // Verify exact opcode/displacement first. Both words are ignored pad
+        // scalar parameters, but independently observed source traffic differs.
+        assert_eq!(&c.image[out_at..out_at + 3], &[0x48, 0x8b, 0x85]);
+        assert_eq!(&c.image[out_at + 3..out_at + 7], &old_stage.to_le_bytes());
+        assert_eq!(&c.image[in_at..in_at + 3], &[0x48, 0x8b, 0x85]);
+        let old_offset = 16 + 8 * (ordinal - 6) as i32;
+        assert_eq!(&c.image[in_at + 3..in_at + 7], &old_offset.to_le_bytes());
+        for (at, replacement) in [(out_at, prev_stage), (in_at, old_offset - 8)] {
+            let mut changed = c.image.clone();
+            changed[at + 3..at + 7].copy_from_slice(&replacement.to_le_bytes());
+            assert_eq!(
+                rable_semantics::model_linux_elf(&changed, FUEL)
+                    .unwrap()
+                    .exit_arg,
+                v
+            );
+            assert!(compare(&changed, &plan, v, &expected, &traffic).is_err());
+        }
+    }
 }

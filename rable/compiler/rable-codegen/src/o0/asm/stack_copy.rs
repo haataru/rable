@@ -366,3 +366,133 @@ impl<'a, 'p> OrdinaryStack32<'a, 'p> {
         a.install_copy_stack_word_limit(caller, callee, original, ordinal, Self::CAP)
     }
 }
+
+/// Separate private nominal capability. It cannot be made from an ordinary
+/// aggregate plan, a raw word count or an arbitrary stack address.
+#[cfg(all(test, feature = "own-o0-nominal-call-wide-private"))]
+pub(in crate::o0) struct NominalStack32<'a, 'p> {
+    catalog: &'a crate::o0::copy_call_abi::nominal_abi_catalog::NominalCatalog<'p>,
+}
+#[cfg(all(test, feature = "own-o0-nominal-call-wide-private"))]
+impl<'a, 'p> NominalStack32<'a, 'p> {
+    const CAP: usize = 32;
+
+    pub(in crate::o0) fn new(
+        catalog: &'a crate::o0::copy_call_abi::nominal_abi_catalog::NominalCatalog<'p>,
+        proof: &rable_logic::VerifiedProgram,
+    ) -> R<Self> {
+        catalog.check(proof)?;
+        // Compare independent original legacy flattened ABI words against
+        // actual exact own source-derived ingress geometry, including the
+        // hidden result pointer. Test/private feature only.
+        for (id, original) in proof.program().functions.iter().enumerate() {
+            let frame = catalog.frame(id);
+            let ingress = Ingress::from_frame(frame)?;
+            let n = ingress.register_ordinals.len() + ingress.stack_ordinals.len();
+            if !std::ptr::eq(original, frame.source())
+                || n != crate::signature_words(original)?
+                || n > Self::CAP
+            {
+                return Err(err("nominal stack32 original signature/ingress cap"));
+            }
+        }
+        let capability = Self { catalog };
+        for index in 0..catalog.sites().len() {
+            capability.packet(index)?;
+        }
+        // A merely stored/dead wide site does not select this profile.
+        let mut wide = false;
+        for call in catalog.source_model().calls() {
+            let site = catalog
+                .sites()
+                .iter()
+                .position(|s| {
+                    (s.caller, s.callee, s.block, s.statement)
+                        == (call.caller, call.callee, call.block, call.statement)
+                })
+                .ok_or_else(|| err("nominal stack32 source call site"))?;
+            let nominal =
+                call.arguments.iter().any(|a| {
+                    matches!(a.ty, rable_mir::Ty::Enum { .. } | rable_mir::Ty::Sum { .. })
+                }) || matches!(
+                    call.result.ty,
+                    rable_mir::Ty::Enum { .. } | rable_mir::Ty::Sum { .. }
+                );
+            wide |= nominal && capability.packet(site)?.wire_words > 13;
+        }
+        if !wide {
+            return Err(err(
+                "nominal stack32 requires actually executed wide original site",
+            ));
+        }
+        Ok(capability)
+    }
+
+    fn packet(&self, index: usize) -> R<Packet<'p>> {
+        let s = self
+            .catalog
+            .sites()
+            .get(index)
+            .ok_or_else(|| err("nominal stack32 exact source site"))?;
+        let caller = self.catalog.frame(s.caller);
+        let callee = self.catalog.frame(s.callee);
+        let p = Packet::from_site(caller, callee, s)?;
+        let original = caller
+            .source()
+            .blocks
+            .get(s.block)
+            .and_then(|b| b.statements.get(s.statement))
+            .ok_or_else(|| err("nominal stack32 original source call"))?;
+        if !std::ptr::eq(p.source, original)
+            || p.wire_words > Self::CAP
+            || p.wire_words != crate::signature_words(callee.source())?
+            || !p
+                .register_install
+                .iter()
+                .copied()
+                .eq(0..p.wire_words.min(6))
+        {
+            return Err(err("nominal stack32 original source/register cap"));
+        }
+        Ok(p)
+    }
+
+    pub(in crate::o0) fn spill(
+        &self,
+        a: &mut Assembler,
+        id: usize,
+        frame: &CopyCallFrame<'p>,
+        ordinal: usize,
+    ) -> R<StackIngressCapture> {
+        let original = self.catalog.frame(id);
+        if !std::ptr::eq(original, frame) {
+            return Err(err("nominal stack32 detached ingress frame"));
+        }
+        let ingress = Ingress::from_frame(original)?;
+        let lane = ingress.lane(ordinal)?;
+        a.spill_stack_formal_limit(original, lane.formal, lane.projection, ordinal, Self::CAP)
+    }
+
+    pub(in crate::o0) fn install(
+        &self,
+        a: &mut Assembler,
+        frame: &CopyCallFrame<'p>,
+        callee: &CopyCallFrame<'p>,
+        site: &CallSite<'p>,
+        index: usize,
+        ordinal: usize,
+    ) -> R<StackInstallCapture> {
+        let original = self
+            .catalog
+            .sites()
+            .get(index)
+            .ok_or_else(|| err("nominal stack32 exact install site"))?;
+        let c = self.catalog.frame(original.caller);
+        let d = self.catalog.frame(original.callee);
+        if !std::ptr::eq(original, site) || !std::ptr::eq(c, frame) || !std::ptr::eq(d, callee) {
+            return Err(err("nominal stack32 detached install source/frame"));
+        }
+        self.packet(index)?;
+        a.install_copy_stack_word_limit(c, d, original, ordinal, Self::CAP)
+    }
+}

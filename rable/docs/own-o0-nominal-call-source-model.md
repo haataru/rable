@@ -111,3 +111,12 @@ route selection, native authority or fallback are exposed. The existing source
 model remains the broader source-only diagnostic, not machine readiness;
 nested aggregate payloads, record/array locals, ranked loops, and larger
 packets are not admitted by this machine-model API.
+
+
+The separate test-only `own-o0-nominal-call-wide-private` capability
+requires an actually reached original nominal call wider than 13 words.
+It independently compares original legacy signature width with own source
+packet geometry, including the hidden result pointer, and preserves the 32
+word ceiling. Actual incoming/outgoing stack words and source/CPU chronology
+are observed on the same held emitted image. The normal opt-in model remains
+unchanged at 13 words; the private wider check creates no normal/public route.
