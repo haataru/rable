@@ -31,6 +31,8 @@ own-o0-typed-text-model = ["own-o0-typed-vector-model"]
 own-o0-typed-append-model = ["own-o0-typed-text-model"]
 own-o0-original-byte-model = ["own-o0-scalar-stream-model", "own-o0-typed-append-model"]
 own-o0-original-byte-replay = ["own-o0-original-byte-model"]
+# Private fixture-only non-executing Build publication metadata rehearsal.
+own-o0-original-byte-publication-metadata = ["own-o0-original-byte-replay"]
 
 [dependencies]
 rable-mir = { path = "../rable-mir" }

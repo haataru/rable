@@ -363,3 +363,7 @@ fn original_byte_sealed_replay_rejects_detached_proof_report_equal_result_image_
     a.image_seal = old_seal;
     assert_eq!(a.replay(&proof).unwrap(), expected);
 }
+
+#[cfg(all(test, feature = "own-o0-original-byte-publication-metadata"))]
+#[path = "implicit_byte_owner_publication_metadata.rs"]
+mod publication_metadata;
