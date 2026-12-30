@@ -1072,6 +1072,7 @@ jobs:
             done
           }
           run_cases "$joint" lib \
+            'byte_buffer::file_prefix_composite_fixture::own_model::smoke::exact_all_three_fixed_prefix_preflight_runtime_and_literal_partitions_no_launch' \
             'byte_buffer::file_prefix_composite_fixture::own_model::tests::exact_prefix_runtime_companion_loader_and_held_inode_mutations_no_launch' \
             'byte_buffer::file_prefix_composite_fixture::own_model::tests::exact_original_same_image_all_complete_negative_and_scratch_rows' \
             'byte_buffer::file_prefix_composite_fixture::own_model::tests::exact_same_image_report_replay_rejects_paired_inventory_and_input_mutations_no_launch' \

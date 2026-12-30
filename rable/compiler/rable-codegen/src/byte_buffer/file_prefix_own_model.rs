@@ -564,14 +564,19 @@ fn negative(
 /// All original complete/negative and literal scratch-partition model
 /// rows against one retained linked image. No runtime source file is
 /// created, no process execution, no application publication.
-#[cfg(test)]
+#[cfg(all(test, feature = "own-o0-prefix-model"))]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Scratch {
     content: Option<Vec<u8>>,
     expected: u8,
 }
+#[cfg_attr(
+    all(test, feature = "own-o0-prefix-model"),
+    derive(Clone, Debug, PartialEq, Eq)
+)]
 struct Preflight {
     accounting: Accounting,
-    #[cfg(test)]
+    #[cfg(all(test, feature = "own-o0-prefix-model"))]
     cases: Vec<Scratch>,
 }
 #[cfg(test)]
@@ -603,7 +608,7 @@ fn preflight_observed(
         });
         accounting.negative += 1;
     }
-    #[cfg(test)]
+    #[cfg(all(test, feature = "own-o0-prefix-model"))]
     let mut cases = Vec::new();
     let mut count = 0;
     for content in corpus::physical(n)? {
@@ -639,9 +644,9 @@ fn preflight_observed(
         }
         let expected = expected.ok_or_else(|| err("original scratch row absent"))?;
         count += 1;
-        #[cfg(not(test))]
+        #[cfg(not(all(test, feature = "own-o0-prefix-model")))]
         let _ = expected;
-        #[cfg(test)]
+        #[cfg(all(test, feature = "own-o0-prefix-model"))]
         cases.push(Scratch { content, expected });
     }
     accounting.finish(proof)?;
@@ -650,7 +655,7 @@ fn preflight_observed(
     }
     Ok(Preflight {
         accounting,
-        #[cfg(test)]
+        #[cfg(all(test, feature = "own-o0-prefix-model"))]
         cases,
     })
 }
@@ -986,7 +991,7 @@ fn verify(proof: &VerifiedFilePrefixComposite) -> R<Accounting> {
 #[cfg(all(test, feature = "own-o0-prefix-model"))]
 #[path = "file_prefix_own_runtime_metadata.rs"]
 mod runtime_metadata;
-#[cfg(test)]
+#[cfg(all(test, feature = "own-o0-prefix-model"))]
 #[path = "file_prefix_own_smoke.rs"]
 mod smoke;
 #[cfg(test)]
