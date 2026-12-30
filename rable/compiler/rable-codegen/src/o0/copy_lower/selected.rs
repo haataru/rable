@@ -190,6 +190,54 @@ fn contract_scratch(frame: &line::Frame<'_>) -> R<usize> {
         })
         .try_fold(0, |n, v| v.map(|v| n.max(v)))
 }
+/// Exact original source identities only; this carries no admission or
+/// callback/entry authority. Both callers derive it from their own sealed
+/// proof and independently check the final ABI against the original body.
+#[derive(Clone, Copy)]
+struct OriginalCall<'p> {
+    caller: usize,
+    block: usize,
+    statement: usize,
+    callee: usize,
+    destination: usize,
+    arguments: &'p [Expr],
+    target: &'p Function,
+    live: bool,
+}
+fn selected_calls<'p>(original: &line::Plan<'p>) -> R<Vec<OriginalCall<'p>>> {
+    original
+        .calls
+        .iter()
+        .map(|c| {
+            let target = original
+                .frames
+                .get(&c.callee)
+                .ok_or_else(|| error("selected call target absent"))?
+                .source;
+            if !std::ptr::eq(
+                target,
+                original
+                    .ordinary
+                    .program()
+                    .functions
+                    .get(c.callee)
+                    .ok_or_else(|| error("selected original callee ID absent"))?,
+            ) {
+                return Err(error("selected exact callee identity differs"));
+            }
+            Ok(OriginalCall {
+                caller: c.caller,
+                block: c.block,
+                statement: c.statement,
+                callee: c.callee,
+                destination: c.destination,
+                arguments: c.arguments,
+                target,
+                live: c.live,
+            })
+        })
+        .collect()
+}
 fn plan_body<'p>(original: &line::Plan<'p>, id: usize) -> R<Body<'p>> {
     let frame = original
         .frames
@@ -211,6 +259,32 @@ fn plan_body<'p>(original: &line::Plan<'p>, id: usize) -> R<Body<'p>> {
     {
         return Err(error("selected acyclic original frame differs"));
     }
+    plan_original_body(
+        original.ordinary,
+        id,
+        source,
+        &selected_calls(original)?,
+        contract_scratch(frame)?,
+    )
+}
+fn plan_original_body<'p>(
+    proof: &'p VerifiedProgram,
+    id: usize,
+    source: &'p Function,
+    calls: &[OriginalCall<'p>],
+    contract_words: usize,
+) -> R<Body<'p>> {
+    if !std::ptr::eq(
+        source,
+        proof
+            .program()
+            .functions
+            .get(id)
+            .ok_or_else(|| error("original Copy function ID absent"))?,
+    ) || source.blocks.len() > MAX_BLOCKS
+    {
+        return Err(error("original Copy frame identity or extent differs"));
+    }
     let mut p = Planner {
         source,
         locals: SelectedLocals::new(source)?,
@@ -221,7 +295,7 @@ fn plan_body<'p>(original: &line::Plan<'p>, id: usize) -> R<Body<'p>> {
     let mut blocks = Vec::new();
     let mut checks = BTreeSet::new();
     for (bid, block) in source.blocks.iter().enumerate() {
-        let dead = original.ordinary.block_unreachable(&source.name, bid);
+        let dead = proof.block_unreachable(&source.name, bid);
         let mut steps = Vec::new();
         let mut adjacent = None;
         for (index, statement) in block.statements.iter().enumerate() {
@@ -235,7 +309,7 @@ fn plan_body<'p>(original: &line::Plan<'p>, id: usize) -> R<Body<'p>> {
                 } => {
                     if !checks.insert(*check)
                         || predicate.ty != Ty::Bool
-                        || (!dead && !original.ordinary.check_proved(&source.name, *check))
+                        || (!dead && !proof.check_proved(&source.name, *check))
                     {
                         return Err(error("selected original Check not exact proved"));
                     }
@@ -270,8 +344,7 @@ fn plan_body<'p>(original: &line::Plan<'p>, id: usize) -> R<Body<'p>> {
                     args,
                     dest,
                 } => {
-                    let mut candidates = original
-                        .calls
+                    let mut candidates = calls
                         .iter()
                         .enumerate()
                         .filter(|(_, c)| (c.caller, c.block, c.statement) == (id, bid, index));
@@ -285,11 +358,7 @@ fn plan_body<'p>(original: &line::Plan<'p>, id: usize) -> R<Body<'p>> {
                     {
                         return Err(error("selected stored call exact source identity differs"));
                     }
-                    let target = original
-                        .frames
-                        .get(&c.callee)
-                        .ok_or_else(|| error("selected call target absent"))?
-                        .source;
+                    let target = c.target;
                     if target.name != *function || target.params.len() != args.len() {
                         return Err(error("selected exact call target or arity differs"));
                     }
@@ -365,7 +434,7 @@ fn plan_body<'p>(original: &line::Plan<'p>, id: usize) -> R<Body<'p>> {
         source,
         locals: p.locals,
         stage_words: p.stage_words,
-        scalar_words: p.scalar_words.max(contract_scratch(frame)?),
+        scalar_words: p.scalar_words.max(contract_words),
         blocks,
     })
 }
@@ -485,6 +554,13 @@ fn check_guards(guards: Vec<GuardSite>, adjacent: Option<GuardSite>) -> R<()> {
     Ok(())
 }
 fn check_flow(original: &line::Plan<'_>, body: &Body<'_>) -> R<()> {
+    check_original_flow(original.ordinary, &selected_calls(original)?, body)
+}
+fn check_original_flow(
+    proof: &VerifiedProgram,
+    calls: &[OriginalCall<'_>],
+    body: &Body<'_>,
+) -> R<()> {
     let source = body.source;
     let n = body.blocks.len();
     let mut incoming = vec![0usize; n];
@@ -534,7 +610,7 @@ fn check_flow(original: &line::Plan<'_>, body: &Body<'_>) -> R<()> {
                     && site.id == *id
                     && site.kind == *kind
                     && std::ptr::eq(*predicate, e)
-                    && original.ordinary.check_proved(&source.name, *id) =>
+                    && proof.check_proved(&source.name, *id) =>
                 {
                     adjacent = Some(*site);
                 }
@@ -580,8 +656,7 @@ fn check_flow(original: &line::Plan<'_>, body: &Body<'_>) -> R<()> {
                     },
                     Statement::Call { args, dest, .. },
                 ) => {
-                    let c = original
-                        .calls
+                    let c = calls
                         .get(*ordinal)
                         .ok_or_else(|| error("selected call ordinal absent"))?;
                     if (c.caller, c.block, c.statement, c.callee, c.destination)
@@ -658,13 +733,91 @@ fn check_flow(original: &line::Plan<'_>, body: &Body<'_>) -> R<()> {
     }
     for (id, b) in body.blocks.iter().enumerate() {
         if matches!(b.tail, Tail::Trap)
-            && (!b.steps.is_empty() || !original.ordinary.block_unreachable(&source.name, id))
+            && (!b.steps.is_empty() || !proof.block_unreachable(&source.name, id))
         {
             return Err(error("selected trap not exact proof-dead block"));
         }
     }
     Ok(())
 }
+fn check_body_abi(
+    id: usize,
+    body: &Body<'_>,
+    frame: &crate::o0::copy_call_abi::CopyCallFrame<'_>,
+    sites: &[crate::o0::copy_call_abi::CallSite<'_>],
+    live: impl Fn(&crate::o0::copy_call_abi::CallSite<'_>) -> bool,
+) -> R<()> {
+    if !std::ptr::eq(frame.source(), body.source) {
+        return Err(error("selected ABI original function differs"));
+    }
+    for local in 0..body.source.locals.len() {
+        let logical = body.locals.local(local)?;
+        let bank = frame.local_bank(local)?;
+        let nominal = frame.local_shape(local)?;
+        if bank.first() != logical.first_word()
+            || bank.count() != logical.shape().word_count()
+            || nominal.ty() != logical.shape().ty()
+            || nominal.lanes() != logical.shape().lanes()
+        {
+            return Err(error("selected ABI exact logical root geometry differs"));
+        }
+    }
+    for i in 0..body.scratch_words()? {
+        if frame.scratch(i)?.displacement() != -8 * ((body.locals.words() + i + 1) as i32) {
+            return Err(error("selected ABI stage/evaluation bank differs"));
+        }
+    }
+    match frame.result_kind() {
+        ReturnKind::Scalar(kind) if WordKind::from_ty(&body.source.ret).ok() == Some(*kind) => {}
+        ReturnKind::Hidden(shape) if shape.ty() == &body.source.ret => {}
+        _ => return Err(error("selected result ABI differs")),
+    }
+    for (bid, b) in body.blocks.iter().enumerate() {
+        for (index, step) in b.steps.iter().enumerate() {
+            if let Step::Call {
+                ordinal,
+                callee,
+                destination,
+                actuals,
+            } = step
+            {
+                let site = sites
+                    .get(*ordinal)
+                    .ok_or_else(|| error("selected ABI call site absent"))?;
+                if (
+                    site.caller,
+                    site.block,
+                    site.statement,
+                    site.callee,
+                    site.destination,
+                ) != (id, bid, index, *callee, destination.local)
+                    || !live(site)
+                    || site.arguments.len() != actuals.len()
+                {
+                    return Err(error("selected body/ABI site identity differs"));
+                }
+                for (a, b) in actuals.iter().zip(&site.arguments) {
+                    if !std::ptr::eq(a.original(), b.actual)
+                        || a.shape().ty() != b.shape.ty()
+                        || a.shape().lanes() != b.shape.lanes()
+                    {
+                        return Err(error("selected argument stage/ABI nominal shape differs"));
+                    }
+                }
+                match &site.result {
+                    SiteResult::Scalar { kind, .. }
+                        if WordKind::from_ty(destination.shape.ty()).ok() == Some(*kind) => {}
+                    SiteResult::Hidden(h)
+                        if h.shape.ty() == destination.shape.ty()
+                            && h.shape.word_count() == destination.shape.word_count() => {}
+                    _ => return Err(error("selected call result destination ABI differs")),
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(in super::super) fn plan_selected(source: line::Source<'_>) -> R<SelectedBodyPlan<'_>> {
     let selected = line::prepare(source)?;
     let mut bodies = BTreeMap::new();
@@ -686,76 +839,7 @@ pub(in super::super) fn plan_selected(source: line::Source<'_>) -> R<SelectedBod
         let frame = abi
             .frame(id)
             .ok_or_else(|| error("selected ABI frame absent"))?;
-        if !std::ptr::eq(frame.source(), body.source) {
-            return Err(error("selected ABI original function differs"));
-        }
-        for local in 0..body.source.locals.len() {
-            let logical = body.locals.local(local)?;
-            let bank = frame.local_bank(local)?;
-            let nominal = frame.local_shape(local)?;
-            if bank.first() != logical.first_word()
-                || bank.count() != logical.shape().word_count()
-                || nominal.ty() != logical.shape().ty()
-                || nominal.lanes() != logical.shape().lanes()
-            {
-                return Err(error("selected ABI exact logical root geometry differs"));
-            }
-        }
-        for i in 0..body.scratch_words()? {
-            if frame.scratch(i)?.displacement() != -8 * ((body.locals.words() + i + 1) as i32) {
-                return Err(error("selected ABI stage/evaluation bank differs"));
-            }
-        }
-        match frame.result_kind() {
-            ReturnKind::Scalar(kind) if WordKind::from_ty(&body.source.ret).ok() == Some(*kind) => {
-            }
-            ReturnKind::Hidden(shape) if shape.ty() == &body.source.ret => {}
-            _ => return Err(error("selected result ABI differs")),
-        }
-        for (bid, b) in body.blocks.iter().enumerate() {
-            for (index, step) in b.steps.iter().enumerate() {
-                if let Step::Call {
-                    ordinal,
-                    callee,
-                    destination,
-                    actuals,
-                } = step
-                {
-                    let site = abi
-                        .sites()
-                        .get(*ordinal)
-                        .ok_or_else(|| error("selected ABI call site absent"))?;
-                    if (
-                        site.caller,
-                        site.block,
-                        site.statement,
-                        site.callee,
-                        site.destination,
-                    ) != (id, bid, index, *callee, destination.local)
-                        || !abi.live(site)
-                        || site.arguments.len() != actuals.len()
-                    {
-                        return Err(error("selected body/ABI site identity differs"));
-                    }
-                    for (a, b) in actuals.iter().zip(&site.arguments) {
-                        if !std::ptr::eq(a.original(), b.actual)
-                            || a.shape().ty() != b.shape.ty()
-                            || a.shape().lanes() != b.shape.lanes()
-                        {
-                            return Err(error("selected argument stage/ABI nominal shape differs"));
-                        }
-                    }
-                    match &site.result {
-                        SiteResult::Scalar { kind, .. }
-                            if WordKind::from_ty(destination.shape.ty()).ok() == Some(*kind) => {}
-                        SiteResult::Hidden(h)
-                            if h.shape.ty() == destination.shape.ty()
-                                && h.shape.word_count() == destination.shape.word_count() => {}
-                        _ => return Err(error("selected call result destination ABI differs")),
-                    }
-                }
-            }
-        }
+        check_body_abi(id, body, frame, abi.sites(), |site| abi.live(site))?;
     }
     Ok(SelectedBodyPlan {
         selected,
@@ -763,6 +847,9 @@ pub(in super::super) fn plan_selected(source: line::Source<'_>) -> R<SelectedBod
         abi,
     })
 }
+
+#[cfg(test)]
+mod ordinary;
 
 #[cfg(test)]
 mod tests {
