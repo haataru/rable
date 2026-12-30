@@ -1,4 +1,4 @@
-//! Original one-frame Pop/Replace caller, not a composed adapter.
+//! Original one-frame Pop/Replace/Mixed caller, not a composed adapter.
 //! Private model-only, never an executable admission or host launch.
 use super::{Lower, OriginalLayout, PRIVATE_WORDS, asm, err, linked, narrow, target};
 #[cfg(test)]
@@ -484,7 +484,7 @@ fn emit(caller: &SingleMutationCaller<'_, '_>) -> Result<Emitted> {
     let profile = match plan.profile() {
         Profile::Pop => model::TypedMutationProfile::Pop,
         Profile::Replace => model::TypedMutationProfile::Replace,
-        Profile::Mixed => return Err(err("original SingleMixed own caller not admitted")),
+        Profile::Mixed => model::TypedMutationProfile::Mixed,
     };
     let extent = plan.explicit_frame_bytes() as usize;
     let words = extent / 8;
@@ -750,9 +750,8 @@ fn bind(
     let segments = loads(image)?;
     linked::physical_sections(&file, image, &segments)?;
     let tail = match plan.profile() {
-        Profile::Pop => true,
+        Profile::Pop | Profile::Mixed => true,
         Profile::Replace => false,
-        Profile::Mixed => return Err(err("mixed mutation runtime not admitted")),
     };
     let mut names = crate::buffer_link::FUNCTIONS
         .map(|(name, _)| name)
@@ -884,25 +883,29 @@ impl<'a, 'g> LinkedMutation<'a, 'g> {
         let (at, _) = sec.file_range().unwrap();
         let (main, _) = linked::text(&file, "rable_main").unwrap();
         let base = (at + main - sec.address()) as usize;
-        let mut wrong_call = image.clone();
-        let mutation = self
-            .descriptor()
-            .calls
-            .iter()
-            .find(|c| {
-                matches!(
-                    c.primitive,
-                    model::TypedMutationPrimitive::Write
-                        | model::TypedMutationPrimitive::TruncateTail
-                )
-            })
-            .unwrap();
-        wrong_call[base + mutation.offset as usize + 1] ^= 1;
-        assert!(
-            bind(self.plan, &self.emitted, &self.runtime, &wrong_call)
-                .unwrap_err()
-                .contains("exact linked caller")
-        );
+        let required = match self.plan.profile() {
+            Profile::Pop => &[model::TypedMutationPrimitive::TruncateTail][..],
+            Profile::Replace => &[model::TypedMutationPrimitive::Write][..],
+            Profile::Mixed => &[
+                model::TypedMutationPrimitive::Write,
+                model::TypedMutationPrimitive::TruncateTail,
+            ][..],
+        };
+        for primitive in required {
+            let mutation = self
+                .descriptor()
+                .calls
+                .iter()
+                .find(|c| c.primitive == *primitive)
+                .unwrap();
+            let mut wrong_call = image.clone();
+            wrong_call[base + mutation.offset as usize + 1] ^= 1;
+            assert!(
+                bind(self.plan, &self.emitted, &self.runtime, &wrong_call)
+                    .unwrap_err()
+                    .contains("exact linked caller")
+            );
+        }
         let mut wrong_marker = image.clone();
         let marker = self
             .descriptor()
@@ -916,7 +919,7 @@ impl<'a, 'g> LinkedMutation<'a, 'g> {
                 .unwrap_err()
                 .contains("exact linked caller")
         );
-        let other_profile = if self.plan.profile() == Profile::Pop {
+        let other_profile = if self.plan.profile() != Profile::Replace {
             Profile::Replace
         } else {
             Profile::Pop
