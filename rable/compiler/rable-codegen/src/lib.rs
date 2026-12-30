@@ -1768,6 +1768,38 @@ pub use composed_mutation_profile::composed_mixed_mutation_profile;
 ))]
 mod typed_mutation_common;
 #[cfg(all(
+    any(
+        test,
+        feature = "legacy-cranelift",
+        feature = "own-o0-typed-mutation-model"
+    ),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+// The neutral one-frame comparator is staged before its own emitter caller.
+#[cfg_attr(
+    not(any(test, feature = "legacy-cranelift")),
+    allow(dead_code, reason = "one-frame own caller is not admitted yet")
+)]
+mod typed_mutation_compare;
+#[cfg(all(
+    any(
+        test,
+        feature = "legacy-cranelift",
+        feature = "own-o0-typed-mutation-model"
+    ),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+mod typed_mutation_profile;
+#[cfg(all(
+    not(any(test, feature = "legacy-cranelift")),
+    feature = "own-o0-typed-mutation-model",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use typed_mutation_profile::typed_mutation_profile;
+#[cfg(all(
     any(test, feature = "legacy-cranelift"),
     target_os = "linux",
     target_arch = "x86_64"

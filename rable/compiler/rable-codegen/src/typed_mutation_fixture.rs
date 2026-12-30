@@ -1314,8 +1314,32 @@ impl PreparedMutationFixture<'_, '_> {
 #[cfg(test)]
 #[path = "typed_mutation_fixture_cases.rs"]
 mod cases;
-#[path = "typed_mutation_compare.rs"]
-mod compare;
+// Keep the legacy comparator namespace and unit-test selectors unchanged.
+mod compare {
+    pub(super) use crate::typed_mutation_compare::{
+        CompareFailure, check_descriptor, compare_all, compare_case,
+    };
+    #[cfg(test)]
+    pub(super) use crate::typed_mutation_compare::{require, require_eq};
+    #[cfg(test)]
+    mod tests {
+        use crate::typed_mutation_compare::is_exhausted_diagnostic;
+        #[test]
+        fn exact_exhaustion_diagnostic_rejects_unrelated_or_malformed_errors() {
+            const E: &str = "resource fixture allocation schedule exhausted (inconclusive)";
+            assert!(is_exhausted_diagnostic(E));
+            assert!(is_exhausted_diagnostic(&format!(
+                "{E} at 0x1234ABC (Syscall)"
+            )));
+            assert!(!is_exhausted_diagnostic(
+                "model instruction budget exhausted (inconclusive)"
+            ));
+            assert!(!is_exhausted_diagnostic(&format!("{E} at 0x (Syscall)")));
+            assert!(!is_exhausted_diagnostic(&format!("{E} at 0x1234 (Mov)")));
+            assert!(!is_exhausted_diagnostic(&format!("{E} unrelated")));
+        }
+    }
+}
 #[path = "typed_mutation_gate.rs"]
 mod gate;
 pub use gate::{

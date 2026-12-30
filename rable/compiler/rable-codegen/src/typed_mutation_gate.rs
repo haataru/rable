@@ -9,7 +9,6 @@ use rable_logic::{
     prepare_byte_pop_graph, prepare_byte_replace_graph, prepare_typed_mixed_machine_layout,
     prepare_typed_pop_machine_layout, prepare_typed_replace_machine_layout,
 };
-use rable_mir::owned_sequence::Exit;
 use rable_semantics::{
     ResourceFixtureAllocation as A, TypedMutationFixtureFrame, TypedMutationObservation,
     model_closed_typed_mutation_elf,
@@ -53,30 +52,7 @@ pub struct MixedMutationArtifactReport {
     pub modeled_normal_status: u8,
 }
 
-/// All stored blocks participate, including dormant sites. Never select by
-/// proof result, try one graph after another, or fall back to another profile.
-pub fn typed_mutation_profile(verified: &VerifiedSequenceModule) -> R<Option<Profile>> {
-    if verified.module().functions.len() != 1 {
-        return Err("typed mutation classification requires exactly one stored function".into());
-    }
-    let mut pop = false;
-    let mut replace = false;
-    for function in &verified.module().functions {
-        for block in &function.blocks {
-            match &block.exit {
-                Exit::TryPop { .. } => pop = true,
-                Exit::TryReplace { .. } => replace = true,
-                _ => (),
-            }
-        }
-    }
-    match (pop, replace) {
-        (true, false) => Ok(Some(Profile::Pop)),
-        (false, true) => Ok(Some(Profile::Replace)),
-        (true, true) => Ok(Some(Profile::Mixed)),
-        (false, false) => Ok(None),
-    }
-}
+pub use crate::typed_mutation_profile::typed_mutation_profile;
 
 fn with_plan<T>(
     verified: &VerifiedSequenceModule,

@@ -453,8 +453,8 @@ pub(super) fn check_descriptor(
         .markers()
         .map(|m| {
             (
-                super::model_site(m.site),
-                super::model_outcome(m.outcome),
+                crate::typed_mutation_common::model_site(m.site),
+                crate::typed_mutation_common::model_outcome(m.outcome),
                 m.value,
             )
         })
@@ -470,12 +470,12 @@ pub(super) fn check_descriptor(
     for site in plan.markers().map(|m| m.site).collect::<BTreeSet<_>>() {
         for c in plan.call_sites(site) {
             expected_calls.push((
-                super::model_site(c.site),
+                crate::typed_mutation_common::model_site(c.site),
                 c.ordinal,
                 c.owner,
-                super::model_primitive(c.primitive),
+                crate::typed_mutation_common::model_primitive(c.primitive),
                 c.lane,
-                super::model_guard(c.guard),
+                crate::typed_mutation_common::model_guard(c.guard),
             ));
         }
     }
@@ -491,7 +491,7 @@ pub(super) fn check_descriptor(
         .schedule()
         .iter()
         .filter_map(|&b| plan.mutation_exit(b))
-        .map(super::exit_descriptor)
+        .map(crate::typed_mutation_common::exit_descriptor)
         .collect::<Vec<_>>();
     let mut actual_exits = frame.exits.clone();
     expected_exits.sort_by_key(|e| e.block);
@@ -1293,7 +1293,7 @@ fn schedules(k: usize) -> impl Iterator<Item = Vec<A>> {
     })
 }
 
-fn is_exhausted_diagnostic(err: &str) -> bool {
+pub(super) fn is_exhausted_diagnostic(err: &str) -> bool {
     const E: &str = "resource fixture allocation schedule exhausted (inconclusive)";
     err == E
         || err
@@ -1374,23 +1374,4 @@ pub(super) fn compare_all(
         shorter_complete,
         shorter_incomplete,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn exact_exhaustion_diagnostic_rejects_unrelated_or_malformed_errors() {
-        const E: &str = "resource fixture allocation schedule exhausted (inconclusive)";
-        assert!(is_exhausted_diagnostic(E));
-        assert!(is_exhausted_diagnostic(&format!(
-            "{E} at 0x1234ABC (Syscall)"
-        )));
-        assert!(!is_exhausted_diagnostic(
-            "model instruction budget exhausted (inconclusive)"
-        ));
-        assert!(!is_exhausted_diagnostic(&format!("{E} at 0x (Syscall)")));
-        assert!(!is_exhausted_diagnostic(&format!("{E} at 0x1234 (Mov)")));
-        assert!(!is_exhausted_diagnostic(&format!("{E} unrelated")));
-    }
 }
