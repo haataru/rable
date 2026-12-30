@@ -738,22 +738,42 @@ fn exact_original_ordinary_register_same_status_machine_mutations_no_launch() {
         result
     );
     assert!(compare(&changed, &plan, result, &expected).is_err());
-    // A wrong local destination store to the next lane is overwritten
-    // immediately and does not change the scalar result. The actual source
-    // write inventory nevertheless rejects that transient wrong write.
-    let mut changed = e.image.clone();
-    let SiteResult::Hidden(h) = &site.result else {
-        panic!("original hidden result");
-    };
-    let off = base + c.result_commit_start + 7 + 3;
-    changed[off..off + 4].copy_from_slice(&h.destination[1].displacement().to_le_bytes());
+    // Wrong local destination on a previously initialized aggregate peer.
+    // The following lane overwrites the transient wrong store, and the old
+    // first word is still initialized. Generic execution therefore returns
+    // the same scalar, but the original write inventory rejects it.
+    let initialized = REGISTER.replace(
+        "if first.flag",
+        "let mut spare:Pair=new Pair{signed:5,n:7,flag:false};spare=first;if first.flag",
+    );
+    let ip = proof(&initialized);
+    let ie = OrdinaryRegisterEmission::new(&ip).unwrap();
+    let (iplan, iv, irequired) = prepared(&ie, &ip).unwrap();
+    compare(&ie.image, &iplan, iv, &irequired).unwrap();
+    let mut changed = ie.image.clone();
+    let stages = &ie.frames[0].stages;
+    let (i, s) = stages
+        .iter()
+        .enumerate()
+        .find(|(i, s)| {
+            matches!(s.site, StageSite::Assign { .. })
+                && s.destination.len() == 3
+                && stages[..*i].iter().any(|prior| {
+                    matches!(prior.site, StageSite::Assign { .. })
+                        && prior.destination == s.destination
+                })
+        })
+        .expect("second original assignment to initialized peer");
+    assert!(i > 0);
+    let off = 193 + ie.ranges[0].start + s.commit_start + 7 + 3;
+    changed[off..off + 4].copy_from_slice(&s.destination[1].displacement().to_le_bytes());
     assert_eq!(
         rable_semantics::model_linux_elf(&changed, 100_000)
             .unwrap()
             .exit_arg,
-        result
+        iv
     );
-    assert!(compare(&changed, &plan, result, &expected).is_err());
+    assert!(compare(&changed, &iplan, iv, &irequired).is_err());
     // A proved same-ABI peer computes identical words, but is a different
     // original source function. Pair the actual E8 and model target metadata;
     // the original source activation and chronology still reject the change.
