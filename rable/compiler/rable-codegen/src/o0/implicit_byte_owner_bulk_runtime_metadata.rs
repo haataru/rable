@@ -162,6 +162,35 @@ fn inventory(bytes: &[u8], names: &BTreeSet<&str>) -> R<BTreeMap<String, Body>> 
     }
     Ok(map)
 }
+// Re-measure independently compiled original bulk support from a source
+// requiring the separate IO object. This checks only actual ET_REL data.
+pub(super) fn measure_bulk_only_member(bytes: &[u8]) -> R<()> {
+    let map = inventory(bytes, &Mode::BulkOnly.names())?;
+    let file = Elf::parse(bytes).map_err(|why| why.to_string())?;
+    let count = |kind| {
+        map.values()
+            .flat_map(|b| &b.fields)
+            .filter(|r| r.kind == kind)
+            .count()
+    };
+    let unwind = file
+        .section_by_name(".eh_frame")
+        .ok_or_else(|| err("bulk pair unwind absent"))?;
+    if (
+        file.sections().count(),
+        file.symbols().count(),
+        map.len(),
+        unwind.size(),
+        unwind.relocations().count(),
+    ) != (28, 23, 10, 392, 10)
+        || (count(2), count(10), count(11)) != (163, 16, 43)
+        || map.values().any(|b| b.align != 16)
+    {
+        return Err(err("actual selected bulk-only pair member differs"));
+    }
+    Ok(())
+}
+
 #[test]
 fn actual_original_byte_bulk_only_compiler_runtime_metadata_no_link() {
     let plain = crate::buffer_link::compile_buffer_runtime(false, false).unwrap();

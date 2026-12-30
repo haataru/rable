@@ -1172,3 +1172,6 @@ mod pure_io_binding;
 
 #[path = "implicit_byte_owner_utf8_io_metadata.rs"]
 mod utf8_io_metadata;
+
+#[path = "implicit_byte_owner_bulk_io_metadata.rs"]
+mod bulk_io_metadata;
