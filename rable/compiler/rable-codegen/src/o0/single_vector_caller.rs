@@ -1,4 +1,4 @@
-//! Private test-only original one-frame typed Vector caller. This does not
+//! Private original one-frame typed Vector caller. This does not
 //! construct an object/ELF, link a runtime, run a CPU, or authorize output.
 //! Unlike the composed route, this uses the exact original single-frame plan.
 use super::asm::{
@@ -712,6 +712,6 @@ pub(crate) fn emit<'a, 'g>(
     Ok(caller)
 }
 
-// Linked observation is a separate private, feature-gated test prerequisite.
+// Linked observation is a separate private, feature-gated model prerequisite.
 #[cfg(feature = "own-o0-typed-vector-model")]
 pub(crate) mod linked;

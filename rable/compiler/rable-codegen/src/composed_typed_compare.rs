@@ -1184,7 +1184,7 @@ pub(super) fn compare_case(
 // address suffix. This is negative evidence ONLY after independently known
 // source/byte exhaustion; malformed instructions, fuel, and generic Err are
 // never accepted as an incomplete schedule or an ordinary completion.
-fn is_exhausted_diagnostic(actual: &str) -> bool {
+pub(super) fn is_exhausted_diagnostic(actual: &str) -> bool {
     const EXPECTED: &str = "resource fixture allocation schedule exhausted (inconclusive)";
     actual == EXPECTED
         || actual

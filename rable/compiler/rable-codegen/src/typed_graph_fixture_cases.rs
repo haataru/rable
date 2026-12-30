@@ -1029,3 +1029,65 @@ fn original_single_vector_linked_own_rejects_detached_proof_and_corrupt_correspo
     assert!(compare_case(&plan, &wrong_descriptor, &schedule, |_| Ok(actual.clone())).is_err());
     own.check().unwrap();
 }
+
+#[cfg(feature = "own-o0-typed-sequence-profile-model")]
+#[test]
+fn original_single_vector_short_classification_rejects_nonexhaustion_and_detached_outcomes() {
+    use crate::{o0::single_vector_caller::linked::Linked, typed_graph_compare::compare_short};
+    let module = lower(SCALARS);
+    let proof = verify_sequence_module(&module).unwrap();
+    let typed = prepare_native_sequence_layout(&proof).unwrap();
+    let graph = lower_byte_sequence_graph(&typed).unwrap();
+    let plan = prepare_typed_machine_layout(&graph).unwrap();
+    let own = Linked::new(&proof, &plan).unwrap();
+    let desc = own.descriptor();
+    assert!(
+        compare_short(&plan, desc, &[], |s| own.observe(s))
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        compare_short(&plan, desc, &[A::Available], |s| own.observe(s))
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        compare_short(&plan, desc, &[A::Denied], |s| own.observe(s))
+            .unwrap()
+            .unwrap()
+            .status,
+        7
+    );
+    for why in [
+        "fuel",
+        "resource fixture allocation schedule exhausted (inconclusive) at 0xZZ (Syscall)",
+        "outside sealed bound",
+    ] {
+        assert!(compare_short(&plan, desc, &[], |_| Err(why.into())).is_err());
+    }
+    let complete = own.observe(&[A::Denied]).unwrap();
+    assert!(compare_short(&plan, desc, &[], |_| Ok(complete.clone())).is_err());
+    assert!(
+        compare_short(&plan, desc, &[A::Denied], |_| Err(
+            "resource fixture allocation schedule exhausted (inconclusive)".into()
+        ))
+        .is_err()
+    );
+    assert!(
+        compare_short(&plan, desc, &[A::Available, A::Available], |s| own
+            .observe(s))
+        .is_err()
+    );
+    own.finish().unwrap();
+    // Exercise the normal profile API at its maximal original K=3 as well:
+    // all seven strict prefixes include four complete and three incomplete.
+    let nominal = verify_sequence_module(&lower(NOMINALS)).unwrap();
+    let report = crate::validate_experimental_own_original_typed_sequence_model(&nominal).unwrap();
+    assert_eq!(report.max_growth_responses(), 3);
+    assert_eq!(report.history_counts(), (8, 4, 3));
+    assert_eq!(report.modeled_normal_status(), 231);
+    assert_eq!(
+        report.checked_full_statuses(),
+        &std::collections::BTreeSet::from([51, 52, 199, 231])
+    );
+}

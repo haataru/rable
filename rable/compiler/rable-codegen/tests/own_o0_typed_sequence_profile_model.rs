@@ -70,7 +70,6 @@ fn original_profile_model_never_substitutes_composed_authority_for_single_frame(
     let dormant=POP.replace("match vec_try_pop", "let dormant:bool=false; if dormant { let oversized:bool=vec_try_reserve(&mut codes,65); match vec_try_replace(&mut codes,0,9){ Option::<u8>::Some(prior)=>{}, Option::<u8>::None=>{}, } } else {} match vec_try_pop");
     assert_ne!(dormant, POP);
     for (s, route) in [
-        (SINGLE, R::SingleOrdinary),
         (POP, R::SinglePop),
         (REPLACE, R::SingleReplace),
         (BOTH, R::SingleMixed),
@@ -107,5 +106,53 @@ fn original_profile_model_keeps_selected_composed_graph_failure_without_retry() 
     assert_eq!(classify(&p).unwrap(), R::ComposedMixed);
     assert!(
         matches!(validate(&p), Err(OwnO0Error::RouteRejected(e)) if e.starts_with("composed mutation graph: "))
+    );
+}
+
+#[test]
+fn original_profile_model_single_ordinary_uses_own_linked_source_for_all_histories() {
+    const SIGNED: &str = include_str!("../../../examples/closed-typed-sequence/signed-scalar.rb");
+    const RECORDS: &str =
+        include_str!("../../../examples/closed-typed-sequence/distinct-records.rb");
+    // Same success status in both nonzero programs, different nominal layouts,
+    // owner histories, and allocation denial outcomes. No composed substitute.
+    let records = RECORDS.replace("149", "73");
+    for (s, k, counts, status, statuses) in [
+        (SINGLE, 0, (1, 0, 0), 157, BTreeSet::from([157])),
+        (SIGNED, 2, (4, 1, 2), 73, BTreeSet::from([13, 29, 73])),
+        (&records, 2, (4, 1, 2), 73, BTreeSet::from([31, 37, 73])),
+    ] {
+        let p = proof(s);
+        assert_eq!(classify(&p).unwrap(), R::SingleOrdinary);
+        let model = validate(&p).unwrap();
+        assert_eq!(model.route(), R::SingleOrdinary);
+        assert_eq!(model.max_growth_responses(), k);
+        assert_eq!(model.history_counts(), counts);
+        assert_eq!(model.modeled_normal_status(), status);
+        assert_eq!(model.checked_full_statuses(), &statuses);
+        model.check_proof_identity(&p, R::SingleOrdinary).unwrap();
+        assert!(matches!(
+            model.check_proof_identity(&proof(s), R::SingleOrdinary),
+            Err(OwnO0Error::BindingRejected(_))
+        ));
+        assert!(matches!(
+            model.check_proof_identity(&p, R::ComposedOrdinary),
+            Err(OwnO0Error::BindingRejected(_))
+        ));
+    }
+}
+
+#[test]
+fn original_profile_model_keeps_selected_single_machine_failure_without_retry() {
+    let source = include_str!("../../../examples/closed-typed-sequence/signed-scalar.rb");
+    let changed = source.replace(
+        "let ready:bool=vec_try_reserve(&mut values,1);",
+        "let target:u64=1;let ready:bool=vec_try_reserve(&mut values,target);",
+    );
+    assert_ne!(source, changed);
+    let p = proof(&changed);
+    assert_eq!(classify(&p).unwrap(), R::SingleOrdinary);
+    assert!(
+        matches!(validate(&p), Err(OwnO0Error::RouteRejected(e)) if e.starts_with("single typed machine preparation: "))
     );
 }

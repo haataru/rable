@@ -945,6 +945,72 @@ pub(super) fn compare_all(
     Ok(complete)
 }
 
+// Additional original short histories, not a second producer. Every returned
+// shorter source case uses the original complete comparator. An incomplete
+// case has no full machine observation; only accept the exact negative
+// decoder classification after independently checking source/byte prefix.
+#[cfg(feature = "own-o0-typed-sequence-profile-model")]
+pub(super) fn compare_short(
+    plan: &PreparedTypedMachineLayout<'_>,
+    frame: &TypedGraphFixtureFrame,
+    schedule: &[A],
+    mut observe: impl FnMut(&[A]) -> R<TypedGraphFixtureObservation>,
+) -> R<Option<CompleteObservation>> {
+    use rable_logic::SequenceByteError;
+    use rable_semantics::owned_sequence_reference::Incomplete;
+    check_descriptor(plan, frame)?;
+    require!(schedule.len() < plan.max_growth_responses());
+    let graph = plan.graph();
+    let module = graph.prepared().verified_module().module();
+    let logical = schedule.iter().copied().map(response).collect::<Vec<_>>();
+    let source = run_module(module, &logical, ir::MAX_WORK as u64)
+        .map_err(|error| format!("typed short reference rejected: {error:?}"))?;
+    if matches!(
+        source.completion,
+        ModuleCompletion::Returned(Some(Value::U8(_)))
+    ) {
+        return compare_one(plan, frame, schedule, observe).map(|(fact, _)| Some(fact));
+    }
+    require_eq!(
+        source.completion,
+        ModuleCompletion::Incomplete(Incomplete::MissingReserveResponse)
+    );
+    require_eq!(source.reserves_consumed, schedule.len());
+    let steps = source_steps(module, &source)?;
+    let mut live = Vec::new();
+    for entry in &source.live {
+        require_eq!(entry.function, module.entry);
+        require_eq!(entry.activation, 0);
+        live.push(snapshot(module, &entry.owner)?);
+    }
+    live.sort_by_key(|s| s.local);
+    let byte = evaluate_byte_sequence_graph(graph, &logical);
+    require_eq!(byte.steps, steps);
+    require_eq!(byte.live, live);
+    require_eq!(byte.responses_consumed, schedule.len());
+    require_eq!(byte.unused_responses, 0);
+    let ByteSequenceCompletion::Stopped {
+        site,
+        error: SequenceByteError::MissingResponse,
+    } = byte.completion
+    else {
+        return Err("typed short source/byte completion class differs".into());
+    };
+    require!(matches!(
+        graph
+            .blocks()
+            .get(site.block)
+            .and_then(|b| b.instructions.get(site.op)),
+        Some(rable_logic::ByteSequenceInstruction::Reserve { .. })
+    ));
+    match observe(schedule) {
+        Err(diagnostic) if crate::composed_typed_compare::is_exhausted_diagnostic(&diagnostic) => {
+            Ok(None)
+        }
+        _ => Err("typed short decoder did not reject exact missing response".into()),
+    }
+}
+
 #[test]
 fn independent_reference_packing_covers_all_scalar_widths_and_nominal_identity() {
     for (ty, value, expected) in [

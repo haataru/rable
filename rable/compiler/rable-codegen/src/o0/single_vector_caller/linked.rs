@@ -259,6 +259,7 @@ impl<'a, 'g> Linked<'a, 'g> {
         }
         Ok(())
     }
+    #[cfg(test)]
     pub(crate) fn runtime_counts(&self) -> (usize, usize, usize, usize, u64, usize) {
         let f = self.facts;
         (
@@ -285,7 +286,20 @@ impl<'a, 'g> Linked<'a, 'g> {
         )
     }
 
+    /// Final exact held identity/readback and checked private cleanup.
+    /// No bytes, output path or publication capability escapes the report.
+    #[cfg(feature = "own-o0-typed-sequence-profile-model")]
+    pub(crate) fn finish(self) -> Result<()> {
+        self.check()?;
+        let closed = self.held.readback_and_close()?;
+        if closed.bytes != closed.readback {
+            return Err(err("closed same-image readback differs"));
+        }
+        Ok(())
+    }
+
     // Test only: mutations are never written to the held image or linked/run.
+    #[cfg(test)]
     pub(crate) fn rejection_controls(&self) {
         let image = &self.held.bytes;
         let file = Elf::parse(image).unwrap();

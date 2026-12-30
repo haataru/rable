@@ -1706,13 +1706,21 @@ mod scoped_loan_compare;
 ))]
 mod typed_descriptor_common;
 #[cfg(all(
-    any(test, feature = "legacy-cranelift"),
+    any(
+        test,
+        feature = "legacy-cranelift",
+        feature = "own-o0-typed-sequence-profile-model"
+    ),
     target_os = "linux",
     target_arch = "x86_64"
 ))]
 mod typed_graph_common;
 #[cfg(all(
-    any(test, feature = "legacy-cranelift"),
+    any(
+        test,
+        feature = "legacy-cranelift",
+        feature = "own-o0-typed-sequence-profile-model"
+    ),
     target_os = "linux",
     target_arch = "x86_64"
 ))]
