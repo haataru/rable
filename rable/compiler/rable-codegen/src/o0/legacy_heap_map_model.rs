@@ -3,7 +3,8 @@
 //! input: original tier catalog and actual linked runtime text/relocation,
 //! initializer, loader and caller/startup are checked before and after all
 //! original histories. Not a Rust compiler correctness or unwind rewrite proof.
-//! No path, ELF bytes, immutable artifact, publication or host execution.
+//! The original report-only endpoint remains separate from the explicit
+//! immutable model-data endpoint. Neither grants path/publication/native authority.
 use super::{
     experimental::OwnO0Error,
     legacy_heap_map_runtime_binding::{RuntimeCorrespondence, bind_legacy_map_runtime},
@@ -23,6 +24,11 @@ use rable_semantics::{
 };
 use std::collections::BTreeSet;
 
+#[path = "legacy_heap_map_artifact.rs"]
+mod artifact;
+pub use artifact::{
+    OwnO0LegacyHeapMapLinkedArtifact, compile_experimental_own_legacy_heap_map_linked,
+};
 type R<T> = Result<T, String>;
 fn err(reason: &str) -> String {
     format!("own O0 original LegacyMap model: {reason}")

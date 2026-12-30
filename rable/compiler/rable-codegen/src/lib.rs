@@ -144,8 +144,8 @@ pub use o0::implicit_stream_loop_link::{
     target_arch = "x86_64"
 ))]
 pub use o0::legacy_heap_map_model::{
-    OwnO0LegacyHeapMapHistory, OwnO0LegacyHeapMapModelReport,
-    validate_experimental_own_legacy_heap_map,
+    OwnO0LegacyHeapMapHistory, OwnO0LegacyHeapMapLinkedArtifact, OwnO0LegacyHeapMapModelReport,
+    compile_experimental_own_legacy_heap_map_linked, validate_experimental_own_legacy_heap_map,
 };
 #[cfg(all(
     feature = "own-o0-line-model",
