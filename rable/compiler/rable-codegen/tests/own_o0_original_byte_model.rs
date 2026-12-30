@@ -109,8 +109,28 @@ fn original_byte_normal_model_refuses_limits_and_no_support_before_producer() {
         failure.contains("fixed allocation extent exceeded"),
         "{failure}"
     );
+    // The original source lowerer requires actual Alloc/Io effects; a
+    // no-support source cannot pass it. The library nevertheless accepts
+    // verified MIR directly, so independently verify a scalar-only
+    // BufferFunction and require rejection before either producer.
+    use rable_mir::ownership::byte_buffer::{Block, BufferFunction, Exit, LocalType, Operand};
+    let scalar_source = rable_syntax::parse(
+        "#[verified] fn main()->u8 effects [Alloc] ensures { result == 42 } { return 42; }",
+    )
+    .unwrap();
+    assert!(rable_mir::ownership::byte_buffer::lower_source_multi(&scalar_source).is_err());
+    let function = BufferFunction {
+        locals: vec![],
+        params: vec![],
+        return_type: Some(LocalType::U8),
+        entry: 0,
+        blocks: vec![Block {
+            ops: vec![],
+            exit: Exit::Return(Some(Operand::U8(42))),
+        }],
+    };
     let scalar =
-        proof("#[verified] fn main()->u8 effects [Alloc] ensures { result == 42 } { return 42; }");
+        rable_logic::verify_byte_buffer_multi(&function, &[Some(Operand::U8(42))]).unwrap();
     let failure = model_own_original_byte_buffer(&scalar).unwrap_err();
     assert!(failure.contains("mode not admitted"), "{failure}");
 }
