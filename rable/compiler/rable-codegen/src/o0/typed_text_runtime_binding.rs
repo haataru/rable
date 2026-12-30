@@ -39,6 +39,7 @@ mod sites;
 // Chosen by the entry point, never inferred from untrusted object contents.
 struct Catalog {
     extra: &'static [FunctionSites],
+    utf8: bool,
     sections: usize,
     symbols: usize,
     functions: usize,
@@ -48,6 +49,7 @@ struct Catalog {
 
 const TEXT: Catalog = Catalog {
     extra: &[],
+    utf8: true,
     sections: 29,
     symbols: 24,
     functions: 9,
@@ -58,11 +60,30 @@ const TEXT: Catalog = Catalog {
 #[cfg(feature = "own-o0-typed-append-model")]
 const APPEND: Catalog = Catalog {
     extra: &append_sites::EXTRA,
+    utf8: true,
     sections: 33,
     symbols: 28,
     functions: 11,
     unwind_bytes: 432,
     field_counts: (179, 16, 48),
+};
+
+// Exact original bulk-only object, independently measured at 92681779.
+// Its ten callable bodies, alignment and normalized relocation fields
+// were compared to the prior compiler-owned plain/append originals.
+#[cfg(all(
+    test,
+    feature = "own-o0-typed-append-model",
+    feature = "own-o0-scalar-stream-model"
+))]
+const BULK_ONLY: Catalog = Catalog {
+    extra: &append_sites::EXTRA,
+    utf8: false,
+    sections: 28,
+    symbols: 23,
+    functions: 10,
+    unwind_bytes: 392,
+    field_counts: (163, 16, 43),
 };
 
 // Measured directly in the non-File Text object, section roles distinct.
@@ -127,7 +148,9 @@ struct Runtime<'a> {
 
 fn original_runtime<'a>(bytes: &'a [u8], catalog: &Catalog) -> R<Runtime<'a>> {
     let mut names: BTreeSet<_> = crate::buffer_link::FUNCTIONS.map(|(n, _)| n).into();
-    names.insert(crate::buffer_link::UTF8_FUNCTION.0);
+    if catalog.utf8 {
+        names.insert(crate::buffer_link::UTF8_FUNCTION.0);
+    }
     names.extend(catalog.extra.iter().map(|(name, _, _)| *name));
     crate::buffer_link::validate_object(bytes, &BTreeSet::new(), &names)?;
     let file = Elf::parse(bytes).map_err(|why| why.to_string())?;
@@ -186,7 +209,7 @@ fn original_runtime<'a>(bytes: &'a [u8], catalog: &Catalog) -> R<Runtime<'a>> {
     }
     let a_state = section_anchor(&file, state_section)?;
     let mut tables = Vec::new();
-    for (name, align, expected) in TABLES {
+    for (name, align, expected) in TABLES.into_iter().filter(|_| catalog.utf8) {
         let mut sections = file.sections().filter(|s| s.name() == Ok(name));
         let sec = sections
             .next()
@@ -214,7 +237,11 @@ fn original_runtime<'a>(bytes: &'a [u8], catalog: &Catalog) -> R<Runtime<'a>> {
         .map(|(table, role)| Ok((section_anchor(&file, table.section)?, role)))
         .collect::<R<Vec<_>>>()?;
     let mut text = BTreeMap::new();
-    for &(name, len, expected) in sites::TEXT.iter().chain(catalog.extra) {
+    for &(name, len, expected) in sites::TEXT
+        .iter()
+        .chain(catalog.extra)
+        .filter(|(name, _, _)| catalog.utf8 || *name != crate::buffer_link::UTF8_FUNCTION.0)
+    {
         let mut symbols = file.symbols().filter(|s| s.name() == Ok(name));
         let s = symbols
             .next()
@@ -351,6 +378,18 @@ pub(super) fn bind_append_runtime(
     bind(runtime, image, &APPEND)
 }
 
+#[cfg(all(
+    test,
+    feature = "own-o0-typed-append-model",
+    feature = "own-o0-scalar-stream-model"
+))]
+pub(super) fn bind_original_bulk_only_runtime(
+    runtime: &[u8],
+    image: &[u8],
+) -> R<OwnO0TypedTextRuntimeCorrespondence> {
+    bind(runtime, image, &BULK_ONLY)
+}
+
 fn bind(runtime: &[u8], image: &[u8], catalog: &Catalog) -> R<OwnO0TypedTextRuntimeCorrespondence> {
     let raw = original_runtime(runtime, catalog)?;
     bind_startup(image)?;
@@ -393,55 +432,64 @@ fn bind(runtime: &[u8], image: &[u8], catalog: &Catalog) -> R<OwnO0TypedTextRunt
     {
         return Err(err("linked Text STATE/loaded extent or extra BSS differs"));
     }
-    let ro = file
-        .section_by_name(".rodata")
-        .ok_or_else(|| err("linked Text readonly tables absent"))?;
-    let rodata = ro.data().map_err(|why| why.to_string())?;
-    if ro.kind() != SectionKind::ReadOnlyData
-        || !elf_flags(ro.flags(), 2)
-        || ro.align() != 8
-        || !ro.address().is_multiple_of(8)
-        || ro.size() != rodata.len() as u64
-        || mapped(image, &loads, ro.address(), ro.size(), 4)? != rodata
-    {
-        return Err(err(
-            "linked Text readonly table extent or permissions differ",
-        ));
-    }
-    // Begin with the exact original table order and alignments, derive every
-    // address from the read-only segment rather than the relocated fields.
-    let mut end = 0usize;
-    let mut padding = 0;
-    let mut bases = Vec::new();
-    for (table, (_, align, _)) in raw.tables.iter().zip(TABLES) {
-        let at = end
-            .checked_next_multiple_of(align as usize)
-            .ok_or_else(|| err("table alignment overflow"))?;
-        let stop = at
-            .checked_add(table.original.len())
-            .ok_or_else(|| err("table extent overflow"))?;
-        let address = ro
-            .address()
-            .checked_add(at as u64)
-            .ok_or_else(|| err("table address overflow"))?;
-        if !address.is_multiple_of(align)
-            || rodata
-                .get(end..at)
-                .is_none_or(|gap| gap.iter().any(|b| *b != 0))
-            || rodata.get(at..stop) != Some(table.original)
+    let ro = file.section_by_name(".rodata");
+    let (bases, linked_rodata_bytes, padding) = if catalog.utf8 {
+        let ro = ro
+            .as_ref()
+            .ok_or_else(|| err("linked Text readonly tables absent"))?;
+        let rodata = ro.data().map_err(|why| why.to_string())?;
+        if ro.kind() != SectionKind::ReadOnlyData
+            || !elf_flags(ro.flags(), 2)
+            || ro.align() != 8
+            || !ro.address().is_multiple_of(8)
+            || ro.size() != rodata.len() as u64
+            || mapped(image, &loads, ro.address(), ro.size(), 4)? != rodata
         {
-            return Err(err("linked Text table order/bytes/padding differs"));
+            return Err(err(
+                "linked Text readonly table extent or permissions differ",
+            ));
         }
-        padding += at - end;
-        bases.push(address);
-        end = stop;
-    }
-    let [base0, base1, base2] = bases.as_slice() else {
-        return Err(err("linked Text table count differs"));
+        // Begin with the exact original table order and alignments, derive every
+        // address from the read-only segment rather than the relocated fields.
+        let mut end = 0usize;
+        let mut padding = 0;
+        let mut bases = Vec::new();
+        for (table, (_, align, _)) in raw.tables.iter().zip(TABLES) {
+            let at = end
+                .checked_next_multiple_of(align as usize)
+                .ok_or_else(|| err("table alignment overflow"))?;
+            let stop = at
+                .checked_add(table.original.len())
+                .ok_or_else(|| err("table extent overflow"))?;
+            let address = ro
+                .address()
+                .checked_add(at as u64)
+                .ok_or_else(|| err("table address overflow"))?;
+            if !address.is_multiple_of(align)
+                || rodata
+                    .get(end..at)
+                    .is_none_or(|gap| gap.iter().any(|b| *b != 0))
+                || rodata.get(at..stop) != Some(table.original)
+            {
+                return Err(err("linked Text table order/bytes/padding differs"));
+            }
+            padding += at - end;
+            bases.push(address);
+            end = stop;
+        }
+        if bases.len() != 3 {
+            return Err(err("linked Text table count differs"));
+        }
+        if end != rodata.len() {
+            return Err(err("unexpected extra linked readonly data"));
+        }
+        (bases, rodata.len(), padding)
+    } else {
+        if ro.is_some() || !raw.tables.is_empty() {
+            return Err(err("unexpected original bulk-only readonly table"));
+        }
+        (Vec::new(), 0, 0)
     };
-    if end != rodata.len() {
-        return Err(err("unexpected extra linked readonly data"));
-    }
     let text = file
         .section_by_name(".text")
         .ok_or_else(|| err("linked text absent"))?;
@@ -466,7 +514,7 @@ fn bind(runtime: &[u8], image: &[u8], catalog: &Catalog) -> R<OwnO0TypedTextRunt
         signed_absolute_text: 0,
         state_bytes: STATE_LEN,
         table_bytes: raw.tables.iter().map(|t| t.original.len()).sum(),
-        linked_rodata_bytes: rodata.len(),
+        linked_rodata_bytes,
         alignment_padding_bytes: padding,
         original_unwind_references: raw.text.len(),
     };
@@ -505,9 +553,9 @@ fn bind(runtime: &[u8], image: &[u8], catalog: &Catalog) -> R<OwnO0TypedTextRunt
             for &(at, kind, role, addend, _, _) in t.sites {
                 let base = match role {
                     Anchor::State => state,
-                    Anchor::Table0 => *base0,
-                    Anchor::Table1 => *base1,
-                    Anchor::Table2 => *base2,
+                    Anchor::Table0 => *bases.first().ok_or_else(|| err("linked table0 absent"))?,
+                    Anchor::Table1 => *bases.get(1).ok_or_else(|| err("linked table1 absent"))?,
+                    Anchor::Table2 => *bases.get(2).ok_or_else(|| err("linked table2 absent"))?,
                 };
                 let place = address
                     .checked_add(at as u64)
@@ -540,7 +588,7 @@ fn bind(runtime: &[u8], image: &[u8], catalog: &Catalog) -> R<OwnO0TypedTextRunt
             facts.absolute_text,
             facts.signed_absolute_text,
         ) != catalog.field_counts
-        || facts.table_bytes != 63
+        || facts.table_bytes != if catalog.utf8 { 63 } else { 0 }
         || facts.original_unwind_references != catalog.functions
     {
         return Err(err("linked exact Text runtime inventory differs"));
@@ -559,7 +607,8 @@ fn bind(runtime: &[u8], image: &[u8], catalog: &Catalog) -> R<OwnO0TypedTextRunt
         if let SectionFlags::Elf { sh_flags } = sec.flags()
             && sh_flags & 2 != 0
             && sec.size() != 0
-            && ![state_sec.index(), ro.index(), unwind.index(), text.index()].contains(&sec.index())
+            && ![state_sec.index(), unwind.index(), text.index()].contains(&sec.index())
+            && ro.as_ref().is_none_or(|s| s.index() != sec.index())
         {
             return Err(err("unexpected linked Text allocated section"));
         }

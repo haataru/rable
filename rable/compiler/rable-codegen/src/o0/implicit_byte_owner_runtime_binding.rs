@@ -1,17 +1,19 @@
-//! Original implicit ByteBuffer runtime correspondence for four exact
+//! Original implicit ByteBuffer runtime correspondence for five exact
 //! pre-existing support configurations; source selects the mode before
 //! the producer. No new normal/public/native or linker route.
 //! The fixed support compiler/object bytes are trusted inputs, not an
 //! arbitrary object admission. Callable bytes, original text relocations,
 //! data, exact section-to-PT_LOAD identity and semantic NOP alignment gaps
 //! are checked. Linker CIE/FDE rewriting and unique NOP fill are not proved.
-//! Bufferless IO, bulk-only, and UTF8/Append combined with IO remain out
+//! Bufferless IO and UTF8/Append combined with IO remain out
 //! of scope; the old generic model is preserved, not used as a fallback.
 use super::*;
 use crate::o0::{
     fixed_runtime_image::{Load, bind_startup_for, bytes_at, elf_flags, loads, mapped, scalar},
     implicit_byte_owner::RuntimeNeeds,
-    typed_text_runtime_binding::{bind_append_runtime, bind_text_runtime},
+    typed_text_runtime_binding::{
+        bind_append_runtime, bind_original_bulk_only_runtime, bind_text_runtime,
+    },
     typed_vector_runtime_binding::{bind_fixed_runtime, bind_scalar_stream_runtime},
 };
 use object_reader::{
@@ -27,6 +29,7 @@ enum Mode {
     PlainIo,
     Utf8,
     Utf8Append,
+    BulkOnly,
 }
 impl Mode {
     fn select(n: &RuntimeNeeds) -> R<Self> {
@@ -35,6 +38,7 @@ impl Mode {
             (true, false, false, true) => Ok(Self::PlainIo),
             (true, true, false, false) => Ok(Self::Utf8),
             (true, true, true, false) => Ok(Self::Utf8Append),
+            (true, false, true, false) => Ok(Self::BulkOnly),
             _ => Err(err(
                 "original byte runtime correspondence mode not admitted",
             )),
@@ -47,7 +51,7 @@ impl Mode {
         matches!(self, Self::Utf8 | Self::Utf8Append)
     }
     fn bulk(self) -> bool {
-        self == Self::Utf8Append
+        matches!(self, Self::Utf8Append | Self::BulkOnly)
     }
     fn names(self) -> BTreeSet<&'static str> {
         let mut names: BTreeSet<_> = crate::buffer_link::FUNCTIONS.map(|(n, _)| n).into();
@@ -76,6 +80,7 @@ impl Mode {
             Self::PlainIo => (10, 131, 16, 18, 520, 10),
             Self::Utf8 => (9, 147, 16, 23, 520, 9),
             Self::Utf8Append => (11, 179, 16, 48, 520, 11),
+            Self::BulkOnly => (10, 163, 16, 43, 520, 10),
         }
     }
 }
@@ -432,6 +437,20 @@ fn bind_data(
                 f.signed_absolute,
                 f.state_bytes,
                 f.unwind_relocations,
+            )
+        }
+        Mode::BulkOnly => {
+            let f = bind_original_bulk_only_runtime(buffer, image)?;
+            if f.table_bytes != 0 || f.linked_rodata_bytes != 0 || f.alignment_padding_bytes != 0 {
+                return Err(err("original bulk-only unexpected readonly tables"));
+            }
+            (
+                f.functions,
+                f.relative_text,
+                f.absolute_text,
+                f.signed_absolute_text,
+                f.state_bytes,
+                f.original_unwind_references,
             )
         }
         Mode::Utf8 | Mode::Utf8Append => {
@@ -806,14 +825,86 @@ fn original_byte_existing_runtime_modes_same_held_owner_utf8_and_io_model_no_lau
     negatives.finish();
 }
 #[test]
+fn original_byte_bulk_only_runtime_same_held_append_model_no_launch() {
+    // The existing original Append fixture requires bulk operations, but no
+    // UTF8 validator and no I/O. Select exactly this mode before linking.
+    let source = Case::Append.source();
+    let proof = source_proof(&source);
+    let prepared = Prepared::new(&proof).unwrap();
+    assert_eq!(
+        Mode::select(&prepared.plan.payload().needs).unwrap(),
+        Mode::BulkOnly
+    );
+    let mut bound = HeldBinding::stage(&prepared).unwrap();
+    let facts = bound.check(&prepared).unwrap();
+    assert_eq!(facts.functions, 10);
+    assert_eq!(facts.relative + facts.absolute + facts.signed, 222);
+    mutate_retained(&bound, &facts);
+
+    // Check wrong original mode directly, without relying on the outer
+    // private seal. Check a relocated original field moved by one byte.
+    let wrong = crate::buffer_link::compile_buffer_runtime(true, true).unwrap();
+    assert!(bind_original_bulk_only_runtime(&wrong, &bound.held.bytes).is_err());
+    let original = Elf::parse(bound.buffer.as_slice()).unwrap();
+    let relocation = original
+        .section_by_name(".rela.text.rable_buffer_append_from")
+        .unwrap();
+    let (at, _) = relocation.file_range().unwrap();
+    let at = at as usize;
+    let mut changed = bound.buffer.clone();
+    changed[at] ^= 1;
+    assert!(bind_original_bulk_only_runtime(&changed, &bound.held.bytes).is_err());
+    let linked = Elf::parse(bound.held.bytes.as_slice()).unwrap();
+    for name in [
+        "rable_buffer_append_from",
+        "rable_buffer_reserve_additional",
+    ] {
+        let mut changed = bound.held.bytes.clone();
+        changed[symbol_offset(&linked, name)] ^= 1;
+        assert!(bind_original_bulk_only_runtime(&bound.buffer, &changed).is_err());
+    }
+    let detached = source_proof(&source);
+    assert!(bound.check(&Prepared::new(&detached).unwrap()).is_err());
+    bound.buffer[0] ^= 1;
+    assert!(bound.check(&prepared).unwrap_err().contains("seal differs"));
+    bound.buffer[0] ^= 1;
+    bound.held.bytes[0] ^= 1;
+    bound.image_seal[0] ^= 1;
+    assert!(bound.check(&prepared).is_err());
+    bound.held.bytes[0] ^= 1;
+    bound.image_seal[0] ^= 1;
+
+    let mut negatives = Negatives::default();
+    let (report, actual) = bound.run(prepared, &mut negatives).unwrap();
+    assert_eq!(facts, actual);
+    assert_eq!(
+        (
+            report.actual.complete,
+            report.actual.missing,
+            report.actual.policies
+        ),
+        (6, 5, 2)
+    );
+    assert!(report.actual.writes > 0 && report.actual.releases > 0);
+    assert_eq!(report.actual.utf8_false + report.actual.utf8_true, 0);
+    println!(
+        "original byte BulkOnly: {} funcs, 222 text relocs, {} complete + {} missing, {} original policies, {} semantic alignment gaps",
+        facts.functions,
+        report.actual.complete,
+        report.actual.missing,
+        report.actual.policies,
+        facts.layout.gaps.len()
+    );
+}
+
+#[test]
 fn original_byte_runtime_unsupported_modes_refused_by_source_before_producer_no_launch() {
     let pure = include_str!("../../../rable-mir/tests/fixtures/stdio/echo-byte.rb");
-    let bulk_only = Case::Append.source();
     let utf8_io = Case::IoWithEmptyOwner.source().replace(
         "vec_drop(v);",
         "let valid: bool = vec_utf8_valid(&v); vec_drop(v);",
     );
-    for source in [pure, bulk_only.as_str(), utf8_io.as_str()] {
+    for source in [pure, utf8_io.as_str()] {
         let proof = source_proof(source);
         let prepared = Prepared::new(&proof).unwrap();
         assert!(Mode::select(&prepared.plan.payload().needs).is_err());
