@@ -1071,11 +1071,6 @@ pub(in crate::o0) fn model_rows(
     proof: &VerifiedSequenceModule,
     selected: Profile,
 ) -> std::result::Result<MutationRows, OwnO0Error> {
-    if !matches!(selected, Profile::Pop | Profile::Replace) {
-        return Err(OwnO0Error::RouteRejected(err(
-            "original SingleMixed model unavailable",
-        )));
-    }
     // The enclosing original typed-sequence dispatch selected the stored-site
     // route already; prepare only that plan. Separate preflight/binding/model
     // diagnostics without retrying another producer.

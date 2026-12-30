@@ -257,9 +257,9 @@ fn single_mutation(
 }
 
 /// Authenticate one original classification before any producer. Ordinary
-/// single, single Pop/Replace, composed ordinary and composed mixed have exact
-/// linked model binders. SingleMixed remains explicitly unavailable;
-/// never prepare a composed source/graph as a substitute for one frame.
+/// single, single Pop/Replace/Mixed, composed ordinary and composed mixed
+/// have exact linked model binders; never prepare a composed source/graph
+/// as a substitute for one frame.
 /// This cannot replace the original controlled native observation gate.
 pub fn validate_experimental_own_original_typed_sequence_model(
     proof: &VerifiedSequenceModule,
@@ -332,8 +332,8 @@ pub fn validate_experimental_own_original_typed_sequence_model(
         Route::SingleReplace => {
             single_mutation(proof, Route::SingleReplace, TypedMutationProfile::Replace)
         }
-        Route::SingleMixed => Err(OwnO0Error::RouteRejected(format!(
-            "original {route:?} typed-sequence model unavailable"
-        ))),
+        Route::SingleMixed => {
+            single_mutation(proof, Route::SingleMixed, TypedMutationProfile::Mixed)
+        }
     }
 }

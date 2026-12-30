@@ -69,13 +69,24 @@ fn original_profile_model_compares_two_distinct_composed_sources_and_all_schedul
 fn original_profile_model_never_substitutes_composed_authority_for_single_frame() {
     let dormant=POP.replace("match vec_try_pop", "let dormant:bool=false; if dormant { let oversized:bool=vec_try_reserve(&mut codes,65); match vec_try_replace(&mut codes,0,9){ Option::<u8>::Some(prior)=>{}, Option::<u8>::None=>{}, } } else {} match vec_try_pop");
     assert_ne!(dormant, POP);
-    for (s, route) in [(BOTH, R::SingleMixed), (&dormant, R::SingleMixed)] {
-        let p = proof(s);
-        assert_eq!(classify(&p).unwrap(), route);
-        assert!(
-            matches!(validate(&p),Err(OwnO0Error::RouteRejected(e)) if e==format!("original {route:?} typed-sequence model unavailable"))
-        );
-    }
+    let p = proof(BOTH);
+    assert_eq!(classify(&p).unwrap(), R::SingleMixed);
+    let summary = validate(&p).unwrap();
+    assert_eq!(summary.route(), R::SingleMixed);
+    assert_eq!(summary.modeled_normal_status(), 41);
+    assert_eq!(summary.history_counts(), (2, 0, 1));
+    summary.check_proof_identity(&p, R::SingleMixed).unwrap();
+    assert!(matches!(
+        summary.check_proof_identity(&p, R::ComposedMixed),
+        Err(OwnO0Error::BindingRejected(_))
+    ));
+    // Dormant stored-site mutation selects Mixed even when not executed;
+    // the original graph rejects its oversized reserve, never routes to Pop.
+    let p = proof(&dormant);
+    assert_eq!(classify(&p).unwrap(), R::SingleMixed);
+    assert!(
+        matches!(validate(&p), Err(OwnO0Error::RouteRejected(e)) if e.starts_with("typed Mixed byte graph: "))
+    );
 }
 
 #[test]
@@ -210,6 +221,70 @@ fn original_profile_model_selected_single_mutation_graph_refuses_dynamic_sites_b
         assert_eq!(classify(&p).unwrap(), route);
         assert!(
             matches!(validate(&p),Err(OwnO0Error::RouteRejected(e)) if e.starts_with(expected))
+        );
+    }
+}
+
+#[test]
+fn original_profile_model_single_mixed_different_old_payload_same_result_and_exact_proof() {
+    // Different old Replace payload but same final Pop result. The actual
+    // held image must be checked against each source independently.
+    let changed = BOTH.replace(
+        "vec_try_push(&mut codes,93)",
+        "vec_try_push(&mut codes,173)",
+    );
+    assert_ne!(changed, BOTH);
+    let original = proof(BOTH);
+    let distinct = proof(&changed);
+    for p in [&original, &distinct] {
+        assert_eq!(classify(p).unwrap(), R::SingleMixed);
+        let report = validate(p).unwrap();
+        assert_eq!(report.route(), R::SingleMixed);
+        assert_eq!(report.max_growth_responses(), 1);
+        assert_eq!(report.history_counts(), (2, 0, 1));
+        assert_eq!(report.modeled_normal_status(), 41);
+        assert_eq!(report.checked_full_statuses(), &BTreeSet::from([17, 41]));
+        report.check_proof_identity(p, R::SingleMixed).unwrap();
+        let other = if std::ptr::eq(p, &original) {
+            &distinct
+        } else {
+            &original
+        };
+        assert!(matches!(
+            report.check_proof_identity(other, R::SingleMixed),
+            Err(OwnO0Error::BindingRejected(_))
+        ));
+        for route in [
+            R::SingleOrdinary,
+            R::SinglePop,
+            R::SingleReplace,
+            R::ComposedOrdinary,
+            R::ComposedMixed,
+        ] {
+            assert!(matches!(
+                report.check_proof_identity(p, route),
+                Err(OwnO0Error::BindingRejected(_))
+            ));
+        }
+    }
+}
+
+#[test]
+fn original_profile_model_selected_single_mixed_dynamic_sites_fail_before_link() {
+    let index = BOTH.replace(
+        "match vec_try_replace(&mut codes,0,41)",
+        "let index:u64=0;match vec_try_replace(&mut codes,index,41)",
+    );
+    let reserve = BOTH.replace(
+        "let ready:bool=vec_try_reserve(&mut codes,1);",
+        "let target:u64=1;let ready:bool=vec_try_reserve(&mut codes,target);",
+    );
+    for s in [&index, &reserve] {
+        assert_ne!(s, BOTH);
+        let p = proof(s);
+        assert_eq!(classify(&p).unwrap(), R::SingleMixed);
+        assert!(
+            matches!(validate(&p), Err(OwnO0Error::RouteRejected(e)) if e.starts_with("typed Mixed byte graph: "))
         );
     }
 }

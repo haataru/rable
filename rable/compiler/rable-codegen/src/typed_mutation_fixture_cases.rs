@@ -863,3 +863,32 @@ fn original_single_mutation_normal_summary_all_maximal_full_and_short_histories(
         report.check_proof_identity(&p, route).unwrap();
     }
 }
+
+#[cfg(feature = "own-o0-typed-sequence-profile-model")]
+#[test]
+fn original_single_mixed_normal_summary_all_maximal_full_and_short_histories() {
+    use crate::{
+        OwnO0OriginalTypedSequenceRoute as R,
+        validate_experimental_own_original_typed_sequence_model as validate,
+    };
+    for (source, k, counts, status) in
+        [(MIXED, 1, (2, 0, 1), 41), (MIXED_NOMINAL, 3, (8, 3, 4), 42)]
+    {
+        let p = proof(source);
+        let report = validate(&p).unwrap();
+        assert_eq!(report.route(), R::SingleMixed);
+        assert_eq!(report.max_growth_responses(), k);
+        assert_eq!(report.history_counts(), counts);
+        assert_eq!(report.modeled_normal_status(), status);
+        assert_eq!(
+            report.checked_full_statuses(),
+            &BTreeSet::from([17, status])
+        );
+        report.check_proof_identity(&p, R::SingleMixed).unwrap();
+        assert!(
+            report
+                .check_proof_identity(&proof(source), R::SingleMixed)
+                .is_err()
+        );
+    }
+}
