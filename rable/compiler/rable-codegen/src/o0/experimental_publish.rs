@@ -513,6 +513,10 @@ fn publish_checked_profile(
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in(parent)
         .map_err(|why| OutputRejected(why.to_string()))?;
+    // mkdir's requested mode is masked by umask. Restore the exact private
+    // directory mode before opening it, as in the original scoped publisher.
+    fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700))
+        .map_err(|why| OutputRejected(why.to_string()))?;
     let path = temporary.path().join("program");
     let directory =
         fs::File::open(temporary.path()).map_err(|why| OutputRejected(why.to_string()))?;
@@ -619,4 +623,107 @@ fn original_scoped_publication_requires_exact_plan_and_refuses_late_occupant() {
     );
     assert_eq!(fs::read(&output).unwrap(), b"late-occupant");
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[cfg(all(test, feature = "own-o0-scoped-profile"))]
+#[test]
+fn original_scoped_profile_shared_publisher_normalizes_restrictive_child_umask() {
+    use std::{cell::Cell, os::unix::fs::PermissionsExt, path::PathBuf, process::Command};
+    const CHILD: &str = "RABLE_TEST_ORIGINAL_SCOPED_PUBLISH_UMASK_DIR";
+    const SOURCE: &str = r#"
+#[verified] fn look(v:&Vec<u8>) effects [Alloc] ensures{true} {let n:u64=vec_len(v);return;}
+#[verified] fn main()->u8 effects [Alloc] ensures{result==84}
+{let values:Vec<u8>=vec_empty::<u8>();look(&values);vec_drop(values);return 84;}
+"#;
+    if let Some(dir) = std::env::var_os(CHILD) {
+        // This is a publish-helper regression only. The parent compiler test
+        // has already independently replayed the actual original model. The
+        // private callback here verifies that exact fixture's readback, not a
+        // new source proof or native authority. No ELF is ever launched.
+        let proc_status = fs::read_to_string("/proc/self/status").unwrap();
+        assert_eq!(
+            proc_status
+                .lines()
+                .find_map(|line| line.strip_prefix("Umask:"))
+                .map(str::trim),
+            Some("0100")
+        );
+        let dir = PathBuf::from(dir);
+        let fixture = dir.join("modeled-image");
+        let bytes = fs::read(&fixture).unwrap();
+        let output = dir.join("program");
+        let calls = Cell::new(0);
+        let check = || {
+            calls.set(calls.get() + 1);
+            if fs::read(&fixture).ok().as_deref() != Some(bytes.as_slice()) {
+                return Err(OwnO0Error::BindingRejected(
+                    "test fixture readback differs".into(),
+                ));
+            }
+            Ok(())
+        };
+        publish_checked_profile(&bytes, &output, check).unwrap();
+        assert_eq!(calls.get(), 2);
+        assert_eq!(fs::read(&output).unwrap(), bytes);
+        assert_eq!(
+            fs::symlink_metadata(&output).unwrap().permissions().mode() & 0o7777,
+            0o500
+        );
+        assert!(
+            matches!(publish_checked_profile(&bytes, &output, check), Err(OwnO0PublishError::OutputRejected(message)) if message.contains("cannot publish"))
+        );
+        assert_eq!(calls.get(), 4);
+        assert_eq!(fs::read(&output).unwrap(), bytes);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        return;
+    }
+
+    let module =
+        rable_mir::owned_sequence::lower_module(&rable_syntax::parse(SOURCE).unwrap()).unwrap();
+    let verified = rable_logic::verify_sequence_module(&module).unwrap();
+    let graph = rable_logic::prepare_scoped_loan_byte_graph(&verified).unwrap();
+    let plan = crate::prepare_experimental_own_original_scoped_plan(&graph).unwrap();
+    let sealed = OriginalScopedPublication::new(&plan).unwrap();
+    sealed.artifact.check_binding(&plan).unwrap();
+    let report = sealed.artifact.report();
+    assert_eq!(report.history_counts(), (1, 0));
+    assert_eq!(report.max_growth_responses(), 0);
+    assert_eq!(report.normal_status(), 84);
+    let bytes = sealed.artifact.bytes();
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("modeled-image"), bytes).unwrap();
+    // The test runner's umask is never changed. Only this shell child masks
+    // owner-execute on directory creation (0700 becomes 0600). It execs the
+    // single named compiler test, not the generated ELF. Other upstream
+    // linker/runtime tempdirs are deliberately outside the mask fixture.
+    let test = concat!(
+        module_path!(),
+        "::original_scoped_profile_shared_publisher_normalizes_restrictive_child_umask"
+    );
+    let test = test.split_once("::").unwrap().1;
+    let child = Command::new("/bin/sh")
+        .args([
+            "-c",
+            "umask 0100 && exec \"$@\"",
+            "scoped-publication-mode-test",
+        ])
+        .arg(std::env::current_exe().unwrap())
+        .args(["--exact", test, "--test-threads=1"])
+        .env(CHILD, dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        child.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&child.stdout),
+        String::from_utf8_lossy(&child.stderr)
+    );
+    assert!(String::from_utf8_lossy(&child.stdout).contains("1 passed; 0 failed"));
+    let output = dir.path().join("program");
+    assert_eq!(fs::read(&output).unwrap(), bytes);
+    assert_eq!(
+        fs::symlink_metadata(&output).unwrap().permissions().mode() & 0o7777,
+        0o500
+    );
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
 }
