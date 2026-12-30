@@ -1,4 +1,4 @@
-//! Independent, bounded ordinary register Copy observation. The source adapter
+//! Independent, bounded ordinary Copy observation (separate register/stack32 modes). The source adapter
 //! supplies geometry and probe addresses, not expected machine words. Never
 //! executes a host process. The selected callback observer remains unchanged.
 use super::o0_calls::{O0WordKind, header};
@@ -107,6 +107,84 @@ pub struct OrdinaryCopyObservation {
     pub events: Vec<OrdinaryCopyEvent>,
     pub depth: usize,
 }
+/// Actual independent stack traffic. The event index is the number of
+/// ordinary events already emitted, binding transfer order to the same trace.
+#[derive(Debug, Eq, PartialEq)]
+pub struct OrdinaryStackWord {
+    pub event_index: usize,
+    pub activation: usize,
+    pub site: usize,
+    pub ordinal: usize,
+    pub word: u64,
+    pub ingress: bool,
+}
+#[derive(Debug, Eq, PartialEq)]
+pub struct OrdinaryStackCopyObservation {
+    pub ordinary: OrdinaryCopyObservation,
+    pub stack_words: Vec<OrdinaryStackWord>,
+}
+#[derive(Clone, Copy)]
+struct Install {
+    site: usize,
+    ordinal: usize,
+    stage: i32,
+    outgoing: i32,
+    kind: O0WordKind,
+}
+#[derive(Clone, Copy)]
+struct Ingress {
+    ordinal: usize,
+    home: i32,
+    kind: O0WordKind,
+}
+fn outgoing_disp(f: &OrdinaryCopyFrame, ordinal: usize) -> i32 {
+    -(f.frame_bytes as i32) + 8 * (ordinal - 6) as i32
+}
+fn outgoing_contains(f: &OrdinaryCopyFrame, n: usize, d: i32) -> bool {
+    n != 0 && d >= -(f.frame_bytes as i32) && d < -(f.frame_bytes as i32) + 8 * n as i32
+}
+fn actual_load(
+    image: &Image<'_>,
+    f: &OrdinaryCopyFrame,
+    at: usize,
+    reg: R,
+    disp: i32,
+) -> Result<(), String> {
+    let i = image.instr(BODY + (f.start + at) as u64)?;
+    if i.mnemonic() != M::Mov
+        || i.len() != 7
+        || i.op0_register() != reg
+        || i.op1_kind() != K::Memory
+        || i.memory_base() != R::RBP
+        || i.memory_index() != R::None
+        || i.memory_displacement64() as i64 != i64::from(disp)
+        || Cpu::width(&i, 1)? != 8
+    {
+        return bad("actual ordered stack/register load");
+    }
+    Ok(())
+}
+fn actual_store(
+    image: &Image<'_>,
+    f: &OrdinaryCopyFrame,
+    at: usize,
+    reg: R,
+    disp: i32,
+) -> Result<(), String> {
+    let i = image.instr(BODY + (f.start + at) as u64)?;
+    if i.mnemonic() != M::Mov
+        || i.len() != 7
+        || i.op0_kind() != K::Memory
+        || i.op1_register() != reg
+        || i.memory_base() != R::RBP
+        || i.memory_index() != R::None
+        || i.memory_displacement64() as i64 != i64::from(disp)
+        || Cpu::width(&i, 0)? != 8
+    {
+        return bad("actual ordered stack store");
+    }
+    Ok(())
+}
 fn bad<T>(s: &str) -> Result<T, String> {
     err(&format!("ordinary Copy: {s}"))
 }
@@ -135,13 +213,18 @@ fn frame_offset(c: &Cpu<'_>, f: &OrdinaryCopyFrame) -> Result<usize, String> {
         .filter(|&o| o < f.end - f.start)
         .ok_or_else(|| "ordinary PC outside activation".into())
 }
-fn reg_packet(c: &Cpu<'_>, f: &OrdinaryCopyFrame) -> Result<Vec<u64>, String> {
+fn wire_packet(c: &Cpu<'_>, f: &OrdinaryCopyFrame) -> Result<Vec<u64>, String> {
     let first = usize::from(f.result.hidden());
     f.params
         .iter()
         .enumerate()
         .map(|(i, (_, kind))| {
-            let w = c.reg(ARGS[first + i])?;
+            let ordinal = first + i;
+            let w = if ordinal < 6 {
+                c.reg(ARGS[ordinal])?
+            } else {
+                c.mem(c.reg(R::RSP)? + 8 * (ordinal - 6) as u64, 8)?
+            };
             if !kind.canonical(w) {
                 return bad("noncanonical actual argument");
             }
@@ -170,6 +253,11 @@ struct Activation {
     entered: bool,
     site: Option<usize>,
     pending: Option<(usize, Vec<u64>)>,
+    installed: Vec<(usize, usize, u64)>,
+    registered: Vec<(usize, usize, u64)>,
+    install_load: Option<(usize, usize, u64)>,
+    incoming: usize,
+    incoming_load: Option<(usize, u64)>,
 }
 fn activation(
     c: &Cpu<'_>,
@@ -199,6 +287,11 @@ fn activation(
         entered: false,
         site,
         pending: None,
+        installed: vec![],
+        registered: vec![],
+        install_load: None,
+        incoming: 0,
+        incoming_load: None,
     })
 }
 fn push_event(events: &mut Vec<OrdinaryCopyEvent>, event: OrdinaryCopyEvent) -> Result<(), String> {
@@ -257,7 +350,30 @@ pub fn model_ordinary_register_copy_elf(
     fuel: u64,
     plan: &OrdinaryCopyPlan,
 ) -> Result<OrdinaryCopyObservation, String> {
+    Ok(model(bytes, fuel, plan, false)?.ordinary)
+}
+
+/// Separate stack-only evidence entry. The register entry above retains its
+/// old six-wire cap; neither entry authorizes publication or host execution.
+#[doc(hidden)]
+pub fn model_ordinary_stack32_copy_elf(
+    bytes: &[u8],
+    fuel: u64,
+    plan: &OrdinaryCopyPlan,
+) -> Result<OrdinaryStackCopyObservation, String> {
+    model(bytes, fuel, plan, true)
+}
+fn model(
+    bytes: &[u8],
+    fuel: u64,
+    plan: &OrdinaryCopyPlan,
+    stacked: bool,
+) -> Result<OrdinaryStackCopyObservation, String> {
     header(bytes)?;
+    let limit = if stacked { 32 } else { 6 };
+    if stacked && !plan.sites.iter().any(|s| s.stage.len() > 6) {
+        return bad("stack32 requires original stack site");
+    }
     if fuel > 100_000
         || plan.frames.len() > 64
         || plan.frames.is_empty()
@@ -270,6 +386,12 @@ pub fn model_ordinary_register_copy_elf(
     let mut frames = BTreeMap::new();
     let mut boundaries = BTreeMap::new();
     let mut extent = 0;
+    let mut ingress_loads = BTreeMap::new();
+    let mut ingress_stores = BTreeMap::new();
+    let mut install_loads = BTreeMap::new();
+    let mut install_stores = BTreeMap::new();
+    let mut register_loads = BTreeMap::new();
+    let mut outgoing_counts = BTreeMap::new();
     for f in &plan.frames {
         if f.start != extent
             || f.end <= f.start
@@ -277,12 +399,25 @@ pub fn model_ordinary_register_copy_elf(
             || f.frame_bytes > 2048
             || !f.frame_bytes.is_multiple_of(16)
             || f.local_words > f.frame_bytes / 8
-            || f.params.len() + usize::from(f.result.hidden()) > 6
+            || f.params.len() + usize::from(f.result.hidden()) > limit
             || frames.insert(f.id, f).is_some()
         {
             return bad("frame partition");
         }
         extent = f.end;
+        let incoming_words = f.params.len() + usize::from(f.result.hidden());
+        let incoming_stack = incoming_words.saturating_sub(6);
+        let outgoing = plan
+            .sites
+            .iter()
+            .filter(|s| s.caller == f.id)
+            .map(|s| s.stage.len().saturating_sub(6))
+            .max()
+            .unwrap_or(0);
+        if outgoing > limit - 6 || f.local_words * 8 + outgoing * 8 > f.frame_bytes {
+            return bad("outgoing frame bank overlaps original locals");
+        }
+        outgoing_counts.insert(f.id, outgoing);
         let mut pc = f.start;
         let mut insns = BTreeSet::new();
         while pc < f.end {
@@ -314,7 +449,7 @@ pub fn model_ordinary_register_copy_elf(
                 && (bytes.get(193 + f.start + 4..193 + f.start + 7) != Some(&[0x48, 0x81, 0xec])
                     || bytes.get(193 + f.start + 7..193 + f.start + 11)
                         != Some(&(f.frame_bytes as u32).to_le_bytes()))
-            || f.ingress_end != prologue + 7 * (f.params.len() + usize::from(f.result.hidden()))
+            || f.ingress_end != prologue + 7 * incoming_words.min(6) + 14 * incoming_stack
         {
             return bad("frame prologue/ingress geometry");
         }
@@ -327,7 +462,10 @@ pub fn model_ordinary_register_copy_elf(
         }
         if let OrdinaryCopyResult::Hidden { pointer, words } = &f.result {
             slot(f, STACK_TOP, *pointer)?;
-            if pointer.unsigned_abs() as usize <= f.local_words * 8 || words.len() > 32 {
+            if pointer.unsigned_abs() as usize <= f.local_words * 8
+                || words.len() > 32
+                || outgoing_contains(f, outgoing, *pointer)
+            {
                 return bad("hidden frame");
             }
         }
@@ -338,7 +476,7 @@ pub fn model_ordinary_register_copy_elf(
             OrdinaryCopyResult::Hidden { pointer, .. } => vec![*pointer],
         };
         ingress.extend(f.params.iter().map(|(d, _)| *d));
-        for (i, &d) in ingress.iter().enumerate() {
+        for (i, &d) in ingress.iter().take(6).enumerate() {
             let at = prologue + 7 * i;
             let ins = image.instr(BODY + (f.start + at) as u64)?;
             if !insns.contains(&at)
@@ -354,6 +492,30 @@ pub fn model_ordinary_register_copy_elf(
                     && f.local_writes.get(&at) != Some(&d))
             {
                 return bad("actual ordered formal ingress");
+            }
+        }
+        for (ordinal, &d) in ingress.iter().enumerate().skip(6) {
+            let at = prologue + 42 + 14 * (ordinal - 6);
+            let positive = 16 + 8 * (ordinal - 6) as i32;
+            let kind = f.params[ordinal - usize::from(f.result.hidden())].1;
+            if !stacked
+                || !insns.contains(&at)
+                || !insns.contains(&(at + 7))
+                || f.local_writes.get(&(at + 7)) != Some(&d)
+            {
+                return bad("stack ingress exact source home");
+            }
+            actual_load(&image, f, at, R::RAX, positive)?;
+            actual_store(&image, f, at + 7, R::RAX, d)?;
+            let record = Ingress {
+                ordinal,
+                home: d,
+                kind,
+            };
+            if ingress_loads.insert((f.id, at), record).is_some()
+                || ingress_stores.insert((f.id, at + 7), record).is_some()
+            {
+                return bad("duplicate stack ingress");
             }
         }
         for (&p, &d) in &f.local_writes {
@@ -406,19 +568,61 @@ pub fn model_ordinary_register_copy_elf(
         {
             return bad("actual direct call target");
         }
+        let registers = s.stage.len().min(6);
+        let suffix = s.stage.len().saturating_sub(6);
         let base = s
             .offset
-            .checked_sub(7 * s.stage.len())
+            .checked_sub(7 * registers + 14 * suffix)
             .ok_or("ordinary wire extent")?;
+        let outgoing = outgoing_counts[&f.id];
         let mut wire_bank = BTreeSet::new();
-        for (i, &d) in s.stage.iter().enumerate() {
+        for &d in &s.stage {
             slot(f, STACK_TOP, d)?;
-            let p = base + 7 * i;
             if d.unsigned_abs() as usize <= f.local_words * 8
                 || !wire_bank.insert(d)
-                || !boundaries[&f.id].contains(&p)
+                || outgoing_contains(f, outgoing, d)
             {
                 return bad("staged bank geometry");
+            }
+        }
+        for (ordinal, &d) in s.stage.iter().enumerate().skip(6) {
+            let p = base + 14 * (ordinal - 6);
+            let out = outgoing_disp(f, ordinal);
+            let kind = g.params[ordinal - usize::from(g.result.hidden())].1;
+            if !stacked
+                || !outgoing_contains(f, outgoing, out)
+                || wire_bank.contains(&out)
+                || !boundaries[&f.id].contains(&p)
+                || !boundaries[&f.id].contains(&(p + 7))
+            {
+                return bad("outgoing stack bank geometry");
+            }
+            actual_load(&image, f, p, R::RAX, d)?;
+            actual_store(&image, f, p + 7, R::RAX, out)?;
+            let record = Install {
+                site: s.ordinal,
+                ordinal,
+                stage: d,
+                outgoing: out,
+                kind,
+            };
+            if install_loads.insert((f.id, p), record).is_some()
+                || install_stores.insert((f.id, p + 7), record).is_some()
+            {
+                return bad("duplicate outgoing install instruction");
+            }
+        }
+        for (i, &d) in s.stage.iter().take(6).enumerate() {
+            let p = base + 14 * suffix + 7 * i;
+            if !boundaries[&f.id].contains(&p) {
+                return bad("wire load instruction boundary");
+            }
+            if stacked
+                && register_loads
+                    .insert((f.id, p), (s.ordinal, i, d))
+                    .is_some()
+            {
+                return bad("duplicate actual register load site");
             }
             // Decode each actual full-word wire load, independent of emitter's byte metadata.
             let ixs = image.instr(BODY + (f.start + p) as u64)?;
@@ -446,7 +650,10 @@ pub fn model_ordinary_register_copy_elf(
                     .checked_add(8 * j as i32)
                     .ok_or("ordinary hidden extent")?;
                 slot(f, STACK_TOP, d)?;
-                if d.unsigned_abs() as usize <= f.local_words * 8 || wire_bank.contains(&d) {
+                if d.unsigned_abs() as usize <= f.local_words * 8
+                    || wire_bank.contains(&d)
+                    || outgoing_contains(f, outgoing, d)
+                {
                     return bad("hidden buffer aliases local/wire");
                 }
             }
@@ -459,6 +666,9 @@ pub fn model_ordinary_register_copy_elf(
         }
         for &d in &p.slots {
             slot(f, STACK_TOP, d)?;
+            if outgoing_contains(f, outgoing_counts[&f.id], d) {
+                return bad("source probe aliases outgoing bank");
+            }
         }
     }
     let mut c = Cpu {
@@ -497,6 +707,7 @@ pub fn model_ordinary_register_copy_elf(
     let mut depth = 1;
     let mut cursor = 0;
     let mut events = vec![];
+    let mut stack_words = vec![];
     for step in 1..fuel {
         let current_depth = stack.len();
         let Some(a) = stack.last_mut() else {
@@ -532,7 +743,10 @@ pub fn model_ordinary_register_copy_elf(
             return bad("active frame geometry");
         }
         if off == f.ingress_end {
-            if a.entered {
+            if a.entered
+                || a.incoming_load.is_some()
+                || a.incoming != (f.params.len() + usize::from(f.result.hidden())).saturating_sub(6)
+            {
                 return bad("repeated ingress");
             }
             let actual = f
@@ -547,7 +761,7 @@ pub fn model_ordinary_register_copy_elf(
                 })
                 .collect::<Result<Vec<_>, String>>()?;
             if actual != a.packet {
-                return bad("actual ingress differs from registers");
+                return bad("actual ingress differs from call packet");
             }
             if let OrdinaryCopyResult::Hidden { pointer, .. } = &f.result
                 && Some(word(&c, f, a, *pointer)?) != a.hidden
@@ -609,6 +823,144 @@ pub fn model_ordinary_register_copy_elf(
             )?;
             cursor += 1;
         }
+        // Exact stack read/write pairs are separately observed. All other
+        // positive RBP memory and all other outgoing-bank accesses remain
+        // forbidden by the ordinary generic memory check below.
+        let key = (f.id, off);
+        if stack_words.len() > 32768 {
+            return bad("stack traffic event bound");
+        }
+        if let Some(q) = ingress_loads.get(&key) {
+            let first = usize::from(f.result.hidden());
+            let caller_offset = 8 * (q.ordinal - 6) as u64;
+            let source = a.caller_sp + caller_offset;
+            if a.entered
+                || a.incoming_load.is_some()
+                || a.install_load.is_some()
+                || q.ordinal != 6 + a.incoming
+                || c.addr(&ins)? != source
+                || source != a.rbp + 16 + caller_offset
+                || f.params
+                    .iter()
+                    .take(6 - first)
+                    .any(|(d, _)| !a.init.contains(d))
+                || matches!(&f.result,OrdinaryCopyResult::Hidden{pointer,..} if !a.init.contains(pointer))
+            {
+                return bad("stack ingress order/address/register homes");
+            }
+            let w = c.mem(source, 8)?;
+            if !q.kind.canonical(w) || a.packet.get(q.ordinal - first) != Some(&w) {
+                return bad("stack ingress actual caller packet");
+            }
+            if c.step(&ins)?.is_some() || c.reg(R::RAX)? != w {
+                return bad("stack ingress actual load");
+            }
+            a.incoming_load = Some((q.ordinal, w));
+            continue;
+        }
+        if let Some(q) = ingress_stores.get(&key) {
+            let (ordinal, w) = a
+                .incoming_load
+                .take()
+                .ok_or("stack ingress store without load")?;
+            let address = slot(f, a.rbp, q.home)?;
+            if ordinal != q.ordinal
+                || q.ordinal != 6 + a.incoming
+                || c.addr(&ins)? != address
+                || c.reg(R::RAX)? != w
+                || !q.kind.canonical(w)
+                || a.entered
+            {
+                return bad("stack ingress store order/address");
+            }
+            if c.step(&ins)?.is_some() || c.mem(address, 8)? != w {
+                return bad("stack ingress actual home");
+            }
+            a.init.insert(q.home);
+            a.incoming += 1;
+            stack_words.push(OrdinaryStackWord {
+                event_index: events.len(),
+                activation: a.id,
+                site: a.site.ok_or("stack root ingress forbidden")?,
+                ordinal,
+                word: w,
+                ingress: true,
+            });
+            continue;
+        }
+        if a.incoming_load.is_some() {
+            return bad("stack ingress load not immediately homed");
+        }
+        if let Some(q) = install_loads.get(&key) {
+            if !a.entered
+                || a.pending.is_some()
+                || a.install_load.is_some()
+                || !a.registered.is_empty()
+                || q.ordinal != 6 + a.installed.len()
+                || a.installed.iter().any(|(site, _, _)| *site != q.site)
+                || c.addr(&ins)? != slot(f, a.rbp, q.stage)?
+            {
+                return bad("stack fresh install load order/address");
+            }
+            let w = word(&c, f, a, q.stage)?;
+            if !q.kind.canonical(w) || c.step(&ins)?.is_some() || c.reg(R::RAX)? != w {
+                return bad("stack actual staged load");
+            }
+            a.install_load = Some((q.site, q.ordinal, w));
+            continue;
+        }
+        if let Some(q) = install_stores.get(&key) {
+            let (site, ordinal, w) = a
+                .install_load
+                .take()
+                .ok_or("stack install store without load")?;
+            let address = slot(f, a.rbp, q.outgoing)?;
+            if (site, ordinal) != (q.site, q.ordinal)
+                || q.ordinal != 6 + a.installed.len()
+                || !q.kind.canonical(w)
+                || address != full_sp + 8 * (ordinal - 6) as u64
+                || c.addr(&ins)? != address
+                || c.reg(R::RAX)? != w
+            {
+                return bad("stack actual outgoing store order/address");
+            }
+            if c.step(&ins)?.is_some() || c.mem(address, 8)? != w {
+                return bad("stack actual outgoing bytes");
+            }
+            a.init.insert(q.outgoing);
+            a.installed.push((site, ordinal, w));
+            stack_words.push(OrdinaryStackWord {
+                event_index: events.len(),
+                activation: a.id,
+                site,
+                ordinal,
+                word: w,
+                ingress: false,
+            });
+            continue;
+        }
+        if a.install_load.is_some() {
+            return bad("stack staged load not immediately installed");
+        }
+        if let Some(&(site, ordinal, d)) = register_loads.get(&key) {
+            let s = ordinals[&site];
+            if !a.entered
+                || a.pending.is_some()
+                || ordinal != a.registered.len()
+                || a.registered.iter().any(|(i, _, _)| *i != site)
+                || a.installed.len() != s.stage.len().saturating_sub(6)
+                || a.installed.iter().any(|(i, _, _)| *i != site)
+                || c.addr(&ins)? != slot(f, a.rbp, d)?
+            {
+                return bad("fresh register load after complete stack install");
+            }
+            let w = word(&c, f, a, d)?;
+            if c.step(&ins)?.is_some() || c.reg(ARGS[ordinal])? != w {
+                return bad("actual ordered register load");
+            }
+            a.registered.push((site, ordinal, w));
+            continue;
+        }
         if ins.mnemonic() == M::Call {
             let s = *sites.get(&(f.id, off)).ok_or("ordinary unexpected CALL")?;
             let g = frames[&s.callee];
@@ -616,12 +968,36 @@ pub fn model_ordinary_register_copy_elf(
             {
                 return bad("call depth/phase");
             }
-            let packet = reg_packet(&c, g)?;
+            let packet = wire_packet(&c, g)?;
             let hidden = s.hidden_base.map(|d| slot(f, a.rbp, d)).transpose()?;
             if hidden.is_some() && Some(c.reg(R::RDI)?) != hidden {
                 return bad("actual hidden address");
             }
-            let wire = hidden.into_iter().chain(packet.iter().copied());
+            let wire = hidden
+                .into_iter()
+                .chain(packet.iter().copied())
+                .collect::<Vec<_>>();
+            if stacked {
+                if a.installed.len() != wire.len().saturating_sub(6)
+                    || a.registered.len() != wire.len().min(6)
+                    || a.installed
+                        .iter()
+                        .enumerate()
+                        .any(|(i, &(site, ordinal, w))| {
+                            (site, ordinal, w) != (s.ordinal, 6 + i, wire[6 + i])
+                        })
+                    || a.registered
+                        .iter()
+                        .enumerate()
+                        .any(|(i, &(site, ordinal, w))| {
+                            (site, ordinal, w) != (s.ordinal, i, wire[i])
+                        })
+                {
+                    return bad("actual fresh register/stack packet differs");
+                }
+                a.installed.clear();
+                a.registered.clear();
+            }
             for (&d, w) in s.stage.iter().zip(wire) {
                 if word(&c, f, a, d)? != w {
                     return bad("actual staged packet differs");
@@ -661,6 +1037,8 @@ pub fn model_ordinary_register_copy_elf(
             if !ret_op
                 || !a.entered
                 || a.pending.is_some()
+                || !a.installed.is_empty()
+                || !a.registered.is_empty()
                 || c.mem(a.caller_sp - 8, 8)? != a.return_pc
             {
                 return bad("actual RET phase/address");
@@ -734,14 +1112,17 @@ pub fn model_ordinary_register_copy_elf(
                     if n != 3 || exit != rax || c.reg(R::RSP)? != STACK_TOP || step + 1 + n > fuel {
                         return bad("root actual full exit");
                     }
-                    return Ok(OrdinaryCopyObservation {
-                        elf: ElfObservation {
-                            exit: exit as u8,
-                            exit_arg: exit,
-                            instructions: step + 1 + n,
+                    return Ok(OrdinaryStackCopyObservation {
+                        ordinary: OrdinaryCopyObservation {
+                            elf: ElfObservation {
+                                exit: exit as u8,
+                                exit_arg: exit,
+                                instructions: step + 1 + n,
+                            },
+                            events,
+                            depth,
                         },
-                        events,
-                        depth,
+                        stack_words,
                     });
                 }
             }
@@ -813,6 +1194,9 @@ pub fn model_ordinary_register_copy_elf(
             }
             let d = i32::try_from(addr as i128 - a.rbp as i128)
                 .map_err(|_| "ordinary slot displacement")?;
+            if outgoing_contains(f, outgoing_counts[&f.id], d) {
+                return bad("outgoing stack bank accessed outside exact install");
+            }
             if ins.mnemonic() != M::Lea {
                 if ins.mnemonic() != M::Mov
                     || Cpu::width(&ins, if ins.op0_kind() == K::Memory { 0 } else { 1 })? != 8

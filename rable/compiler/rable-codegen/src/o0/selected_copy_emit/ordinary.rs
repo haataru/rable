@@ -1118,10 +1118,8 @@ fn original_ordinary_stack32_full_hidden_packet_exact_bytes_and_roots_no_launch(
     assert_eq!(a.position(), pos);
 }
 
-#[test]
-fn original_ordinary_stack32_typed_suffix_scalar_and_empty_anchor_exact_bytes_no_launch() {
-    let p = proof(
-        r#"
+fn ordinary_typed_stack_source() -> &'static str {
+    r#"
 struct Pair{signed:i16,n:u64,flag:bool}
 #[verified] #[total] fn relay(a:[u64;5],s:i16,ok:bool)->Pair ensures{result.signed==s && result.n==a[4] && result.flag==ok}{
  let n:u64=a[4];return new Pair{signed:s,n:n,flag:ok};
@@ -1137,8 +1135,12 @@ struct Pair{signed:i16,n:u64,flag:bool}
  let nothing:[u64;0]=empty(z);
  if pair.flag {return nonempty;}return nothing.len();
 }
-"#,
-    );
+"#
+}
+
+#[test]
+fn original_ordinary_stack32_typed_suffix_scalar_and_empty_anchor_exact_bytes_no_launch() {
+    let p = proof(ordinary_typed_stack_source());
     let stacked = OrdinaryStackEmission::new(&p).unwrap();
     let e = &stacked.0;
     assert_eq!(e.plan.source_return(), &rable_semantics::Value::U64(73));

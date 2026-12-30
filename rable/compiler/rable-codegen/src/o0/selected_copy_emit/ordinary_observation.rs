@@ -5,7 +5,8 @@ use crate::o0::selected_copy_callback::{flat, snapshot};
 use rable_semantics::{
     O0WordKind as K, OrdinaryCopyEvent as Actual, OrdinaryCopyFrame, OrdinaryCopyObservation,
     OrdinaryCopyPlan, OrdinaryCopyProbe, OrdinaryCopyResult, OrdinaryCopySite,
-    SelectedCopySourceEvent as Event, model_ordinary_register_copy_elf, trace_selected_copy,
+    OrdinaryStackCopyObservation, OrdinaryStackWord, SelectedCopySourceEvent as Event,
+    model_ordinary_register_copy_elf, model_ordinary_stack32_copy_elf, trace_selected_copy,
 };
 use std::collections::BTreeMap;
 
@@ -819,4 +820,327 @@ fn exact_original_ordinary_register_same_status_machine_mutations_no_launch() {
     changed[124] ^= 1;
     assert!(compare(&changed, &plan, result, &expected).is_err());
     assert!(prepared(&e, &proof(REGISTER)).is_err());
+}
+
+/// Rebind original typed source packets and the independent source events,
+/// not the emitter's stack capture list. A stack event is placed immediately
+/// before the actual source CALL probe or child Enter event.
+fn required_stack(
+    e: &OrdinaryStackEmission<'_>,
+    proof: &VerifiedProgram,
+    expected: &[Actual],
+) -> R<Vec<OrdinaryStackWord>> {
+    let transport = OrdinaryStack32::new(&e.0.plan, proof)?;
+    let abi = e.0.plan.abi();
+    let mut children = BTreeMap::new();
+    let mut traffic = vec![];
+    for (event_index, event) in expected.iter().enumerate() {
+        match event {
+            Actual::Call {
+                id,
+                ordinal,
+                child,
+                words,
+            } => {
+                let packet = transport.packet(*ordinal)?;
+                let first = usize::from(packet.hidden.is_some());
+                if packet.wire_words != words.len() + first
+                    || children.insert(*child, (*ordinal, words)).is_some()
+                    || !matches!(
+                        expected.get(
+                            event_index
+                                .checked_sub(1)
+                                .ok_or_else(|| err("stack source CALL probe absent"))?
+                        ),
+                        Some(Actual::Probe { .. })
+                    )
+                {
+                    return Err(err("stack original source call packet/chronology"));
+                }
+                for &wire in &packet.stack_install {
+                    let lane = packet
+                        .transfers
+                        .iter()
+                        .find(|t| t.incoming.ordinal == wire)
+                        .ok_or_else(|| err("stack original source lane missing"))?;
+                    let word = words[wire - first];
+                    if !lane.incoming.kind.canonical(word) {
+                        return Err(err("stack original noncanonical argument"));
+                    }
+                    traffic.push(OrdinaryStackWord {
+                        event_index: event_index - 1,
+                        activation: *id,
+                        site: *ordinal,
+                        ordinal: wire,
+                        word,
+                        ingress: false,
+                    });
+                }
+            }
+            Actual::Enter {
+                id,
+                function,
+                words,
+            } => {
+                let ingress = transport.ingress(*function)?;
+                if *id == 0 {
+                    if *function != abi.entry() || !ingress.stack_ordinals.is_empty() {
+                        return Err(err("stack original root ingress"));
+                    }
+                    continue;
+                }
+                let (site, packet) = children
+                    .remove(id)
+                    .ok_or_else(|| err("stack original child missing"))?;
+                if abi.sites()[site].callee != *function || packet != words {
+                    return Err(err("stack source child packet differs"));
+                }
+                let first = usize::from(ingress.hidden_home.is_some());
+                for wire in ingress.stack_ordinals.iter().copied() {
+                    let lane = ingress.lane(wire)?;
+                    let word = words[wire - first];
+                    if !lane.kind.canonical(word) {
+                        return Err(err("stack original noncanonical ingress"));
+                    }
+                    traffic.push(OrdinaryStackWord {
+                        event_index,
+                        activation: *id,
+                        site,
+                        ordinal: wire,
+                        word,
+                        ingress: true,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    if !children.is_empty() {
+        return Err(err("stack original incomplete child packets"));
+    }
+    Ok(traffic)
+}
+fn prepared_stack(
+    e: &OrdinaryStackEmission<'_>,
+    proof: &VerifiedProgram,
+) -> R<(OrdinaryCopyPlan, u64, Vec<Actual>, Vec<OrdinaryStackWord>)> {
+    e.check_binding(proof)?;
+    let mut plan = geometry(&e.0)?;
+    let (result, expected) = required(&e.0, proof, &mut plan)?;
+    let traffic = required_stack(e, proof, &expected)?;
+    Ok((plan, result, expected, traffic))
+}
+fn compare_stack(
+    image: &[u8],
+    plan: &OrdinaryCopyPlan,
+    result: u64,
+    expected: &[Actual],
+    traffic: &[OrdinaryStackWord],
+) -> R<OrdinaryStackCopyObservation> {
+    let actual = model_ordinary_stack32_copy_elf(image, 100_000, plan)?;
+    if actual.ordinary.elf.exit_arg != result || actual.ordinary.events != expected {
+        let i = actual
+            .ordinary
+            .events
+            .iter()
+            .zip(expected)
+            .position(|(a, b)| a != b)
+            .unwrap_or(actual.ordinary.events.len().min(expected.len()));
+        return Err(err(&format!(
+            "ordinary stack original source/actual events differ at {i}: actual {:?}, source {:?}",
+            actual.ordinary.events.get(i),
+            expected.get(i)
+        )));
+    }
+    if actual.stack_words != traffic {
+        let i = actual
+            .stack_words
+            .iter()
+            .zip(traffic)
+            .position(|(a, b)| a != b)
+            .unwrap_or(actual.stack_words.len().min(traffic.len()));
+        return Err(err(&format!(
+            "ordinary stack traffic differs at {i}: actual {:?}, source {:?}",
+            actual.stack_words.get(i),
+            traffic.get(i)
+        )));
+    }
+    Ok(actual)
+}
+
+#[test]
+fn exact_original_ordinary_stack32_machine_fresh_full_packet_and_hidden_chronology_no_launch() {
+    let p = proof(&ordinary_full_stack_source());
+    let e = OrdinaryStackEmission::new(&p).unwrap();
+    let (plan, result, expected, traffic) = prepared_stack(&e, &p).unwrap();
+    let actual = compare_stack(&e.0.image, &plan, result, &expected, &traffic).unwrap();
+    assert_eq!(actual.ordinary.elf.exit_arg, 42);
+    assert_eq!(actual.ordinary.depth, 2);
+    assert_eq!(actual.stack_words.len(), 104);
+    assert!(
+        matches!(actual.ordinary.events.first(),Some(Actual::Enter{id:0,function,..}) if *function==plan.root)
+    );
+    for chunk in actual.stack_words.chunks_exact(26) {
+        assert_eq!(
+            chunk.iter().map(|x| x.ordinal).collect::<Vec<_>>(),
+            (6..32).collect::<Vec<_>>()
+        );
+    }
+    assert_eq!(actual.stack_words.iter().filter(|x| x.ingress).count(), 52);
+    assert_eq!(actual.stack_words.iter().filter(|x| !x.ingress).count(), 52);
+    assert_eq!(
+        actual
+            .ordinary
+            .events
+            .iter()
+            .filter(|x| matches!(x, Actual::HiddenStore { .. }))
+            .count(),
+        4
+    );
+    assert!(model_ordinary_register_copy_elf(&e.0.image, 100_000, &plan).is_err());
+    let p = proof(ordinary_typed_stack_source());
+    let e = OrdinaryStackEmission::new(&p).unwrap();
+    let (plan, result, expected, traffic) = prepared_stack(&e, &p).unwrap();
+    let actual = compare_stack(&e.0.image, &plan, result, &expected, &traffic).unwrap();
+    assert_eq!(actual.ordinary.elf.exit_arg, 73);
+    assert_eq!(actual.stack_words.len(), 8);
+    assert_eq!(actual.stack_words[0].word, (-32768i64) as u64);
+    assert_eq!(actual.stack_words[1].word, 1);
+    assert_eq!(actual.stack_words[2].word, (-32768i64) as u64);
+    assert_eq!(actual.stack_words[3].word, 1);
+    assert_eq!(
+        actual
+            .ordinary
+            .events
+            .iter()
+            .filter(|x| matches!(x, Actual::HiddenStore { .. }))
+            .count(),
+        3
+    );
+    assert!(
+        actual
+            .ordinary
+            .events
+            .iter()
+            .any(|e| matches!(e,Actual::Return{words,rax:0,..} if words.is_empty()))
+    );
+    let p = proof(REGISTER);
+    let e = OrdinaryRegisterEmission::new(&p).unwrap();
+    let (plan, _, _) = prepared(&e, &p).unwrap();
+    assert!(model_ordinary_stack32_copy_elf(&e.image, 100_000, &plan).is_err());
+}
+
+#[test]
+fn exact_original_ordinary_stack32_same_full_result_stack_and_hidden_mutations_no_launch() {
+    let p = proof(&ordinary_full_stack_source());
+    let e = OrdinaryStackEmission::new(&p).unwrap();
+    let (plan, result, expected, mut traffic) = prepared_stack(&e, &p).unwrap();
+    let image = &e.0.image;
+    compare_stack(image, &plan, result, &expected, &traffic).unwrap();
+    let check = |changed: &[u8]| {
+        assert_eq!(
+            rable_semantics::model_linux_elf(changed, 100_000)
+                .unwrap()
+                .exit_arg,
+            result
+        );
+        assert!(compare_stack(changed, &plan, result, &expected, &traffic).is_err());
+    };
+    let root = &e.0.frames[0];
+    let base = 193 + e.0.ranges[0].start;
+    let c = &root.calls[0];
+    // a[5] and b[5] both equal 5; ordinals 6 and 22. Actual
+    // stack stage read from equal but wrong lane still must fail decode.
+    let mut changed = image.clone();
+    let pos = base + c.stack_install[0].load + 3;
+    changed[pos..pos + 4].copy_from_slice(&c.stack_install[16].stage.displacement().to_le_bytes());
+    check(&changed);
+    // The corresponding actual positive RBP input addresses hold equal
+    // words. The source ordinal/decoded address is nevertheless exact.
+    let g = e.0.frames.iter().position(|f| f.id == c.callee).unwrap();
+    let ingress = &e.0.frames[g].ingress.stack_ingress;
+    let mut changed = image.clone();
+    let pos = 193 + e.0.ranges[g].start + ingress[0].load + 3;
+    changed[pos..pos + 4].copy_from_slice(&(ingress[16].incoming_offset as i32).to_le_bytes());
+    check(&changed);
+    // Both disjoint original install pairs still write the same values but
+    // actual install chronology is reversed. Full generic exit is unchanged.
+    let mut changed = image.clone();
+    let p1 = base + c.stack_install[0].load;
+    let p2 = base + c.stack_install[1].load;
+    let first = changed[p1..p1 + 14].to_vec();
+    let second = changed[p2..p2 + 14].to_vec();
+    changed[p1..p1 + 14].copy_from_slice(&second);
+    changed[p2..p2 + 14].copy_from_slice(&first);
+    check(&changed);
+    // Second original call would reuse the first caller's stale equal slot
+    // if its first outgoing store is redirected to the next lane. Both
+    // calls' source packets are equal and that next lane is overwritten.
+    let mut changed = image.clone();
+    let c2 = &root.calls[1];
+    let pos = base + c2.stack_install[0].store + 3;
+    changed[pos..pos + 4]
+        .copy_from_slice(&c2.stack_install[1].outgoing.displacement().to_le_bytes());
+    check(&changed);
+    // A changed stack event cannot be accepted by pairing unchanged
+    // image/ordinary events with a forged required word.
+    traffic[0].word ^= 1;
+    assert!(compare_stack(image, &plan, result, &expected, &traffic).is_err());
+
+    // The empty hidden anchor authorizes no actual writes. Redirecting it
+    // into the pointer staging slot preserves generic result but not the
+    // original exact pointer provenance.
+    let p = proof(ordinary_typed_stack_source());
+    let e = OrdinaryStackEmission::new(&p).unwrap();
+    let (plan, result, expected, traffic) = prepared_stack(&e, &p).unwrap();
+    compare_stack(&e.0.image, &plan, result, &expected, &traffic).unwrap();
+    let c = &e.0.frames[0].calls[2];
+    let SiteResult::Hidden(h) = &e.0.plan.abi().sites()[c.ordinal].result else {
+        panic!("empty hidden anchor");
+    };
+    let mut changed = e.0.image.clone();
+    let pos = 193 + e.0.ranges[0].start + c.address.unwrap().lea + 3;
+    changed[pos..pos + 4].copy_from_slice(&h.pointer_stage.displacement().to_le_bytes());
+    assert_eq!(
+        rable_semantics::model_linux_elf(&changed, 100_000)
+            .unwrap()
+            .exit_arg,
+        result
+    );
+    assert!(compare_stack(&changed, &plan, result, &expected, &traffic).is_err());
+
+    // Original same-signature peer returns exactly the same aggregate.
+    // Pair E8 and model callee identity: source activation must still differ.
+    let src=ordinary_full_stack_source().replace("fn main()",r#"fn relay_peer(a:[u64;16],b:[u64;15])->Pair ensures{result.first==a[15] && result.second==b[14]}{
+ let x:u64=a[15];let y:u64=b[14];return new Pair{first:x,second:y};
+}
+#[verified] #[total] fn main()"#).replace("let second:Pair=relay(a,b);","let second:Pair=relay_peer(a,b);");
+    let p = proof(&src);
+    let e = OrdinaryStackEmission::new(&p).unwrap();
+    let (mut plan, result, expected, traffic) = prepared_stack(&e, &p).unwrap();
+    compare_stack(&e.0.image, &plan, result, &expected, &traffic).unwrap();
+    let root = &e.0.frames[0];
+    let c = &root.calls[0];
+    let target =
+        e.0.ranges
+            .iter()
+            .find(|r| r.function.index() == root.calls[1].callee)
+            .unwrap();
+    plan.sites
+        .iter_mut()
+        .find(|s| s.ordinal == c.ordinal)
+        .unwrap()
+        .callee = root.calls[1].callee;
+    let pos = 193 + e.0.ranges[0].start + c.opcode + 1;
+    let delta =
+        i32::try_from(target.start as i64 - (e.0.ranges[0].start + c.continuation) as i64).unwrap();
+    let mut changed = e.0.image.clone();
+    changed[pos..pos + 4].copy_from_slice(&delta.to_le_bytes());
+    assert_eq!(
+        rable_semantics::model_linux_elf(&changed, 100_000)
+            .unwrap()
+            .exit_arg,
+        result
+    );
+    assert!(compare_stack(&changed, &plan, result, &expected, &traffic).is_err());
 }

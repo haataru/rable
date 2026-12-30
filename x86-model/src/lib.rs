@@ -47,7 +47,8 @@ pub use o0_calls::{
 #[doc(hidden)]
 pub use o0_ordinary_copy::{
     OrdinaryCopyEvent, OrdinaryCopyFrame, OrdinaryCopyObservation, OrdinaryCopyPlan,
-    OrdinaryCopyProbe, OrdinaryCopyResult, OrdinaryCopySite, model_ordinary_register_copy_elf,
+    OrdinaryCopyProbe, OrdinaryCopyResult, OrdinaryCopySite, OrdinaryStackCopyObservation,
+    OrdinaryStackWord, model_ordinary_register_copy_elf, model_ordinary_stack32_copy_elf,
 };
 #[doc(hidden)]
 pub use o0_selected_companion::{
