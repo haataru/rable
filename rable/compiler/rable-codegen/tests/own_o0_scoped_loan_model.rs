@@ -31,7 +31,7 @@ const BYTE: &str = r#"
 #[verified] fn put_byte(v:&mut Vec<u8>) effects [Alloc] ensures{true}
 {let room:bool=vec_try_reserve(v,1);if room{let added:bool=vec_try_push(v,219);}else{}return;}
 #[verified] fn main()->u8 effects [Alloc] ensures{result==79}
-{let mut data:Vec<u8>=vec_empty::<u8>();put_byte(&mut data);let len:u64=vec_len(&data);vec_drop(data);return 79;}
+{let mut data:Vec<u8>=vec_empty::<u8>();put_byte(&mut data);let data_size:u64=vec_len(&data);vec_drop(data);return 79;}
 "#;
 
 #[test]
