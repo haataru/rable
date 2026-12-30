@@ -38,8 +38,9 @@ pub enum OwnO0Route {
     FixedCopy,
     /// Closed acyclic Copy with finite checked i64/u64 index selection.
     DynamicCopy,
-    /// Original closed acyclic nominal sum Copy with scalar payloads, exact
-    /// disjoint inactive-zero lanes and guarded active payload access.
+    /// Original closed acyclic nominal unit enum tags and scalar-payload
+    /// sum Copy, exact nominal tag equality, disjoint inactive-zero lanes
+    /// and guarded active payload access.
     NominalSumCopy,
     /// Original closed straight-line caller of one total read-only fixed
     /// shared-array formal with constant index and exact ascending owner.

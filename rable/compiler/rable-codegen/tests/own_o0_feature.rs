@@ -484,3 +484,45 @@ fn explicit_sealed_publication_rejects_detached_routes_and_preserves_existing_pa
     assert_eq!(fs::symlink_metadata(&raw).unwrap().ino(), published.ino());
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 4);
 }
+
+#[test]
+fn normal_library_nominal_unit_enum_tags_and_exact_proof_binding() {
+    use rable_semantics::CopyMachineEvent;
+    let source = r#"
+enum State{Idle,Ready,Done}
+enum Other{Idle,Ready,Done}
+#[verified] #[total] fn main()->u64 ensures{result==42} {
+ let mut state:State=State::Ready;
+ let before:State=state;
+ state=State::Done;
+ let separate:Other=Other::Idle;
+ if before==State::Ready && state!=State::Idle && separate==Other::Idle {return 42;}
+ return 0;
+}
+"#;
+    let sealed = proof(source);
+    let route = OwnO0Route::NominalSumCopy;
+    let artifact = compile_experimental_own_o0(&sealed, route).unwrap();
+    assert_eq!(artifact.route(), route);
+    assert_eq!(artifact.full_return_word(), 42);
+    assert!(
+        artifact
+            .copy_observation()
+            .unwrap()
+            .events
+            .iter()
+            .any(|a| matches!(a, CopyMachineEvent::Stage{rhs,..} if rhs==&[2]))
+    );
+    artifact.check_binding(&sealed, route).unwrap();
+    assert!(artifact.check_binding(&proof(source), route).is_err());
+    assert!(
+        artifact
+            .check_binding(&sealed, OwnO0Route::FixedCopy)
+            .is_err()
+    );
+    let other = proof(&source.replace("Idle,Ready,Done", "Idle,Done,Ready"));
+    assert!(artifact.check_binding(&other, route).is_err());
+    let changed = compile_experimental_own_o0(&other, route).unwrap();
+    assert_eq!(changed.full_return_word(), 42);
+    assert_ne!(artifact.bytes(), changed.bytes());
+}
