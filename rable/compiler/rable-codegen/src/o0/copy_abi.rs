@@ -158,6 +158,23 @@ impl<'p> CopyShape<'p> {
             .ok_or_else(|| err("array offset overflow"))?;
         self.project(offset, element)
     }
+    // Exact non-repairing source-observation check, without the test-only
+    // TransportWord convenience wrapper. Both use the same canonical rule.
+    #[cfg(any(test, feature = "own-o0-experimental"))]
+    pub(super) fn require_canonical_words(&self, raw: &[u64]) -> Result<(), String> {
+        if raw.len() != self.lanes.len() {
+            return Err(err("observed word count differs"));
+        }
+        if self
+            .lanes
+            .iter()
+            .zip(raw)
+            .any(|(&kind, &word)| !kind.canonical(word))
+        {
+            return Err("private width ABI: noncanonical full-width word".into());
+        }
+        Ok(())
+    }
     #[cfg(test)]
     pub(super) fn observe(&self, raw: &[u64]) -> Result<Vec<TransportWord>, String> {
         if raw.len() != self.lanes.len() {
@@ -380,12 +397,12 @@ impl<'p> CopyFrame<'p> {
 /// parameters/calls or a scalar result. The later exact ABI frame supplies
 /// the sole physical layout; only relative local positions are used here.
 #[derive(Debug)]
-#[cfg(any(test, feature = "own-o0-line-report-model"))]
+#[cfg(any(test, feature = "own-o0-experimental"))]
 pub(super) struct SelectedLocals<'p> {
     locals: Vec<CopyRegion<'p>>,
     words: usize,
 }
-#[cfg(any(test, feature = "own-o0-line-report-model"))]
+#[cfg(any(test, feature = "own-o0-experimental"))]
 impl<'p> SelectedLocals<'p> {
     pub(super) fn new(source: &'p Function) -> Result<Self, String> {
         if !source.verified || !source.total || source.locals.len() > MAX_FRAME_WORDS {

@@ -1,12 +1,11 @@
-//! Test-only ordinary aggregate preparation. No selected callback proof,
-//! generated code, machine result, or publication authority. The ordinary
-//! verifier and existing CopyCallPlan are the only source admission; the
-//! independent source interpreter supplies required future actual evidence.
+//! Original ordinary aggregate preparation. No selected callback proof,
+//! generated code or publication authority. The ordinary verifier and exact
+//! stored CopyCallPlan supply source facts; independent decoded machine
+//! observation must still compare the actual image with them.
 use super::*;
-use crate::o0::{
-    copy_call_abi::{CopyCallPlan, WirePosition},
-    copy_source_facts::flat,
-};
+#[cfg(test)]
+use crate::o0::copy_call_abi::WirePosition;
+use crate::o0::{copy_call_abi::CopyCallPlan, copy_source_facts::flat};
 use rable_semantics::{
     SelectedCopySourceEvent as Event, Value as SourceValue, trace_selected_copy,
 };
@@ -167,7 +166,7 @@ fn expected_calls(abi: &CopyCallPlan<'_>, events: &[Event]) -> R<Vec<ExpectedCal
             .zip(&s.arguments)
             .map(|(value, arg)| {
                 let words = flat(arg.shape.ty(), value)?;
-                arg.shape.observe(&words)?;
+                arg.shape.require_canonical_words(&words)?;
                 Ok(words)
             })
             .collect::<R<Vec<_>>>()?;
@@ -177,7 +176,7 @@ fn expected_calls(abi: &CopyCallPlan<'_>, events: &[Event]) -> R<Vec<ExpectedCal
         let result = flat(&frame.source().ret, result)?;
         match (&s.result, frame.result_kind()) {
             (SiteResult::Hidden(h), ReturnKind::Hidden(shape)) if h.shape.ty() == shape.ty() => {
-                shape.observe(&result)?;
+                shape.require_canonical_words(&result)?;
             }
             (SiteResult::Scalar { kind, .. }, ReturnKind::Scalar(actual))
                 if kind == actual && result.len() == 1 && kind.canonical(result[0]) => {}
@@ -290,6 +289,7 @@ impl<'p> OrdinaryAggregatePlan<'p> {
     }
 }
 
+#[cfg(test)]
 fn proof(source: &str) -> VerifiedProgram {
     let parsed = rable_syntax::parse(source).unwrap();
     let program = rable_mir::lower(&parsed).unwrap();

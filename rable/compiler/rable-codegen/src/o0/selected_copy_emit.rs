@@ -1,7 +1,7 @@
 //! Private selected ordinary aggregate machine bodies. Complete source RHS
 //! stages, exact flattened direct calls, and hidden-result capture precede
 //! all publication. No external wrapper, public route, link or execution.
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-experimental"))]
 use super::asm::stack_copy::{OrdinaryStack32, StackIngressCapture, StackInstallCapture};
 use super::{
     asm::{
@@ -91,7 +91,7 @@ pub(super) struct CallCapture {
     pub(super) stage_complete: usize,
     pub(super) address: Option<AddressCapture>,
     pub(super) wires: Vec<WireCapture>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-experimental"))]
     pub(super) stack_install: Vec<StackInstallCapture>,
     pub(super) opcode: usize,
     pub(super) continuation: usize,
@@ -113,7 +113,7 @@ pub(super) struct ReturnCapture {
 pub(super) struct Ingress {
     pub(super) hidden: Option<usize>,
     pub(super) formal_stores: Vec<(usize, StackSlot, usize)>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-experimental"))]
     pub(super) stack_ingress: Vec<StackIngressCapture>,
     pub(super) end: usize,
 }
@@ -255,7 +255,7 @@ struct Machine<'a, 'p> {
     scalar: Emitter<'a, 'p>,
     frame: &'a CopyCallFrame<'p>,
     body: &'a Body<'p>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-experimental"))]
     ordinary_stack: Option<&'a OrdinaryStack32<'a, 'p>>,
     stage: FrameRegion,
     stages: Vec<StageCapture>,
@@ -271,7 +271,7 @@ impl<'a, 'p> Machine<'a, 'p> {
             None
         };
         let mut formal_stores = Vec::new();
-        #[cfg(test)]
+        #[cfg(any(test, feature = "own-o0-experimental"))]
         let mut stack_ingress = Vec::new();
         // First selected closure uses only register words. No stack ingress
         // guessed for unsupported future signatures.
@@ -280,8 +280,8 @@ impl<'a, 'p> Machine<'a, 'p> {
                 let WirePosition::Register(position) = lane.position else {
                     // Exact original layout enumerates all register ordinals
                     // before its ascending stack suffix. Only the sealed
-                    // ordinary test route is allowed to transport that suffix.
-                    #[cfg(test)]
+                    // ordinary bounded proof route is allowed to transport that suffix.
+                    #[cfg(any(test, feature = "own-o0-experimental"))]
                     if let Some(transport) = self.ordinary_stack {
                         let capture = transport.spill(
                             &mut self.scalar.a,
@@ -309,7 +309,7 @@ impl<'a, 'p> Machine<'a, 'p> {
         Ok(Ingress {
             hidden,
             formal_stores,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "own-o0-experimental"))]
             stack_ingress,
             end: self.scalar.position(),
         })
@@ -480,9 +480,9 @@ impl<'a, 'p> Machine<'a, 'p> {
         destination: &Region<'p>,
         actuals: &[Value<'p>],
     ) -> R<()> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "own-o0-experimental"))]
         let limit = if self.ordinary_stack.is_some() { 32 } else { 6 };
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "own-o0-experimental")))]
         let limit = 6;
         if !live
             || site.caller != self.body.id
@@ -538,9 +538,9 @@ impl<'a, 'p> Machine<'a, 'p> {
         }
         // Stage every source lane first, then install the ascending outgoing
         // stack suffix using RAX scratch, and only then load ABI registers.
-        #[cfg(test)]
+        #[cfg(any(test, feature = "own-o0-experimental"))]
         let mut stack_install = Vec::new();
-        #[cfg(test)]
+        #[cfg(any(test, feature = "own-o0-experimental"))]
         if let Some(transport) = self.ordinary_stack {
             let packet = transport.packet(ordinal)?;
             for i in packet.stack_install {
@@ -605,7 +605,7 @@ impl<'a, 'p> Machine<'a, 'p> {
             stage_complete,
             address,
             wires,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "own-o0-experimental"))]
             stack_install,
             opcode: c.opcode_offset,
             continuation: c.return_offset,
@@ -677,7 +677,7 @@ fn emit_body<'p>(plan: &SelectedBodyPlan<'p>, id: usize) -> R<BodyEmission> {
         body,
         frame,
         plan.abi.sites(),
-        #[cfg(test)]
+        #[cfg(any(test, feature = "own-o0-experimental"))]
         None,
         |site| plan.abi.live(site),
         |scalar| guard_selected_copy_entry(scalar, plan, id),
@@ -692,7 +692,9 @@ fn emit_body_core<'a, 'p>(
     body: &'a Body<'p>,
     frame: &'a CopyCallFrame<'p>,
     sites: &[CallSite<'p>],
-    #[cfg(test)] ordinary_stack: Option<&'a OrdinaryStack32<'a, 'p>>,
+    #[cfg(any(test, feature = "own-o0-experimental"))] ordinary_stack: Option<
+        &'a OrdinaryStack32<'a, 'p>,
+    >,
     live: impl Fn(&CallSite<'p>) -> bool,
     entry_contracts: impl FnOnce(&mut Emitter<'a, 'p>) -> R<ContractEmission>,
 ) -> R<BodyEmission> {
@@ -703,7 +705,7 @@ fn emit_body_core<'a, 'p>(
         scalar,
         frame,
         body,
-        #[cfg(test)]
+        #[cfg(any(test, feature = "own-o0-experimental"))]
         ordinary_stack,
         stage,
         stages: vec![],
@@ -816,8 +818,8 @@ pub(super) fn emit_selected_copy(source: line::Source<'_>) -> R<SelectedCopyEmis
     Ok(SelectedCopyEmission { plan, frames })
 }
 
-#[cfg(test)]
-mod ordinary;
+#[cfg(any(test, feature = "own-o0-experimental"))]
+pub(super) mod ordinary;
 
 #[cfg(test)]
 mod tests {

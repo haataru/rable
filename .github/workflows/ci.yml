@@ -2802,7 +2802,7 @@ jobs:
             cargo +1.100.1 check --locked --target "$target" -p rable-codegen --lib --no-default-features --features "$feat"
             cargo +1.100.1 clippy --locked --target "$target" -p rable-codegen --all-targets --no-default-features --features "$feat" -- -D warnings
             for integration in own_o0_feature own_o0_experimental_object; do
-              count=8
+              count=10
               if [[ "$integration" == own_o0_experimental_object ]]; then count=5; fi
               cargo +1.100.1 test --locked --target "$target" -p rable-codegen --no-default-features --features "$feat" --test "$integration" -- --list | grep -Fx "$count tests, 0 benchmarks"
               cargo +1.100.1 test --locked --target "$target" -p rable-codegen --no-default-features --features "$feat" --test "$integration" -- --ignored --list | grep -Fx '0 tests, 0 benchmarks'
@@ -2997,6 +2997,36 @@ jobs:
           }
           for feat in own-o0-experimental "$joint"; do
             run_normal_exact "$feat" own_o0_feature experimental_selection_is_never_an_implicit_other_producer normal_library_copy_routes_retain_full_stage_and_selected_index_chronology
+          done
+          # Distinct ordinary FixedCopy verification data: original generic producer
+          # still refuses aggregate calls, and compile-fail checks the type barrier.
+          model_case=o0::selected_copy_emit::ordinary::observation::exact_normal_ordinary_aggregate_model_replay_rejects_mutated_retained_evidence_no_launch
+          cargo +1.100.1 test --locked --target "$target" -p rable-codegen --lib -- "$model_case" --exact --list | grep -Fx '0 tests, 0 benchmarks'
+          model_integrations=(
+            normal_library_ordinary_aggregate_fixed_copy_register_and_stack32_model_only
+            normal_library_ordinary_fixed_copy_exact_classifier_refuses_unsupported_proofs
+          )
+          for case in "${model_integrations[@]}"; do
+            cargo +1.100.1 test --locked --target "$target" -p rable-codegen --test own_o0_feature -- "$case" --exact --list | grep -Fx '0 tests, 0 benchmarks'
+          done
+          doc_identity='compiler/rable-codegen/src/o0/ordinary_fixed_copy_model.rs - o0::ordinary_fixed_copy_model::OwnO0FixedCopyModel (line 20)'
+          for feat in own-o0-experimental "$joint"; do
+            run_exact own "$feat" "$model_case"
+            run_normal_exact "$feat" own_o0_feature "${model_integrations[@]}"
+            # Rustdoc's displayed full name is not an --exact filter on the pinned
+            # compiler. The literal unique type filter must list exactly this single
+            # compile-fail case, and the same filter alone is invoked.
+            doc_list=$(cargo +1.100.1 test --locked --target "$target" -p rable-codegen --no-default-features --features "$feat" --doc -- OwnO0FixedCopyModel --list)
+            printf '%s\n' "$doc_list"
+            [[ $(grep -Fxc "$doc_identity: test" <<< "$doc_list") == 1 ]]
+            grep -Fx '1 test, 0 benchmarks' <<< "$doc_list"
+            cargo +1.100.1 test --locked --target "$target" -p rable-codegen --no-default-features --features "$feat" --doc -- OwnO0FixedCopyModel --ignored --list | grep -Fx '0 tests, 0 benchmarks'
+            doc_run=$(cargo +1.100.1 test --locked --target "$target" -p rable-codegen --no-default-features --features "$feat" --doc -- OwnO0FixedCopyModel --nocapture --test-threads=1 2>&1)
+            printf '%s\n' "$doc_run"
+            [[ $(grep -Fc "$doc_identity - compile fail ... error[E0308]: mismatched types" <<< "$doc_run") == 1 ]]
+            grep -F 'expected reference `&OwnO0Artifact' <<< "$doc_run"
+            grep -F 'found reference `&OwnO0FixedCopyModel' <<< "$doc_run"
+            [[ $(grep -Ec '^test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; [0-9]+ filtered out;' <<< "$doc_run") == 1 ]]
           done
           run_normal_exact "$joint" own_o0_line_model normal_library_line_models_original_nonfixture_sources_without_launch normal_library_rejects_proved_but_unsupported_aggregate_line_shape normal_library_retains_distinct_linked_images_for_equal_line_semantics
           run_normal_exact "$joint" own_o0_line_report_model normal_library_report_observes_partial_failures_and_exact_incomplete_schedule normal_library_report_uses_original_aggregate_source_and_varying_extent normal_library_report_retains_distinct_linked_images_for_equal_line_semantics

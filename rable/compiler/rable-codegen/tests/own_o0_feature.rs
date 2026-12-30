@@ -526,3 +526,127 @@ enum Other{Idle,Ready,Done}
     assert_eq!(changed.full_return_word(), 42);
     assert_ne!(artifact.bytes(), changed.bytes());
 }
+
+// Actual normal library, not cfg(test) emitter. Bounded FixedCopy verification
+// data is a separate return type without a path/publication API; the old
+// generic producer continues refusing these aggregate proofs.
+#[test]
+fn normal_library_ordinary_aggregate_fixed_copy_register_and_stack32_model_only() {
+    use rable_codegen::model_experimental_own_o0_fixed_copy;
+    use rable_semantics::OrdinaryCopyEvent;
+    let route = OwnO0Route::FixedCopy;
+    let source = r#"
+#[verified] #[total] fn relay(a:[u64;2])->[u64;2] ensures{result[1]==a[1]}{return a;}
+#[verified] #[total] fn main()->u64 ensures{result==298}{let a:[u64;2]=[7,298];let b:[u64;2]=relay(a);return b[1];}
+"#;
+    let first = proof(source);
+    let second = proof(&source.replace("[7,298]", "[8,298]"));
+    let a = model_experimental_own_o0_fixed_copy(&first).unwrap();
+    let b = model_experimental_own_o0_fixed_copy(&second).unwrap();
+    assert_ne!(a.bytes(), b.bytes());
+    for (p, model) in [(&first, &a), (&second, &b)] {
+        assert_eq!(model.route(), route);
+        assert_eq!(model.full_return_word(), 298);
+        assert_eq!(model.modeled_exit_status(), 42);
+        assert!(model.copy_observation().is_none());
+        let actual = model.ordinary_aggregate_observation().unwrap();
+        assert_eq!(actual.elf.exit_arg, 298);
+        assert_eq!(actual.depth, 2);
+        assert_eq!(
+            actual
+                .events
+                .iter()
+                .filter(|e| matches!(e, OrdinaryCopyEvent::HiddenStore { .. }))
+                .count(),
+            2
+        );
+        assert!(model.ordinary_aggregate_stack_words().unwrap().is_empty());
+        model.check_binding(p).unwrap();
+        assert!(matches!(
+            compile_experimental_own_o0(p, route),
+            Err(OwnO0Error::RouteRejected(_))
+        ));
+    }
+    assert!(a.check_binding(&second).is_err());
+    assert!(a.check_binding(&proof(source)).is_err());
+    assert!(matches!(
+        compile_experimental_own_o0(&first, OwnO0Route::WideDirect),
+        Err(OwnO0Error::RouteRejected(_))
+    ));
+
+    let source = r#"
+struct ResultPair{left:u64,right:u64}
+#[verified] #[total] fn relay(a:[u64;16],b:[u64;15])->ResultPair ensures{result.left==a[15] && result.right==b[14]}{let x:u64=a[15];let y:u64=b[14];return new ResultPair{left:x,right:y};}
+#[verified] #[total] fn main()->u64 ensures{result==298}{let a:[u64;16]=[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,298];let b:[u64;15]=[0,1,2,3,4,5,6,7,8,9,10,11,12,13,17];let first:ResultPair=relay(a,b);let second:ResultPair=relay(a,b);return second.left;}
+"#;
+    let first = proof(source);
+    let second = proof(&source.replacen("[0,1,2,3", "[19,1,2,3", 1));
+    let a = model_experimental_own_o0_fixed_copy(&first).unwrap();
+    let b = model_experimental_own_o0_fixed_copy(&second).unwrap();
+    assert_ne!(a.bytes(), b.bytes());
+    for (p, model) in [(&first, &a), (&second, &b)] {
+        assert_eq!(model.full_return_word(), 298);
+        let actual = model.ordinary_aggregate_observation().unwrap();
+        assert_eq!(actual.elf.exit_arg, 298);
+        assert_eq!(
+            actual
+                .events
+                .iter()
+                .filter(|e| matches!(e, OrdinaryCopyEvent::HiddenStore { .. }))
+                .count(),
+            4
+        );
+        let traffic = model.ordinary_aggregate_stack_words().unwrap();
+        assert_eq!(traffic.len(), 104);
+        assert_eq!(traffic.iter().filter(|w| w.ingress).count(), 52);
+        let (chunks, rest) = traffic.as_chunks::<26>();
+        assert!(rest.is_empty());
+        for chunk in chunks {
+            assert!(chunk.iter().map(|w| w.ordinal).eq(6..32));
+        }
+        model.check_binding(p).unwrap();
+        assert!(matches!(
+            compile_experimental_own_o0(p, route),
+            Err(OwnO0Error::RouteRejected(_))
+        ));
+    }
+    assert!(a.check_binding(&second).is_err());
+}
+
+#[test]
+fn normal_library_ordinary_fixed_copy_exact_classifier_refuses_unsupported_proofs() {
+    use rable_codegen::model_experimental_own_o0_fixed_copy;
+    let conditional = proof(
+        r#"
+#[verified] #[total] fn relay(a:[u64;2])->[u64;2] requires{a[0]==42} ensures{result[0]==a[0]}{return a;}
+#[verified] #[total] fn main()->u64 ensures{result==42}{let a:[u64;2]=[42,7];let b:[u64;2]=relay(a);return b[0];}
+"#,
+    );
+    let scalar = proof(
+        r#"
+#[verified] #[total] fn relay(a:u64)->u64 ensures{result==a}{return a;}
+#[verified] #[total] fn main()->u64 ensures{result==42}{return relay(42);}
+"#,
+    );
+    for p in [&conditional, &scalar] {
+        assert!(matches!(
+            model_experimental_own_o0_fixed_copy(p),
+            Err(OwnO0Error::RouteRejected(_))
+        ));
+        assert!(matches!(
+            compile_experimental_own_o0(p, OwnO0Route::FixedCopy),
+            Err(OwnO0Error::RouteRejected(_))
+        ));
+    }
+    let plain = proof(
+        "#[verified] #[total] fn main()->u64 ensures{result==42}{let a:[u64;2]=[7,42];return a[1];}",
+    );
+    let original = compile_experimental_own_o0(&plain, OwnO0Route::FixedCopy).unwrap();
+    let artifact = model_experimental_own_o0_fixed_copy(&plain).unwrap();
+    assert_eq!(artifact.bytes(), original.bytes());
+    artifact.check_binding(&plain).unwrap();
+    assert_eq!(artifact.full_return_word(), 42);
+    assert!(artifact.copy_observation().is_some());
+    assert!(artifact.ordinary_aggregate_observation().is_none());
+    assert!(artifact.ordinary_aggregate_stack_words().is_none());
+}

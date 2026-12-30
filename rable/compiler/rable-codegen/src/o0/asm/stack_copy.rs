@@ -14,6 +14,7 @@ fn err(s: &str) -> String {
 fn asm<T>(r: Result<T, AsmError>) -> R<T> {
     r.map_err(|e| err(&e.to_string()))
 }
+#[cfg(any(test, feature = "own-o0-stream-report-model"))]
 const MAX_WIRES: usize = 13;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in super::super) struct StackIngressCapture {
@@ -41,6 +42,7 @@ pub(in super::super) struct StackInstallCapture {
 impl Assembler {
     /// This capability is not the selected external scalar stack accessor.
     /// The positive word exists only as a checked original aggregate formal.
+    #[cfg(any(test, feature = "own-o0-stream-report-model"))]
     pub(in super::super) fn spill_stack_formal(
         &mut self,
         frame: &CopyCallFrame<'_>,
@@ -51,7 +53,7 @@ impl Assembler {
         self.spill_stack_formal_limit(frame, formal, projection, ordinal, MAX_WIRES)
     }
     // Private encoding primitive only. The existing selected caller always
-    // passes 13; the test-only ordinary capability below binds 32 separately.
+    // passes 13; the sealed ordinary capability below binds 32 separately.
     fn spill_stack_formal_limit(
         &mut self,
         frame: &CopyCallFrame<'_>,
@@ -124,6 +126,7 @@ impl Assembler {
     }
     /// Reconstruct packet from the exact original caller/callee/site. No
     /// detached Transfer record is accepted as machine address authority.
+    #[cfg(any(test, feature = "own-o0-stream-report-model"))]
     pub(in super::super) fn install_copy_stack_word(
         &mut self,
         caller: &CopyCallFrame<'_>,
@@ -196,14 +199,14 @@ impl Assembler {
     }
 }
 
-/// A separate test-only envelope tied to the exact original ordinary proof.
+/// A separate proof-bound envelope tied to the exact original ordinary proof.
 /// No selected callback may derive this capability. No unbound raw offset,
 /// external pointer, native execution or public backend entry is exposed.
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-experimental"))]
 pub(in super::super) struct OrdinaryStack32<'a, 'p> {
     plan: &'a crate::o0::copy_lower::selected::ordinary::OrdinaryAggregatePlan<'p>,
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-experimental"))]
 impl<'a, 'p> OrdinaryStack32<'a, 'p> {
     const CAP: usize = 32;
 
@@ -277,8 +280,30 @@ impl<'a, 'p> OrdinaryStack32<'a, 'p> {
             .frame(s.callee)
             .ok_or_else(|| err("ordinary stack32 callee"))?;
         let packet = Packet::from_site(caller, callee, s)?;
-        if packet.wire_words > Self::CAP {
-            return Err(err("ordinary stack32 outgoing cap"));
+        let original = caller
+            .source()
+            .blocks
+            .get(s.block)
+            .and_then(|block| block.statements.get(s.statement))
+            .ok_or_else(|| err("ordinary stack32 original source call"))?;
+        let scalar = match &s.result {
+            crate::o0::copy_call_abi::SiteResult::Scalar { kind, destination } => {
+                Some((*kind, *destination))
+            }
+            crate::o0::copy_call_abi::SiteResult::Hidden(_) => None,
+        };
+        if packet.wire_words > Self::CAP
+            || !std::ptr::eq(packet.source, original)
+            || packet.scalar != scalar
+            || !packet
+                .register_install
+                .iter()
+                .copied()
+                .eq(0..packet.wire_words.min(6))
+        {
+            return Err(err(
+                "ordinary stack32 outgoing exact source/register/result cap",
+            ));
         }
         Ok(packet)
     }

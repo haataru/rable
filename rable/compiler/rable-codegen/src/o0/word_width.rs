@@ -147,7 +147,7 @@ impl WordKind {
         }
     }
 
-    #[cfg(any(test, feature = "own-o0-line-model"))]
+    #[cfg(any(test, feature = "own-o0-experimental"))]
     pub(super) fn decode(self, raw: u64) -> Result<MathValue> {
         if !self.canonical(raw) {
             return Err(WordError::Noncanonical);
@@ -165,7 +165,7 @@ impl WordKind {
         })
     }
 
-    #[cfg(any(test, feature = "own-o0-line-report-model"))]
+    #[cfg(any(test, feature = "own-o0-experimental"))]
     fn integer(self, raw: u64) -> Result<i128> {
         match self.decode(raw)? {
             MathValue::Integer(n) => Ok(n),
@@ -176,7 +176,7 @@ impl WordKind {
     /// Exact checked integer cast, not a C-style bit reinterpretation.
     /// Every successful cast happens to preserve the same canonical u64
     /// transport word; no mask can turn a failed checked cast into success.
-    #[cfg(any(test, feature = "own-o0-line-report-model"))]
+    #[cfg(any(test, feature = "own-o0-experimental"))]
     pub(super) fn checked_cast(self, raw: u64, to: WordKind) -> Result<u64> {
         let n = self.integer(raw)?;
         to.encode(MathValue::Integer(n))
