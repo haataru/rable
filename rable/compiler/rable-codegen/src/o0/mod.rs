@@ -86,6 +86,7 @@ mod fixed_exclusive_array;
     feature = "own-o0-scalar-stream-model",
     feature = "own-o0-file-buffer-model",
     feature = "own-o0-typed-heap-map-model",
+    feature = "own-o0-legacy-map-model",
     feature = "own-o0-typed-heap-set-model"
 ))]
 mod fixed_runtime_image;
@@ -153,6 +154,8 @@ mod implicit_stream_loop_reloc;
 mod io_abi;
 #[cfg(feature = "own-o0-legacy-map-model")]
 pub(super) mod legacy_heap_map_model;
+#[cfg(feature = "own-o0-legacy-map-model")]
+mod legacy_heap_map_runtime_binding;
 #[cfg(all(test, feature = "own-o0-legacy-map-model"))]
 mod legacy_heap_map_runtime_metadata;
 #[cfg(any(test, feature = "own-o0-line-model"))]
@@ -236,7 +239,10 @@ mod stream_stack_watch_plan;
 mod sum_copy;
 #[cfg(feature = "own-o0-typed-heap-map-model")]
 pub(super) mod typed_heap_map_model;
-#[cfg(feature = "own-o0-typed-heap-map-model")]
+#[cfg(any(
+    feature = "own-o0-typed-heap-map-model",
+    feature = "own-o0-legacy-map-model"
+))]
 mod typed_heap_map_runtime_binding;
 #[cfg(all(test, feature = "own-o0-typed-heap-map-model"))]
 mod typed_heap_map_runtime_metadata;

@@ -48,6 +48,17 @@ fn exact_all_five_original_classified_legacy_map_model_reports_no_launch() {
         assert_eq!(report.tier(), tier);
         assert_eq!(report.reserve_bound(), bound);
         assert_eq!(report.normal_status(), normal);
+        assert_eq!(
+            report.runtime_correspondence_counts(),
+            (
+                (tier != HeapMapTier::Slots8).then_some(tier.max_slots()),
+                6,
+                98,
+                96,
+                520,
+                6
+            )
+        );
         assert!(report.checked_statuses().contains(&normal));
         let (full, short_complete, short_incomplete) = report.history_counts();
         assert_eq!(full, 1 << bound);
