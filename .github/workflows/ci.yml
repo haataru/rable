@@ -971,6 +971,30 @@ jobs:
             'o0::typed_heap_map_runtime_binding::tests::exact_typed_map_slots8_runtime_correspondence_rejects_pair_and_mapping_mutations_no_launch' \
             'o0::typed_heap_map_model::tests::linked_typed_map_artifact_rechecks_proof_runtime_and_all_report_histories_no_launch'
 
+          run_cases own-o0-typed-heap-set-model own_o0_typed_heap_set_model \
+            'normal_typed_set_short_complete_and_precise_missing_with_read_only_duplicates' \
+            'normal_typed_set_distinct_bool_move_remove_and_zero_response_sources' \
+            'normal_typed_set_explicit_route_and_invalid_source_fail_closed' \
+            'normal_typed_set_retains_distinct_linked_images_and_replays_short_histories'
+          run_cases own-o0-typed-heap-set-model lib \
+            'o0::typed_heap_set_model::tests::original_typed_set_model_rejects_duplicate_write_nominal_key_and_missing_extent_no_launch' \
+            'o0::typed_heap_set_model::tests::linked_typed_set_artifact_rechecks_proof_runtime_and_all_report_histories_no_launch' \
+            'o0::typed_heap_set_runtime_binding::tests::exact_typed_set_slots8_runtime_correspondence_rejects_pair_and_mapping_mutations_no_launch' \
+            'o0::heap_associative_validate::exact_own_o0_map_and_set_all_eighty_two_linked_histories_without_launch'
+          run_cases own-o0-typed-text-model own_o0_typed_text_model \
+            'normal_library_models_distinct_text_proofs_owner_transfer_utf8_and_short_histories' \
+            'normal_library_models_refused_utf8_without_altering_owner_and_rejects_false_source_proof'
+          run_cases own-o0-typed-text-model lib \
+            'o0::typed_text_runtime_binding::tests::exact_text_runtime_binding_rejects_all_fields_and_paired_state_table_context_and_mode_changes_no_launch' \
+            'o0::typed_text_actual_validate::actual_own_o0_text_and_append_all_original_histories_no_launch'
+          run_cases own-o0-scoped-loan-model own_o0_scoped_loan_model \
+            'exact_normal_direct_exclusive_nonfixture_sources_restore_owner_on_both_growth_outcomes' \
+            'exact_normal_direct_exclusive_rejects_other_route_shared_and_extra_growth'
+          run_cases own-o0-scoped-loan-model lib \
+            'o0::typed_scoped_model::model_tests::direct_exclusive_actual_loan_identity_restoration_and_chronology_mutations_no_launch' \
+            'o0::typed_scoped_actual_validate::own_o0_fixed_scoped_single_all_histories_model_only' \
+            'o0::typed_scoped_actual_validate::own_o0_fixed_scoped_pair_all_histories_model_only'
+
   compiler_own_o0_linked_models_joint:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -983,7 +1007,7 @@ jobs:
       - name: Require aggregate LineReport and all linked model feature interactions without launch
         run: |
           set -euo pipefail
-          features=own-o0-line-model,own-o0-prefix-model,own-o0-line-report-model,own-o0-scalar-stream-model,own-o0-file-buffer-model,own-o0-typed-vector-model,own-o0-stream-report-model,own-o0-typed-mutation-model,own-o0-resource-model,own-o0-typed-heap-map-model
+          features=own-o0-line-model,own-o0-prefix-model,own-o0-line-report-model,own-o0-scalar-stream-model,own-o0-file-buffer-model,own-o0-typed-vector-model,own-o0-stream-report-model,own-o0-typed-mutation-model,own-o0-resource-model,own-o0-typed-heap-map-model,own-o0-typed-heap-set-model,own-o0-typed-text-model,own-o0-scoped-loan-model
           cargo +1.100.1 check --locked --release -p rable-codegen --lib --no-default-features --features "$features"
           cargo +1.100.1 clippy --locked -p rable-codegen --all-targets --no-default-features --features "$features" -- -D warnings
           run_exact() {
@@ -1091,6 +1115,26 @@ jobs:
             'closed_resource_fixture::graph::own_report::artifact_tests::exact_byte_resource_linked_artifact_rejects_detached_and_changed_evidence_no_launch' \
             'o0::typed_heap_map_runtime_binding::tests::exact_typed_map_slots8_runtime_correspondence_rejects_pair_and_mapping_mutations_no_launch' \
             'o0::typed_heap_map_model::tests::linked_typed_map_artifact_rechecks_proof_runtime_and_all_report_histories_no_launch'
+          run_exact own_o0_typed_heap_set_model \
+            'normal_typed_set_short_complete_and_precise_missing_with_read_only_duplicates' \
+            'normal_typed_set_distinct_bool_move_remove_and_zero_response_sources' \
+            'normal_typed_set_explicit_route_and_invalid_source_fail_closed' \
+            'normal_typed_set_retains_distinct_linked_images_and_replays_short_histories'
+          run_exact own_o0_typed_text_model \
+            'normal_library_models_distinct_text_proofs_owner_transfer_utf8_and_short_histories' \
+            'normal_library_models_refused_utf8_without_altering_owner_and_rejects_false_source_proof'
+          run_exact own_o0_scoped_loan_model \
+            'exact_normal_direct_exclusive_nonfixture_sources_restore_owner_on_both_growth_outcomes' \
+            'exact_normal_direct_exclusive_rejects_other_route_shared_and_extra_growth'
+          run_exact lib \
+            'o0::typed_heap_set_model::tests::original_typed_set_model_rejects_duplicate_write_nominal_key_and_missing_extent_no_launch' \
+            'o0::typed_heap_set_model::tests::linked_typed_set_artifact_rechecks_proof_runtime_and_all_report_histories_no_launch' \
+            'o0::typed_heap_set_runtime_binding::tests::exact_typed_set_slots8_runtime_correspondence_rejects_pair_and_mapping_mutations_no_launch' \
+            'o0::heap_associative_validate::exact_own_o0_map_and_set_all_eighty_two_linked_histories_without_launch' \
+            'o0::typed_text_runtime_binding::tests::exact_text_runtime_binding_rejects_all_fields_and_paired_state_table_context_and_mode_changes_no_launch' \
+            'o0::typed_scoped_model::model_tests::direct_exclusive_actual_loan_identity_restoration_and_chronology_mutations_no_launch' \
+            'o0::typed_scoped_actual_validate::own_o0_fixed_scoped_single_all_histories_model_only' \
+            'o0::typed_scoped_actual_validate::own_o0_fixed_scoped_pair_all_histories_model_only'
 
   compiler_own_o0_no_cranelift:
     runs-on: ubuntu-24.04
@@ -1107,18 +1151,19 @@ jobs:
           target=x86_64-unknown-linux-gnu
           all8=own-o0-line-model,own-o0-prefix-model,own-o0-line-report-model,own-o0-scalar-stream-model,own-o0-file-buffer-model,own-o0-typed-vector-model,own-o0-stream-report-model,own-o0-typed-mutation-model
           all10="$all8,own-o0-resource-model,own-o0-typed-heap-map-model"
+          all13="$all10,own-o0-typed-heap-set-model,own-o0-typed-text-model,own-o0-scoped-loan-model"
           legacy=$(cargo +1.100.1 tree --locked -p rable-codegen --target "$target" -e normal,build --prefix none --format '{p}')
           cli=$(cargo +1.100.1 tree --locked -p rable-cli --target "$target" -e normal,build --prefix none --format '{p}')
           for crate in cranelift-codegen cranelift-frontend cranelift-module cranelift-object; do
             grep -E "^${crate} v0\.116\.1([[:space:]]|$)" <<< "$legacy"
             grep -E "^${crate} v0\.116\.1([[:space:]]|$)" <<< "$cli"
           done
-          for feature in own-o0-experimental own-o0-effects-experimental ${all8//,/ } "$all8" own-o0-resource-model own-o0-typed-heap-map-model "$all10"; do
+          for feature in own-o0-experimental own-o0-effects-experimental ${all8//,/ } "$all8" own-o0-resource-model own-o0-typed-heap-map-model "$all10" own-o0-typed-heap-set-model own-o0-typed-text-model own-o0-scoped-loan-model "$all13"; do
             graph=$(cargo +1.100.1 tree --locked -p rable-codegen --target "$target" -e normal,build --no-default-features --features "$feature" --prefix none --format '{p}')
             if grep -E '^cranelift-' <<< "$graph"; then exit 1; fi
             printf 'Zero Cranelift normal/build dependencies: %s\n' "$feature"
           done
-          for feature in own-o0-experimental own-o0-effects-experimental ${all8//,/ } "$all8" own-o0-resource-model own-o0-typed-heap-map-model "$all10"; do
+          for feature in own-o0-experimental own-o0-effects-experimental ${all8//,/ } "$all8" own-o0-resource-model own-o0-typed-heap-map-model "$all10" own-o0-typed-heap-set-model own-o0-typed-text-model own-o0-scoped-loan-model "$all13"; do
             cargo +1.100.1 check --locked -p rable-codegen --lib --no-default-features --features "$feature"
             cargo +1.100.1 clippy --locked -p rable-codegen --all-targets --no-default-features --features "$feature" -- -D warnings
             cargo +1.100.1 check --locked --release -p rable-codegen --lib --no-default-features --features "$feature"
@@ -1127,6 +1172,7 @@ jobs:
           # that may include the old backend as a dev-only differential reference.
           cargo +1.100.1 build --locked --release --target "$target" -p rable-codegen --lib --no-default-features --features "$all8"
           cargo +1.100.1 build --locked --release --target "$target" -p rable-codegen --lib --no-default-features --features "$all10"
+          cargo +1.100.1 build --locked --release --target "$target" -p rable-codegen --lib --no-default-features --features "$all13"
           cargo +1.100.1 check --locked -p rable-cli
 
       - name: Require proof-bound own library and old default model evidence without generated launch
@@ -1134,6 +1180,7 @@ jobs:
           set -euo pipefail
           all8=own-o0-line-model,own-o0-prefix-model,own-o0-line-report-model,own-o0-scalar-stream-model,own-o0-file-buffer-model,own-o0-typed-vector-model,own-o0-stream-report-model,own-o0-typed-mutation-model
           all10="$all8,own-o0-resource-model,own-o0-typed-heap-map-model"
+          all13="$all10,own-o0-typed-heap-set-model,own-o0-typed-text-model,own-o0-scoped-loan-model"
           run_cases() {
             local features="$1" target="$2"
             shift 2
@@ -1215,6 +1262,44 @@ jobs:
             'typed_heap_map_gate::typed_map_rejects_bad_contract_coercion_and_full_width_exit_before_link' \
             'typed_heap_map_gate::typed_selected_public_same_retained_image_model_only' \
             'typed_heap_map_gate::typed_selected_public_rejects_mixed_false_and_changed_artifact_without_launch'
+          run_cases "$all13" own_o0_typed_heap_set_model \
+            'normal_typed_set_short_complete_and_precise_missing_with_read_only_duplicates' \
+            'normal_typed_set_distinct_bool_move_remove_and_zero_response_sources' \
+            'normal_typed_set_explicit_route_and_invalid_source_fail_closed' \
+            'normal_typed_set_retains_distinct_linked_images_and_replays_short_histories'
+          run_cases "$all13" own_o0_typed_text_model \
+            'normal_library_models_distinct_text_proofs_owner_transfer_utf8_and_short_histories' \
+            'normal_library_models_refused_utf8_without_altering_owner_and_rejects_false_source_proof'
+          run_cases "$all13" own_o0_scoped_loan_model \
+            'exact_normal_direct_exclusive_nonfixture_sources_restore_owner_on_both_growth_outcomes' \
+            'exact_normal_direct_exclusive_rejects_other_route_shared_and_extra_growth'
+          run_cases "$all13" lib \
+            'o0::typed_heap_set_model::tests::original_typed_set_model_rejects_duplicate_write_nominal_key_and_missing_extent_no_launch' \
+            'o0::typed_heap_set_model::tests::linked_typed_set_artifact_rechecks_proof_runtime_and_all_report_histories_no_launch' \
+            'o0::typed_heap_set_runtime_binding::tests::exact_typed_set_slots8_runtime_correspondence_rejects_pair_and_mapping_mutations_no_launch' \
+            'o0::heap_associative_validate::exact_own_o0_map_and_set_all_eighty_two_linked_histories_without_launch' \
+            'o0::typed_text_runtime_binding::tests::exact_text_runtime_binding_rejects_all_fields_and_paired_state_table_context_and_mode_changes_no_launch' \
+            'o0::typed_scoped_model::model_tests::direct_exclusive_actual_loan_identity_restoration_and_chronology_mutations_no_launch' \
+            'o0::typed_scoped_actual_validate::own_o0_fixed_scoped_single_all_histories_model_only' \
+            'o0::typed_scoped_actual_validate::own_o0_fixed_scoped_pair_all_histories_model_only'
+          run_cases "" lib \
+            'heap_set_gate::private_set_fixed_source_exact_proof_and_reference_histories_without_launch' \
+            'heap_set_gate::private_set_fixed_source_exact_same_image_all_decoded_histories_without_launch' \
+            'heap_set_gate::private_set_rejects_relabelled_source_mode_role_or_tampered_actual_without_launch' \
+            'heap_set_gate::candidate_heap_set_public_model_only_same_retained_image' \
+            'heap_set_gate::candidate_heap_set_public_rejects_bad_source_mode_and_late_tamper_without_launch' \
+            'buffer_link::private_heap_set_runtime_exact_isolated_object_and_map_cross_denial_without_launch' \
+            'typed_sequence_kernel::composed_text_fixture::exact_private_text_emission_valid_invalid_and_denied' \
+            'typed_sequence_kernel::composed_text_fixture::differential::decoded_text_literal_boundary_matrix_all_schedules' \
+            'typed_sequence_kernel::composed_text_fixture::differential::decoded_text_recover_retry_peer_and_helper_all_three_growth_histories' \
+            'typed_sequence_kernel::composed_text_fixture::differential::reusable_text_gate_rejects_descriptor_decoder_and_false_exhaustion_without_launch' \
+            'typed_sequence_kernel::composed_text_fixture::differential::reusable_text_scope_checks_dormant_shapes_and_owner_roles' \
+            'typed_sequence_kernel::composed_text_fixture::build::tests::public_text_build_validates_and_publishes_without_execution' \
+            'typed_sequence_kernel::composed_text_fixture::build::tests::public_text_gate_rejects_replaced_original_and_late_destination' \
+            'typed_sequence_kernel::composed_text_fixture::append_build::tests::public_append_build_all_three_model_only_artifacts' \
+            'typed_sequence_kernel::composed_text_fixture::append_build::tests::public_append_rejects_wrong_descriptor_replacement_late_output_without_launch' \
+            'typed_sequence_kernel::composed_text_fixture::append_build::tests::public_append_scope_rejects_unsupported_owner_and_false_contract' \
+            'typed_sequence_kernel::composed_typed_fixture::scoped_loan_fixture::private_scoped_loan_machine_compares_all_histories_without_host_execution'
 
   compiler_own_only_cli:
     runs-on: ubuntu-24.04
