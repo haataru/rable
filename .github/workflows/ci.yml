@@ -2979,6 +2979,10 @@ jobs:
           private_case=o0::selected_copy_emit::ordinary::observation::exact_normal_feature_private_ordinary_register_and_stack32_source_facts_no_launch
           run_exact own own-o0-experimental "$private_case"
           run_exact own "$joint" "$private_case"
+          nominal_case=o0::copy_nominal_words::tests::exact_normal_copy_nominal_source_words_and_malformed_order_no_launch
+          cargo +1.100.1 test --locked --target "$target" -p rable-codegen --lib -- "$nominal_case" --exact --list | grep -Fx '0 tests, 0 benchmarks'
+          run_exact own own-o0-experimental "$nominal_case"
+          run_exact own "$joint" "$nominal_case"
           run_normal_exact() {
             local feat=$1 test_target=$2 case
             shift 2

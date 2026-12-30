@@ -33,6 +33,8 @@ mod copy_emit;
 mod copy_fixed_smoke;
 #[cfg(any(test, feature = "own-o0-experimental"))]
 mod copy_lower;
+#[cfg(any(test, feature = "own-o0-experimental"))]
+mod copy_nominal_words;
 #[cfg(any(test, feature = "own-o0-line-report-model"))]
 mod copy_source_facts;
 #[cfg(any(test, feature = "own-o0-experimental"))]
