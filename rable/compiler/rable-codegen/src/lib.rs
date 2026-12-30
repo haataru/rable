@@ -257,6 +257,17 @@ pub use o0::typed_vector_model::{
     validate_experimental_own_typed_vector_model,
 };
 
+#[cfg(all(
+    feature = "own-o0-typed-sequence-profile-model",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::typed_sequence_profile_model::{
+    OwnO0OriginalTypedSequenceModelReport, OwnO0OriginalTypedSequenceRoute,
+    classify_experimental_own_original_typed_sequence,
+    validate_experimental_own_original_typed_sequence_model,
+};
+
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod path_pair_start_fixture;
 #[cfg(any(test, feature = "legacy-cranelift"))]
