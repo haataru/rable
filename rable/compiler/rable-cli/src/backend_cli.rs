@@ -23,6 +23,7 @@ pub(super) enum OwnRoute {
     TypedMutation,
     ByteResource,
     TypedMap8,
+    TypedSet8,
 }
 
 impl OwnRoute {
@@ -40,6 +41,7 @@ impl OwnRoute {
             Some("typed-mutation") => Ok(Self::TypedMutation),
             Some("byte-resource") => Ok(Self::ByteResource),
             Some("typed-map8") => Ok(Self::TypedMap8),
+            Some("typed-set8") => Ok(Self::TypedSet8),
             _ => Err(
                 "unknown --o0-route; select an explicitly supported ordinary own O0 route".into(),
             ),
@@ -60,6 +62,7 @@ impl OwnRoute {
             Self::TypedMutation => "typed-mutation",
             Self::ByteResource => "byte-resource",
             Self::TypedMap8 => "typed-map8",
+            Self::TypedSet8 => "typed-set8",
         }
     }
 
@@ -90,6 +93,10 @@ impl OwnRoute {
             ),
             Self::TypedMap8 => return Err(
                 "own O0 typed-map8 requires its original classified typed map proof; no backend fallback"
+                    .into(),
+            ),
+            Self::TypedSet8 => return Err(
+                "own O0 typed-set8 requires its original distinct Set proof; no backend fallback"
                     .into(),
             ),
         })
@@ -139,6 +146,15 @@ impl Backend {
             ))
         {
             return Err("own O0 route typed-map8 unavailable: use a Linux x86-64 CLI with the own-o0-typed-map-experimental feature".into());
+        }
+        if matches!(self, Self::Own(OwnRoute::TypedSet8))
+            && !cfg!(all(
+                feature = "own-o0-typed-set-experimental",
+                target_os = "linux",
+                target_arch = "x86_64"
+            ))
+        {
+            return Err("own O0 route typed-set8 unavailable: use a Linux x86-64 CLI with the own-o0-typed-set-experimental feature".into());
         }
         if let Self::Own(route) = self
             && !cfg!(all(
@@ -242,4 +258,13 @@ With own-o0-resource-experimental: byte-resource (bounded closed Vec<u8> resourc
 ))]
 pub(super) const TYPED_MAP8_HELP: &str = "
 With own-o0-typed-map-experimental: typed-map8 (source-classified typed bool/u8/i16/u64 Copy keys/values, capacities 0/2/4/8 and bounded status/byte return; finite model-only publication, own output mode 0755 subject to umask, not legacy mode parity; no native readiness, execution or fallback).
+";
+
+#[cfg(all(
+    feature = "own-o0-typed-set-experimental",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub(super) const TYPED_SET8_HELP: &str = "
+With own-o0-typed-set-experimental: typed-set8 (original distinct Set proof, bool/u8/i16/u64 Copy keys, capacities 0/2/4/8 and bounded status/byte return; duplicate insertion is read-only; finite model-only publication, own output mode 0755 subject to umask, not legacy mode parity; no native readiness, execution or fallback).
 ";

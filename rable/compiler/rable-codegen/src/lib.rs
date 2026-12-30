@@ -75,6 +75,12 @@ pub use o0::experimental_publish::publish_experimental_own_byte_resource_linked;
 ))]
 pub use o0::experimental_publish::publish_experimental_own_typed_heap_map_linked;
 #[cfg(all(
+    feature = "own-o0-typed-heap-set-model",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::experimental_publish::publish_experimental_own_typed_heap_set_linked;
+#[cfg(all(
     feature = "own-o0-typed-mutation-model",
     target_os = "linux",
     target_arch = "x86_64"

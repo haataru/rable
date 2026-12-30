@@ -238,3 +238,52 @@ fn normal_typed_set_retains_distinct_linked_images_and_replays_short_histories()
         Err(OwnO0Error::RouteRejected(_))
     ));
 }
+
+#[test]
+fn normal_linked_typed_set8_publication_rechecks_distinct_proof_route_and_never_clobbers() {
+    use rable_codegen::{OwnO0PublishError, publish_experimental_own_typed_heap_set_linked};
+    use std::{
+        fs,
+        os::unix::fs::{MetadataExt, symlink},
+    };
+    let proof = verify_set(REPEAT).unwrap();
+    let detached = verify_set(REPEAT).unwrap();
+    let a = compile_experimental_own_typed_heap_set_linked(&proof, Route::TypedSet).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("out");
+    for (p, route) in [
+        (&detached, Route::TypedSet),
+        (&proof, Route::LegacyMap),
+        (&proof, Route::TypedMap),
+    ] {
+        assert!(matches!(
+            publish_experimental_own_typed_heap_set_linked(&a, p, route, &path),
+            Err(OwnO0PublishError::BindingRejected(_))
+        ));
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+    publish_experimental_own_typed_heap_set_linked(&a, &proof, Route::TypedSet, &path).unwrap();
+    let meta = fs::symlink_metadata(&path).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), a.bytes());
+    assert_eq!(meta.nlink(), 1);
+    assert_eq!(meta.mode() & 0o500, 0o500);
+    assert_eq!(meta.mode() & 0o7022, 0);
+    let missing = dir.path().join("missing");
+    let dangling = dir.path().join("dangling");
+    symlink(&missing, &dangling).unwrap();
+    for target in [&path, &dangling, &missing.join("child")] {
+        assert!(matches!(
+            publish_experimental_own_typed_heap_set_linked(&a, &proof, Route::TypedSet, target),
+            Err(OwnO0PublishError::OutputRejected(_))
+        ));
+    }
+    let after = fs::symlink_metadata(&path).unwrap();
+    assert_eq!(
+        (after.dev(), after.ino(), after.mode()),
+        (meta.dev(), meta.ino(), meta.mode())
+    );
+    assert_eq!(fs::read(&path).unwrap(), a.bytes());
+    assert_eq!(fs::read_link(&dangling).unwrap(), missing);
+    assert!(!missing.exists());
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+}
