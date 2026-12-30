@@ -530,6 +530,65 @@ fn generic_same_width_distinct_nominal_graph_matches_full_source_and_decoder() {
 }
 
 #[test]
+fn neutral_single_graph_observer_preserves_exact_before_after_checks() {
+    use crate::typed_graph_common::observe_held;
+    use std::cell::Cell;
+
+    let module = lower(ZERO_ONLY);
+    let proof = verify_sequence_module(&module).unwrap();
+    let typed = prepare_native_sequence_layout(&proof).unwrap();
+    let graph = lower_byte_sequence_graph(&typed).unwrap();
+    let plan = prepare_typed_machine_layout(&graph).unwrap();
+    let fixture = prepare_model_fixture(&plan).unwrap();
+    let order = Cell::new(0);
+    let facts = compare_all(&plan, &fixture.frame, |schedule| {
+        observe_held(
+            &fixture.bytes,
+            &fixture.frame,
+            schedule,
+            || {
+                assert_eq!(order.replace(1), 0);
+                fixture.check_bytes()
+            },
+            || {
+                assert_eq!(order.replace(2), 1);
+                fixture.check_bytes()
+            },
+        )
+    })
+    .unwrap();
+    assert_eq!(order.get(), 2);
+    assert_eq!(facts.len(), 1);
+    assert_eq!((facts[0].status, facts[0].consumed), (83, 0));
+
+    let before = observe_held(
+        &fixture.bytes,
+        &fixture.frame,
+        &[],
+        || Err("before-original-identity".into()),
+        || panic!("a rejected precheck must not reach the after check"),
+    );
+    assert_eq!(before.unwrap_err(), "before-original-identity");
+    let after = observe_held(
+        &fixture.bytes,
+        &fixture.frame,
+        &[],
+        || fixture.check_bytes(),
+        || Err("after-original-identity".into()),
+    );
+    assert_eq!(after.unwrap_err(), "after-original-identity");
+    // The after check also runs when the independent decoder itself rejects.
+    let failed = observe_held(
+        &[],
+        &fixture.frame,
+        &[],
+        || Ok(()),
+        || Err("after-rejected-decoder".into()),
+    );
+    assert_eq!(failed.unwrap_err(), "after-rejected-decoder");
+}
+
+#[test]
 fn generic_literal_zero_reserve_uses_only_cap_and_no_allocation_response() {
     let module = lower(ZERO_ONLY);
     let proof = verify_sequence_module(&module).unwrap();

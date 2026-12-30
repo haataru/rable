@@ -1710,6 +1710,12 @@ mod typed_descriptor_common;
     target_os = "linux",
     target_arch = "x86_64"
 ))]
+mod typed_graph_common;
+#[cfg(all(
+    any(test, feature = "legacy-cranelift"),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
 mod typed_graph_compare;
 #[cfg(all(
     any(test, feature = "legacy-cranelift"),
