@@ -161,3 +161,121 @@ fn main()->u64 effects [Alloc] ensures{result==0}{
     assert_eq!(report.normal_status(), 0);
     assert_eq!(report.histories()[0].schedule(), []);
 }
+
+#[test]
+fn exact_legacy_map_linked_model_all_five_tiers_replays_original_histories_no_launch() {
+    use rable_codegen::{OwnO0HeapObjectRoute, compile_experimental_own_legacy_heap_map_linked};
+    use rable_logic::heap_map_proof::verify_minimum_tier;
+    let route = OwnO0HeapObjectRoute::LegacyMap;
+    for (source, tier, bound, normal) in [
+        (
+            include_str!("fixtures/public_heap_map_collision.rb"),
+            HeapMapTier::Slots8,
+            1,
+            37,
+        ),
+        (
+            include_str!("fixtures/public_heap_map_16.rb"),
+            HeapMapTier::Slots16,
+            1,
+            61,
+        ),
+        (
+            include_str!("fixtures/public_heap_map_64.rb"),
+            HeapMapTier::Slots64,
+            3,
+            107,
+        ),
+        (
+            include_str!("fixtures/public_heap_map_256.rb"),
+            HeapMapTier::Slots256,
+            2,
+            113,
+        ),
+        (
+            include_str!("fixtures/public_heap_map_4096.rb"),
+            HeapMapTier::Slots4096,
+            2,
+            89,
+        ),
+    ] {
+        let source = format!("{source}\n");
+        let proof = verify_minimum_tier(&source).unwrap();
+        let a = compile_experimental_own_legacy_heap_map_linked(&proof, route).unwrap();
+        assert_eq!(a.route(), route);
+        assert!(a.bytes().starts_with(b"\x7fELF"));
+        let r = a.report();
+        assert_eq!(r.source(), source);
+        assert_eq!(r.tier(), tier);
+        assert_eq!(r.reserve_bound(), bound);
+        assert_eq!(r.normal_status(), normal);
+        assert_eq!(r.histories().len(), (1 << (bound + 1)) - 1);
+        let (full, short_complete, short_incomplete) = r.history_counts();
+        assert_eq!(full, 1 << bound);
+        assert_eq!(short_complete + short_incomplete, (1 << bound) - 1);
+        assert_eq!(
+            r.runtime_correspondence_counts(),
+            (
+                (tier != HeapMapTier::Slots8).then_some(tier.max_slots()),
+                6,
+                98,
+                96,
+                520,
+                6
+            )
+        );
+        if tier == HeapMapTier::Slots4096 {
+            let (peak, events) = r.sparse_extents().unwrap();
+            assert_eq!(peak, (512 + 4096) * 24);
+            assert!(events > 0 && events <= 1_048_576);
+        }
+        let bytes = a.bytes().to_vec();
+        a.check_binding(&proof, route).unwrap();
+        assert_eq!(a.bytes(), bytes);
+    }
+}
+
+#[test]
+fn exact_legacy_map_linked_model_original_short_and_detached_proof_no_retry_no_launch() {
+    use rable_codegen::{OwnO0HeapObjectRoute, compile_experimental_own_legacy_heap_map_linked};
+    use rable_logic::heap_map_proof::{verify_minimum_tier, verify_with_tier};
+    let route = OwnO0HeapObjectRoute::LegacyMap;
+    let source = include_str!("../src/heap_map_gate_fixtures/zero_and_noop.rb");
+    let proof = verify_minimum_tier(source).unwrap();
+    let detached = verify_minimum_tier(source).unwrap();
+    let wider = verify_with_tier(source, HeapMapTier::Slots16).unwrap();
+    assert!(matches!(
+        compile_experimental_own_legacy_heap_map_linked(&wider, route),
+        Err(OwnO0Error::RouteRejected(_))
+    ));
+    for wrong in [
+        OwnO0HeapObjectRoute::TypedMap,
+        OwnO0HeapObjectRoute::TypedSet,
+    ] {
+        assert!(matches!(
+            compile_experimental_own_legacy_heap_map_linked(&proof, wrong),
+            Err(OwnO0Error::RouteRejected(_))
+        ));
+    }
+    let a = compile_experimental_own_legacy_heap_map_linked(&proof, route).unwrap();
+    assert_eq!(a.report().history_counts(), (4, 1, 2));
+    assert!(a.check_binding(&detached, route).is_err());
+    assert!(
+        a.check_binding(&proof, OwnO0HeapObjectRoute::TypedMap)
+            .is_err()
+    );
+    assert!(a.check_binding(&wider, route).is_err());
+    a.check_binding(&proof, route).unwrap();
+    let source_a = include_str!("fixtures/public_heap_map_collision.rb");
+    let source_b = source_a.replace("map_put(&mut readings,4,73)", "map_put(&mut readings,4,74)");
+    assert_ne!(source_a, source_b);
+    let p1 = verify_minimum_tier(source_a).unwrap();
+    let p2 = verify_minimum_tier(&source_b).unwrap();
+    let a1 = compile_experimental_own_legacy_heap_map_linked(&p1, route).unwrap();
+    let a2 = compile_experimental_own_legacy_heap_map_linked(&p2, route).unwrap();
+    assert_eq!(a1.report().normal_status(), a2.report().normal_status());
+    assert_ne!(a1.bytes(), a2.bytes());
+    assert!(a1.check_binding(&p2, route).is_err());
+    a1.check_binding(&p1, route).unwrap();
+    a2.check_binding(&p2, route).unwrap();
+}

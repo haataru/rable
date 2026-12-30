@@ -210,7 +210,7 @@ pub(super) fn schedules(k: usize) -> impl Iterator<Item = (usize, Vec<ReserveRes
     })
 }
 
-fn prepare_verified(source: &str, verified: VerifiedHeapMap) -> Result<GateInputs, String> {
+fn prepare_extent(source: &str, verified: &VerifiedHeapMap) -> Result<(), String> {
     let graph = verified.graph();
     let k = graph.positive_reserve_sites();
     let tier = decoded_tier(graph.tier());
@@ -222,37 +222,75 @@ fn prepare_verified(source: &str, verified: VerifiedHeapMap) -> Result<GateInput
     {
         return Err("heap map source proof coverage mismatch".into());
     }
+    Ok(())
+}
+
+fn prepare_row(
+    verified: &VerifiedHeapMap,
+    operations: &[Operation],
+    responses: Vec<ReserveResponse>,
+) -> Result<GateHistory, String> {
+    let graph = verified.graph();
+    let k = graph.positive_reserve_sites();
+    let tier = decoded_tier(graph.tier());
+    if responses.len() > k {
+        return Err("heap map response schedule exceeds source-derived bound".into());
+    }
+    let mut matches = verified
+        .histories()
+        .iter()
+        .filter(|h| h.responses == responses);
+    let h = matches.next().ok_or("missing map proof schedule")?;
+    if matches.next().is_some() {
+        return Err("duplicate map proof schedule".into());
+    }
+    let expected = reference::evaluate_tier(tier, operations, &responses)
+        .map_err(|e| format!("map reference: {e:?}"))?;
+    let returned = compare_pure(graph, h, &expected)?;
+    if responses.len() == k && returned.is_none() {
+        return Err("heap map full source schedule incomplete".into());
+    }
+    Ok(GateHistory {
+        responses,
+        expected,
+        returned,
+    })
+}
+
+fn prepare_verified(source: &str, verified: VerifiedHeapMap) -> Result<GateInputs, String> {
+    prepare_extent(source, &verified)?;
+    let graph = verified.graph();
     let operations: Vec<_> = graph
         .sites()
         .iter()
         .map(|s| reference_operation(s.operation))
         .collect();
     let mut histories = Vec::new();
-    for (_, responses) in schedules(k) {
-        let mut matches = verified
-            .histories()
-            .iter()
-            .filter(|h| h.responses == responses);
-        let h = matches.next().ok_or("missing map proof schedule")?;
-        if matches.next().is_some() {
-            return Err("duplicate map proof schedule".into());
-        }
-        let expected = reference::evaluate_tier(tier, &operations, &responses)
-            .map_err(|e| format!("map reference: {e:?}"))?;
-        let returned = compare_pure(graph, h, &expected)?;
-        if responses.len() == k && returned.is_none() {
-            return Err("heap map full source schedule incomplete".into());
-        }
-        histories.push(GateHistory {
-            responses,
-            expected,
-            returned,
-        });
+    for (_, responses) in schedules(graph.positive_reserve_sites()) {
+        histories.push(prepare_row(&verified, &operations, responses)?);
     }
     Ok(GateInputs {
         verified,
         histories,
     })
+}
+
+/// Independent reconstruction of just one original proof/reference row for
+/// immutable model-data replay. No cached expected observation and no proof
+/// reclassification. The caller retains the original exact proof identity.
+#[cfg(feature = "own-o0-legacy-map-model")]
+pub(super) fn prepare_replay_history(
+    verified: &VerifiedHeapMap,
+    responses: Vec<ReserveResponse>,
+) -> Result<GateHistory, String> {
+    let graph = verified.graph();
+    prepare_extent(graph.source(), verified)?;
+    let operations: Vec<_> = graph
+        .sites()
+        .iter()
+        .map(|s| reference_operation(s.operation))
+        .collect();
+    prepare_row(verified, &operations, responses)
 }
 
 /// The machine observer read the actual full exit argument and every
