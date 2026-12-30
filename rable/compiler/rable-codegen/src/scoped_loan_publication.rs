@@ -3,6 +3,9 @@
 //! generated application, even on the all-available schedule.
 use super::super::scoped_pair_fixture as pair;
 use super::*;
+use crate::scoped_loan_compare::{
+    StoredLoanArity, classify_stored_loan_arity, compare_shorter_prefix,
+};
 use rable_logic::{
     ComposedByteCompletion, PreparedScopedPairMachineLayout, SequenceByteError,
     VerifiedSequenceModule, evaluate_scoped_loan_byte_graph, prepare_scoped_loan_byte_graph,
@@ -262,96 +265,6 @@ impl<'p, 'g> Candidate<'p, 'g> {
     }
 }
 
-// Every shorter prefix is bound to every extension of the *same* response
-// vector; a missing response must stop exactly at the next sealed Reserve
-// with all earlier byte effects and owner snapshots identical. This is
-// independent source/byte correspondence; decoder exhaustion is still an
-// exact typed error, not a claim that the decoder exported a partial trace.
-fn compare_shorter_prefix(
-    graph: &rable_logic::PreparedScopedLoanByteGraph<'_>,
-    logical: &[R],
-    short: &rable_logic::ComposedByteReport,
-    k: usize,
-) -> Result<(), String> {
-    let tail = k
-        .checked_sub(logical.len())
-        .filter(|n| (1..=3).contains(n))
-        .ok_or("shorter history bound differs")?;
-    let stopped = match &short.completion {
-        ComposedByteCompletion::Returned(_) => None,
-        ComposedByteCompletion::Stopped {
-            site,
-            error: SequenceByteError::MissingResponse,
-        } => {
-            let at = site.site.op.ok_or("response stop missing op")?;
-            let op = graph
-                .frames()
-                .get(site.function)
-                .and_then(|f| f.blocks.get(site.site.block))
-                .and_then(|b| b.instructions.get(at));
-            if !matches!(
-                op,
-                Some(ComposedByteInstruction::Local(
-                    ByteSequenceInstruction::Reserve { .. }
-                ))
-            ) || short.responses_consumed != logical.len()
-                || short.unused_responses != 0
-            {
-                return Err("missing response not at exact sealed Reserve".into());
-            }
-            Some(*site)
-        }
-        _ => return Err("nonordinary shorter source history".into()),
-    };
-    for mask in 0..(1usize << tail) {
-        let mut extension = logical.to_vec();
-        extension.extend((0..tail).map(|i| {
-            if mask & (1 << i) == 0 {
-                R::Denied
-            } else {
-                R::Available
-            }
-        }));
-        let complete = evaluate_scoped_loan_byte_graph(graph, &extension);
-        if !matches!(complete.completion, ComposedByteCompletion::Returned(_))
-            || !complete.steps.starts_with(&short.steps)
-            || complete.responses_consumed < short.responses_consumed
-        {
-            return Err("shorter history is not exact prefix of full continuation".into());
-        }
-        if let Some(site) = stopped {
-            let next = complete
-                .steps
-                .get(short.steps.len())
-                .ok_or("missing continued Reserve")?;
-            if next.site != site
-                || !matches!(
-                    &next.event,
-                    rable_logic::ComposedByteEvent::Operation(
-                        rable_logic::ByteSequenceEvent::Reserve {
-                            response: Some(_),
-                            ..
-                        }
-                    )
-                )
-                || short
-                    .steps
-                    .last()
-                    .is_none_or(|step| step.live != short.live)
-            {
-                return Err("complete continuation differs at missing Reserve".into());
-            }
-        } else if short.steps != complete.steps
-            || short.live != complete.live
-            || short.completion != complete.completion
-            || short.responses_consumed != complete.responses_consumed
-        {
-            return Err("shorter completed history diverges after unused responses".into());
-        }
-    }
-    Ok(())
-}
-
 /// The sealed source graph already contains exact bidirectional proof
 /// coverage across the complete response vectors. Replay those same source
 /// histories and all shorter prefixes against independent reference and the
@@ -431,28 +344,17 @@ pub fn build_scoped_loan_elf(
         .map_err(|e| format!("scoped-loan byte graph: {e:?}"))?;
     // Classify all stored non-entry signatures before preparation. Mixed
     // single/pair graphs or unsupported arities fail closed without fallback.
-    let mut arities = std::collections::BTreeSet::new();
-    for (i, f) in graph
-        .verified_module()
-        .module()
-        .functions
-        .iter()
-        .enumerate()
-    {
-        if i != graph.entry() {
-            arities.insert(f.params.len());
-        }
-    }
+    let arity = classify_stored_loan_arity(&graph);
     let parent = output
         .parent()
         .ok_or("scoped-loan output requires parent")?;
-    if arities == [2usize].into_iter().collect() {
+    if arity == StoredLoanArity::Pair {
         let plan = prepare_scoped_pair_machine_layout(&graph)
             .map_err(|e| format!("scoped-loan pair machine preparation: {e:?}"))?;
         let candidate = Candidate::new(LoanPlan::Pair(&plan), parent)?;
         return Matched::check(&candidate)?.publish(&output);
     }
-    if arities != [1usize].into_iter().collect() {
+    if arity != StoredLoanArity::Single {
         return Err(
             "scoped-loan requires a homogeneous graph of direct one- or two-loan Unit helpers"
                 .into(),

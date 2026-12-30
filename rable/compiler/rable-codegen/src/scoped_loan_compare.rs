@@ -1,8 +1,17 @@
 //! Independent scoped-loan source/reference and decoded-machine comparison.
 //! No legacy producer, linker, process or publication dependency.
+#[cfg(any(test, feature = "legacy-cranelift"))]
+use rable_logic::{
+    ByteSequenceInstruction, ComposedByteCompletion, ComposedByteInstruction,
+    PreparedScopedPairMachineLayout, SequenceByteError, evaluate_scoped_loan_byte_graph,
+};
 use rable_logic::{PreparedScopedLoanMachineLayout, ScopedLoanMachinePhase, ScopedLoanMachineSite};
 use rable_semantics::{
     ComposedTypedFixturePlan, ComposedTypedPhase, ScopedMachineAccess, ScopedMachineObservation,
+};
+#[cfg(any(test, feature = "legacy-cranelift"))]
+use rable_semantics::{
+    PairMachineObservation, PairMachinePlan, resource_reference::ReserveResponse as R,
 };
 use std::collections::BTreeMap;
 
@@ -512,4 +521,381 @@ pub(crate) fn compare_reference_graph(
         }
     }
     live(&reference.live, &byte.live)
+}
+
+// The original production profile classifies every stored non-entry
+// signature, including dormant helpers. An unsupported mixed graph is
+// never retried in another machine preparation.
+#[cfg(any(test, feature = "legacy-cranelift"))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum StoredLoanArity {
+    Single,
+    Pair,
+    Unsupported,
+}
+
+#[cfg(any(test, feature = "legacy-cranelift"))]
+pub(crate) fn classify_stored_loan_arity(
+    graph: &rable_logic::PreparedScopedLoanByteGraph<'_>,
+) -> StoredLoanArity {
+    let mut arities = std::collections::BTreeSet::new();
+    for (i, f) in graph
+        .verified_module()
+        .module()
+        .functions
+        .iter()
+        .enumerate()
+    {
+        if i != graph.entry() {
+            arities.insert(f.params.len());
+        }
+    }
+    if arities == [2usize].into_iter().collect() {
+        StoredLoanArity::Pair
+    } else if arities == [1usize].into_iter().collect() {
+        StoredLoanArity::Single
+    } else {
+        StoredLoanArity::Unsupported
+    }
+}
+
+// Original independent comparator, extracted unchanged from the legacy
+// fixture. It has no emitter, linker, publication or process dependency.
+#[cfg(any(test, feature = "legacy-cranelift"))]
+pub(crate) fn compare_pair(
+    plan: &PreparedScopedPairMachineLayout<'_>,
+    descriptor: &PairMachinePlan,
+    report: &rable_logic::ComposedByteReport,
+    actual: &PairMachineObservation,
+    status: u8,
+) -> Result<(), String> {
+    use rable_logic::{ComposedByteEvent as E, LoanBinding, TypedByteOwnerSnapshot};
+    use rable_semantics::{
+        ComposedTypedEvent as M, ResourceGraphEvent as G, ResourceGraphValue as V,
+        TypedSampleCopyObservation,
+    };
+    if actual.machine.elf.exit != status
+        || actual.machine.elf.exit_arg != u64::from(status)
+        || actual.machine.allocations_consumed != report.responses_consumed
+        || actual.machine.unused_allocations != report.unused_responses
+    {
+        return Err("pair complete status/growth history differs".into());
+    }
+    let mut boundaries = actual
+        .machine
+        .events
+        .iter()
+        .enumerate()
+        .filter_map(|(i, e)| match e {
+            M::Boundary(b) => Some((i, b)),
+            _ => None,
+        });
+    let mut packets = actual.packets.iter();
+    let mut returns = actual.hidden_returns.iter();
+    let mut steps = report.steps.iter();
+    let mut position = 0usize;
+    let mut prior = &[][..];
+    let mut copies = BTreeMap::new();
+    let mut resource = Vec::new();
+    let module = plan.graph().verified_module().module();
+    while let Some(step) = steps.next() {
+        let at = step.site;
+        let phase = match &step.event {
+            E::LoanStart { binding, before }
+            | E::LoanEnd {
+                binding,
+                after: before,
+            } => {
+                let begin = matches!(step.event, E::LoanStart { .. });
+                let next = steps
+                    .next()
+                    .ok_or("pair logical edge missing second event")?;
+                let (second, other) = match &next.event {
+                    E::LoanStart { binding, before } if begin => (binding, before),
+                    E::LoanEnd { binding, after } if !begin => (binding, after),
+                    _ => return Err("pair logical packet phase differs".into()),
+                };
+                if step.site != next.site || step.live != next.live {
+                    return Err("pair logical packet not atomic".into());
+                }
+                let machine = packets.next().ok_or("actual pair packet edge missing")?;
+                let b = &machine.binding;
+                let physical = if begin {
+                    ScopedLoanMachineSite {
+                        function: narrow(binding.holder.function)?,
+                        block: narrow(plan.graph().frames()[binding.holder.function].entry)?,
+                        op: None,
+                    }
+                } else {
+                    ScopedLoanMachineSite {
+                        function: narrow(at.function)?,
+                        block: narrow(at.site.block)?,
+                        op: at.site.op.map(narrow).transpose()?,
+                    }
+                };
+                let phase = if begin {
+                    ScopedLoanMachinePhase::LoanStart
+                } else {
+                    ScopedLoanMachinePhase::LoanEnd
+                };
+                let seal = plan.frames()[usize::from(physical.function)]
+                    .marker(physical, phase)
+                    .ok_or("pair edge missing sealed marker")?;
+                if machine.edge.begin != begin
+                    || machine.ordinary_events_before != position
+                    || (
+                        machine.function,
+                        machine.edge.block,
+                        machine.edge.op,
+                        machine.edge.value,
+                    ) != (physical.function, physical.block, physical.op, seal.value)
+                {
+                    return Err("pair decoded packet marker differs".into());
+                }
+                let expected =
+                    |i: usize, loan: &LoanBinding, value: &TypedByteOwnerSnapshot| -> bool {
+                        let h = b.holders[i];
+                        let snap = &machine.snapshots[i];
+                        b.caller == loan.lender.activation as u64
+                            && b.caller_function as usize == loan.lender.function
+                            && b.callee == loan.holder.activation as u64
+                            && usize::from(b.call.callee) == loan.holder.function
+                            && usize::from(b.call.lenders[i]) == loan.lender.local
+                            && usize::from(h.local) == loan.holder.local
+                            && usize::from(h.shape) == loan.shape
+                            && h.access
+                                == match loan.mode {
+                                    rable_mir::owned_sequence::LoanMode::Shared => {
+                                        ScopedMachineAccess::Shared
+                                    }
+                                    rable_mir::owned_sequence::LoanMode::Exclusive => {
+                                        ScopedMachineAccess::Exclusive
+                                    }
+                                }
+                            && b.identities[i] == loan.identity + 1
+                            && snap.id == b.identities[i]
+                            && snap.capacity == value.byte_capacity
+                            && snap.bytes == value.initialized
+                    };
+                if b.identities[0] == b.identities[1]
+                    || usize::from(b.call.block) != at.site.block
+                    || Some(usize::from(b.call.op)) != at.site.op
+                    || !expected(0, binding, before)
+                    || !expected(1, second, other)
+                {
+                    return Err("decoded pair ownership packet differs".into());
+                }
+                if begin {
+                    let args = b.identities.map(V::Owner);
+                    if actual.machine.resource_events.iter().filter(|e|matches!(e,G::Enter{activation,function,arguments,..} if *activation==b.callee&&*function==b.call.callee&&arguments.as_slice()==args)).count()!=1{return Err("pair actual CALL tokens differ".into());}
+                } else {
+                    let ret = returns.next().ok_or("missing pair hidden RET")?;
+                    if (ret.activation,ret.function,ret.identities)!=(b.callee,b.call.callee,b.identities)||
+                        actual.machine.resource_events.iter().filter(|e|matches!(e,G::Return{activation,function,result:V::Unit,..} if *activation==b.callee&&*function==b.call.callee)).count()!=1{return Err("pair actual RET tokens differ".into());}
+                }
+                prior = &next.live;
+                continue;
+            }
+            E::ScopedEnter { .. } => ComposedTypedPhase::Enter,
+            E::ScopedCall { .. } => ComposedTypedPhase::Call,
+            E::ScopedReturn { .. } => ComposedTypedPhase::Return,
+            E::ScopedResume { .. } => ComposedTypedPhase::Resume,
+            E::Operation(_) => ComposedTypedPhase::Local,
+            _ => return Err("unexpected pair source event".into()),
+        };
+        let (index, b) = boundaries.next().ok_or("missing pair ordinary marker")?;
+        let frame = descriptor
+            .frames
+            .iter()
+            .find(|f| f.function == b.function)
+            .ok_or("missing pair frame descriptor")?;
+        if b.activation != at.activation as u64
+            || usize::from(b.function) != at.function
+            || usize::from(b.site.block) != at.site.block
+            || b.site.op.map(usize::from) != at.site.op
+            || b.site.phase != phase
+            || !frame.markers.contains(&b.site)
+            || b.owners.len() != step.live.len()
+            || b.live.len() != step.live.len()
+        {
+            return Err("pair boundary site/extent differs".into());
+        }
+        for owner in &step.live {
+            let id = owner.owner.identity + 1;
+            if !b.owners.iter().any(|o| {
+                o.id == id
+                    && o.activation == owner.activation as u64
+                    && usize::from(o.function) == owner.function
+                    && usize::from(o.local) == owner.owner.local
+                    && usize::from(o.shape) == owner.owner.shape
+            }) || !b.live.iter().any(|o| {
+                o.id == id
+                    && o.capacity == owner.owner.byte_capacity
+                    && o.bytes == owner.owner.initialized
+            }) {
+                return Err("pair whole owner snapshot differs".into());
+            }
+        }
+        let group = actual
+            .machine
+            .events
+            .get(position..index)
+            .ok_or("pair primitive chronology differs")?;
+        let copy = if let E::Operation(event) = &step.event {
+            resource.extend(crate::composed_typed_compare::compare_scoped_local_group(
+                module,
+                prior,
+                step,
+                &frame.primitives,
+                event,
+                group,
+            )?);
+            crate::composed_typed_compare::copy_write(module, step, event)?
+        } else {
+            if !group.is_empty() {
+                return Err("extra pair primitive group".into());
+            }
+            None
+        };
+        let destination = copy
+            .as_ref()
+            .map(|(local, _)| (at.activation as u64, b.function, *local as u16));
+        if let Some((_, value)) = copy {
+            copies.insert(destination.ok_or("pair Copy destination absent")?, value);
+        }
+        let expected = copies
+            .iter()
+            .map(|(&(activation, function, local), value)| {
+                Ok(rable_semantics::ComposedTypedCopyBinding {
+                    activation,
+                    function,
+                    copy: TypedSampleCopyObservation {
+                        local,
+                        shape: narrow(value.shape)?,
+                        bytes: value.bytes.clone(),
+                        freshly_written: vec![
+                            destination == Some((activation, function, local));
+                            value.bytes.len()
+                        ],
+                    },
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        if expected != b.copies {
+            return Err("pair complete Copy frame differs".into());
+        }
+        if phase == ComposedTypedPhase::Return {
+            copies.retain(|(a, _, _), _| *a != at.activation as u64);
+        }
+        prior = &step.live;
+        position = index + 1;
+    }
+    if position != actual.machine.events.len()
+        || boundaries.next().is_some()
+        || packets.next().is_some()
+        || returns.next().is_some()
+        || !copies.is_empty()
+        || actual
+            .machine
+            .resource_events
+            .iter()
+            .filter(|e| matches!(e, G::Primitive { .. }))
+            .ne(resource.iter())
+    {
+        return Err("pair actual extra event or primitive history differs".into());
+    }
+    Ok(())
+}
+
+// Original all-extension comparison for complete and incomplete shorter
+// histories, shared by both original profile arities.
+#[cfg(any(test, feature = "legacy-cranelift"))]
+// Every shorter prefix is bound to every extension of the *same* response
+// vector; a missing response must stop exactly at the next sealed Reserve
+// with all earlier byte effects and owner snapshots identical. This is
+// independent source/byte correspondence; decoder exhaustion is still an
+// exact typed error, not a claim that the decoder exported a partial trace.
+pub(crate) fn compare_shorter_prefix(
+    graph: &rable_logic::PreparedScopedLoanByteGraph<'_>,
+    logical: &[R],
+    short: &rable_logic::ComposedByteReport,
+    k: usize,
+) -> Result<(), String> {
+    let tail = k
+        .checked_sub(logical.len())
+        .filter(|n| (1..=3).contains(n))
+        .ok_or("shorter history bound differs")?;
+    let stopped = match &short.completion {
+        ComposedByteCompletion::Returned(_) => None,
+        ComposedByteCompletion::Stopped {
+            site,
+            error: SequenceByteError::MissingResponse,
+        } => {
+            let at = site.site.op.ok_or("response stop missing op")?;
+            let op = graph
+                .frames()
+                .get(site.function)
+                .and_then(|f| f.blocks.get(site.site.block))
+                .and_then(|b| b.instructions.get(at));
+            if !matches!(
+                op,
+                Some(ComposedByteInstruction::Local(
+                    ByteSequenceInstruction::Reserve { .. }
+                ))
+            ) || short.responses_consumed != logical.len()
+                || short.unused_responses != 0
+            {
+                return Err("missing response not at exact sealed Reserve".into());
+            }
+            Some(*site)
+        }
+        _ => return Err("nonordinary shorter source history".into()),
+    };
+    for mask in 0..(1usize << tail) {
+        let mut extension = logical.to_vec();
+        extension.extend((0..tail).map(|i| {
+            if mask & (1 << i) == 0 {
+                R::Denied
+            } else {
+                R::Available
+            }
+        }));
+        let complete = evaluate_scoped_loan_byte_graph(graph, &extension);
+        if !matches!(complete.completion, ComposedByteCompletion::Returned(_))
+            || !complete.steps.starts_with(&short.steps)
+            || complete.responses_consumed < short.responses_consumed
+        {
+            return Err("shorter history is not exact prefix of full continuation".into());
+        }
+        if let Some(site) = stopped {
+            let next = complete
+                .steps
+                .get(short.steps.len())
+                .ok_or("missing continued Reserve")?;
+            if next.site != site
+                || !matches!(
+                    &next.event,
+                    rable_logic::ComposedByteEvent::Operation(
+                        rable_logic::ByteSequenceEvent::Reserve {
+                            response: Some(_),
+                            ..
+                        }
+                    )
+                )
+                || short
+                    .steps
+                    .last()
+                    .is_none_or(|step| step.live != short.live)
+            {
+                return Err("complete continuation differs at missing Reserve".into());
+            }
+        } else if short.steps != complete.steps
+            || short.live != complete.live
+            || short.completion != complete.completion
+            || short.responses_consumed != complete.responses_consumed
+        {
+            return Err("shorter completed history diverges after unused responses".into());
+        }
+    }
+    Ok(())
 }
