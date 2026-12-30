@@ -5,8 +5,8 @@
 use super::wide_call_catalog::selected_ids;
 #[cfg(any(test, feature = "own-o0-line-model"))]
 use super::{
-    line_callback_plan::ScalarLine,
-    line_contract_emit::{ContractEmission, guard_entry},
+    copy_contract_evidence::ContractEmission, line_callback_plan::ScalarLine,
+    line_contract_emit::guard_entry,
 };
 #[cfg(not(any(test, feature = "own-o0-line-model")))]
 type ContractEmission = ();

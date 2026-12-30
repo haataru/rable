@@ -7,9 +7,10 @@
 use super::{
     copy_call_abi::{CallSite, CopyCallFrame, ReturnKind, SiteResult},
     copy_lower::selected::fold::FoldBody,
+    copy_source_facts::{flat, slots, snapshot, words},
     file_fold_contract_emit::GuardKind,
     fold_aggregate_emit::{FrameEmission, StreamEmission},
-    selected_copy_callback::{flat, slots, snapshot, stage_words, words},
+    selected_copy_callback::stage_words,
     selected_copy_emit::{StageCapture, StageSite},
     stream_callback_plan as sc, stream_report_abi as abi,
     stream_source_trace::SourceObservation,

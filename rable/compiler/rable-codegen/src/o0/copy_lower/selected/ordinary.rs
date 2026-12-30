@@ -5,7 +5,7 @@
 use super::*;
 use crate::o0::{
     copy_call_abi::{CopyCallPlan, WirePosition},
-    selected_copy_callback::flat,
+    copy_source_facts::flat,
 };
 use rable_semantics::{
     SelectedCopySourceEvent as Event, Value as SourceValue, trace_selected_copy,

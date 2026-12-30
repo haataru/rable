@@ -1,7 +1,7 @@
 //! Test-side proof-to-observation adapter. Source facts are interpreted anew;
 //! emitter capture offsets are only candidates for decoded machine probes.
 use super::*;
-use crate::o0::selected_copy_callback::{flat, snapshot};
+use crate::o0::copy_source_facts::{flat, snapshot};
 use rable_semantics::{
     O0WordKind as K, OrdinaryCopyEvent as Actual, OrdinaryCopyFrame, OrdinaryCopyObservation,
     OrdinaryCopyPlan, OrdinaryCopyProbe, OrdinaryCopyResult, OrdinaryCopySite,
@@ -1145,4 +1145,65 @@ fn exact_original_ordinary_stack32_same_full_result_stack_and_hidden_mutations_n
         result
     );
     assert!(compare_stack(&changed, &plan, result, &expected, &traffic).is_err());
+}
+
+/// Normal experimental feature configuration exercises the neutral source
+/// facts and existing independent emitter/observer without adding an ordinary
+/// candidate to the public FixedCopy dispatch. No path, publication, or launch.
+#[cfg(feature = "own-o0-experimental")]
+#[test]
+fn exact_normal_feature_private_ordinary_register_and_stack32_source_facts_no_launch() {
+    use crate::o0::experimental::{OwnO0Error, OwnO0Route, compile_experimental_own_o0};
+    let old = proof(
+        r#"
+#[verified] #[total] fn main()->u64 ensures{result==73}{let a:[u64;2]=[0,73];return a[1];}
+"#,
+    );
+    let old_artifact = compile_experimental_own_o0(&old, OwnO0Route::FixedCopy).unwrap();
+    assert_eq!(old_artifact.full_return_word(), 73);
+    let old_bytes = old_artifact.bytes().to_vec();
+
+    let reg_one = proof(&REGISTER.replace("[7,0,73]", "[11,0,73]"));
+    let reg_two = proof(&REGISTER.replace("[7,0,73]", "[12,0,73]"));
+    let first = OrdinaryRegisterEmission::new(&reg_one).unwrap();
+    let second = OrdinaryRegisterEmission::new(&reg_two).unwrap();
+    assert_ne!(first.image, second.image);
+    assert!(first.check_binding(&reg_two).is_err());
+    for (p, e) in [(&reg_one, &first), (&reg_two, &second)] {
+        let (plan, result, expected) = prepared(e, p).unwrap();
+        let actual = compare(&e.image, &plan, result, &expected).unwrap();
+        assert_eq!(actual.elf.exit_arg, 73);
+        assert_eq!(
+            actual
+                .events
+                .iter()
+                .filter(|x| matches!(x, Actual::HiddenStore { .. }))
+                .count(),
+            6
+        );
+        assert!(matches!(
+            compile_experimental_own_o0(p, OwnO0Route::FixedCopy),
+            Err(OwnO0Error::RouteRejected(_))
+        ));
+    }
+
+    let source = ordinary_full_stack_source();
+    let stack_one = proof(&source.replacen("[0,1,2,3", "[9,1,2,3", 1));
+    let stack_two = proof(&source.replacen("[0,1,2,3", "[8,1,2,3", 1));
+    let first = OrdinaryStackEmission::new(&stack_one).unwrap();
+    let second = OrdinaryStackEmission::new(&stack_two).unwrap();
+    assert_ne!(first.0.image, second.0.image);
+    assert!(first.check_binding(&stack_two).is_err());
+    for (p, e) in [(&stack_one, &first), (&stack_two, &second)] {
+        let (plan, result, expected, traffic) = prepared_stack(e, p).unwrap();
+        let actual = compare_stack(&e.0.image, &plan, result, &expected, &traffic).unwrap();
+        assert_eq!(actual.ordinary.elf.exit_arg, 42);
+        assert_eq!(actual.stack_words.len(), 104);
+        assert!(matches!(
+            compile_experimental_own_o0(p, OwnO0Route::FixedCopy),
+            Err(OwnO0Error::RouteRejected(_))
+        ));
+    }
+    let unchanged = compile_experimental_own_o0(&old, OwnO0Route::FixedCopy).unwrap();
+    assert_eq!(unchanged.bytes(), old_bytes);
 }

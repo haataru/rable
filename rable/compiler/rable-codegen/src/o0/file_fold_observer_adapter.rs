@@ -4,12 +4,13 @@
 use super::{
     copy_call_abi::{CopyCallFrame, ReturnKind, SiteResult},
     copy_lower::selected::fold::GraphBody,
+    copy_source_facts::{flat, slots, snapshot, words},
     file_fold_callback_plan as fc,
     file_fold_contract_emit::GuardKind,
     file_fold_link_plan::{self as link, LinkPlan},
     file_fold_source_trace::{self as source, SourceObservation},
     fold_aggregate_emit::{self as emit, FoldEmission, FrameEmission},
-    selected_copy_callback::{flat, slots, snapshot, stage_words, words},
+    selected_copy_callback::stage_words,
     selected_copy_emit::{StageCapture, StageSite},
     width_emit::LoopEdgeKind,
 };

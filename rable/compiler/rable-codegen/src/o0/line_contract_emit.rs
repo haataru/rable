@@ -4,6 +4,7 @@
 //! external noncanonical values separately. Data only, no host execution.
 use super::{
     asm::{Condition as C, Label, Register as G, StackSlot},
+    copy_contract_evidence::{ContractEmission, Guard, GuardKind},
     line_callback_plan::{Frame, Predicate, ScalarLine},
     width_abi::WideFrame,
     width_emit::Emitter,
@@ -22,25 +23,6 @@ fn err(s: &str) -> String {
 }
 fn asm<T>(r: Result<T, super::asm::AsmError>) -> R<T> {
     r.map_err(|why| format!("{why:?}"))
-}
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum GuardKind {
-    Canonical { position: usize },
-    Requires { index: usize },
-}
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) struct Guard {
-    pub(super) kind: GuardKind,
-    pub(super) start: usize,
-    pub(super) end: usize,
-    pub(super) failure: usize,
-}
-#[derive(Debug, Eq, PartialEq)]
-pub(super) struct ContractEmission {
-    pub(super) function: usize,
-    pub(super) start: usize,
-    pub(super) end: usize,
-    pub(super) guards: Vec<Guard>,
 }
 pub(super) fn condition(op: BinOp, k: WordKind) -> R<C> {
     let signed = matches!(

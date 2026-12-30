@@ -8,9 +8,10 @@ pub(in super::super) mod fold;
 pub(in super::super) mod stream;
 use crate::o0::{
     copy_abi::SelectedLocals,
-    copy_call_abi::{ReturnKind, SelectedCallAbi, SiteResult},
-    line_callback_plan as line,
+    copy_call_abi::{ReturnKind, SiteResult},
 };
+#[cfg(any(test, feature = "own-o0-line-report-model"))]
+use crate::o0::{copy_call_abi::SelectedCallAbi, line_callback_plan as line};
 use std::collections::BTreeMap;
 
 type R<T> = Result<T, String>;
@@ -164,12 +165,14 @@ impl Body<'_> {
             .ok_or_else(|| error("selected stage/scratch extent overflow"))
     }
 }
+#[cfg(any(test, feature = "own-o0-line-report-model"))]
 #[derive(Debug)]
 pub(in super::super) struct SelectedBodyPlan<'p> {
     pub(in super::super) selected: line::Plan<'p>,
     pub(in super::super) bodies: BTreeMap<usize, Body<'p>>,
     pub(in super::super) abi: SelectedCallAbi<'p>,
 }
+#[cfg(any(test, feature = "own-o0-line-report-model"))]
 fn contract_scratch(frame: &line::Frame<'_>) -> R<usize> {
     fn need(p: &line::Predicate) -> usize {
         match p {
@@ -204,6 +207,7 @@ struct OriginalCall<'p> {
     target: &'p Function,
     live: bool,
 }
+#[cfg(any(test, feature = "own-o0-line-report-model"))]
 fn selected_calls<'p>(original: &line::Plan<'p>) -> R<Vec<OriginalCall<'p>>> {
     original
         .calls
@@ -238,6 +242,7 @@ fn selected_calls<'p>(original: &line::Plan<'p>) -> R<Vec<OriginalCall<'p>>> {
         })
         .collect()
 }
+#[cfg(any(test, feature = "own-o0-line-report-model"))]
 fn plan_body<'p>(original: &line::Plan<'p>, id: usize) -> R<Body<'p>> {
     let frame = original
         .frames
@@ -553,6 +558,7 @@ fn check_guards(guards: Vec<GuardSite>, adjacent: Option<GuardSite>) -> R<()> {
     }
     Ok(())
 }
+#[cfg(any(test, feature = "own-o0-line-report-model"))]
 fn check_flow(original: &line::Plan<'_>, body: &Body<'_>) -> R<()> {
     check_original_flow(original.ordinary, &selected_calls(original)?, body)
 }
@@ -818,6 +824,7 @@ fn check_body_abi(
     Ok(())
 }
 
+#[cfg(any(test, feature = "own-o0-line-report-model"))]
 pub(in super::super) fn plan_selected(source: line::Source<'_>) -> R<SelectedBodyPlan<'_>> {
     let selected = line::prepare(source)?;
     let mut bodies = BTreeMap::new();
