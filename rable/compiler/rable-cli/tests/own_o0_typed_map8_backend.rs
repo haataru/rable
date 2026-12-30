@@ -193,15 +193,33 @@ mod enabled {
                 "result==cast::<i16>(0) || result==cast::<i16>(-17)",
             )
             .replace("return g.status;", "return g.value;");
-        assert!(verify_classified(&signed).unwrap().typed().is_some());
-        fs::write(dir.path().join("signed.rb"), signed).unwrap();
-        let out = own(dir.path(), "signed.rb", "out");
-        assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
-        assert!(
-            stderr(&out)
-                .contains("typed original return outside bounded native status/payload profile")
-        );
-        assert!(!dir.path().join("out").exists());
+        // A negative signed payload exceeds the canonical byte-exit range;
+        // even a small positive i16 payload still has an unsupported return
+        // shape. Check both original caller gates in their existing order.
+        for (input, text, diagnostic) in [
+            (
+                "signed-negative.rb",
+                signed.clone(),
+                "original contract outside byte exit profile",
+            ),
+            (
+                "signed-positive.rb",
+                signed.replace("cast::<i16>(-17)", "cast::<i16>(17)"),
+                "typed original return outside bounded native status/payload profile",
+            ),
+        ] {
+            assert!(verify_classified(&text).unwrap().typed().is_some());
+            fs::write(dir.path().join(input), text).unwrap();
+            let out = own(dir.path(), input, "out");
+            assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+            assert!(
+                stderr(&out).contains(diagnostic),
+                "{}: {}",
+                input,
+                stderr(&out)
+            );
+            assert!(!dir.path().join("out").exists());
+        }
         for (name, text) in [
             (
                 "mixed",
