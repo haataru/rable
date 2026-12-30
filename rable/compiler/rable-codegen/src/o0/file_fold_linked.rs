@@ -498,7 +498,7 @@ impl<'p> Candidate<'p> {
                     }
                     None => model_closed_own_fold_copy_elf(&self.bytes, fuel, p, f, &plan)?,
                 };
-                let (_, exit) = crate::byte_buffer::compare_own_fold_trace(p, r, &a.fold)?;
+                let (_, exit) = crate::file_fold_compare::compare_fold_trace(p, r, &a.fold)?;
                 if a.fold.file.elf.exit_arg != u64::from(exit) || a.fold.file.elf.exit != exit {
                     return Err(err("decoded fold exit differs"));
                 }
@@ -570,6 +570,7 @@ struct Observed {
     instructions: u64,
 }
 
+#[cfg(test)]
 #[path = "file_fold_smoke.rs"]
 mod smoke;
 

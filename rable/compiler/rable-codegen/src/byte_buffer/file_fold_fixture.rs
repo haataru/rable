@@ -288,6 +288,4 @@ mod report_compare;
 mod report_machine_cases;
 
 #[cfg(test)]
-pub(crate) use build::compare_fold_trace as compare_own_fold_trace;
-#[cfg(test)]
 pub(crate) use report_compare::compare_report as compare_own_fold_report;

@@ -1,6 +1,7 @@
-//! Private source-derived, register-only Fold corpus prerequisite.
+//! Private source-derived, register-only Fold corpus/report prerequisite.
 //! Complete rows compare the original proof and independent machine gate.
 //! Inconclusive controls are NOT typed machine histories or admission evidence.
+//! Still test-only: no normal library endpoint, artifact, or publication.
 use super::*;
 use rable_logic::file_fold::{FileFoldReport, VerifiedFileFold};
 use rable_semantics::{
@@ -12,12 +13,13 @@ use rable_semantics::{
 const MAX_AGGREGATE: u64 = 96_000_000;
 const MAX_CASES: usize = 80;
 
-#[derive(Debug)]
+#[derive(Debug, Eq, PartialEq)]
 enum Read {
     Data(Vec<u8>),
     Eof,
     Error,
 }
+#[derive(Debug, Eq, PartialEq)]
 struct Case {
     name: String,
     reads: Vec<Read>,
@@ -190,14 +192,33 @@ enum UnsupportedControl {
     MalformedReadWithoutMachineWitness,
 }
 #[derive(Debug)]
-struct FiniteEvidence {
+struct CompleteRow {
+    case: Case,
+    source: FileFoldReport,
+    // These are actual decoded counters after the original source/byte
+    // comparator and source-bound Copy watcher. Not a complete machine trace.
+    decoded: Observed,
+    instruction_budget: u64,
+}
+#[derive(Debug)]
+struct InconclusiveRow {
+    case: Case,
+    source: FileFoldReport,
+    classification: UnsupportedControl,
+    diagnostic: String,
+}
+#[derive(Debug)]
+struct FiniteEvidence<'p> {
+    proof: &'p VerifiedFileFold,
+    limit: u64,
+    complete: Vec<CompleteRow>,
+    inconclusive: Vec<InconclusiveRow>,
     application: usize,
     transport: usize,
     exits: BTreeSet<u8>,
     roots: usize,
     ranked_backedges: usize,
     instructions: u64,
-    unsupported_controls: Vec<UnsupportedControl>,
 }
 fn exact_diagnostic(error: &str, expected: &str) -> bool {
     error == expected
@@ -207,18 +228,138 @@ fn exact_diagnostic(error: &str, expected: &str) -> bool {
             .and_then(|s| s.strip_suffix(" (Syscall)"))
             .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit()))
 }
-fn finite_complete_rows(proof: &VerifiedFileFold) -> R<FiniteEvidence> {
+impl FiniteEvidence<'_> {
+    /// Exact original proof identity only. This report has already been
+    /// checked by the private retained-image model gate; it contains no
+    /// machine witness for the two inconclusive controls.
+    fn check_binding(&self, proof: &VerifiedFileFold) -> R<()> {
+        if !std::ptr::eq(self.proof, proof) || self.limit != proof.acquisition().plan().limit {
+            return Err(err("generic Fold report original proof differs"));
+        }
+        let expected = rows(self.limit)?;
+        if self.complete.len() != expected.len()
+            || self
+                .complete
+                .iter()
+                .zip(&expected)
+                .any(|(actual, expected)| &actual.case != expected)
+            || self.inconclusive.len() != 2
+        {
+            return Err(err("generic Fold report exact case inventory differs"));
+        }
+        let (mut applications, mut transports, mut roots, mut backedges, mut instructions) =
+            (0, 0, 0, 0, 0u64);
+        let mut exits = BTreeSet::new();
+        for row in &self.complete {
+            match row.source.completion {
+                Completion::Application(value) if value == row.decoded.exit => applications += 1,
+                Completion::Transport(why) if why.code() == row.decoded.exit => transports += 1,
+                _ => return Err(err("generic Fold report completed classification differs")),
+            }
+            let expected_budget = MAX_AGGREGATE
+                .checked_sub(2 * FUEL + instructions)
+                .ok_or_else(|| err("generic Fold report aggregate fuel"))?
+                .min(FUEL);
+            if row.decoded.closure.roots != row.source.attempted.len()
+                || row.decoded.closure.stack_ingress_words != 0
+                || row.decoded.closure.stack_outgoing_words != 0
+                || row.decoded.output.is_some()
+                || !row.decoded.stdout.is_empty()
+                || row.decoded.instructions == 0
+                || row.decoded.instructions > row.instruction_budget
+                || row.instruction_budget != expected_budget
+            {
+                return Err(err("generic Fold report retained complete row differs"));
+            }
+            roots += row.decoded.closure.roots;
+            backedges += row.decoded.closure.backedges;
+            instructions = instructions
+                .checked_add(row.decoded.instructions)
+                .ok_or_else(|| err("generic Fold report instruction count overflow"))?;
+            exits.insert(row.decoded.exit);
+        }
+        if (applications, transports, roots, backedges, instructions)
+            != (
+                self.application,
+                self.transport,
+                self.roots,
+                self.ranked_backedges,
+                self.instructions,
+            )
+            || exits != self.exits
+        {
+            return Err(err("generic Fold report aggregate differs"));
+        }
+        let [missing, malformed] = self.inconclusive.as_slice() else {
+            return Err(err("generic Fold report control inventory"));
+        };
+        for (row, expected_case, expected_classification) in [
+            (
+                missing,
+                Case::new("missing read".into(), vec![]),
+                UnsupportedControl::MissingReadWithoutMachineWitness,
+            ),
+            (
+                malformed,
+                Case::new("malformed read".into(), vec![Read::Data(vec![])]),
+                UnsupportedControl::MalformedReadWithoutMachineWitness,
+            ),
+        ] {
+            if row.case != expected_case
+                || row.classification != expected_classification
+                || !row.source.attempted.is_empty()
+                || !exact_diagnostic(
+                    &row.diagnostic,
+                    control_diagnostic(&row.classification, &row.source, self.limit)?,
+                )
+            {
+                return Err(err(
+                    "generic Fold report inconclusive classification differs",
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+fn control_diagnostic(
+    control: &UnsupportedControl,
+    source: &FileFoldReport,
+    n: u64,
+) -> R<&'static str> {
+    match (control, &source.completion) {
+        (
+            UnsupportedControl::MissingReadWithoutMachineWitness,
+            Completion::AcquisitionIncomplete(Incomplete::MissingReadResponse),
+        ) => Ok("file validator read schedule exhausted (inconclusive)"),
+        (
+            UnsupportedControl::MalformedReadWithoutMachineWitness,
+            Completion::AcquisitionFault(Fault::MalformedData {
+                requested,
+                actual: 0,
+            }),
+        ) if *requested == n.max(1) => {
+            Ok("file validator supplied data outside bounds (inconclusive)")
+        }
+        _ => Err(err(
+            "generic Fold unsupported control source classification differs",
+        )),
+    }
+}
+fn finite_complete_rows(proof: &VerifiedFileFold) -> R<FiniteEvidence<'_>> {
     let n = proof.acquisition().plan().limit;
     let rows = rows(n)?;
     let candidate = Candidate::new(Source::Fold(proof))?;
     let mut evidence = FiniteEvidence {
+        proof,
+        limit: n,
+        complete: vec![],
+        inconclusive: vec![],
         application: 0,
         transport: 0,
         exits: BTreeSet::new(),
         roots: 0,
         ranked_backedges: 0,
         instructions: 0,
-        unsupported_controls: vec![],
     };
     for row in rows {
         let source = row.interpret(proof, n)?;
@@ -258,6 +399,12 @@ fn finite_complete_rows(proof: &VerifiedFileFold) -> R<FiniteEvidence> {
             .instructions
             .checked_add(actual.instructions)
             .ok_or_else(|| err("generic Fold instruction count overflow"))?;
+        evidence.complete.push(CompleteRow {
+            case: row,
+            source,
+            decoded: actual,
+            instruction_budget: fuel,
+        });
     }
     for (row, control) in [
         (
@@ -270,26 +417,7 @@ fn finite_complete_rows(proof: &VerifiedFileFold) -> R<FiniteEvidence> {
         ),
     ] {
         let source = row.interpret(proof, n)?;
-        let expected = match (&control, source.completion) {
-            (
-                UnsupportedControl::MissingReadWithoutMachineWitness,
-                Completion::AcquisitionIncomplete(Incomplete::MissingReadResponse),
-            ) => "file validator read schedule exhausted (inconclusive)",
-            (
-                UnsupportedControl::MalformedReadWithoutMachineWitness,
-                Completion::AcquisitionFault(Fault::MalformedData {
-                    requested,
-                    actual: 0,
-                }),
-            ) if requested == n.max(1) => {
-                "file validator supplied data outside bounds (inconclusive)"
-            }
-            _ => {
-                return Err(err(
-                    "generic Fold unsupported control source classification differs",
-                ));
-            }
-        };
+        let expected = control_diagnostic(&control, &source, n)?;
         if !source.attempted.is_empty() {
             return Err(err("generic Fold unsupported control attempted callback"));
         }
@@ -303,18 +431,24 @@ fn finite_complete_rows(proof: &VerifiedFileFold) -> R<FiniteEvidence> {
                 "generic Fold unsupported control rejected for unrelated reason: {failure}"
             )));
         }
-        evidence.unsupported_controls.push(control);
+        evidence.inconclusive.push(InconclusiveRow {
+            case: row,
+            source,
+            classification: control,
+            diagnostic: failure,
+        });
     }
     if evidence.application == 0
         || evidence.transport == 0
         || evidence.roots == 0
         || evidence.instructions == 0
         || evidence.instructions > MAX_AGGREGATE - 2 * FUEL
-        || evidence.unsupported_controls.len() != 2
+        || evidence.inconclusive.len() != 2
     {
         return Err(err("generic Fold finite coverage incomplete"));
     }
     candidate.check()?;
+    evidence.check_binding(proof)?;
     Ok(evidence)
 }
 
@@ -334,7 +468,10 @@ struct State{count:u64}
         let source = SOURCE.replace("return 23;", &format!("return {value};"));
         let pure = lower_standalone(&rable_syntax::parse(&source).unwrap()).unwrap();
         let proof = verify_fixed_file_fold(&pure, n).unwrap();
-        let evidence = finite_complete_rows(&proof).unwrap();
+        let mut evidence = finite_complete_rows(&proof).unwrap();
+        evidence.check_binding(&proof).unwrap();
+        let detached = verify_fixed_file_fold(&pure, n).unwrap();
+        assert!(evidence.check_binding(&detached).is_err());
         assert_eq!(
             evidence.application + evidence.transport,
             rows(n).unwrap().len()
@@ -342,12 +479,24 @@ struct State{count:u64}
         assert!(evidence.exits.contains(&value));
         assert_eq!(evidence.ranked_backedges, 0); // these sources have no loop
         assert_eq!(
-            evidence.unsupported_controls,
+            evidence
+                .inconclusive
+                .iter()
+                .map(|row| &row.classification)
+                .collect::<Vec<_>>(),
             [
-                UnsupportedControl::MissingReadWithoutMachineWitness,
-                UnsupportedControl::MalformedReadWithoutMachineWitness
+                &UnsupportedControl::MissingReadWithoutMachineWitness,
+                &UnsupportedControl::MalformedReadWithoutMachineWitness
             ]
         );
+        let prior = evidence.complete[0].decoded.instructions;
+        evidence.complete[0].decoded.instructions = 0;
+        assert!(evidence.check_binding(&proof).is_err());
+        evidence.complete[0].decoded.instructions = prior;
+        evidence.inconclusive.swap(0, 1);
+        assert!(evidence.check_binding(&proof).is_err());
+        evidence.inconclusive.swap(0, 1);
+        evidence.check_binding(&proof).unwrap();
     }
     assert!(rows(4097).is_err());
 }
