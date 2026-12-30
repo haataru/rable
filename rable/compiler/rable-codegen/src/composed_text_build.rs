@@ -8,10 +8,7 @@ use super::{
     descriptor_from_capture, object, read_image,
 };
 use crate::{buffer_link, link_parts};
-use rable_logic::{
-    VerifiedSequenceModule, prepare_composed_byte_graph, prepare_composed_text_graph,
-    prepare_composed_text_machine_layout, prepare_native_sequence_layout,
-};
+use rable_logic::{VerifiedSequenceModule, prepare_composed_text_machine_layout};
 use rable_semantics::{
     ResourceFixtureAllocation as A, TextTypedObservation, model_closed_text_typed_elf,
 };
@@ -23,15 +20,7 @@ use std::{
 
 type Result<T> = std::result::Result<T, String>;
 
-/// Exact bounded finite model coverage, not a physical process or heap trace.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct TextArtifactReport {
-    pub modeled_histories: usize,
-    pub max_growth_responses: usize,
-    pub short_complete: usize,
-    pub short_exhausted: usize,
-    pub modeled_normal_status: u8,
-}
+pub use crate::composed_text_profile::TextArtifactReport;
 
 struct Candidate<'p, 'g> {
     plan: &'p PreparedComposedTextMachineLayout<'g>,
@@ -134,29 +123,8 @@ pub fn build_text_elf(
     verified: &VerifiedSequenceModule,
     output: &Path,
 ) -> Result<TextArtifactReport> {
-    match fs::symlink_metadata(output) {
-        Ok(_) => return Err(format!("output already exists: {}", output.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-        Err(e) => return Err(format!("cannot inspect output {}: {e}", output.display())),
-    }
-    check_scope(verified.module())?;
-    if prepare_composed_byte_graph(verified).is_ok()
-        || prepare_native_sequence_layout(verified).is_ok()
-    {
-        return Err("text profile requires a distinct checked text graph".into());
-    }
-    let graph = prepare_composed_text_graph(verified).map_err(|e| format!("text graph: {e:?}"))?;
-    // Classify every stored operation, even dormant blocks/functions. Once
-    // an append is present, only its separate gate may admit the graph;
-    // a failed append proof/capture/model never falls back to ordinary Text.
-    if verified
-        .module()
-        .functions
-        .iter()
-        .flat_map(|f| &f.blocks)
-        .flat_map(|b| &b.ops)
-        .any(|op| matches!(op, rable_mir::owned_sequence::Op::TextAppend { .. }))
-    {
+    let (graph, append) = crate::composed_text_profile::prepare_text_profile(verified, output)?;
+    if append {
         return super::append_build::build_append(&graph, output);
     }
     let plan = prepare_composed_text_machine_layout(&graph)
@@ -174,6 +142,7 @@ pub fn build_text_elf(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rable_logic::prepare_composed_text_graph;
     const SOURCE: &str = r#"
 #[verified] fn main()->u8 effects [Alloc] ensures{result==20 || result==42 || result==43} {
  let mut v:Vec<u8>=vec_empty::<u8>();

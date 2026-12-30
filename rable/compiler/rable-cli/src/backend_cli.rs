@@ -287,6 +287,15 @@ With own-o0-typed-text-experimental: typed-text (bounded String conversion/move/
 ";
 
 #[cfg(all(
+    feature = "own-o0-text-profile-experimental",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub(super) const TEXT_PROFILE_HELP: &str = "
+Original text profile: rable build FILE.rb --backend own-o0 --profile text -o OUTPUT (bounded conversion or Append, exact model-only report and mode 0500; no --o0-route, no fallback).
+";
+
+#[cfg(all(
     feature = "own-o0-typed-set-experimental",
     target_os = "linux",
     target_arch = "x86_64"

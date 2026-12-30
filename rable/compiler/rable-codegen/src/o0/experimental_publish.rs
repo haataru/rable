@@ -211,6 +211,93 @@ pub fn publish_experimental_own_typed_text_linked(
     publish_checked(artifact.bytes(), output, || artifact.check_binding(proof))
 }
 
+/// Explicit original text profile with an own O0 producer. One common
+/// source classification, distinct sealed Text or Append proofs, no retry.
+/// Publish the same independently validated immutable bytes at mode 0500,
+/// with a fresh exact replay on each staging boundary. Never execute them.
+#[cfg(feature = "own-o0-typed-append-model")]
+pub fn build_own_text_profile(
+    verified: &rable_logic::VerifiedSequenceModule,
+    output: &Path,
+) -> Result<crate::TextArtifactReport, String> {
+    use crate::{OwnO0TypedAppendOutcome, OwnO0TypedTextOutcome, TextArtifactReport};
+    use rable_logic::{prepare_composed_text_append_layout, prepare_composed_text_machine_layout};
+
+    let (graph, append) = crate::composed_text_profile::prepare_text_profile(verified, output)?;
+    // The old report counts only full schedules here, not all histories.
+    fn report(
+        k: usize,
+        counts: (usize, usize),
+        short_complete: usize,
+        normal: u8,
+    ) -> Result<TextArtifactReport, String> {
+        if k > 3 || counts != (1usize << k, (1usize << k) - 1) || short_complete > counts.1 {
+            return Err("text modeled history coverage differs".into());
+        }
+        Ok(TextArtifactReport {
+            modeled_histories: counts.0,
+            max_growth_responses: k,
+            short_complete,
+            short_exhausted: counts.1 - short_complete,
+            modeled_normal_status: normal,
+        })
+    }
+
+    if append {
+        let proof = prepare_composed_text_append_layout(&graph)
+            .map_err(|why| format!("text append machine layout: {why:?}"))?;
+        if proof.capacity_limit() != 64
+            || proof.max_growth_responses() > 3
+            || prepare_composed_text_machine_layout(&graph).is_ok()
+        {
+            return Err("append build outside the distinct sealed TextAppend bounds".into());
+        }
+        let artifact = crate::compile_experimental_own_typed_append_linked(&proof)
+            .map_err(|why| why.to_string())?;
+        let evidence = artifact.report();
+        let k = proof.max_growth_responses();
+        let completed = evidence
+            .histories()
+            .iter()
+            .filter(|h| {
+                h.schedule().len() < k
+                    && matches!(h.outcome(), OwnO0TypedAppendOutcome::Returned(_))
+            })
+            .count();
+        let summary = report(
+            k,
+            evidence.history_counts(),
+            completed,
+            evidence.modeled_normal_status(),
+        )?;
+        publish_checked_profile(artifact.bytes(), output, || artifact.check_binding(&proof))
+            .map_err(|why| why.to_string())?;
+        return Ok(summary);
+    }
+    let proof = prepare_composed_text_machine_layout(&graph)
+        .map_err(|why| format!("text machine layout: {why:?}"))?;
+    let artifact =
+        crate::compile_experimental_own_typed_text_linked(&proof).map_err(|why| why.to_string())?;
+    let evidence = artifact.report();
+    let k = proof.max_growth_responses();
+    let completed = evidence
+        .histories()
+        .iter()
+        .filter(|h| {
+            h.schedule().len() < k && matches!(h.outcome(), OwnO0TypedTextOutcome::Returned(_))
+        })
+        .count();
+    let summary = report(
+        k,
+        evidence.history_counts(),
+        completed,
+        evidence.modeled_normal_status(),
+    )?;
+    publish_checked_profile(artifact.bytes(), output, || artifact.check_binding(&proof))
+        .map_err(|why| why.to_string())?;
+    Ok(summary)
+}
+
 /// Explicit finite model-only publication for a sealed typed Set8 artifact.
 /// Recheck the distinct Set proof and route, measured Set runtime/mode marker,
 /// complete/short/missing-response histories (including read-only duplicates)
@@ -327,7 +414,8 @@ fn publish_checked(
 // This keeps the original fixed 0500 publication policy independent of umask.
 #[cfg(any(
     feature = "own-o0-resource-model",
-    feature = "own-o0-typed-heap-set-model"
+    feature = "own-o0-typed-heap-set-model",
+    feature = "own-o0-typed-append-model"
 ))]
 fn publish_checked_profile(
     bytes: &[u8],

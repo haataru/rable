@@ -944,6 +944,33 @@ pub(super) fn build_text(path: &Path, output: &Path) -> Result<u8, String> {
     }
 }
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(super) fn build_own_text_profile(path: &Path, output: &Path) -> Result<u8, String> {
+    let proof = checked(path).map_err(|why| match why {
+        Failure::Source(error) => error.human(path),
+        Failure::Proof(failure) => format!(
+            "{}: {}: {}",
+            path.display(),
+            failure.status(),
+            failure.describe()
+        ),
+    })?;
+    #[cfg(feature = "own-o0-text-profile-experimental")]
+    {
+        let report = rable_codegen::build_own_text_profile(&proof, output)?;
+        Ok(print_text_report(output, report))
+    }
+    #[cfg(not(feature = "own-o0-text-profile-experimental"))]
+    {
+        let _ = (proof, output);
+        Err("own O0 text profile unavailable: use a Linux x86-64 CLI with the own-o0-text-profile-experimental feature; no backend fallback".into())
+    }
+}
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+pub(super) fn build_own_text_profile(_path: &Path, _output: &Path) -> Result<u8, String> {
+    Err("own O0 text profile requires Linux x86-64; no backend fallback".into())
+}
+
 #[cfg(all(
     feature = "legacy-cranelift",
     target_os = "linux",
@@ -951,6 +978,18 @@ pub(super) fn build_text(path: &Path, output: &Path) -> Result<u8, String> {
 ))]
 fn build_legacy_text(proof: VerifiedSequenceModule, output: &Path) -> Result<u8, String> {
     let report = rable_codegen::build_text_elf(&proof, output)?;
+    Ok(print_text_report(output, report))
+}
+
+#[cfg(all(
+    any(
+        feature = "legacy-cranelift",
+        feature = "own-o0-text-profile-experimental"
+    ),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+fn print_text_report(output: &Path, report: rable_codegen::TextArtifactReport) -> u8 {
     println!(
         "built {}: bounded closed text profile; {} complete modeled allocation histories (maximum {} positive growth responses), {} short completed and {} short exhausted histories; modeled ordinary exit {}",
         output.display(),
@@ -963,7 +1002,7 @@ fn build_legacy_text(proof: VerifiedSequenceModule, output: &Path) -> Result<u8,
     println!(
         "Exact finite decoded-image validation; the emitted artifact was not executed during compilation."
     );
-    Ok(0)
+    0
 }
 
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]

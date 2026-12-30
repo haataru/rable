@@ -1625,6 +1625,29 @@ mod composed_text_model;
     any(
         test,
         feature = "legacy-cranelift",
+        feature = "own-o0-typed-append-model"
+    ),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+mod composed_text_profile;
+#[cfg(all(
+    feature = "own-o0-typed-append-model",
+    not(any(test, feature = "legacy-cranelift")),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use composed_text_profile::TextArtifactReport;
+#[cfg(all(
+    feature = "own-o0-typed-append-model",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::experimental_publish::build_own_text_profile;
+#[cfg(all(
+    any(
+        test,
+        feature = "legacy-cranelift",
         feature = "own-o0-typed-vector-model"
     ),
     target_os = "linux",

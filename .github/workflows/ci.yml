@@ -2701,6 +2701,55 @@ jobs:
       - name: Require independent Lean admission of retained own O0 checked multiplication bytes
         run: bash formal/lean/check-own-o0-checked-mul-bridge.sh
 
+  compiler_own_text_profile_parity:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    defaults: *rable_defaults
+    env: *rable_env
+    steps:
+      - uses: actions/checkout@v4
+      - *install_host
+      - *install_z3
+      - name: Require bounded Text and Append parity without generated execution or fallback
+        run: |
+          set -euo pipefail
+          target=x86_64-unknown-linux-gnu
+          own=own-o0-text-profile-experimental
+          union="$own,own-o0-typed-mutation-experimental,own-o0-resource-experimental,own-o0-typed-map-experimental,own-o0-typed-set-experimental"
+          for feat in "$own" "$union"; do
+            graph=$(cargo +1.100.1 tree --locked -p rable-cli --target "$target" -e normal,build --no-default-features --features "$feat" --prefix none --format '{p}')
+            if grep -E '^cranelift-' <<< "$graph"; then exit 1; fi
+            grep -E '^rable-cli v' <<< "$graph"
+            grep -E '^rable-codegen v' <<< "$graph"
+            cargo +1.100.1 build --locked --release --target "$target" -p rable-cli --bin rable --no-default-features --features "$feat"
+            for mode in default own_only; do
+              opts=()
+              if [[ "$mode" == own_only ]]; then opts=(--no-default-features); fi
+              cargo +1.100.1 test --locked --target "$target" -p rable-cli "${opts[@]}" --features "$feat" --test own_o0_text_profile -- --list | grep -Fx '3 tests, 0 benchmarks'
+              cargo +1.100.1 test --locked --target "$target" -p rable-cli "${opts[@]}" --features "$feat" --test own_o0_text_profile -- --ignored --list | grep -Fx '0 tests, 0 benchmarks'
+              cargo +1.100.1 test --locked --target "$target" -p rable-cli "${opts[@]}" --features "$feat" --test own_o0_text_profile
+              cargo +1.100.1 clippy --locked --target "$target" -p rable-cli "${opts[@]}" --features "$feat" --all-targets -- -D warnings
+            done
+          done
+          for mode in default own_only; do
+            opts=()
+            if [[ "$mode" == own_only ]]; then opts=(--no-default-features); fi
+            cargo +1.100.1 test --locked --target "$target" -p rable-cli "${opts[@]}" --test own_o0_text_profile -- --list | grep -Fx '2 tests, 0 benchmarks'
+            cargo +1.100.1 test --locked --target "$target" -p rable-cli "${opts[@]}" --test own_o0_text_profile
+            cargo +1.100.1 test --locked --target "$target" -p rable-codegen "${opts[@]}" --features own-o0-typed-append-model --test own_o0_typed_append_model -- --list | grep -Fx '3 tests, 0 benchmarks'
+            cargo +1.100.1 test --locked --target "$target" -p rable-codegen "${opts[@]}" --features own-o0-typed-append-model --test own_o0_typed_append_model
+          done
+          for case in \
+            o0::typed_append_model::artifact_tests::exact_typed_append_linked_artifact_rejects_detached_and_changed_evidence_no_launch \
+            o0::typed_append_model::artifact_tests::exact_typed_append_linked_artifact_replays_all_original_histories_no_launch \
+            o0::typed_append_model::tests::exact_append_report_rejects_runtime_mode_caller_startup_and_decoded_owner_mutation_no_launch \
+            o0::typed_text_runtime_binding::tests::exact_append_runtime_binding_rejects_all_fields_and_paired_state_table_context_and_mode_changes_no_launch \
+            o0::typed_text_actual_validate::actual_own_o0_text_and_append_all_original_histories_no_launch; do
+            cargo +1.100.1 test --locked --target "$target" -p rable-codegen --no-default-features --features own-o0-typed-append-model --lib "$case" -- --exact --list | grep -Fx '1 test, 0 benchmarks'
+            cargo +1.100.1 test --locked --target "$target" -p rable-codegen --no-default-features --features own-o0-typed-append-model --lib "$case" -- --exact --ignored --list | grep -Fx '0 tests, 0 benchmarks'
+            cargo +1.100.1 test --locked --target "$target" -p rable-codegen --no-default-features --features own-o0-typed-append-model --lib "$case" -- --exact --test-threads=1
+          done
+
   # Preserve the existing required-check name. No failed, cancelled or skipped
   # predecessor (including either standalone matrix member) counts as success.
   verify:
@@ -2727,6 +2776,7 @@ jobs:
       - compiler_own_only_text_cli
       - compiler_own_only_set_cli
       - compiler_own_profile_parity
+      - compiler_own_text_profile_parity
       - compiler_codegen_stream_corpus
       - integration_memory
       - integration_collections
@@ -2763,6 +2813,7 @@ jobs:
           OWN_ONLY_MAP_CLI: ${{ needs.compiler_own_only_map_cli.result }}
           OWN_ONLY_TEXT_CLI: ${{ needs.compiler_own_only_text_cli.result }}
           OWN_ONLY_SET_CLI: ${{ needs.compiler_own_only_set_cli.result }}
+          OWN_TEXT_PROFILE_PARITY: ${{ needs.compiler_own_text_profile_parity.result }}
           OWN_PROFILE_PARITY: ${{ needs.compiler_own_profile_parity.result }}
           CODEGEN_STREAM_CORPUS: ${{ needs.compiler_codegen_stream_corpus.result }}
           MEMORY: ${{ needs.integration_memory.result }}
@@ -2779,7 +2830,7 @@ jobs:
           LEAN_OWN_O0_BRIDGES: ${{ needs.lean_own_o0_bridges.result }}
         run: |
           failed=0
-          for job in STANDALONE COMPILER COMPILER_TESTS COMPILER_LOGIC_PROOFS COMPILER_ASSOCIATIVE_MODELS CLI_TESTS CODEGEN_TESTS CODEGEN_PROOF_CORPUS CODEGEN_BOOTSTRAP_CORPUS OWN_O0_EXPERIMENTAL OWN_O0_LINKED_MODELS OWN_O0_LINKED_MODELS_JOINT OWN_O0_PREFIX_RUNTIME OWN_O0_NO_CRANELIFT OWN_ONLY_CLI OWN_ONLY_RESOURCE_CLI OWN_ONLY_MAP_CLI OWN_ONLY_TEXT_CLI OWN_ONLY_SET_CLI OWN_PROFILE_PARITY CODEGEN_STREAM_CORPUS MEMORY COLLECTIONS TEXT APPLICATION LINE_STDIO LINE_OUTPUT_FIELDS LINE_REPORT TEMPERATURE_STREAM_STEP STREAM_REFERENCE STREAM_REPORT LEAN LEAN_OWN_O0_BRIDGES; do
+          for job in STANDALONE COMPILER COMPILER_TESTS COMPILER_LOGIC_PROOFS COMPILER_ASSOCIATIVE_MODELS CLI_TESTS CODEGEN_TESTS CODEGEN_PROOF_CORPUS CODEGEN_BOOTSTRAP_CORPUS OWN_O0_EXPERIMENTAL OWN_O0_LINKED_MODELS OWN_O0_LINKED_MODELS_JOINT OWN_O0_PREFIX_RUNTIME OWN_O0_NO_CRANELIFT OWN_ONLY_CLI OWN_ONLY_RESOURCE_CLI OWN_ONLY_MAP_CLI OWN_ONLY_TEXT_CLI OWN_ONLY_SET_CLI OWN_PROFILE_PARITY OWN_TEXT_PROFILE_PARITY CODEGEN_STREAM_CORPUS MEMORY COLLECTIONS TEXT APPLICATION LINE_STDIO LINE_OUTPUT_FIELDS LINE_REPORT TEMPERATURE_STREAM_STEP STREAM_REFERENCE STREAM_REPORT LEAN LEAN_OWN_O0_BRIDGES; do
             result="${!job}"
             printf '%s: %s\n' "$job" "$result"
             if [[ "$result" != success ]]; then
