@@ -367,7 +367,7 @@ pub(super) fn bind_text_runtime(
     runtime: &[u8],
     image: &[u8],
 ) -> R<OwnO0TypedTextRuntimeCorrespondence> {
-    bind(runtime, image, &TEXT)
+    bind(runtime, image, &TEXT, None)
 }
 
 #[cfg(feature = "own-o0-typed-append-model")]
@@ -375,7 +375,7 @@ pub(super) fn bind_append_runtime(
     runtime: &[u8],
     image: &[u8],
 ) -> R<OwnO0TypedTextRuntimeCorrespondence> {
-    bind(runtime, image, &APPEND)
+    bind(runtime, image, &APPEND, None)
 }
 
 #[cfg(all(
@@ -387,10 +387,37 @@ pub(super) fn bind_original_bulk_only_runtime(
     runtime: &[u8],
     image: &[u8],
 ) -> R<OwnO0TypedTextRuntimeCorrespondence> {
-    bind(runtime, image, &BULK_ONLY)
+    bind(runtime, image, &BULK_ONLY, None)
 }
 
-fn bind(runtime: &[u8], image: &[u8], catalog: &Catalog) -> R<OwnO0TypedTextRuntimeCorrespondence> {
+// Only the separately measured original UTF8+IO support object pair:
+// caller independently validates the exact original relocation-free IO
+// object before passing its two sealed bodies. No general extra imports.
+#[cfg(all(
+    test,
+    feature = "own-o0-typed-append-model",
+    feature = "own-o0-scalar-stream-model"
+))]
+pub(super) fn bind_original_utf8_io_runtime(
+    runtime: &[u8],
+    image: &[u8],
+    io: &BTreeMap<&'static str, &[u8]>,
+) -> R<OwnO0TypedTextRuntimeCorrespondence> {
+    if io.len() != 2
+        || io.get("rable_io_read_byte").is_none_or(|b| b.len() != 52)
+        || io.get("rable_io_write_byte").is_none_or(|b| b.len() != 59)
+    {
+        return Err(err("exact original UTF8+IO support body inventory differs"));
+    }
+    bind(runtime, image, &TEXT, Some(io))
+}
+
+fn bind(
+    runtime: &[u8],
+    image: &[u8],
+    catalog: &Catalog,
+    additional_io: Option<&BTreeMap<&'static str, &[u8]>>,
+) -> R<OwnO0TypedTextRuntimeCorrespondence> {
     let raw = original_runtime(runtime, catalog)?;
     bind_startup(image)?;
     let file = Elf::parse(image).map_err(|why| why.to_string())?;
@@ -519,6 +546,7 @@ fn bind(runtime: &[u8], image: &[u8], catalog: &Catalog) -> R<OwnO0TypedTextRunt
         original_unwind_references: raw.text.len(),
     };
     let mut seen = BTreeSet::new();
+    let mut seen_io = BTreeSet::new();
     let mut ranges: Vec<(u64, u64)> = vec![];
     for s in file
         .symbols()
@@ -574,6 +602,10 @@ fn bind(runtime: &[u8], image: &[u8], catalog: &Catalog) -> R<OwnO0TypedTextRunt
                 ));
             }
             facts.functions += 1;
+        } else if let Some(expected) = additional_io.and_then(|io| io.get(name)) {
+            if !s.is_global() || body != *expected || !seen_io.insert(name) {
+                return Err(err("linked original UTF8+IO relocation-free body differs"));
+            }
         } else if !matches!(name, "_start" | "rable_main")
             && !name.starts_with("rable_resource_fn_")
         {
@@ -593,6 +625,13 @@ fn bind(runtime: &[u8], image: &[u8], catalog: &Catalog) -> R<OwnO0TypedTextRunt
     {
         return Err(err("linked exact Text runtime inventory differs"));
     }
+    if seen_io.len() != additional_io.map_or(0, BTreeMap::len) {
+        return Err(err("linked complete UTF8+IO support inventory differs"));
+    }
+    // Original IO's references are independently checked in its own object
+    // prior to this call. Linked nonexecuting unwind extent is checked below.
+    facts.functions += seen_io.len();
+    facts.original_unwind_references += seen_io.len();
     let unwind = file
         .section_by_name(".eh_frame")
         .ok_or_else(|| err("linked unwind absent"))?;

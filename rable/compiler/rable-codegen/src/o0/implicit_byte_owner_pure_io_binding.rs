@@ -4,7 +4,7 @@ use crate::o0::fixed_runtime_image::{loads_bufferless_io, validate_unwind_and_in
 // Measured exact compiler-owned object at 8f7c6147. Independent original
 // text inventory and correspondence, no buffer or writable load. Unwind
 // references are checked, not a theorem about linker CIE/FDE rewriting.
-fn original_io(bytes: &[u8]) -> R<BTreeMap<&'static str, &[u8]>> {
+pub(super) fn original_io(bytes: &[u8]) -> R<BTreeMap<&'static str, &[u8]>> {
     let names = Mode::PureIo.names();
     crate::buffer_link::validate_object(bytes, &BTreeSet::new(), &names)?;
     let file = Elf::parse(bytes).map_err(|why| why.to_string())?;
