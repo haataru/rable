@@ -140,9 +140,9 @@ pub(super) struct CopyPlan<'p> {
 }
 
 #[derive(Clone, Copy)]
-struct Adjacent<'p> {
-    site: GuardSite,
-    predicate: &'p Expr,
+pub(super) struct Adjacent<'p> {
+    pub(super) site: GuardSite,
+    pub(super) predicate: &'p Expr,
 }
 
 fn bool_binary(op: BinOp, a: Expr, b: Expr) -> Expr {
@@ -151,7 +151,7 @@ fn bool_binary(op: BinOp, a: Expr, b: Expr) -> Expr {
         kind: ExprKind::Binary(op, Box::new(a), Box::new(b)),
     }
 }
-fn fixed_index(
+pub(super) fn fixed_index(
     index: &Expr,
     shape: &CopyShape<'_>,
     guard: &mut Option<Adjacent<'_>>,

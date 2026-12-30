@@ -89,7 +89,11 @@ fn successors(t: &Tail<'_>) -> Vec<usize> {
         _ => vec![],
     }
 }
-fn plan_body<'p>(proof: &'p VerifiedProgram, f: &'p Function) -> Result<BodyPlan<'p>, String> {
+fn plan_body<'p>(
+    proof: &'p VerifiedProgram,
+    f: &'p Function,
+    local_mode: LocalMode,
+) -> Result<BodyPlan<'p>, String> {
     if f.requires
         .iter()
         .any(|e| e.ty != Ty::Bool || e.kind != ExprKind::Bool(true))
@@ -99,7 +103,7 @@ fn plan_body<'p>(proof: &'p VerifiedProgram, f: &'p Function) -> Result<BodyPlan
     let mut locals = vec![];
     let mut local_words = 0usize;
     for l in &f.locals {
-        let shape = Shape::new(&l.ty)?;
+        let shape = local_mode.shape(&l.ty)?;
         let first = local_words;
         local_words = local_words
             .checked_add(shape.words)
@@ -111,6 +115,9 @@ fn plan_body<'p>(proof: &'p VerifiedProgram, f: &'p Function) -> Result<BodyPlan
         locals,
         nodes: 0,
         saw_enum: false,
+        mode: local_mode,
+        #[cfg(all(test, feature = "own-o0-nominal-copy-locals-private"))]
+        adjacent: None,
     };
     let mut blocks = vec![];
     let mut stage_words = 0;
@@ -124,9 +131,34 @@ fn plan_body<'p>(proof: &'p VerifiedProgram, f: &'p Function) -> Result<BodyPlan
     for (block, b) in f.blocks.iter().enumerate() {
         let dead = proof.block_unreachable(&f.name, block);
         let mut steps = vec![];
+        #[cfg(all(test, feature = "own-o0-nominal-copy-locals-private"))]
+        {
+            p.adjacent = None;
+        }
         for (i, s) in b.statements.iter().enumerate() {
             let op = match s {
                 Statement::Check { id, .. } if dead || proof.check_proved(&f.name, *id) => {
+                    #[cfg(all(test, feature = "own-o0-nominal-copy-locals-private"))]
+                    if local_mode == LocalMode::CopyLocals {
+                        let Statement::Check {
+                            kind, predicate, ..
+                        } = s
+                        else {
+                            unreachable!()
+                        };
+                        if predicate.ty != Ty::Bool {
+                            return Err(err("nominal local Copy original Bool guard"));
+                        }
+                        p.adjacent = Some(crate::o0::copy_lower::Adjacent {
+                            site: crate::o0::width_lower::GuardSite {
+                                block,
+                                statement: i,
+                                id: *id,
+                                kind: *kind,
+                            },
+                            predicate,
+                        });
+                    }
                     Step::Check
                 }
                 Statement::Assign {
@@ -150,6 +182,10 @@ fn plan_body<'p>(proof: &'p VerifiedProgram, f: &'p Function) -> Result<BodyPlan
                 },
                 _ => return Err(err("unsupported nominal call body statement")),
             };
+            #[cfg(all(test, feature = "own-o0-nominal-copy-locals-private"))]
+            if !matches!(s, Statement::Check { .. }) {
+                p.adjacent = None;
+            }
             steps.push((i, op));
         }
         let tail = match &b.terminator {
@@ -784,6 +820,7 @@ fn kind(k: WordKind) -> O0WordKind {
 struct Candidate<'p> {
     proof: &'p VerifiedProgram,
     mode: PacketMode,
+    local_mode: LocalMode,
     catalog: NominalCatalog<'p>,
     bodies: Vec<BodyPlan<'p>>,
     frames: Vec<FrameEmission>,
@@ -796,11 +833,19 @@ impl<'p> Candidate<'p> {
         Self::new_mode(proof, PacketMode::Narrow)
     }
     fn new_mode(proof: &'p VerifiedProgram, mode: PacketMode) -> Result<Self, String> {
+        Self::new_modes(proof, mode, LocalMode::Nominal)
+    }
+
+    fn new_modes(
+        proof: &'p VerifiedProgram,
+        mode: PacketMode,
+        local_mode: LocalMode,
+    ) -> Result<Self, String> {
         let bodies = proof
             .program()
             .functions
             .iter()
-            .map(|f| plan_body(proof, f))
+            .map(|f| plan_body(proof, f, local_mode))
             .collect::<Result<Vec<_>, _>>()?;
         let scratch = bodies
             .iter()
@@ -812,6 +857,10 @@ impl<'p> Candidate<'p> {
             .collect::<Result<Vec<_>, _>>()?;
         let catalog = NominalCatalog::new_with_scratch(proof, &scratch)?;
         let transport = Transport::new(&catalog, proof, mode)?;
+        #[cfg(all(test, feature = "own-o0-nominal-copy-locals-private"))]
+        if local_mode == LocalMode::CopyLocals {
+            check_copy_local_source(&catalog, proof)?;
+        }
         let frames = (0..bodies.len())
             .map(|id| emit_body(id, &bodies[id], &transport))
             .collect::<Result<Vec<_>, _>>()?;
@@ -826,6 +875,7 @@ impl<'p> Candidate<'p> {
         Ok(Self {
             proof,
             mode,
+            local_mode,
             catalog,
             bodies,
             frames,
@@ -839,6 +889,10 @@ impl<'p> Candidate<'p> {
             return Err(err("nominal detached proof/image"));
         }
         let _transport = Transport::new(&self.catalog, proof, self.mode)?;
+        #[cfg(all(test, feature = "own-o0-nominal-copy-locals-private"))]
+        if self.local_mode == LocalMode::CopyLocals {
+            check_copy_local_source(&self.catalog, proof)?;
+        }
         let mut frames = vec![];
         let mut sites = vec![];
         for r in &self.ranges {
@@ -910,8 +964,74 @@ impl<'p> Candidate<'p> {
         })
     }
 }
-fn bits(ty: &Ty, v: &Value) -> Result<Vec<u64>, String> {
+#[cfg(all(test, feature = "own-o0-nominal-copy-locals-private"))]
+fn check_copy_local_source(
+    catalog: &NominalCatalog<'_>,
+    proof: &VerifiedProgram,
+) -> Result<(), String> {
+    catalog.check(proof)?;
+    for (id, f) in proof.program().functions.iter().enumerate() {
+        let frame = catalog.frame(id);
+        if !std::ptr::eq(frame.source(), f)
+            || is_copy_aggregate(&f.ret)
+            || f.params.iter().any(|&p| is_copy_aggregate(&f.locals[p].ty))
+        {
+            return Err(err("nominal Copy-local route excludes aggregate call ABI"));
+        }
+        let mut first = 0;
+        for (i, l) in f.locals.iter().enumerate() {
+            let shape = LocalMode::CopyLocals.shape(&l.ty)?;
+            let bank = frame.local_bank(i)?;
+            if frame.local_shape(i)?.ty() != &l.ty
+                || bank.first() != first
+                || bank.count() != shape.words
+            {
+                return Err(err("nominal Copy-local original physical bank/type"));
+            }
+            for j in 0..shape.words {
+                if i64::from(frame.local_word(i, j)?.displacement()) != -8 * (first + j + 1) as i64
+                {
+                    return Err(err(
+                        "nominal Copy-local actual slot differs from original bank",
+                    ));
+                }
+            }
+            first += shape.words;
+        }
+    }
+    // A dead or unused local does not select this profile. Require actual
+    // original value assignment in independently executed source chronology.
+    if !catalog.source_model().source_trace().iter().any(|e| {
+        matches!(
+            e,
+            Event::Assign {
+                value: Value::Record { .. } | Value::Array(..),
+                ..
+            }
+        )
+    }) {
+        return Err(err(
+            "nominal Copy-local route requires live original aggregate value",
+        ));
+    }
+    Ok(())
+}
+
+fn bits(mode: LocalMode, ty: &Ty, v: &Value) -> Result<Vec<u64>, String> {
+    let shape = mode.shape(ty)?;
+    #[cfg(all(test, feature = "own-o0-nominal-copy-locals-private"))]
+    if mode == LocalMode::CopyLocals && is_copy_aggregate(ty) {
+        let words = crate::o0::copy_source_facts::flat(ty, v)?;
+        if words.len() != shape.words {
+            return Err(err("nominal independent Copy source word count"));
+        }
+        copy_local_shape(ty)?.require_canonical_words(&words)?;
+        return Ok(words);
+    }
     let words = flatten(v, ty)?;
+    if words.len() != shape.words {
+        return Err(err("nominal independent source word count"));
+    }
     crate::o0::copy_abi::CopyShape::new_nominal_boundary(ty)?.require_nominal_words(&words)?;
     Ok(words)
 }
@@ -924,14 +1044,18 @@ fn slots(s: &[StackSlot], words: &[u64]) -> Result<Vec<(i32, u64)>, String> {
         .map(|(s, w)| (s.displacement(), *w))
         .collect())
 }
-fn snapshot(f: &CopyCallFrame<'_>, locals: &[Option<Value>]) -> Result<Vec<(i32, u64)>, String> {
+fn snapshot(
+    mode: LocalMode,
+    f: &CopyCallFrame<'_>,
+    locals: &[Option<Value>],
+) -> Result<Vec<(i32, u64)>, String> {
     if locals.len() != f.source().locals.len() {
         return Err(err("nominal source snapshot extent"));
     }
     let mut result = vec![];
     for (i, (l, v)) in f.source().locals.iter().zip(locals).enumerate() {
         if let Some(v) = v {
-            for (j, w) in bits(&l.ty, v)?.into_iter().enumerate() {
+            for (j, w) in bits(mode, &l.ty, v)?.into_iter().enumerate() {
                 result.push((f.local_word(i, j)?.displacement(), w));
             }
         }
@@ -1007,7 +1131,7 @@ fn required(
                     return Err(err("nominal original arity"));
                 }
                 for (p, v) in frame.parameters().iter().zip(args) {
-                    words.extend(bits(p.shape.ty(), v)?);
+                    words.extend(bits(c.local_mode, p.shape.ty(), v)?);
                     locals[p.formal] = Some(v.clone());
                 }
                 expected.push(Actual::Enter {
@@ -1019,7 +1143,7 @@ fn required(
                     plan,
                     &mut expected,
                     b.ingress_end,
-                    snapshot(frame, &locals)?,
+                    snapshot(c.local_mode, frame, &locals)?,
                     None,
                 );
             }
@@ -1035,7 +1159,7 @@ fn required(
                     plan,
                     &mut expected,
                     b.blocks[*block],
-                    snapshot(frame, locals)?,
+                    snapshot(c.local_mode, frame, locals)?,
                     None,
                 );
             }
@@ -1063,14 +1187,20 @@ fn required(
                 else {
                     return Err(err("nominal original assign absent"));
                 };
-                let w = bits(&original.ty, value)?;
-                add(plan, &mut expected, s.start, snapshot(frame, before)?, None);
+                let w = bits(c.local_mode, &original.ty, value)?;
+                add(
+                    plan,
+                    &mut expected,
+                    s.start,
+                    snapshot(c.local_mode, frame, before)?,
+                    None,
+                );
                 add(plan, &mut expected, s.end, slots(&s.slots, &w)?, None);
                 add(
                     plan,
                     &mut expected,
                     s.commit_end,
-                    snapshot(frame, after)?,
+                    snapshot(c.local_mode, frame, after)?,
                     None,
                 );
             }
@@ -1102,13 +1232,13 @@ fn required(
                 let mut words = vec![];
                 for (i, (arg, v)) in s.arguments.iter().zip(args).enumerate() {
                     let stage = &call.arguments[i];
-                    let w = bits(arg.shape.ty(), v)?;
+                    let w = bits(c.local_mode, arg.shape.ty(), v)?;
                     let bank = arg.lanes.iter().map(|l| l.staged_in).collect::<Vec<_>>();
                     add(
                         plan,
                         &mut expected,
                         stage.start,
-                        snapshot(frame, before)?,
+                        snapshot(c.local_mode, frame, before)?,
                         None,
                     );
                     add(
@@ -1131,7 +1261,7 @@ fn required(
                     plan,
                     &mut expected,
                     call.opcode,
-                    snapshot(frame, before)?,
+                    snapshot(c.local_mode, frame, before)?,
                     None,
                 );
                 expected.push(Actual::Call {
@@ -1159,8 +1289,12 @@ fn required(
                 if (s.block, s.statement) != (*block, *statement) || call.ordinal != ordinal {
                     return Err(err("nominal original destination chronology"));
                 }
-                let w = bits(&frame.source().locals[s.destination].ty, value)?;
-                let mut before_words = snapshot(frame, before)?;
+                let w = bits(
+                    c.local_mode,
+                    &frame.source().locals[s.destination].ty,
+                    value,
+                )?;
+                let mut before_words = snapshot(c.local_mode, frame, before)?;
                 let rax = match &s.result {
                     SiteResult::Hidden(h) => {
                         before_words.extend(slots(&h.buffer, &w)?);
@@ -1179,7 +1313,7 @@ fn required(
                     plan,
                     &mut expected,
                     call.commit_start,
-                    snapshot(frame, before)?,
+                    snapshot(c.local_mode, frame, before)?,
                     None,
                 );
                 expected.push(Actual::Destination {
@@ -1191,7 +1325,7 @@ fn required(
                     plan,
                     &mut expected,
                     call.commit_end,
-                    snapshot(frame, after)?,
+                    snapshot(c.local_mode, frame, after)?,
                     None,
                 );
             }
@@ -1208,12 +1342,12 @@ fn required(
                 ..
             } => {
                 let r = &b.returns[block];
-                let w = bits(&frame.source().ret, value)?;
+                let w = bits(c.local_mode, &frame.source().ret, value)?;
                 add(
                     plan,
                     &mut expected,
                     r.stage.start,
-                    snapshot(frame, locals)?,
+                    snapshot(c.local_mode, frame, locals)?,
                     None,
                 );
                 add(
@@ -1246,7 +1380,7 @@ fn required(
                     plan,
                     &mut expected,
                     r.return_start,
-                    snapshot(frame, locals)?,
+                    snapshot(c.local_mode, frame, locals)?,
                     Some(rax),
                 );
                 expected.push(Actual::Return { id, words: w, rax });
@@ -1379,7 +1513,9 @@ mod normal_model {
         let plan = c.geometry(proof)?;
         // The entire stored original call graph uses the bounded 13-word
         // envelope, not merely the calls reached by this closed invocation.
-        if c.mode != PacketMode::Narrow || c.catalog.sites().iter().any(|site| site.wire_words > 13)
+        if c.mode != PacketMode::Narrow
+            || c.local_mode != LocalMode::Nominal
+            || c.catalog.sites().iter().any(|site| site.wire_words > 13)
         {
             return Err(err("nominal model original stored packet exceeds 13 words"));
         }
@@ -1474,7 +1610,7 @@ mod normal_model {
             // Geometry reconstructs the sealed wide capability and checks
             // original proof + held image readback; never rebuilds an ELF.
             let plan = c.geometry(proof)?;
-            if c.mode != PacketMode::Wide {
+            if c.mode != PacketMode::Wide || c.local_mode != LocalMode::Nominal {
                 return Err(err("nominal wide model wrong explicit packet mode"));
             }
             let matched = matched_report(c, plan)?;
@@ -1901,5 +2037,150 @@ enum N {{ Empty, Signed(i16), Flag(bool) }}
             );
             assert!(compare(&changed, &plan, v, &expected, &traffic).is_err());
         }
+    }
+}
+
+#[cfg(all(test, feature = "own-o0-nominal-copy-locals-private"))]
+mod copy_local_tests {
+    use super::*;
+    const MIXED: &str = r#"
+enum M { Empty, Signed(i16), Flag(bool) }
+struct Pair { x:i16, peer:i16 }
+#[verified] #[total] fn echo(seed:i16,v:M)->M ensures{result==M::Signed(seed)} {
+    let r:Pair=new Pair{x:seed,peer:19};let mut q:Pair=r;q=q;
+    let a:[i16;2]=[q.x,q.peer];let b:[i16;2]=a;
+    let y:i16=b[0];return M::Signed(y);
+}
+#[verified] #[total] fn main()->i16 ensures{result==-32768}{
+    let p:Pair=new Pair{x:-32768,peer:7};let n:i16=p.x;
+    let s:M=M::Flag(true);let r:M=echo(n,s);
+    match r { M::Signed(x)=>{return x;}, M::Empty=>{return 0;}, M::Flag(b)=>{return 1;} }
+}
+"#;
+    fn wide_source() -> String {
+        wide_tests::source(32,-12345)
+            .replace("enum M {","struct Pair {x:i16,peer:i16} enum M {")
+            .replace("let t:M=M::Signed(-12345);","let p2:Pair=new Pair{x:-12345,peer:5};let a:[i16;2]=[p2.x,p2.peer];let b:[i16;2]=a;let y:i16=b[0];let t:M=M::Signed(y);")
+    }
+
+    #[test]
+    fn exact_original_nominal_mixed_copy_locals_and_bounds_full_cpu_no_launch() {
+        for (src, mode, signed, stack_words) in [
+            (MIXED.to_owned(), PacketMode::Narrow, -32768i16, 0),
+            (wide_source(), PacketMode::Wide, -12345, 52),
+        ] {
+            let p = proof(&src);
+            let c = Candidate::new_modes(&p, mode, LocalMode::CopyLocals).unwrap();
+            let mut plan = c.geometry(&p).unwrap();
+            let (v, expected, traffic) = required(&c, &mut plan).unwrap();
+            let actual = compare(&c.image, &plan, v, &expected, &traffic).unwrap();
+            assert_eq!(actual.ordinary.elf.exit_arg, signed as i64 as u64);
+            assert_eq!(actual.stack_words.len(), stack_words);
+            assert_eq!(
+                actual
+                    .ordinary
+                    .events
+                    .iter()
+                    .filter(|e| matches!(e, Actual::HiddenStore { .. }))
+                    .count(),
+                3
+            );
+            let source = c.catalog.source_model();
+            assert_eq!(source.calls()[0].result.words, [1, signed as i64 as u64, 0]);
+            assert!(source.source_trace().iter().any(|e| matches!(
+                e,
+                Event::Assign {
+                    value: Value::Record { .. },
+                    ..
+                }
+            )));
+            assert!(source.source_trace().iter().any(|e| matches!(
+                e,
+                Event::Assign {
+                    value: Value::Array(..),
+                    ..
+                }
+            )));
+            assert!(
+                p.program()
+                    .functions
+                    .iter()
+                    .flat_map(|f| &f.blocks)
+                    .flat_map(|b| &b.statements)
+                    .any(|s| matches!(
+                        s,
+                        Statement::Check {
+                            kind: rable_mir::CheckKind::Bounds,
+                            ..
+                        }
+                    ))
+            );
+            assert!(c.geometry(&proof(&src)).is_err());
+            assert!(normal_model::model_experimental_own_o0_nominal_call(&p).is_err());
+            assert!(normal_model::model_experimental_own_o0_wide_nominal_call(&p).is_err());
+        }
+    }
+
+    #[test]
+    fn exact_original_nominal_copy_local_rejects_same_result_peer_word_and_unsupported_shapes() {
+        let p = proof(MIXED);
+        let c = Candidate::new_modes(&p, PacketMode::Narrow, LocalMode::CopyLocals).unwrap();
+        let mut plan = c.geometry(&p).unwrap();
+        let (v, expected, traffic) = required(&c, &mut plan).unwrap();
+        compare(&c.image, &plan, v, &expected, &traffic).unwrap();
+        // Locate an actual original full Record-copy assignment and its
+        // emitted two-word stage, not a result-derived offset.
+        let (id, block, statement) = p
+            .program()
+            .functions
+            .iter()
+            .enumerate()
+            .find_map(|(id, f)| {
+                f.blocks.iter().enumerate().find_map(|(block, b)| {
+                    b.statements.iter().enumerate().find_map(|(i, s)| {
+                        matches!(
+                            s,
+                            Statement::Assign {
+                                value: Expr {
+                                    kind: ExprKind::Local(_),
+                                    ty: Ty::Record { .. }
+                                },
+                                ..
+                            }
+                        )
+                        .then_some((id, block, i))
+                    })
+                })
+            })
+            .unwrap();
+        let stage = &c.frames[id].assigns[&(block, statement)];
+        assert_eq!(stage.slots.len(), 2);
+        let range = c.ranges.iter().find(|r| r.function.index() == id).unwrap();
+        let at = 193 + range.start + stage.end + 14;
+        assert_eq!(&c.image[at..at + 3], &[0x48, 0x8b, 0x85]);
+        assert_eq!(
+            &c.image[at + 3..at + 7],
+            &stage.slots[1].displacement().to_le_bytes()
+        );
+        let mut changed = c.image.clone();
+        changed[at + 3..at + 7].copy_from_slice(&stage.slots[0].displacement().to_le_bytes());
+        assert_eq!(
+            rable_semantics::model_linux_elf(&changed, FUEL)
+                .unwrap()
+                .exit_arg,
+            v
+        );
+        assert!(compare(&changed, &plan, v, &expected, &traffic).is_err());
+        for src in [
+            MIXED.replace("let y:i16=b[0];","let i:u64=0;let y:i16=b[i];"),
+            MIXED.replace("q=q;","q=q;q.peer=19;"),
+            MIXED.replace("let p:Pair=", "let empty:[i16;0]=[];let p:Pair="),
+            MIXED.replace("#[verified] #[total] fn main()", "#[verified] #[total] fn take(p:Pair)->i16 ensures{result==p.x}{return p.x;} #[verified] #[total] fn main()").replace("let n:i16=p.x;","let n:i16=take(p);")
+        ] {
+            let rejected=proof(&src);
+            assert!(Candidate::new_modes(&rejected,PacketMode::Narrow,LocalMode::CopyLocals).is_err(),"{src}");
+        }
+        let no_copy = proof(SOURCE);
+        assert!(Candidate::new_modes(&no_copy, PacketMode::Narrow, LocalMode::CopyLocals).is_err());
     }
 }
