@@ -11,6 +11,8 @@ use crate::o0::{
 };
 use rable_mir::ExprKind;
 use std::collections::BTreeSet;
+#[path = "ordinary_observation.rs"]
+mod observation;
 
 #[derive(Debug)]
 struct OrdinaryRegisterEmission<'p> {

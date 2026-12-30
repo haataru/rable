@@ -36,12 +36,18 @@ pub use o0_shared_slice::{
     model_closed_o0_shared_slice_elf,
 };
 mod o0_calls;
+mod o0_ordinary_copy;
 mod o0_selected_companion;
 mod o0_selected_copy;
 #[doc(hidden)]
 pub use o0_calls::{
     O0CallEvent, O0CallSiteId, O0MachineCall, O0MachineFunction, O0MachineObservation,
     O0MachinePlan, O0WordKind, model_closed_o0_calls_elf,
+};
+#[doc(hidden)]
+pub use o0_ordinary_copy::{
+    OrdinaryCopyEvent, OrdinaryCopyFrame, OrdinaryCopyObservation, OrdinaryCopyPlan,
+    OrdinaryCopyProbe, OrdinaryCopyResult, OrdinaryCopySite, model_ordinary_register_copy_elf,
 };
 #[doc(hidden)]
 pub use o0_selected_companion::{
