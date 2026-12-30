@@ -28,7 +28,7 @@ fn word(t: &Ty) -> Result<WordKind, String> {
 
 /// Exact original nominal all-unit declaration. Tags are canonical indices,
 /// not language integers; no cast, ordering or arithmetic is admitted.
-fn enum_variants(ty: &Ty) -> Result<&[String], String> {
+pub(super) fn enum_variants(ty: &Ty) -> Result<&[String], String> {
     let Ty::Enum { name, variants } = ty else {
         return Err(err("nominal unit enum expected"));
     };
@@ -828,7 +828,7 @@ fn emit(p: &Plan<'_>) -> Result<Emission, String> {
 
 // Independent source Value -> observed lane encoding. Does not use Shape,
 // stage fills, emitter, or physical-offset metadata.
-fn flatten(v: &Value, t: &Ty) -> Result<Vec<u64>, String> {
+pub(super) fn flatten(v: &Value, t: &Ty) -> Result<Vec<u64>, String> {
     let bits = match (v, t) {
         (
             Value::Sum {

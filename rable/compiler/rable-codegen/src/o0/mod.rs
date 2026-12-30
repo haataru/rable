@@ -204,6 +204,8 @@ mod object;
 mod object_route_parity;
 #[cfg(feature = "own-o0-experimental")]
 pub(super) mod ordinary_fixed_copy_model;
+#[cfg(feature = "own-o0-nominal-source-model")]
+pub(super) mod ordinary_nominal_source_model;
 #[cfg(any(test, feature = "own-o0-effects-experimental"))]
 mod reloc_object;
 #[cfg(any(test, feature = "own-o0-resource-model"))]

@@ -1,0 +1,92 @@
+# Original nominal call source-model prerequisite
+
+The existing ordinary Copy call ABI and independent machine observer do not
+accept sum/enum packets. The existing local `NominalSumCopy` machine model
+only accepts a single acyclic function with direct scalar payloads (or unit
+enums). Do not reinterpret a tag as an arbitrary integer lane, or call the
+existing aggregate emitter based on a matching word count alone.
+
+This separate `own-o0-nominal-source-model` normal library exposes
+`model_experimental_own_o0_nominal_call_source(&VerifiedProgram)`. It returns
+`OwnO0NominalCallSourceModel`, containing **source-only** call/enter/return/
+destination chronology and exact declaration-order required words. It has no
+bytes, machine route, path or publication authority. Rebinding the same
+original proof independently re-interprets the complete source history and
+checks all retained data, not a result table.
+
+The original independent `selected_copy_trace` had a source type gate that
+excluded enum/sum even though the same original reference `Data::import`,
+`Data::export`, contract checks and `Frame` expression/assignment semantics
+already support nominal values. A separate named source trace enables
+exactly direct scalar-payload sum/unit enum types alongside the original Copy
+values; the ordinary and ranked Copy entries keep their original type policy,
+limits and behavior. The old local sum observer's existing independent
+source-value/tag/inactive-zero encoding is shared directly; it is not
+reimplemented by the code generator or inferred from a machine result.
+
+The compiler adapter independently checks the original verified closed scalar
+entry, acyclic stored CFG/call graph, total functions, exact stored call
+operand/formal/destination types and bounded original word counts (including
+the existing private aggregate result reservation). Each actual original
+source call binds exactly to its callee ingress, matching return and caller
+destination; other locals must remain unchanged. Argument/result values carry
+original type identity and exact source words. The required words include
+zeroed inactive lanes, including on retag, and canonical signed/Bool payloads.
+A same-layout differently named nominal is not interchangeable. This is
+strictly source evidence: no actual hidden-result pointer, source call ABI,
+register/stack transfer, physical frame, machine instruction, or native
+execution is established. Aggregate payloads, references, nominal array/record
+nesting and ranked/recursive CFG remain rejected. Existing ordinary FixedCopy,
+legacy native build and local sum emitters are unchanged.
+
+## Remaining machine prerequisites
+
+1. `copy_call_abi.rs::ReturnKind` and `copy_abi.rs::CopyShape` still reject
+   direct nominal sum/enum boundaries. Design a dedicated exact nominal lane
+   descriptor: tag (valid variant index, not unrestricted `u64`), full scalar
+   variant ranges, zero inactive lanes, nominal identity and hidden result
+   packet for sums. Preserve current ordinary Copy shape semantics and limits.
+2. `copy_lower/selected/ordinary.rs` and selected body staging reject the
+   new nominal operations. A separate admitted plan needs original source
+   variants, guards and active payload projections along the acyclic CFG,
+   exact whole stages/copy/retag and original call argument/return buffers.
+   Do not repurpose the local sum machine observer as ordinary call evidence.
+3. The independent ordinary x86 watcher currently sees only canonical
+   scalar `O0WordKind` lanes and exact register/hidden/stack packets. Add a
+   **separate** nominal watcher for source-bound guard/active payload, zero
+   inactive lane writes/reads, exact argument/return chronology and full
+   peer preservation. Compare its *actual* decoded words to the source
+   facts in this prerequisite. Only then consider an admitted immutable
+   machine-data route; no CLI, publication or native authority now.
+
+## Compiler-only guard plan (not yet run)
+
+From the exact candidate's `rable` in the pinned guarded Linux x86-64 lane.
+
+```sh
+set -euo pipefail
+f=own-o0-nominal-source-model
+triple=x86_64-unknown-linux-gnu
+graph=$(cargo tree --locked --offline --target "$triple" -p rable-codegen -e normal,build --no-default-features --features "$f" --prefix none --format '{p}')
+if grep -E '^cranelift-' <<< "$graph"; then exit 1; fi
+cargo test --locked --offline -p rable-codegen --no-default-features --features "$f" --test own_o0_nominal_source_model
+cargo test --locked --offline -p rable-codegen --no-default-features --features "$f" --lib o0::ordinary_nominal_source_model::tests::
+cargo test --locked --offline -p rable-codegen --no-default-features --features "$f" --lib o0::sum_copy::tests::
+cargo test --locked --offline -p rable-codegen --no-default-features --features "$f" --test own_o0_feature
+cargo test --locked --offline -p rable-codegen --no-default-features --features "$f" --doc OwnO0NominalCallSourceModel
+cargo test --locked --offline -p rable-semantics --test generic_sum_semantics
+cargo check --locked --offline -p rable-codegen --no-default-features --features "$f" --release --lib
+cargo clippy --locked --offline -p rable-codegen --no-default-features --features "$f" --all-targets -- -D warnings
+cargo clippy --locked --offline -p rable-semantics --all-targets -- -D warnings
+cargo fmt --all -- --check
+```
+
+The normal integration uses original verified sum construction, identity and
+retag across functions, distinct equal-layout nominal types, unit enum,
+ordinary record caller, conditional source CFG and signed boundary value.
+It checks old trace/emitters still reject nominal calls, detached proof,
+aggregate payload/loop and local-only nominal negatives. The internal source
+word negative changes type, tag, payload kind and the retained inactive lane;
+fresh replay rejects. No generated process or ignored host selector is part
+of the guard. This source prerequisite is not evidence that nominal machine
+code compilation or general original route parity is complete.

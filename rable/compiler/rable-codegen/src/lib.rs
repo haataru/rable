@@ -174,6 +174,15 @@ pub use o0::ordinary_fixed_copy_model::{
     OwnO0FixedCopyModel, model_experimental_own_o0_fixed_copy,
 };
 #[cfg(all(
+    feature = "own-o0-nominal-source-model",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::ordinary_nominal_source_model::{
+    NominalSourceCall, NominalSourceWords, OwnO0NominalCallSourceModel,
+    model_experimental_own_o0_nominal_call_source,
+};
+#[cfg(all(
     feature = "own-o0-stream-report-model",
     target_os = "linux",
     target_arch = "x86_64"

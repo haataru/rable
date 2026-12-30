@@ -58,7 +58,24 @@ pub enum Event {
         locals: Vec<Option<Value>>,
     },
 }
+#[derive(Clone, Copy)]
+enum Types {
+    OriginalCopy,
+    DirectNominalCopy,
+}
+impl Types {
+    fn accepts(self, ty: &Ty) -> bool {
+        copy(ty)
+            || matches!(self, Self::DirectNominalCopy)
+                && match ty {
+                    Ty::Enum { .. } => enum_variants(ty).is_some(),
+                    Ty::Sum { .. } => ty.sum_layout().is_some_and(|layout| layout.scalar_only),
+                    _ => false,
+                }
+    }
+}
 struct Trace<'a> {
+    types: Types,
     ids: BTreeMap<&'a str, usize>,
     next: usize,
     events: Vec<Event>,
@@ -96,6 +113,27 @@ pub(super) fn run_with_budget(
     args: &[Value],
     fuel: &mut u64,
 ) -> Result<(Value, Vec<Event>)> {
+    run_with_types(program, entry, args, fuel, Types::OriginalCopy)
+}
+
+/// Separate source-only trace for direct scalar-payload sums and unit enums.
+/// The original Copy and ranked trace entries keep their exact type policy.
+pub(crate) fn run_nominal(
+    program: &Program,
+    entry: &str,
+    args: &[Value],
+    mut fuel: u64,
+) -> Result<(Value, Vec<Event>)> {
+    run_with_types(program, entry, args, &mut fuel, Types::DirectNominalCopy)
+}
+
+fn run_with_types(
+    program: &Program,
+    entry: &str,
+    args: &[Value],
+    fuel: &mut u64,
+    types: Types,
+) -> Result<(Value, Vec<Event>)> {
     if *fuel > 100_000 || program.functions.len() > 64 {
         return Err(Stop::Limit);
     }
@@ -104,6 +142,7 @@ pub(super) fn run_with_budget(
         .get(entry)
         .ok_or_else(|| Stop::Trap("selected Copy source entry absent".into()))?;
     let mut trace = Trace {
+        types,
         ids: program
             .functions
             .iter()
@@ -126,10 +165,10 @@ fn invoke(
 ) -> Result<Value> {
     if depth > 8
         || f.params.len() != args.len()
-        || !copy(&f.ret)
+        || !trace.types.accepts(&f.ret)
         || f.locals.len() > 256
         || f.blocks.len() > 256
-        || f.locals.iter().any(|l| !copy(&l.ty))
+        || f.locals.iter().any(|l| !trace.types.accepts(&l.ty))
     {
         return trap("selected Copy source subset");
     }
@@ -215,7 +254,7 @@ fn invoke(
                     if !args
                         .iter()
                         .zip(&callee.params)
-                        .all(|(_, &p)| copy(&callee.locals[p].ty))
+                        .all(|(_, &p)| trace.types.accepts(&callee.locals[p].ty))
                     {
                         return trap("selected Copy callee formal");
                     }

@@ -14,7 +14,9 @@ pub use selected_copy_rank::{
     SourceEdge as RankedCopySourceEdge,
 };
 pub use selected_copy_trace::Event as SelectedCopySourceEvent;
-pub(crate) use selected_copy_trace::run as run_selected_copy_trace;
+pub(crate) use selected_copy_trace::{
+    run as run_selected_copy_trace, run_nominal as run_selected_nominal_copy_trace,
+};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 #[cfg(test)]
