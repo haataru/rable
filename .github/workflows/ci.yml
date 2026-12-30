@@ -3287,6 +3287,56 @@ jobs:
           done
           "${c[@]}" fmt --all -- --check
 
+  compiler_own_typed_sequence_profile_model:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults: *rable_defaults
+    env: *rable_env
+    steps:
+      - uses: actions/checkout@v4
+      - *install_host
+      - *install_z3
+      - name: Require exact original composed typed-sequence dispatch model, never native publication or fallback
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          c=(cargo +1.100.1)
+          h=x86_64-unknown-linux-gnu
+          single=own-o0-typed-sequence-profile-model
+          joint=$single,own-o0-scoped-loan-model,own-o0-file-buffer-model,own-o0-prefix-model,own-o0-heap-map-profile
+          base=(--locked --target "$h" -p rable-codegen)
+          exact(){ local sel=$1; shift; local cmd=("${c[@]}" test "${base[@]}" "${opts[@]}" "$@" "$sel"); "${cmd[@]}" -- --exact --list | grep -Fx '1 test, 0 benchmarks'; "${cmd[@]}" -- --exact --ignored --list | grep -Fx '0 tests, 0 benchmarks'; "${cmd[@]}" -- --exact --test-threads=1; }
+          for mode in default own; do
+            m=(); if [[ $mode == own ]]; then m=(--no-default-features); fi
+            "${c[@]}" test "${base[@]}" "${m[@]}" --test own_o0_typed_sequence_profile_model -- --list | grep -Fx '0 tests, 0 benchmarks'
+            for feat in "$single" "$joint"; do
+              opts=("${m[@]}" --features "$feat")
+              g=$("${c[@]}" tree "${base[@]}" "${opts[@]}" -e normal,build --prefix none --format '{p}')
+              grep -E '^rable-codegen v' <<< "$g"
+              if [[ $mode == own ]]; then
+                if grep -E '^cranelift-' <<< "$g"; then exit 1; fi
+              else
+                for pin in codegen frontend module object; do grep -E "^cranelift-$pin v0\.116\.1([[:space:]]|$)" <<< "$g"; done
+              fi
+              "${c[@]}" check "${base[@]}" "${opts[@]}" --lib
+              for sel in original_profile_model_compares_two_distinct_composed_sources_and_all_schedules original_profile_model_never_substitutes_composed_authority_for_single_frame original_profile_model_keeps_one_kind_composed_rejection_before_any_preparation original_profile_model_keeps_selected_composed_graph_failure_without_retry; do exact "$sel" --test own_o0_typed_sequence_profile_model; done
+              exact exact_original_single_profile_classifies_all_stored_exits_without_admission --test typed_mutation_profile
+              for sel in normal_library_models_nonfixture_nominal_owners_and_full_histories normal_library_models_distinct_repeated_take_graph_and_rejects_wrong_route normal_library_linked_artifacts_bind_same_result_different_exact_image_and_proof; do exact "$sel" --test own_o0_typed_vector_model; done
+              for sel in normal_library_models_nonfixture_typed_mutation_nominal_peer_and_full_histories normal_library_models_nonfixture_mutation_adjacent_element_and_precise_tail_extent normal_library_linked_mutation_artifacts_bind_same_result_different_exact_image_and_proof; do exact "$sel" --test own_o0_typed_mutation_model; done
+              for sel in o0::typed_vector_model::artifact_tests::exact_typed_vector_linked_artifact_rejects_detached_and_changed_evidence_no_launch o0::typed_mutation_model::artifact_tests::exact_typed_mutation_linked_artifact_rejects_detached_and_changed_evidence_no_launch; do exact "$sel" --lib; done
+              "${c[@]}" clippy "${base[@]}" "${opts[@]}" --all-targets -- -D warnings
+              "${c[@]}" check "${base[@]}" "${opts[@]}" --release --lib
+              if [[ $mode == own ]]; then "${c[@]}" build "${base[@]}" "${opts[@]}" --release --lib; fi
+            done
+          done
+          # Selected preexisting CLI case only, no valid source is ever published/launched.
+          cli=("${c[@]}" test --locked --target "$h" -p rable-cli --test typed_sequence_build_profile typed_composed_mutation_rejects_one_kind_dynamic_and_false_contract_without_launch)
+          "${cli[@]}" -- --exact --list | grep -Fx '1 test, 0 benchmarks'
+          "${cli[@]}" -- --exact --ignored --list | grep -Fx '0 tests, 0 benchmarks'
+          "${cli[@]}" -- --exact --test-threads=1
+          "${c[@]}" fmt --all -- --check
+          echo ORIGINAL_TYPED_SEQUENCE_MODEL_793C_ACCEPTED
+
   # Preserve the existing required-check name. No failed, cancelled or skipped
   # predecessor (including either standalone matrix member) counts as success.
   verify:
@@ -3316,6 +3366,7 @@ jobs:
       - compiler_own_text_profile_parity
       - compiler_own_unit_enum
       - compiler_own_ordinary_abi
+      - compiler_own_typed_sequence_profile_model
       - compiler_own_legacy_map_model
       - compiler_own_heap_map_profile_parity
       - compiler_codegen_stream_corpus
@@ -3356,6 +3407,7 @@ jobs:
           OWN_ONLY_SET_CLI: ${{ needs.compiler_own_only_set_cli.result }}
           OWN_UNIT_ENUM: ${{ needs.compiler_own_unit_enum.result }}
           OWN_ORDINARY_ABI: ${{ needs.compiler_own_ordinary_abi.result }}
+          OWN_TYPED_SEQUENCE_PROFILE_MODEL: ${{ needs.compiler_own_typed_sequence_profile_model.result }}
           OWN_LEGACY_MAP_MODEL: ${{ needs.compiler_own_legacy_map_model.result }}
           OWN_HEAP_MAP_PROFILE_PARITY: ${{ needs.compiler_own_heap_map_profile_parity.result }}
           OWN_TEXT_PROFILE_PARITY: ${{ needs.compiler_own_text_profile_parity.result }}
@@ -3375,7 +3427,7 @@ jobs:
           LEAN_OWN_O0_BRIDGES: ${{ needs.lean_own_o0_bridges.result }}
         run: |
           failed=0
-          for job in STANDALONE COMPILER COMPILER_TESTS COMPILER_LOGIC_PROOFS COMPILER_ASSOCIATIVE_MODELS CLI_TESTS CODEGEN_TESTS CODEGEN_PROOF_CORPUS CODEGEN_BOOTSTRAP_CORPUS OWN_O0_EXPERIMENTAL OWN_O0_LINKED_MODELS OWN_O0_LINKED_MODELS_JOINT OWN_O0_PREFIX_RUNTIME OWN_O0_NO_CRANELIFT OWN_ONLY_CLI OWN_ONLY_RESOURCE_CLI OWN_ONLY_MAP_CLI OWN_ONLY_TEXT_CLI OWN_ONLY_SET_CLI OWN_PROFILE_PARITY OWN_TEXT_PROFILE_PARITY OWN_UNIT_ENUM OWN_ORDINARY_ABI OWN_LEGACY_MAP_MODEL OWN_HEAP_MAP_PROFILE_PARITY CODEGEN_STREAM_CORPUS MEMORY COLLECTIONS TEXT APPLICATION LINE_STDIO LINE_OUTPUT_FIELDS LINE_REPORT TEMPERATURE_STREAM_STEP STREAM_REFERENCE STREAM_REPORT LEAN LEAN_OWN_O0_BRIDGES; do
+          for job in STANDALONE COMPILER COMPILER_TESTS COMPILER_LOGIC_PROOFS COMPILER_ASSOCIATIVE_MODELS CLI_TESTS CODEGEN_TESTS CODEGEN_PROOF_CORPUS CODEGEN_BOOTSTRAP_CORPUS OWN_O0_EXPERIMENTAL OWN_O0_LINKED_MODELS OWN_O0_LINKED_MODELS_JOINT OWN_O0_PREFIX_RUNTIME OWN_O0_NO_CRANELIFT OWN_ONLY_CLI OWN_ONLY_RESOURCE_CLI OWN_ONLY_MAP_CLI OWN_ONLY_TEXT_CLI OWN_ONLY_SET_CLI OWN_PROFILE_PARITY OWN_TEXT_PROFILE_PARITY OWN_UNIT_ENUM OWN_ORDINARY_ABI OWN_TYPED_SEQUENCE_PROFILE_MODEL OWN_LEGACY_MAP_MODEL OWN_HEAP_MAP_PROFILE_PARITY CODEGEN_STREAM_CORPUS MEMORY COLLECTIONS TEXT APPLICATION LINE_STDIO LINE_OUTPUT_FIELDS LINE_REPORT TEMPERATURE_STREAM_STEP STREAM_REFERENCE STREAM_REPORT LEAN LEAN_OWN_O0_BRIDGES; do
             result="${!job}"
             printf '%s: %s\n' "$job" "$result"
             if [[ "$result" != success ]]; then
