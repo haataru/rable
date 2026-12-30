@@ -2,8 +2,9 @@
 //! Exact independent Set source/catalog and actual decoded operation histories
 //! on one retained non-executable image. Measured Set runtime text, fields,
 //! exact STATE and distinct marker initializers and loader mapping are bound
-//! before and after the histories. No Map conversion, arbitrary collection,
-//! immutable artifact, native/host or path.
+//! before and after the histories. Immutable model data may be retained
+//! after closing the private inode; neither route grants native, path or
+//! fallback authority. No Map conversion or enlarged collection profile.
 use super::{
     asm::heap_associative::ObserverPlan,
     experimental::OwnO0Error,
@@ -121,6 +122,37 @@ impl OwnO0TypedHeapSetModelReport<'_> {
             r.unwind_relocations,
         )
     }
+    fn report_seal(&self) -> Self {
+        Self {
+            proof: self.proof,
+            reserve_bound: self.reserve_bound,
+            histories: self.histories.clone(),
+            full: self.full,
+            short_complete: self.short_complete,
+            short_incomplete: self.short_incomplete,
+            duplicates_read_only: self.duplicates_read_only,
+            normal: self.normal,
+            statuses: self.statuses.clone(),
+            runtime: self.runtime,
+        }
+    }
+    fn same_report(&self, other: &OwnO0TypedHeapSetModelReport<'_>) -> bool {
+        std::ptr::eq(self.proof, other.proof)
+            && self.reserve_bound == other.reserve_bound
+            && self.full == other.full
+            && self.short_complete == other.short_complete
+            && self.short_incomplete == other.short_incomplete
+            && self.duplicates_read_only == other.duplicates_read_only
+            && self.normal == other.normal
+            && self.statuses == other.statuses
+            && self.runtime == other.runtime
+            && self.histories.len() == other.histories.len()
+            && self
+                .histories
+                .iter()
+                .zip(&other.histories)
+                .all(|(a, b)| a.schedule == b.schedule && a.outcome == b.outcome)
+    }
 }
 
 fn schedules(k: usize) -> impl Iterator<Item = Vec<ReserveResponse>> {
@@ -171,14 +203,168 @@ fn read_only_duplicates(run: &HeapMapModelRun) -> R<usize> {
     Ok(duplicates)
 }
 
-/// Explicit finite linked-model route for one sealed original typed Set8
-/// graph. Source operation, key kinds, owner, response and capacity budgets
-/// are exactly the existing profile. No fixed source equality, allocation
-/// override, external runtime/bytes/path or hidden Map/legacy/other fallback.
-pub fn validate_experimental_own_typed_heap_set(
-    proof: &VerifiedHeapSet,
+fn observe<'p>(
+    candidate: &HeapAssociativeObject<'_>,
+    image: &[u8],
+    proof: &'p VerifiedHeapSet,
+    runtime: RuntimeCorrespondence,
+    mut check: impl FnMut() -> R<()>,
+) -> Result<OwnO0TypedHeapSetModelReport<'p>, OwnO0Error> {
+    check().map_err(OwnO0Error::BindingRejected)?;
+    if !matches!(candidate.proof(),SourceProof::Set(p) if std::ptr::eq(p,proof)) {
+        return Err(OwnO0Error::BindingRejected(err(
+            "original Set caller/proof differs",
+        )));
+    }
+    let graph = proof.graph();
+    let k = graph.positive_reserve_sites();
+    // The precise original caller/actual E8 targets and distinct linked
+    // Set runtime marker are independently bound, before source histories.
+    let ObserverPlan::Set(plan) = candidate
+        .bind_linked_image(image)
+        .map_err(OwnO0Error::BindingRejected)?
+    else {
+        return Err(OwnO0Error::BindingRejected(err(
+            "linked original Set descriptor mode differs",
+        )));
+    };
+    compare_set_catalog(graph, plan)
+        .map_err(|why| OwnO0Error::BindingRejected(format!("Set source/catalog: {why:?}")))?;
+    for tier in [
+        ModelTier::Slots8,
+        ModelTier::Slots16,
+        ModelTier::Slots64,
+        ModelTier::Slots256,
+        ModelTier::Slots4096,
+    ] {
+        if model_closed_heap_map_elf_tier_checked(image, FUEL, &plan.plan, &[], tier).is_ok() {
+            return Err(OwnO0Error::ModelRejected(err(
+                "Set image acquired Map authority",
+            )));
+        }
+    }
+
+    let mut full = 0;
+    let mut short_complete = 0;
+    let mut short_incomplete = 0;
+    let mut duplicates_read_only = 0;
+    let mut normal = None;
+    let mut statuses = BTreeSet::new();
+    let mut histories = vec![];
+    for responses in schedules(k) {
+        let mut matching = proof
+            .histories()
+            .iter()
+            .zip(proof.references())
+            .filter(|(h, _)| h.responses == responses);
+        let (h, reference) = matching
+            .next()
+            .ok_or_else(|| OwnO0Error::ModelRejected(err("original Set history absent")))?;
+        if matching.next().is_some() {
+            return Err(OwnO0Error::ModelRejected(err(
+                "duplicate original Set history",
+            )));
+        }
+        let returned = match h.completion {
+            SetCompletion::Returned(ret) => Some(ret),
+            SetCompletion::MissingResponse { .. } => None,
+        };
+        let choices = responses
+            .iter()
+            .map(|r| match r {
+                Available => A::Available,
+                Denied => A::Denied,
+            })
+            .collect::<Vec<_>>();
+        check().map_err(OwnO0Error::BindingRejected)?;
+        let actual = model_closed_heap_set_elf_checked(image, FUEL, plan, &choices)
+            .map_err(OwnO0Error::ModelRejected)?;
+        compare_set_machine(graph, &responses, reference, returned, plan, &actual).map_err(
+            |why| {
+                OwnO0Error::ModelRejected(format!("original Set exact machine/reference: {why:?}"))
+            },
+        )?;
+        duplicates_read_only += read_only_duplicates(&actual).map_err(OwnO0Error::ModelRejected)?;
+        match &actual {
+            HeapMapModelRun::Complete(o) => {
+                if o.elf.instructions > FUEL {
+                    return Err(OwnO0Error::ModelRejected(err(
+                        "original Set model fuel bound exceeded",
+                    )));
+                }
+                statuses.insert(o.elf.exit);
+                if responses.len() == k {
+                    full += 1;
+                    if responses.iter().all(|&r| r == Available)
+                        && normal.replace(o.elf.exit).is_some()
+                    {
+                        return Err(OwnO0Error::ModelRejected(err(
+                            "duplicate full available Set history",
+                        )));
+                    }
+                } else {
+                    short_complete += 1;
+                }
+            }
+            HeapMapModelRun::MissingResponse(_) => {
+                if responses.len() == k {
+                    return Err(OwnO0Error::ModelRejected(err(
+                        "original full Set history lacks response",
+                    )));
+                }
+                short_incomplete += 1;
+            }
+        }
+        check().map_err(OwnO0Error::BindingRejected)?;
+        histories.push(OwnO0TypedHeapSetHistory {
+            schedule: responses,
+            outcome: actual,
+        });
+    }
+    let expected_full = 1usize << k;
+    if full != expected_full
+        || short_complete + short_incomplete != expected_full - 1
+        || histories.len() != proof.histories().len()
+        || histories.len() != proof.references().len()
+    {
+        return Err(OwnO0Error::ModelRejected(err(
+            "exact original Set full/short history coverage differs",
+        )));
+    }
+    if !matches!(candidate.bind_linked_image(image).map_err(OwnO0Error::BindingRejected)?, ObserverPlan::Set(rebound) if rebound==plan)
+    {
+        return Err(OwnO0Error::BindingRejected(err(
+            "retained Set descriptor changed",
+        )));
+    }
+    check().map_err(OwnO0Error::BindingRejected)?;
+    let report = OwnO0TypedHeapSetModelReport {
+        proof,
+        reserve_bound: k,
+        histories,
+        full,
+        short_complete,
+        short_incomplete,
+        duplicates_read_only,
+        normal: normal
+            .ok_or_else(|| OwnO0Error::ModelRejected(err("full available Set history missing")))?,
+        statuses,
+        runtime,
+    };
+    Ok(report)
+}
+
+struct CheckedCandidate<'p> {
+    candidate: HeapAssociativeObject<'p>,
+    runtime: Vec<u8>,
+    held: Retained,
+    report: OwnO0TypedHeapSetModelReport<'p>,
+}
+
+fn checked_model_candidate<'p>(
+    proof: &'p VerifiedHeapSet,
     route: OwnO0HeapObjectRoute,
-) -> Result<OwnO0TypedHeapSetModelReport<'_>, OwnO0Error> {
+) -> Result<CheckedCandidate<'p>, OwnO0Error> {
     let graph = proof.graph();
     let k = graph.positive_reserve_sites();
     if route != OwnO0HeapObjectRoute::TypedSet
@@ -218,128 +404,9 @@ pub fn validate_experimental_own_typed_heap_set(
     retained.check().map_err(OwnO0Error::BindingRejected)?;
     let bound_runtime =
         bind_typed_set_runtime(&runtime, &retained.bytes).map_err(OwnO0Error::BindingRejected)?;
-    // The precise original caller/actual E8 targets and distinct linked
-    // Set runtime marker are independently bound, before source histories.
-    let ObserverPlan::Set(plan) = candidate
-        .bind_linked_image(&retained.bytes)
-        .map_err(OwnO0Error::BindingRejected)?
-    else {
-        return Err(OwnO0Error::BindingRejected(err(
-            "linked original Set descriptor mode differs",
-        )));
-    };
-    compare_set_catalog(graph, plan)
-        .map_err(|why| OwnO0Error::BindingRejected(format!("Set source/catalog: {why:?}")))?;
-    for tier in [
-        ModelTier::Slots8,
-        ModelTier::Slots16,
-        ModelTier::Slots64,
-        ModelTier::Slots256,
-        ModelTier::Slots4096,
-    ] {
-        if model_closed_heap_map_elf_tier_checked(&retained.bytes, FUEL, &plan.plan, &[], tier)
-            .is_ok()
-        {
-            return Err(OwnO0Error::ModelRejected(err(
-                "Set image acquired Map authority",
-            )));
-        }
-    }
-
-    let mut full = 0;
-    let mut short_complete = 0;
-    let mut short_incomplete = 0;
-    let mut duplicates_read_only = 0;
-    let mut normal = None;
-    let mut statuses = BTreeSet::new();
-    let mut histories = vec![];
-    for responses in schedules(k) {
-        let mut matching = proof
-            .histories()
-            .iter()
-            .zip(proof.references())
-            .filter(|(h, _)| h.responses == responses);
-        let (h, reference) = matching
-            .next()
-            .ok_or_else(|| OwnO0Error::ModelRejected(err("original Set history absent")))?;
-        if matching.next().is_some() {
-            return Err(OwnO0Error::ModelRejected(err(
-                "duplicate original Set history",
-            )));
-        }
-        let returned = match h.completion {
-            SetCompletion::Returned(ret) => Some(ret),
-            SetCompletion::MissingResponse { .. } => None,
-        };
-        let choices = responses
-            .iter()
-            .map(|r| match r {
-                Available => A::Available,
-                Denied => A::Denied,
-            })
-            .collect::<Vec<_>>();
-        retained.check().map_err(OwnO0Error::BindingRejected)?;
-        let actual = model_closed_heap_set_elf_checked(&retained.bytes, FUEL, plan, &choices)
-            .map_err(OwnO0Error::ModelRejected)?;
-        compare_set_machine(graph, &responses, reference, returned, plan, &actual).map_err(
-            |why| {
-                OwnO0Error::ModelRejected(format!("original Set exact machine/reference: {why:?}"))
-            },
-        )?;
-        duplicates_read_only += read_only_duplicates(&actual).map_err(OwnO0Error::ModelRejected)?;
-        match &actual {
-            HeapMapModelRun::Complete(o) => {
-                if o.elf.instructions > FUEL {
-                    return Err(OwnO0Error::ModelRejected(err(
-                        "original Set model fuel bound exceeded",
-                    )));
-                }
-                statuses.insert(o.elf.exit);
-                if responses.len() == k {
-                    full += 1;
-                    if responses.iter().all(|&r| r == Available)
-                        && normal.replace(o.elf.exit).is_some()
-                    {
-                        return Err(OwnO0Error::ModelRejected(err(
-                            "duplicate full available Set history",
-                        )));
-                    }
-                } else {
-                    short_complete += 1;
-                }
-            }
-            HeapMapModelRun::MissingResponse(_) => {
-                if responses.len() == k {
-                    return Err(OwnO0Error::ModelRejected(err(
-                        "original full Set history lacks response",
-                    )));
-                }
-                short_incomplete += 1;
-            }
-        }
-        retained.check().map_err(OwnO0Error::BindingRejected)?;
-        histories.push(OwnO0TypedHeapSetHistory {
-            schedule: responses,
-            outcome: actual,
-        });
-    }
-    let expected_full = 1usize << k;
-    if full != expected_full
-        || short_complete + short_incomplete != expected_full - 1
-        || histories.len() != proof.histories().len()
-        || histories.len() != proof.references().len()
-    {
-        return Err(OwnO0Error::ModelRejected(err(
-            "exact original Set full/short history coverage differs",
-        )));
-    }
-    if !matches!(candidate.bind_linked_image(&retained.bytes).map_err(OwnO0Error::BindingRejected)?, ObserverPlan::Set(rebound) if rebound==plan)
-    {
-        return Err(OwnO0Error::BindingRejected(err(
-            "retained Set descriptor changed",
-        )));
-    }
-    retained.check().map_err(OwnO0Error::BindingRejected)?;
+    let report = observe(&candidate, &retained.bytes, proof, bound_runtime, || {
+        retained.check()
+    })?;
     if bind_typed_set_runtime(&runtime, &retained.bytes).map_err(OwnO0Error::BindingRejected)?
         != bound_runtime
     {
@@ -347,28 +414,147 @@ pub fn validate_experimental_own_typed_heap_set(
             "retained exact Set runtime correspondence changed",
         )));
     }
-    retained.finish().map_err(OwnO0Error::BindingRejected)?;
-    let report = OwnO0TypedHeapSetModelReport {
-        proof,
-        reserve_bound: k,
-        histories,
-        full,
-        short_complete,
-        short_incomplete,
-        duplicates_read_only,
-        normal: normal
-            .ok_or_else(|| OwnO0Error::ModelRejected(err("full available Set history missing")))?,
-        statuses,
-        runtime: bound_runtime,
-    };
+    retained.check().map_err(OwnO0Error::BindingRejected)?;
     report.check_binding(proof, route)?;
-    Ok(report)
+    Ok(CheckedCandidate {
+        candidate,
+        runtime,
+        held: retained,
+        report,
+    })
+}
+
+/// Explicit finite linked-model route for one sealed original typed Set8
+/// graph. Source operation, key kinds, owner, response and capacity budgets
+/// are exactly the existing profile. No fixed source equality, allocation
+/// override, external runtime/bytes/path or hidden Map/legacy/other fallback.
+pub fn validate_experimental_own_typed_heap_set(
+    proof: &VerifiedHeapSet,
+    route: OwnO0HeapObjectRoute,
+) -> Result<OwnO0TypedHeapSetModelReport<'_>, OwnO0Error> {
+    let checked = checked_model_candidate(proof, route)?;
+    checked.held.finish().map_err(OwnO0Error::BindingRejected)?;
+    Ok(checked.report)
+}
+
+/// Immutable exact linked Set8 model bytes and the original sealed proof
+/// report. The original source-bound caller object, separately measured Set
+/// runtime and full independent image readback remain retained as data. No
+/// filesystem path, executable mode, NativeReady marker or fallback.
+pub struct OwnO0TypedHeapSetLinkedArtifact<'p> {
+    candidate: HeapAssociativeObject<'p>,
+    runtime: Box<[u8]>,
+    bytes: Box<[u8]>,
+    readback: Box<[u8]>,
+    report: OwnO0TypedHeapSetModelReport<'p>,
+    report_seal: OwnO0TypedHeapSetModelReport<'p>,
+}
+impl std::fmt::Debug for OwnO0TypedHeapSetLinkedArtifact<'_> {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.debug_struct("OwnO0TypedHeapSetLinkedArtifact")
+            .field("byte_len", &self.bytes.len())
+            .field("runtime", &self.report.runtime)
+            .field("history_counts", &self.report.history_counts())
+            .finish_non_exhaustive()
+    }
+}
+impl<'p> OwnO0TypedHeapSetLinkedArtifact<'p> {
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+    pub fn report(&self) -> &OwnO0TypedHeapSetModelReport<'p> {
+        &self.report
+    }
+
+    /// Recheck exact original source/object/caller and measured Set runtime
+    /// correspondence and replay every independent full, short-complete
+    /// and precise missing-response history on THESE immutable bytes.
+    /// No relink, private file, external bytes or new execution authority.
+    pub fn check_binding(
+        &self,
+        proof: &VerifiedHeapSet,
+        route: OwnO0HeapObjectRoute,
+    ) -> Result<(), OwnO0Error> {
+        self.report.check_binding(proof, route)?;
+        let check = || -> R<()> {
+            if self.bytes != self.readback || !self.report.same_report(&self.report_seal) {
+                return Err(err(
+                    "retained original Set image/readback or report seal differs",
+                ));
+            }
+            self.candidate.check(SourceProof::Set(proof))?;
+            let runtime = bind_typed_set_runtime(&self.runtime, &self.bytes)?;
+            if runtime != self.report.runtime {
+                return Err(err("retained measured Set8 runtime correspondence differs"));
+            }
+            // Same original independent source/catalog and decoded outcomes,
+            // including duplicate no-write visits on completed prefixes.
+            let replay = observe(&self.candidate, &self.bytes, proof, runtime, || Ok(()))
+                .map_err(|why| why.to_string())?;
+            if !self.report.same_report(&replay)
+                || bind_typed_set_runtime(&self.runtime, &self.bytes)? != runtime
+            {
+                return Err(err(
+                    "retained complete/incomplete Set8 model replay differs",
+                ));
+            }
+            self.candidate.bind_linked_image(&self.bytes)?;
+            Ok(())
+        };
+        check().map_err(OwnO0Error::BindingRejected)
+    }
+}
+
+/// Return owned read-only model data only after the actual retained linked
+/// image passes every original proof-bound finite Set history, including
+/// read-only duplicates, exact missing responses and completed short histories.
+/// The private 0400 inode is reread, closed and destroyed before returning.
+pub fn compile_experimental_own_typed_heap_set_linked<'p>(
+    proof: &'p VerifiedHeapSet,
+    route: OwnO0HeapObjectRoute,
+) -> Result<OwnO0TypedHeapSetLinkedArtifact<'p>, OwnO0Error> {
+    let CheckedCandidate {
+        candidate,
+        runtime,
+        held,
+        report,
+    } = checked_model_candidate(proof, route)?;
+    let (bytes, readback) = held.finish_image().map_err(OwnO0Error::BindingRejected)?;
+    let artifact = OwnO0TypedHeapSetLinkedArtifact {
+        candidate,
+        runtime: runtime.into_boxed_slice(),
+        bytes: bytes.into_boxed_slice(),
+        readback: readback.into_boxed_slice(),
+        report_seal: report.report_seal(),
+        report,
+    };
+    artifact.check_binding(proof, route)?;
+    Ok(artifact)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use object_reader::{Object, ObjectSection, ObjectSymbol, read::elf::ElfFile64};
     use rable_semantics::HeapSetKeyKind;
+    type Elf<'a> = ElfFile64<'a, object_reader::Endianness>;
+
+    fn offset(file: &Elf<'_>, name: &str) -> usize {
+        let s = file.symbols().find(|s| s.name() == Ok(name)).unwrap();
+        let sec = file.section_by_index(s.section_index().unwrap()).unwrap();
+        usize::try_from(sec.file_range().unwrap().0 + s.address() - sec.address()).unwrap()
+    }
+    fn rela_at(file: &Elf<'_>, name: &str, field: u64) -> usize {
+        let sec = file.section_by_name(name).unwrap();
+        let base = usize::try_from(sec.file_range().unwrap().0).unwrap();
+        let (rows, remainder) = sec.data().unwrap().as_chunks::<24>();
+        assert!(remainder.is_empty());
+        let row = rows
+            .iter()
+            .position(|r| u64::from_le_bytes(r[..8].try_into().unwrap()) == field)
+            .unwrap();
+        base + row * 24
+    }
 
     #[test]
     fn original_typed_set_model_rejects_duplicate_write_nominal_key_and_missing_extent_no_launch() {
@@ -467,5 +653,237 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn linked_typed_set_artifact_rechecks_proof_runtime_and_all_report_histories_no_launch() {
+        // Distinct bounded source also admits a real short completion:
+        // the second reserve consumes no reply when the first succeeded.
+        let src = include_str!("../../tests/fixtures/public_heap_set_status.rb")
+            .replace("HashSet<u8>", "HashSet<i16>")
+            .replace("cast::<u8>(255)", "cast::<i16>(-32768)");
+        let p = heap_map_proof::verify_set(&src).unwrap();
+        let detached = heap_map_proof::verify_set(&src).unwrap();
+        let route = OwnO0HeapObjectRoute::TypedSet;
+        let mut a = compile_experimental_own_typed_heap_set_linked(&p, route).unwrap();
+        let rejects = |a: &OwnO0TypedHeapSetLinkedArtifact<'_>| {
+            assert!(matches!(
+                a.check_binding(&p, route),
+                Err(OwnO0Error::BindingRejected(_))
+            ));
+        };
+        a.check_binding(&p, route).unwrap();
+        assert_eq!(a.report().history_counts(), (4, 1, 2));
+        assert!(a.check_binding(&detached, route).is_err());
+        assert!(matches!(
+            compile_experimental_own_typed_heap_set_linked(&p, OwnO0HeapObjectRoute::TypedMap),
+            Err(OwnO0Error::RouteRejected(_))
+        ));
+        assert!(
+            a.check_binding(&p, OwnO0HeapObjectRoute::LegacyMap)
+                .is_err()
+        );
+        assert!(a.check_binding(&p, OwnO0HeapObjectRoute::TypedMap).is_err());
+        a.bytes[0] ^= 1;
+        rejects(&a);
+        a.bytes[0] ^= 1;
+
+        // Both whole-image/readback copies can agree on a bad mutation;
+        // the sealed actual source caller, startup and measured runtime
+        // correspondence must still reject it independently.
+        let (
+            caller,
+            startup,
+            runtime_code,
+            state,
+            marker,
+            original_code,
+            original_state,
+            original_marker,
+            addend,
+        ) = {
+            let f = Elf::parse(a.bytes.as_ref()).unwrap();
+            let original = Elf::parse(a.runtime.as_ref()).unwrap();
+            (
+                offset(&f, "rable_main"),
+                offset(&f, "_start"),
+                offset(&f, "rable_map_create"),
+                offset(&f, "rable_map_state"),
+                offset(&f, "rable_set_mode"),
+                offset(&original, "rable_map_create"),
+                offset(&original, "rable_map_state"),
+                offset(&original, "rable_set_mode"),
+                rela_at(&original, ".rela.text.rable_map_create", 0x1a) + 16,
+            )
+        };
+        let call = caller + a.candidate.emission().relocations()[0].opcode_offset + 1;
+        for at in [
+            caller,
+            call,
+            startup + 8,
+            runtime_code + 3,
+            state + 512,
+            marker,
+        ] {
+            a.bytes[at] ^= 1;
+            a.readback[at] ^= 1;
+            rejects(&a);
+            a.bytes[at] ^= 1;
+            a.readback[at] ^= 1;
+        }
+        // Paired original+linked context and initializer changes are not
+        // allowed by the actual measured runtime mode even if both copies
+        // of the linked bytes are corrupted to agree.
+        for (original, linked) in [
+            (original_code, runtime_code),
+            (original_state + 512, state + 512),
+            (original_marker, marker),
+        ] {
+            a.runtime[original] ^= 1;
+            a.bytes[linked] ^= 1;
+            a.readback[linked] ^= 1;
+            rejects(&a);
+            a.runtime[original] ^= 1;
+            a.bytes[linked] ^= 1;
+            a.readback[linked] ^= 1;
+        }
+        // Alter one actual measured PC32 addend to the next otherwise
+        // valid state slot and change its linked field in both copies.
+        let original_addend = i64::from_le_bytes(a.runtime[addend..addend + 8].try_into().unwrap());
+        let field = runtime_code + 0x1a;
+        let original_field = u32::from_le_bytes(a.bytes[field..field + 4].try_into().unwrap());
+        a.runtime[addend..addend + 8].copy_from_slice(&(original_addend + 32).to_le_bytes());
+        let altered = original_field.wrapping_add(32).to_le_bytes();
+        a.bytes[field..field + 4].copy_from_slice(&altered);
+        a.readback[field..field + 4].copy_from_slice(&altered);
+        rejects(&a);
+        a.runtime[addend..addend + 8].copy_from_slice(&original_addend.to_le_bytes());
+        a.bytes[field..field + 4].copy_from_slice(&original_field.to_le_bytes());
+        a.readback[field..field + 4].copy_from_slice(&original_field.to_le_bytes());
+
+        // The entire original actual report is retained. Equal corrupted
+        // report/seal pairs must still fail independent source/decoded
+        // replay, not merely the equality check.
+        a.report.normal ^= 1;
+        rejects(&a);
+        a.report_seal.normal ^= 1;
+        rejects(&a);
+        a.report.normal ^= 1;
+        a.report_seal.normal ^= 1;
+        // A report/seal pair can agree on a fabricated duplicate count.
+        for r in [&mut a.report, &mut a.report_seal] {
+            r.duplicates_read_only += 1;
+        }
+        rejects(&a);
+        for r in [&mut a.report, &mut a.report_seal] {
+            r.duplicates_read_only -= 1;
+        }
+        let full = a
+            .report
+            .histories
+            .iter()
+            .position(|h| {
+                h.schedule.len() == a.report.reserve_bound
+                    && matches!(&h.outcome, HeapMapModelRun::Complete(_))
+            })
+            .unwrap();
+        let short = a
+            .report
+            .histories
+            .iter()
+            .position(|h| {
+                h.schedule.len() < a.report.reserve_bound
+                    && matches!(&h.outcome, HeapMapModelRun::Complete(_))
+            })
+            .unwrap();
+        let missing = a
+            .report
+            .histories
+            .iter()
+            .position(|h| matches!(&h.outcome, HeapMapModelRun::MissingResponse(_)))
+            .unwrap();
+        for index in [full, short] {
+            for r in [&mut a.report, &mut a.report_seal] {
+                let HeapMapModelRun::Complete(o) = &mut r.histories[index].outcome else {
+                    panic!()
+                };
+                o.elf.exit_arg ^= 256;
+            }
+            rejects(&a);
+            for r in [&mut a.report, &mut a.report_seal] {
+                let HeapMapModelRun::Complete(o) = &mut r.histories[index].outcome else {
+                    panic!()
+                };
+                o.elf.exit_arg ^= 256;
+            }
+        }
+        for r in [&mut a.report, &mut a.report_seal] {
+            let HeapMapModelRun::MissingResponse(o) = &mut r.histories[missing].outcome else {
+                panic!()
+            };
+            o.requested_bytes += 24;
+        }
+        rejects(&a);
+        for r in [&mut a.report, &mut a.report_seal] {
+            let HeapMapModelRun::MissingResponse(o) = &mut r.histories[missing].outcome else {
+                panic!()
+            };
+            o.requested_bytes -= 24;
+        }
+
+        // Even a paired duplicate write mutation with the same final result
+        // must fail the exact original independent Set replay.
+        let row = a
+            .report
+            .histories
+            .iter()
+            .position(|h| h.schedule == [Available])
+            .unwrap();
+        for r in [&mut a.report, &mut a.report_seal] {
+            let HeapMapModelRun::Complete(o) = &mut r.histories[row].outcome else {
+                panic!()
+            };
+            let duplicate = o
+                .operations
+                .iter_mut()
+                .find(|step| step.kind == HeapMapOperation::SetInsert && step.result == [1, 0])
+                .unwrap();
+            let Some(HeapMapEvent::Access { write, .. }) = duplicate.events.first_mut() else {
+                panic!()
+            };
+            *write = true;
+        }
+        rejects(&a);
+        for r in [&mut a.report, &mut a.report_seal] {
+            let HeapMapModelRun::Complete(o) = &mut r.histories[row].outcome else {
+                panic!()
+            };
+            let duplicate = o
+                .operations
+                .iter_mut()
+                .find(|step| step.kind == HeapMapOperation::SetInsert && step.result == [1, 0])
+                .unwrap();
+            let Some(HeapMapEvent::Access { write, .. }) = duplicate.events.first_mut() else {
+                panic!()
+            };
+            *write = false;
+        }
+
+        // Other compiler-owned modes are not accepted as support
+        // provenance (compile objects only, never link/execute a child).
+        let map = crate::buffer_link::compile_heap_map_runtime_tier(
+            crate::buffer_link::HeapMapRuntimeTier::Slots8,
+        )
+        .unwrap();
+        let large = crate::buffer_link::compile_heap_map_runtime_tier(
+            crate::buffer_link::HeapMapRuntimeTier::Slots16,
+        )
+        .unwrap();
+        for wrong in [map, large] {
+            let saved = std::mem::replace(&mut a.runtime, wrong.into_boxed_slice());
+            rejects(&a);
+            a.runtime = saved;
+        }
+        a.check_binding(&p, route).unwrap();
     }
 }

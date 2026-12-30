@@ -4,7 +4,8 @@
     target_arch = "x86_64"
 ))]
 use rable_codegen::{
-    OwnO0Error, OwnO0HeapObjectRoute as Route, validate_experimental_own_typed_heap_set,
+    OwnO0Error, OwnO0HeapObjectRoute as Route, compile_experimental_own_typed_heap_set_linked,
+    validate_experimental_own_typed_heap_set,
 };
 use rable_logic::heap_map_proof::verify_set;
 use rable_mir::heap_map_graph::HeapMapTier;
@@ -176,4 +177,64 @@ fn normal_typed_set_explicit_route_and_invalid_source_fail_closed() {
     ] {
         assert!(verify_set(&invalid).is_err());
     }
+}
+
+#[test]
+fn normal_typed_set_retains_distinct_linked_images_and_replays_short_histories() {
+    let left = verify_set(REPEAT).unwrap();
+    let right = verify_set(&REPEAT.replace("-32768", "-32767")).unwrap();
+    let a = compile_experimental_own_typed_heap_set_linked(&left, Route::TypedSet).unwrap();
+    let b = compile_experimental_own_typed_heap_set_linked(&right, Route::TypedSet).unwrap();
+    assert!(a.bytes().starts_with(b"\x7fELF"));
+    assert!(b.bytes().starts_with(b"\x7fELF"));
+    assert_ne!(a.bytes(), b.bytes());
+    assert_eq!(a.report().history_counts(), (4, 1, 2));
+    assert_eq!(b.report().history_counts(), (4, 1, 2));
+    assert_eq!(a.report().normal_status(), 1);
+    assert_eq!(a.report().normal_status(), b.report().normal_status());
+    assert_eq!(a.report().checked_statuses(), b.report().checked_statuses());
+    assert_eq!(a.report().read_only_duplicate_visits(), 3);
+    assert_eq!(
+        a.report().read_only_duplicate_visits(),
+        b.report().read_only_duplicate_visits()
+    );
+    assert_eq!(
+        a.report().runtime_correspondence_counts(),
+        (6, 98, 96, 520, 8, 6)
+    );
+    assert_eq!(
+        b.report().runtime_correspondence_counts(),
+        (6, 98, 96, 520, 8, 6)
+    );
+    let mut different_key = false;
+    for (l, r) in a.report().histories().iter().zip(b.report().histories()) {
+        assert_eq!(l.schedule(), r.schedule());
+        match (l.outcome(), r.outcome()) {
+            (HeapMapModelRun::Complete(l), HeapMapModelRun::Complete(r)) => {
+                assert_eq!(l.elf.exit_arg, r.elf.exit_arg);
+                if l.elf.exit_arg == 1 {
+                    assert_eq!(l.operations[3].kind, HeapMapOperation::SetInsert);
+                    assert_eq!(r.operations[3].kind, HeapMapOperation::SetInsert);
+                    assert_eq!(l.operations[3].args[1], 32768);
+                    assert_eq!(r.operations[3].args[1], 32769);
+                    different_key = true;
+                }
+            }
+            (HeapMapModelRun::MissingResponse(l), HeapMapModelRun::MissingResponse(r)) => {
+                assert_eq!(l.site, r.site);
+                assert_eq!(l.requested_bytes, r.requested_bytes);
+            }
+            _ => panic!("distinct source changed exact completion classification"),
+        }
+    }
+    assert!(different_key);
+    a.check_binding(&left, Route::TypedSet).unwrap();
+    b.check_binding(&right, Route::TypedSet).unwrap();
+    assert!(a.check_binding(&right, Route::TypedSet).is_err());
+    assert!(b.check_binding(&left, Route::TypedSet).is_err());
+    assert!(a.check_binding(&left, Route::TypedMap).is_err());
+    assert!(matches!(
+        compile_experimental_own_typed_heap_set_linked(&left, Route::LegacyMap),
+        Err(OwnO0Error::RouteRejected(_))
+    ));
 }

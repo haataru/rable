@@ -131,8 +131,8 @@ pub use o0::typed_heap_map_model::{
     target_arch = "x86_64"
 ))]
 pub use o0::typed_heap_set_model::{
-    OwnO0TypedHeapSetHistory, OwnO0TypedHeapSetModelReport,
-    validate_experimental_own_typed_heap_set,
+    OwnO0TypedHeapSetHistory, OwnO0TypedHeapSetLinkedArtifact, OwnO0TypedHeapSetModelReport,
+    compile_experimental_own_typed_heap_set_linked, validate_experimental_own_typed_heap_set,
 };
 #[cfg(all(
     feature = "own-o0-typed-mutation-model",
