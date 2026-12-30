@@ -11,8 +11,8 @@ use super::{
 };
 use crate::{composed_mutation_profile, typed_mutation_profile};
 use rable_logic::{
-    PreparedTypedMachineLayout, TypedMutationProfile, VerifiedSequenceModule,
-    lower_byte_sequence_graph, prepare_composed_byte_graph, prepare_composed_mutation_graph,
+    TypedMutationProfile, VerifiedSequenceModule, lower_byte_sequence_graph,
+    prepare_composed_byte_graph, prepare_composed_mutation_graph,
     prepare_composed_mutation_machine_layout, prepare_composed_typed_machine_layout,
     prepare_native_sequence_layout, prepare_typed_machine_layout,
 };
@@ -164,43 +164,6 @@ fn summarize<'p, 'h>(
     })
 }
 
-// Each row comes only from the original full proof-coverage comparator or the
-// exact independently compared shorter source/byte/decoder classification.
-// Keep consumption in the private replay evidence even though the public
-// summary deliberately exposes only counts and statuses.
-type SingleRows = Vec<(Vec<A>, Option<(u8, usize)>)>;
-
-fn single_rows(
-    plan: &PreparedTypedMachineLayout<'_>,
-    image: &Linked<'_, '_>,
-) -> Result<SingleRows, OwnO0Error> {
-    use crate::typed_graph_compare::{compare_all, compare_short};
-    let k = plan.max_growth_responses();
-    let mut rows = compare_all(plan, image.descriptor(), |schedule| image.observe(schedule))
-        .map_err(OwnO0Error::ModelRejected)?
-        .into_iter()
-        .map(|fact| (fact.schedule, Some((fact.status, fact.consumed))))
-        .collect::<SingleRows>();
-    for n in 0..k {
-        for mask in 0..(1usize << n) {
-            let schedule = (0..n)
-                .map(|i| {
-                    if mask & (1 << i) == 0 {
-                        A::Denied
-                    } else {
-                        A::Available
-                    }
-                })
-                .collect::<Vec<_>>();
-            let outcome = compare_short(plan, image.descriptor(), &schedule, |s| image.observe(s))
-                .map_err(OwnO0Error::ModelRejected)?
-                .map(|fact| (fact.status, fact.consumed));
-            rows.push((schedule, outcome));
-        }
-    }
-    Ok(rows)
-}
-
 fn single_ordinary(
     proof: &VerifiedSequenceModule,
 ) -> Result<OwnO0OriginalTypedSequenceModelReport<'_>, OwnO0Error> {
@@ -212,16 +175,7 @@ fn single_ordinary(
         OwnO0Error::RouteRejected(format!("single typed machine preparation: {why:?}"))
     })?;
     let image = Linked::new(proof, &plan).map_err(OwnO0Error::BindingRejected)?;
-    let rows = single_rows(&plan, &image)?;
-    // No alternative linker or producer, no observations from a second image.
-    // Recompare the exact same held image and source identity, including all
-    // incomplete diagnostics and each completed ownership trajectory.
-    if single_rows(&plan, &image)? != rows {
-        return Err(OwnO0Error::BindingRejected(
-            "single typed model replay differs".into(),
-        ));
-    }
-    image.finish().map_err(OwnO0Error::BindingRejected)?;
+    let rows = image.sealed_rows()?;
     let k = plan.max_growth_responses();
     let statuses = rows
         .iter()
