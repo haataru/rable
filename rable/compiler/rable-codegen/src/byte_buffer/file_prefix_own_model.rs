@@ -974,7 +974,7 @@ mod tests {
             |data| data.accounting.inventory[0].ordinal += 1,
         ] {
             mutate(&mut report.data);
-            report.seal = Box::new(report.data.clone());
+            *report.seal = report.data.clone();
             assert!(report.replay(&proof, &candidate.bytes).is_err());
             report.data = good.clone();
         }
@@ -982,7 +982,7 @@ mod tests {
         // execution of the original ordered corpus on exactly the old bytes.
         report.data.accounting.inventory[first_negative].policy =
             inv[first_negative + 1].policy.clone();
-        report.seal = Box::new(report.data.clone());
+        *report.seal = report.data.clone();
         assert!(report.replay(&proof, &candidate.bytes).is_err());
         report.data = good.clone();
         let Observation::Negative(negative) =
@@ -991,7 +991,7 @@ mod tests {
             panic!("negative evidence absent")
         };
         negative.reference = NegativeClass::Incomplete(Incomplete::MissingReadResponse);
-        report.seal = Box::new(report.data.clone());
+        *report.seal = report.data.clone();
         assert!(report.replay(&proof, &candidate.bytes).is_err());
         report.data = good.clone();
         let Observation::Complete(complete) =
@@ -1000,10 +1000,10 @@ mod tests {
             panic!("supplied complete evidence absent")
         };
         complete.decoded.file.elf.instructions += 1;
-        report.seal = Box::new(report.data.clone());
+        *report.seal = report.data.clone();
         assert!(report.replay(&proof, &candidate.bytes).is_err());
         report.data = good.clone();
-        report.seal = Box::new(good);
+        *report.seal = good;
         report.replay(&proof, &candidate.bytes).unwrap();
         candidate.check_bytes().unwrap();
     }
