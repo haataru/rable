@@ -919,7 +919,7 @@ pub(super) enum Flavor {
     )]
     NestedCheckedScalar,
     /// A single original narrow heap Map or distinct Set caller.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-original-byte-model"))]
     ImplicitByteOwner {
         entry_id: usize,
     },
@@ -972,11 +972,11 @@ pub(super) enum Flavor {
 }
 impl Flavor {
     fn implicit_byte_owner(self) -> bool {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "own-o0-original-byte-model"))]
         {
             matches!(self, Self::ImplicitByteOwner { .. })
         }
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "own-o0-original-byte-model")))]
         {
             false
         }
@@ -1589,7 +1589,7 @@ fn bounds(input: RelocText<'_>) -> Result<(), String> {
                 return Err("O0 fixed implicit File source/runtime ABI differs".into());
             }
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "own-o0-original-byte-model"))]
         Flavor::ImplicitByteOwner { entry_id } => {
             if entry_id != 0
                 || input.definitions.len() != 1
@@ -1951,7 +1951,7 @@ fn name(id: usize, global: bool, flavor: Flavor) -> String {
             return r.signature().0.into();
         }
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-original-byte-model"))]
     if let Flavor::ImplicitByteOwner { entry_id } = flavor {
         if id == entry_id {
             return "rable_main".into();

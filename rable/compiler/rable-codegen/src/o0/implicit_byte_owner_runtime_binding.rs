@@ -688,9 +688,19 @@ impl<'p> HeldBinding<'p> {
         self.held.check()?;
         Ok(facts)
     }
-    fn run(self, prepared: Prepared<'p>, negatives: &mut Negatives) -> R<(Report<'p>, Facts)> {
+    fn run(
+        self,
+        prepared: Prepared<'p>,
+        #[cfg(test)] negatives: &mut Negatives,
+    ) -> R<(Report<'p>, Facts)> {
         let facts = self.check(&prepared)?;
-        let actual = observe_held(&prepared, &self.candidate, &self.held, negatives)?;
+        let actual = observe_held(
+            &prepared,
+            &self.candidate,
+            &self.held,
+            #[cfg(test)]
+            negatives,
+        )?;
         if self.check(&prepared)? != facts {
             return Err(err(
                 "original byte same-held runtime correspondence changed",
@@ -701,11 +711,74 @@ impl<'p> HeldBinding<'p> {
     }
 }
 
+#[cfg(feature = "own-o0-original-byte-model")]
+pub(crate) fn summary(proof: &VerifiedByteBuffer) -> R<crate::OwnO0OriginalByteModelReport> {
+    use crate::{OwnO0OriginalByteModelMode as PublicMode, OwnO0OriginalByteModelReport};
+    let prepared = Prepared::new(proof)?;
+    // Select before either producer; no retry/fallback between modes.
+    prepared.check(proof)?;
+    let mode = Mode::select(&prepared.plan.payload().needs)?;
+    let (report, facts) = if mode == Mode::PureIo {
+        let held = pure_io_binding::HeldPureIo::stage(&prepared)?;
+        held.run(
+            prepared,
+            #[cfg(test)]
+            &mut Negatives::default(),
+        )?
+    } else {
+        let held = HeldBinding::stage(&prepared)?;
+        held.run(
+            prepared,
+            #[cfg(test)]
+            &mut Negatives::default(),
+        )?
+    };
+    // Both run implementations check the same original proof, support
+    // object(s) and held image before/after model replay and close its
+    // private directory before returning internal evidence.
+    report.check_source(proof)?;
+    if facts.mode != mode {
+        return Err(err("detached selected model summary mode"));
+    }
+    let mode = match mode {
+        Mode::Plain => PublicMode::Plain,
+        Mode::PlainIo => PublicMode::PlainIo,
+        Mode::Utf8 => PublicMode::Utf8,
+        Mode::Utf8Append => PublicMode::Utf8Append,
+        Mode::BulkOnly => PublicMode::BulkOnly,
+        Mode::PureIo => PublicMode::PureIo,
+        Mode::Utf8Io => PublicMode::Utf8Io,
+        Mode::BulkIo => PublicMode::BulkIo,
+        Mode::Utf8AppendIo => PublicMode::Utf8AppendIo,
+    };
+    Ok(OwnO0OriginalByteModelReport {
+        mode,
+        complete_histories: report.actual.complete,
+        missing_histories: report.actual.missing,
+        deterministic_policy_rows: report.actual.policies,
+        runtime_calls: report.actual.runtime_calls,
+        storage_writes: report.actual.writes,
+        storage_releases: report.actual.releases,
+        utf8_true_calls: report.actual.utf8_true,
+        utf8_false_calls: report.actual.utf8_false,
+        completed_instructions: report.actual.completed_instructions,
+        support_functions: facts.functions,
+        relative_text_relocations: facts.relative,
+        absolute_text_relocations: facts.absolute,
+        signed_absolute_text_relocations: facts.signed,
+        state_bytes: facts.state,
+        original_unwind_references: facts.unwind_refs,
+        semantic_alignment_gaps: facts.layout.gaps.len(),
+    })
+}
+
+#[cfg(test)]
 fn symbol_offset(file: &Elf<'_>, name: &str) -> usize {
     let s = file.symbols().find(|s| s.name() == Ok(name)).unwrap();
     let sec = file.section_by_index(s.section_index().unwrap()).unwrap();
     usize::try_from(sec.file_range().unwrap().0 + s.address() - sec.address()).unwrap()
 }
+#[cfg(test)]
 fn detached_section(image: &[u8], name: &str) -> Vec<u8> {
     let file = Elf::parse(image).unwrap();
     let sec = file.section_by_name(name).unwrap();
@@ -731,6 +804,7 @@ fn detached_section(image: &[u8], name: &str) -> Vec<u8> {
     );
     changed
 }
+#[cfg(test)]
 fn mutate_retained(b: &HeldBinding<'_>, facts: &Facts) {
     let image = &b.held.bytes;
     let file = Elf::parse(image.as_slice()).unwrap();
@@ -854,6 +928,7 @@ fn mutate_retained(b: &HeldBinding<'_>, facts: &Facts) {
     assert_eq!(check(image).unwrap(), *facts);
 }
 
+#[cfg(test)]
 fn utf8_append_source() -> String {
     let src = Case::Append.source();
     let result = src.replace(
@@ -1565,20 +1640,25 @@ fn original_byte_runtime_unsupported_modes_refused_by_source_before_producer_no_
     );
 }
 
+#[cfg(test)]
 #[path = "implicit_byte_owner_bulk_runtime_metadata.rs"]
 mod bulk_metadata;
 
+#[cfg(test)]
 #[path = "implicit_byte_owner_pure_io_metadata.rs"]
 mod pure_io_metadata;
 
 #[path = "implicit_byte_owner_pure_io_binding.rs"]
 mod pure_io_binding;
 
+#[cfg(test)]
 #[path = "implicit_byte_owner_utf8_io_metadata.rs"]
 mod utf8_io_metadata;
 
+#[cfg(test)]
 #[path = "implicit_byte_owner_bulk_io_metadata.rs"]
 mod bulk_io_metadata;
 
+#[cfg(test)]
 #[path = "implicit_byte_owner_utf8_append_io_metadata.rs"]
 mod utf8_append_io_metadata;

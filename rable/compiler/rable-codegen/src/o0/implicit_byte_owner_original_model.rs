@@ -293,6 +293,7 @@ impl Report<'_> {
     }
 }
 
+#[cfg(test)]
 fn model<'p>(prepared: Prepared<'p>, negatives: &mut Negatives) -> R<Report<'p>> {
     let proof = prepared.proof;
     prepared.check(proof)?;
@@ -320,7 +321,7 @@ fn observe_held(
     prepared: &Prepared<'_>,
     c: &Candidate<'_>,
     held: &Retained,
-    negatives: &mut Negatives,
+    #[cfg(test)] negatives: &mut Negatives,
 ) -> R<ActualSummary> {
     let proof = prepared.proof;
     c.check(proof)?;
@@ -359,6 +360,7 @@ fn observe_held(
         let decoded = decoded(c.emission(), &actual)?;
         c::compare(h, &decoded, &owner_locals)?;
         compare_calls(proof, c.emission(), h, &actual, &decoded)?;
+        #[cfg(test)]
         negatives.observe(proof, c.emission(), h, &actual, &decoded, &owner_locals);
         match actual.completion {
             m::Completion::Returned { elf, .. } => {
@@ -449,6 +451,7 @@ fn finish_report<'p>(
     Ok(report)
 }
 
+#[cfg(test)]
 fn source_proof(source: &str) -> VerifiedByteBuffer {
     let (f, allowed) = rable_mir::ownership::byte_buffer::lower_source_multi(
         &rable_syntax::parse(source).unwrap(),
@@ -537,9 +540,13 @@ fn original_byte_source_model_envelope_refuses_large_and_detached_before_emissio
     assert!(p.check(&proof).is_err());
 }
 
-#[cfg(all(
-    feature = "own-o0-scalar-stream-model",
-    feature = "own-o0-typed-append-model"
+#[cfg(any(
+    feature = "own-o0-original-byte-model",
+    all(
+        test,
+        feature = "own-o0-scalar-stream-model",
+        feature = "own-o0-typed-append-model"
+    )
 ))]
 #[path = "implicit_byte_owner_runtime_binding.rs"]
-mod runtime_binding;
+pub(crate) mod runtime_binding;

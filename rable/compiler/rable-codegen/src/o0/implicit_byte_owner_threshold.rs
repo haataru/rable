@@ -2,16 +2,20 @@
 //! controls largest permitted mmap, not arbitrary independent allocation
 //! responses. This catalog is not full allocation/ownership coverage, and
 //! its source-only tests do not run any generated ELF.
+#[cfg(test)]
+use rable_logic::VerifiedByteBuffer;
 use rable_logic::{
     ProofNormalObservation as Obs, ProofReadOutcome as In, ProofValue as Ret,
-    ProofWriteObservation as Out, VerifiedByteBuffer,
+    ProofWriteObservation as Out,
 };
+#[cfg(test)]
 use rable_mir::ownership::byte_buffer as ir;
 use rable_semantics::{ElfObservation, ElfStdioObservation, Stdin, StdioPolicy, Stdout};
 type R<T> = Result<T, String>;
 fn err(s: &str) -> String {
     format!("implicit threshold comparator: {s}")
 }
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Case {
     Closed,
@@ -22,6 +26,7 @@ pub(super) enum Case {
     OwningResult,
     IoWithEmptyOwner,
 }
+#[cfg(test)]
 impl Case {
     pub(super) const ALL: [Self; 7] = [
         Self::Closed,
@@ -148,11 +153,13 @@ impl Row {
         Ok(())
     }
 }
+#[cfg(test)]
 pub(super) struct Catalog<'p> {
     case: Case,
     proof: &'p VerifiedByteBuffer,
     rows: Vec<Row>,
 }
+#[cfg(test)]
 impl<'p> Catalog<'p> {
     pub(super) fn prepare(case: Case, proof: &'p VerifiedByteBuffer) -> R<Self> {
         let original = case.proof()?;

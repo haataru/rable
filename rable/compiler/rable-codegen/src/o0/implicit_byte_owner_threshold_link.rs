@@ -1,10 +1,10 @@
 //! Fixed no-launch retained original link + *threshold* comparison only.
 //! No allocator schedule claim: the unchanged existing model has a maximum
 //! successful mapping size, not independently selectable allocation replies.
-use super::{
-    implicit_byte_owner_reloc::Candidate,
-    implicit_byte_owner_threshold::{Case, Catalog, Policy},
-};
+use super::implicit_byte_owner_reloc::Candidate;
+#[cfg(test)]
+use super::implicit_byte_owner_threshold::{Case, Catalog, Policy};
+#[cfg(test)]
 use rable_semantics::{model_linux_byte_buffer_elf, model_linux_stdio_elf};
 use std::{
     fs::{self, File, OpenOptions},
@@ -204,7 +204,8 @@ fn actual_own_o0_implicit_fixed_threshold_rows_no_launch() {
     assert_eq!(count, 546);
 }
 
+#[cfg(test)]
 #[path = "implicit_byte_owner_fixed_smoke.rs"]
 mod fixed_smoke;
 #[path = "implicit_byte_owner_full_effects.rs"]
-mod full_effects;
+pub(crate) mod full_effects;

@@ -144,7 +144,7 @@ fn bind(c: &Candidate<'_>, io: &[u8], image: &[u8]) -> R<Facts> {
 
 // Separate private type: no buffer field, producer cannot compile one;
 // no old stateful consumer, returned artifact, native-ready or relink.
-struct HeldPureIo<'p> {
+pub(super) struct HeldPureIo<'p> {
     proof: &'p VerifiedByteBuffer,
     candidate: Candidate<'p>,
     io: Vec<u8>,
@@ -153,7 +153,7 @@ struct HeldPureIo<'p> {
     image_seal: Vec<u8>,
 }
 impl<'p> HeldPureIo<'p> {
-    fn stage(prepared: &Prepared<'p>) -> R<Self> {
+    pub(super) fn stage(prepared: &Prepared<'p>) -> R<Self> {
         let proof = prepared.proof;
         prepared.check(proof)?;
         if Mode::select(&prepared.plan.payload().needs)? != Mode::PureIo {
@@ -197,9 +197,19 @@ impl<'p> HeldPureIo<'p> {
         self.held.check()?;
         Ok(facts)
     }
-    fn run(self, prepared: Prepared<'p>, negatives: &mut Negatives) -> R<(Report<'p>, Facts)> {
+    pub(super) fn run(
+        self,
+        prepared: Prepared<'p>,
+        #[cfg(test)] negatives: &mut Negatives,
+    ) -> R<(Report<'p>, Facts)> {
         let facts = self.check(&prepared)?;
-        let summary = observe_held(&prepared, &self.candidate, &self.held, negatives)?;
+        let summary = observe_held(
+            &prepared,
+            &self.candidate,
+            &self.held,
+            #[cfg(test)]
+            negatives,
+        )?;
         if self.check(&prepared)? != facts {
             return Err(err("bufferless same held runtime changed"));
         }

@@ -71,10 +71,13 @@ const APPEND: Catalog = Catalog {
 // Exact original bulk-only object, independently measured at 92681779.
 // Its ten callable bodies, alignment and normalized relocation fields
 // were compared to the prior compiler-owned plain/append originals.
-#[cfg(all(
-    test,
-    feature = "own-o0-typed-append-model",
-    feature = "own-o0-scalar-stream-model"
+#[cfg(any(
+    feature = "own-o0-original-byte-model",
+    all(
+        test,
+        feature = "own-o0-typed-append-model",
+        feature = "own-o0-scalar-stream-model"
+    )
 ))]
 const BULK_ONLY: Catalog = Catalog {
     extra: &append_sites::EXTRA,
@@ -378,10 +381,13 @@ pub(super) fn bind_append_runtime(
     bind(runtime, image, &APPEND, None)
 }
 
-#[cfg(all(
-    test,
-    feature = "own-o0-typed-append-model",
-    feature = "own-o0-scalar-stream-model"
+#[cfg(any(
+    feature = "own-o0-original-byte-model",
+    all(
+        test,
+        feature = "own-o0-typed-append-model",
+        feature = "own-o0-scalar-stream-model"
+    )
 ))]
 pub(super) fn bind_original_bulk_only_runtime(
     runtime: &[u8],
@@ -393,10 +399,13 @@ pub(super) fn bind_original_bulk_only_runtime(
 // Only the separately measured original UTF8+IO support object pair:
 // caller independently validates the exact original relocation-free IO
 // object before passing its two sealed bodies. No general extra imports.
-#[cfg(all(
-    test,
-    feature = "own-o0-typed-append-model",
-    feature = "own-o0-scalar-stream-model"
+#[cfg(any(
+    feature = "own-o0-original-byte-model",
+    all(
+        test,
+        feature = "own-o0-typed-append-model",
+        feature = "own-o0-scalar-stream-model"
+    )
 ))]
 pub(super) fn bind_original_utf8_io_runtime(
     runtime: &[u8],
@@ -414,10 +423,13 @@ pub(super) fn bind_original_utf8_io_runtime(
 
 // Independently selected/remeasured original bulk-only+IO pair at
 // d67c2092. Distinct from UTF8+IO (no tables); no extra support imports.
-#[cfg(all(
-    test,
-    feature = "own-o0-typed-append-model",
-    feature = "own-o0-scalar-stream-model"
+#[cfg(any(
+    feature = "own-o0-original-byte-model",
+    all(
+        test,
+        feature = "own-o0-typed-append-model",
+        feature = "own-o0-scalar-stream-model"
+    )
 ))]
 pub(super) fn bind_original_bulk_io_runtime(
     runtime: &[u8],
@@ -435,10 +447,13 @@ pub(super) fn bind_original_bulk_io_runtime(
 
 // Independently selected/remeasured original UTF8+Append+IO pair at
 // 4b2ccffe, distinct exact APPEND catalogue and relocation-free IO.
-#[cfg(all(
-    test,
-    feature = "own-o0-typed-append-model",
-    feature = "own-o0-scalar-stream-model"
+#[cfg(any(
+    feature = "own-o0-original-byte-model",
+    all(
+        test,
+        feature = "own-o0-typed-append-model",
+        feature = "own-o0-scalar-stream-model"
+    )
 ))]
 pub(super) fn bind_original_utf8_append_io_runtime(
     runtime: &[u8],

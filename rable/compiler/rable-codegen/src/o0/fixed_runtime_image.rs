@@ -52,10 +52,13 @@ pub(super) fn loads(image: &[u8]) -> R<Vec<Load>> {
 
 // The original bufferless byte-IO mode has no writable PT_LOAD. Keep
 // the previous production/stateful loader invariant unchanged.
-#[cfg(all(
-    test,
-    feature = "own-o0-scalar-stream-model",
-    feature = "own-o0-typed-append-model"
+#[cfg(any(
+    feature = "own-o0-original-byte-model",
+    all(
+        test,
+        feature = "own-o0-scalar-stream-model",
+        feature = "own-o0-typed-append-model"
+    )
 ))]
 pub(super) fn loads_bufferless_io(image: &[u8]) -> R<Vec<Load>> {
     loads_with_state_count(image, 0)

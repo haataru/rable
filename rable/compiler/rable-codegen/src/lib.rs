@@ -112,6 +112,12 @@ pub use o0::experimental_scoped::{
     compile_experimental_own_scoped_object,
 };
 #[cfg(all(
+    feature = "own-o0-original-byte-model",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+mod own_original_byte_report;
+#[cfg(all(
     feature = "own-o0-file-buffer-model",
     target_os = "linux",
     target_arch = "x86_64"
@@ -266,6 +272,14 @@ pub use o0::typed_vector_model::{
     OwnO0TypedVectorHistory, OwnO0TypedVectorLinkedArtifact, OwnO0TypedVectorModelReport,
     OwnO0TypedVectorOutcome, compile_experimental_own_typed_vector_linked,
     validate_experimental_own_typed_vector_model,
+};
+#[cfg(all(
+    feature = "own-o0-original-byte-model",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use own_original_byte_report::{
+    OwnO0OriginalByteModelMode, OwnO0OriginalByteModelReport, model_own_original_byte_buffer,
 };
 
 #[cfg(all(
