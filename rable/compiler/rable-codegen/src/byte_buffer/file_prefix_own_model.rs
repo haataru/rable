@@ -1035,7 +1035,8 @@ mod tests {
     #[test]
     fn exact_prefix_runtime_companion_loader_and_held_inode_mutations_no_launch() {
         use object_reader::{
-            Object, ObjectSection, ObjectSymbol, SectionKind, SymbolKind, read::elf::ElfFile64,
+            Object, ObjectSection, ObjectSymbol, RelocationFlags, SectionKind, SymbolKind,
+            read::elf::ElfFile64,
         };
         let a = include_str!(
             "../../../rable-mir/tests/fixtures/file-prefix/acquire-prefix-draft.rb.txt"
@@ -1082,7 +1083,15 @@ mod tests {
         let bind = |runtime: &[u8], image: &[u8]| {
             bind_prefix_file_runtime(&proof, &candidate.caller, &candidate.helper, runtime, image)
         };
+        let prepared = crate::o0::implicit_file_runtime_binding::PreparedPrefixRuntime::new(
+            &proof,
+            &candidate.caller,
+            &candidate.helper,
+            &candidate.runtime,
+        )
+        .unwrap();
         assert_eq!(bind(&candidate.runtime, &candidate.bytes).unwrap(), facts);
+        assert_eq!(prepared.bind_image(&candidate.bytes).unwrap(), facts);
         #[cfg(feature = "own-o0-file-buffer-model")]
         assert!(
             crate::o0::implicit_file_runtime_binding::ordinary_path_valid_rejects_prefix_image(
@@ -1115,11 +1124,12 @@ mod tests {
         ] {
             let original = ElfFile64::<object_reader::Endianness>::parse(object).unwrap();
             let mut offsets = BTreeSet::new();
+            let mut representative_by_kind = std::collections::BTreeMap::new();
             for sec in original
                 .sections()
                 .filter(|s| s.kind() == SectionKind::Text)
             {
-                for (offset, _) in sec.relocations() {
+                for (offset, relocation) in sec.relocations() {
                     let address = sec.address() + offset;
                     let mut owners = original.symbols().filter(|s| {
                         s.is_definition()
@@ -1133,16 +1143,27 @@ mod tests {
                     let destination = arc(&elf, owner.name().unwrap())
                         + usize::try_from(address - owner.address()).unwrap();
                     assert!(offsets.insert(destination));
+                    let RelocationFlags::Elf { r_type } = relocation.flags() else {
+                        panic!("expected exact ELF relocation category");
+                    };
+                    representative_by_kind.entry(r_type).or_insert(destination);
                 }
             }
             assert_eq!(offsets.len(), expected);
+            assert_eq!(
+                representative_by_kind.len(),
+                if expected == 326 { 3 } else { 1 }
+            );
             let mut changed = candidate.bytes.clone();
             for at in offsets {
                 changed[at] ^= 1;
-                assert!(
-                    bind(&candidate.runtime, &changed).is_err(),
-                    "changed original relocation site {at:#x}"
-                );
+                let result = prepared.bind_image(&changed);
+                assert!(result.is_err(), "changed original relocation site {at:#x}");
+                // Both entry paths reject the same image in each of the
+                // runtime PC32/ABS32/ABS32S, caller and companion families.
+                if representative_by_kind.values().any(|&site| site == at) {
+                    assert_eq!(bind(&candidate.runtime, &changed), result);
+                }
                 changed[at] ^= 1;
             }
         }
@@ -1173,13 +1194,25 @@ mod tests {
         .chain(ro_at..ro_at + usize::try_from(ro.size()).unwrap())
         {
             changed[at] ^= 1;
+            let result = prepared.bind_image(&changed);
             assert!(
-                bind(&candidate.runtime, &changed).is_err(),
+                result.is_err(),
                 "changed linked source/state/table/load byte {at:#x}"
             );
+            // Full fresh equivalence on each non-readonly mutation and
+            // one representative of each measured string, alignment gap,
+            // and three table regions (14 string + 2 gap + 3*21 bytes).
+            // All remaining RO bytes still receive the same image audit.
+            if !(ro_at..ro_at + usize::try_from(ro.size()).unwrap()).contains(&at)
+                || [0, 14, 16, 37, 58].contains(&(at - ro_at))
+            {
+                assert_eq!(bind(&candidate.runtime, &changed), result);
+            }
             changed[at] ^= 1;
         }
+        assert_eq!(prepared.bind_image(&changed).unwrap(), facts);
         assert_eq!(bind(&candidate.runtime, &changed).unwrap(), facts);
+        drop(prepared);
         // Held path substitution, permissions and external alias inside this
         // one private test directory, without running any generated code.
         candidate

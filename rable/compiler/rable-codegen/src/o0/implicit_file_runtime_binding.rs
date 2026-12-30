@@ -717,92 +717,148 @@ pub(crate) fn bind_prefix_file_runtime(
     runtime: &[u8],
     image: &[u8],
 ) -> R<OwnO0FilePrefixRuntimeCorrespondence> {
-    use crate::file_prefix_common::{bind_text, capture_text, check};
-    check(proof)?;
-    caller.recheck()?;
-    helper.check(proof)?;
-    let abi = proof.private_abi()?;
-    if !std::ptr::eq(caller.proof(), proof)
-        || caller.selected() != helper.selected()
-        || helper.selected() != abi.wrapper_index()
-        || abi.wrapper_index() == abi.helper_index()
-    {
-        return Err(err("exact original Prefix caller/companion proof differs"));
-    }
-    let captures = capture_text(
-        caller.object(),
-        &[("rable_main".to_owned(), true)].into(),
-        &caller
-            .imports()
-            .iter()
-            .map(|name| (*name).to_owned())
-            .collect(),
-    )?;
-    bind_text(image, &captures)?;
-    helper.audit_linked_image(proof, image)?;
-    let object = Elf::parse(helper.object()).map_err(|why| why.to_string())?;
-    let mut definitions = BTreeMap::new();
-    for s in object
-        .symbols()
-        .filter(|s| s.is_definition() && s.kind() == SymbolKind::Text)
-    {
-        if s.is_weak()
-            || s.size() == 0
-            || definitions
-                .insert(
-                    s.name().map_err(|why| why.to_string())?.to_owned(),
-                    s.is_global(),
-                )
-                .is_some()
-        {
-            return Err(err("exact original Prefix companion definition differs"));
-        }
-    }
-    let expected = [
-        ("rable_entry_scalar".to_owned(), true),
-        (format!("rable_fn_{}", abi.wrapper_index()), false),
-        (format!("rable_fn_{}", abi.helper_index()), false),
-    ]
-    .into();
-    let companion_relocations = object
-        .sections()
-        .map(|s| s.relocations().count())
-        .sum::<usize>();
-    if definitions != expected || companion_relocations != 2 {
-        return Err(err("exact sealed Prefix companion closure differs"));
-    }
-    let original_caller = Elf::parse(caller.object()).map_err(|why| why.to_string())?;
-    let caller_relocations = original_caller
-        .sections()
-        .map(|s| s.relocations().count())
-        .sum();
-    let catalog = PrefixCompanionCatalog { definitions };
-    // Existing independently measured mode001 original text/data/readonly
-    // relocation catalog. The only extra linked functions are the sealed
-    // exact companion definitions, each checked above and mapped below.
-    let facts = bind_fixed_file_runtime(runtime, image, Mode::PathValid, Some(&catalog))?;
-    let r = facts.common;
-    Ok(OwnO0FilePrefixRuntimeCorrespondence {
-        runtime_functions: r.functions,
-        relative_text: r.relative_text,
-        absolute_text: r.absolute_text,
-        signed_absolute_text: r.signed_absolute_text,
-        state_bytes: r.state_bytes,
-        files_bytes: r.files_bytes,
-        original_string_bytes: r.original_string_bytes,
-        linked_string_bytes: r.linked_string_bytes,
-        original_unwind_references: r.original_unwind_references,
-        table_bytes: facts.table_bytes,
-        linked_rodata_bytes: facts.linked_rodata_bytes,
-        alignment_padding_bytes: facts.alignment_padding_bytes,
-        caller_relocations,
-        companion_functions: catalog.definitions.len(),
-        companion_relocations,
-    })
+    // All normal report/artifact checks enter here with fresh proof and
+    // original-object validation; no prepared authority survives a call.
+    PreparedPrefixRuntime::new(proof, caller, helper, runtime)?.bind_image(image)
 }
 
+/// Invariant original evidence for one operation. Keeps the exact originals
+/// immutably borrowed, including caller and companion proof identities. A
+/// per-image check must still derive and compare all linked facts anew.
+#[cfg(feature = "own-o0-prefix-model")]
+pub(crate) struct PreparedPrefixRuntime<'a, 'p> {
+    _proof: &'p rable_logic::file_prefix_composite::VerifiedFilePrefixComposite,
+    _caller: &'a super::file_prefix_reloc::CallerPart<'p>,
+    helper: super::file_prefix_companion::PreparedCompanion<'a, 'p>,
+    raw: FixedRuntime<'a>,
+    captures: Vec<crate::file_prefix_common::TextBinding>,
+    catalog: PrefixCompanionCatalog,
+    caller_relocations: usize,
+    companion_relocations: usize,
+}
+
+#[cfg(feature = "own-o0-prefix-model")]
+impl<'a, 'p> PreparedPrefixRuntime<'a, 'p> {
+    pub(crate) fn new(
+        proof: &'p rable_logic::file_prefix_composite::VerifiedFilePrefixComposite,
+        caller: &'a super::file_prefix_reloc::CallerPart<'p>,
+        helper: &'a super::file_prefix_companion::Candidate<'p>,
+        runtime: &'a [u8],
+    ) -> R<Self> {
+        use crate::file_prefix_common::{capture_text, check};
+        check(proof)?;
+        caller.recheck()?;
+        let checked_helper = helper.prepare_linked_image(proof)?;
+        let abi = proof.private_abi()?;
+        if !std::ptr::eq(caller.proof(), proof)
+            || caller.selected() != helper.selected()
+            || helper.selected() != abi.wrapper_index()
+            || abi.wrapper_index() == abi.helper_index()
+        {
+            return Err(err("exact original Prefix caller/companion proof differs"));
+        }
+        let captures = capture_text(
+            caller.object(),
+            &[("rable_main".to_owned(), true)].into(),
+            &caller
+                .imports()
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect(),
+        )?;
+        let object = Elf::parse(helper.object()).map_err(|why| why.to_string())?;
+        let mut definitions = BTreeMap::new();
+        for s in object
+            .symbols()
+            .filter(|s| s.is_definition() && s.kind() == SymbolKind::Text)
+        {
+            if s.is_weak()
+                || s.size() == 0
+                || definitions
+                    .insert(
+                        s.name().map_err(|why| why.to_string())?.to_owned(),
+                        s.is_global(),
+                    )
+                    .is_some()
+            {
+                return Err(err("exact original Prefix companion definition differs"));
+            }
+        }
+        let expected = [
+            ("rable_entry_scalar".to_owned(), true),
+            (format!("rable_fn_{}", abi.wrapper_index()), false),
+            (format!("rable_fn_{}", abi.helper_index()), false),
+        ]
+        .into();
+        let companion_relocations = object
+            .sections()
+            .map(|s| s.relocations().count())
+            .sum::<usize>();
+        if definitions != expected || companion_relocations != 2 {
+            return Err(err("exact sealed Prefix companion closure differs"));
+        }
+        let original_caller = Elf::parse(caller.object()).map_err(|why| why.to_string())?;
+        let caller_relocations = original_caller
+            .sections()
+            .map(|s| s.relocations().count())
+            .sum();
+        let catalog = PrefixCompanionCatalog { definitions };
+        let raw = original_runtime(runtime, Mode::PathValid)?;
+        Ok(Self {
+            _proof: proof,
+            _caller: caller,
+            helper: checked_helper,
+            raw,
+            captures,
+            catalog,
+            caller_relocations,
+            companion_relocations,
+        })
+    }
+
+    pub(crate) fn bind_image(&self, image: &[u8]) -> R<OwnO0FilePrefixRuntimeCorrespondence> {
+        crate::file_prefix_common::bind_text(image, &self.captures)?;
+        self.helper.audit_linked_image(image)?;
+        // Existing independently measured mode001 original text/data/readonly
+        // relocation catalog. The only extra linked functions are the sealed
+        // exact companion definitions, each checked above and mapped below.
+        let facts =
+            bind_original_runtime_to_image(&self.raw, image, Mode::PathValid, Some(&self.catalog))?;
+        let r = facts.common;
+        Ok(OwnO0FilePrefixRuntimeCorrespondence {
+            runtime_functions: r.functions,
+            relative_text: r.relative_text,
+            absolute_text: r.absolute_text,
+            signed_absolute_text: r.signed_absolute_text,
+            state_bytes: r.state_bytes,
+            files_bytes: r.files_bytes,
+            original_string_bytes: r.original_string_bytes,
+            linked_string_bytes: r.linked_string_bytes,
+            original_unwind_references: r.original_unwind_references,
+            table_bytes: facts.table_bytes,
+            linked_rodata_bytes: facts.linked_rodata_bytes,
+            alignment_padding_bytes: facts.alignment_padding_bytes,
+            caller_relocations: self.caller_relocations,
+            companion_functions: self.catalog.definitions.len(),
+            companion_relocations: self.companion_relocations,
+        })
+    }
+}
+
+#[cfg(feature = "own-o0-file-buffer-model")]
 fn bind_fixed_file_runtime(
     runtime: &[u8],
+    image: &[u8],
+    mode: Mode,
+    companion: Option<&PrefixCompanionCatalog>,
+) -> R<FixedCorrespondence> {
+    // Unchanged ordinary FileBuffer path: always fresh original validation.
+    let raw = original_runtime(runtime, mode)?;
+    bind_original_runtime_to_image(&raw, image, mode, companion)
+}
+
+fn bind_original_runtime_to_image(
+    raw: &FixedRuntime<'_>,
     image: &[u8],
     mode: Mode,
     companion: Option<&PrefixCompanionCatalog>,
@@ -810,7 +866,6 @@ fn bind_fixed_file_runtime(
     if companion.is_some() && mode != Mode::PathValid {
         return Err(err("Prefix companion requires exact mode001 runtime"));
     }
-    let raw = original_runtime(runtime, mode)?;
     bind_startup(image)?;
     let file = Elf::parse(image).map_err(|why| why.to_string())?;
     let loads = loads(image)?;
@@ -872,7 +927,7 @@ fn bind_fixed_file_runtime(
     {
         return Err(err("linked fixed string/table permissions/extent differ"));
     }
-    let readonly = bind_readonly(mode, &raw, strings.address(), string_data)?;
+    let readonly = bind_readonly(mode, raw, strings.address(), string_data)?;
     let text = file
         .section_by_name(".text")
         .ok_or_else(|| err("linked text absent"))?;
