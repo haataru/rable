@@ -1966,6 +1966,19 @@ jobs:
           run_cases rable-cli default "" heap_set_build_profile \
             'heap_set_cli_builds_custom_typed_sources_without_execution' \
             'heap_set_cli_rejects_invalid_mixed_old_profiles_and_no_clobber'
+          # Keep exact help bytes in the original default and both native-disabled configurations.
+          run_cases rable-cli default "" command_help \
+            'build_help_describes_the_output_without_opening_any_input' \
+            'all_commands_in_the_overview_offer_focused_help' \
+            'unknown_topic_is_a_usage_error_and_trailing_tokens_are_not_ignored'
+          run_cases rable-cli own_only "" command_help \
+            'build_help_describes_the_output_without_opening_any_input' \
+            'all_commands_in_the_overview_offer_focused_help' \
+            'unknown_topic_is_a_usage_error_and_trailing_tokens_are_not_ignored'
+          run_cases rable-cli own_only own-o0-experimental command_help \
+            'build_help_describes_the_output_without_opening_any_input' \
+            'all_commands_in_the_overview_offer_focused_help' \
+            'unknown_topic_is_a_usage_error_and_trailing_tokens_are_not_ignored'
 
   compiler_codegen_stream_corpus:
     runs-on: ubuntu-24.04
