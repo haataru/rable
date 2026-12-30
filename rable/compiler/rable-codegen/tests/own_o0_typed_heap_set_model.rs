@@ -40,6 +40,10 @@ fn normal_typed_set_short_complete_and_precise_missing_with_read_only_duplicates
     assert_eq!(report.tier(), HeapMapTier::Slots8);
     assert_eq!(report.reserve_bound(), 2);
     assert_eq!(report.history_counts(), (4, 1, 2));
+    assert_eq!(
+        report.runtime_correspondence_counts(),
+        (6, 98, 96, 520, 8, 6)
+    );
     assert_eq!(report.normal_status(), 1);
     assert_eq!(
         report.checked_statuses(),
@@ -110,6 +114,10 @@ fn normal_typed_set_distinct_bool_move_remove_and_zero_response_sources() {
     let p = verify_set(source).unwrap();
     let report = validate_experimental_own_typed_heap_set(&p, Route::TypedSet).unwrap();
     assert_eq!(report.history_counts(), (2, 0, 1));
+    assert_eq!(
+        report.runtime_correspondence_counts(),
+        (6, 98, 96, 520, 8, 6)
+    );
     assert_eq!(report.normal_status(), 1);
     assert_eq!(report.read_only_duplicate_visits(), 0);
     for row in report.histories() {
@@ -135,6 +143,10 @@ fn normal_typed_set_distinct_bool_move_remove_and_zero_response_sources() {
     let report = validate_experimental_own_typed_heap_set(&p, Route::TypedSet).unwrap();
     assert_eq!(report.reserve_bound(), 0);
     assert_eq!(report.history_counts(), (1, 0, 0));
+    assert_eq!(
+        report.runtime_correspondence_counts(),
+        (6, 98, 96, 520, 8, 6)
+    );
     assert_eq!(report.normal_status(), 0);
     assert_eq!(report.histories()[0].schedule(), []);
 }

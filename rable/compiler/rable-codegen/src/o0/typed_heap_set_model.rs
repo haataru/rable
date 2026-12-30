@@ -1,13 +1,17 @@
 //! Explicit original-proof typed HeapSet8 finite linked-model report.
 //! Exact independent Set source/catalog and actual decoded operation histories
-//! on one retained non-executable image. Compiler-owned Set runtime shape
-//! and distinct marker are checked. Complete runtime text/relocation/initializer
-//! correspondence for Set is a separate, not-yet-measured gate. No Map
-//! conversion, arbitrary collection, immutable artifact, native/host or path.
+//! on one retained non-executable image. Measured Set runtime text, fields,
+//! exact STATE and distinct marker initializers and loader mapping are bound
+//! before and after the histories. No Map conversion, arbitrary collection,
+//! immutable artifact, native/host or path.
 use super::{
-    asm::heap_associative::ObserverPlan, experimental::OwnO0Error,
-    experimental_heap::OwnO0HeapObjectRoute, heap_associative_lower::SourceProof,
-    heap_associative_reloc::HeapAssociativeObject, heap_associative_validate::Retained,
+    asm::heap_associative::ObserverPlan,
+    experimental::OwnO0Error,
+    experimental_heap::OwnO0HeapObjectRoute,
+    heap_associative_lower::SourceProof,
+    heap_associative_reloc::HeapAssociativeObject,
+    heap_associative_validate::Retained,
+    typed_heap_set_runtime_binding::{RuntimeCorrespondence, bind_typed_set_runtime},
 };
 use rable_logic::heap_map_proof::{self, SetCompletion, VerifiedHeapSet};
 use rable_mir::heap_map_graph::{self as graph, HeapMapTier};
@@ -44,10 +48,11 @@ impl OwnO0TypedHeapSetHistory {
 }
 
 /// Data-only, proof-bound finite Set model report. The compiler-owned Set
-/// runtime is trusted input: its shape, actual mode and all original source
-/// histories are independently checked. No Map runtime correspondence facts
-/// apply to Set; exact Set text/relocation/initializer correspondence is
-/// still a separate missing gate. This type carries no executable bytes/path.
+/// runtime is trusted input: measured Set text/relocation, STATE and mode
+/// marker initializers, loader mapping and all original source histories
+/// are independently checked. No Map runtime facts substitute for Set.
+/// This is not a Rust-correctness or linked CIE/FDE rewriting proof.
+/// This type carries no executable bytes/path.
 #[derive(Debug)]
 pub struct OwnO0TypedHeapSetModelReport<'p> {
     proof: &'p VerifiedHeapSet,
@@ -59,6 +64,7 @@ pub struct OwnO0TypedHeapSetModelReport<'p> {
     duplicates_read_only: usize,
     normal: u8,
     statuses: BTreeSet<u8>,
+    runtime: RuntimeCorrespondence,
 }
 impl OwnO0TypedHeapSetModelReport<'_> {
     pub fn route(&self) -> OwnO0HeapObjectRoute {
@@ -100,6 +106,20 @@ impl OwnO0TypedHeapSetModelReport<'_> {
     }
     pub fn checked_statuses(&self) -> &BTreeSet<u8> {
         &self.statuses
+    }
+    /// Independently measured Set8 functions, PC32 text fields, ABS32 text
+    /// fields, STATE bytes, distinct read-only marker bytes, and original
+    /// unwind relocation count. These facts do not authorize execution.
+    pub fn runtime_correspondence_counts(&self) -> (usize, usize, usize, u64, u64, usize) {
+        let r = self.runtime;
+        (
+            r.functions,
+            r.relative,
+            r.absolute,
+            r.state_bytes,
+            r.marker_bytes,
+            r.unwind_relocations,
+        )
     }
 }
 
@@ -195,6 +215,9 @@ pub fn validate_experimental_own_typed_heap_set(
     let runtime =
         crate::buffer_link::compile_heap_set_runtime().map_err(OwnO0Error::BindingRejected)?;
     let retained = Retained::link(&candidate, &runtime).map_err(OwnO0Error::BindingRejected)?;
+    retained.check().map_err(OwnO0Error::BindingRejected)?;
+    let bound_runtime =
+        bind_typed_set_runtime(&runtime, &retained.bytes).map_err(OwnO0Error::BindingRejected)?;
     // The precise original caller/actual E8 targets and distinct linked
     // Set runtime marker are independently bound, before source histories.
     let ObserverPlan::Set(plan) = candidate
@@ -316,6 +339,14 @@ pub fn validate_experimental_own_typed_heap_set(
             "retained Set descriptor changed",
         )));
     }
+    retained.check().map_err(OwnO0Error::BindingRejected)?;
+    if bind_typed_set_runtime(&runtime, &retained.bytes).map_err(OwnO0Error::BindingRejected)?
+        != bound_runtime
+    {
+        return Err(OwnO0Error::BindingRejected(err(
+            "retained exact Set runtime correspondence changed",
+        )));
+    }
     retained.finish().map_err(OwnO0Error::BindingRejected)?;
     let report = OwnO0TypedHeapSetModelReport {
         proof,
@@ -328,6 +359,7 @@ pub fn validate_experimental_own_typed_heap_set(
         normal: normal
             .ok_or_else(|| OwnO0Error::ModelRejected(err("full available Set history missing")))?,
         statuses,
+        runtime: bound_runtime,
     };
     report.check_binding(proof, route)?;
     Ok(report)

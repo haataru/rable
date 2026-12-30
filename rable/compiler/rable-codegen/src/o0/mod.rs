@@ -84,7 +84,8 @@ mod fixed_exclusive_array;
 #[cfg(any(
     feature = "own-o0-typed-vector-model",
     feature = "own-o0-scalar-stream-model",
-    feature = "own-o0-file-buffer-model"
+    feature = "own-o0-file-buffer-model",
+    feature = "own-o0-typed-heap-set-model"
 ))]
 mod fixed_runtime_image;
 #[cfg(any(test, feature = "own-o0-experimental"))]
@@ -234,6 +235,8 @@ pub(super) mod typed_heap_map_model;
 mod typed_heap_map_runtime_metadata;
 #[cfg(feature = "own-o0-typed-heap-set-model")]
 pub(super) mod typed_heap_set_model;
+#[cfg(feature = "own-o0-typed-heap-set-model")]
+mod typed_heap_set_runtime_binding;
 #[cfg(all(test, feature = "own-o0-typed-heap-set-model"))]
 mod typed_heap_set_runtime_metadata;
 #[cfg(any(test, feature = "own-o0-effects-experimental"))]
