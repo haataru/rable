@@ -1,9 +1,11 @@
 //! Distinct ET_REL envelope for the original proof-bound implicit byte-owner
 //! CFG, not the typed graph/resource-main ABI. Data-only exact caller and
 //! fixed symbol binding, no link/host/public/default route.
+#[cfg(test)]
+use super::implicit_byte_owner::Runtime;
 use super::{
     asm::implicit_byte_owner::{self as machine, Emission, Site},
-    implicit_byte_owner::{Cell, Origin, Plan, Runtime, RuntimeNeeds, Step},
+    implicit_byte_owner::{Cell, Origin, Plan, RuntimeNeeds, Step},
     reloc_object::{
         CallSite, Definition, Flavor, IMPLICIT_RUNTIMES, Import, RelocObject, RelocText, Signature,
         Word, implicit_id, implicit_signature,
