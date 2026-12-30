@@ -103,6 +103,75 @@ impl<'p> CopyShape<'p> {
         flatten(ty, &mut lanes)?;
         Ok(Self { ty, lanes })
     }
+    #[cfg(all(test, feature = "own-o0-nominal-abi-catalog"))]
+    pub(super) fn new_nominal_boundary(ty: &'p Ty) -> Result<Self, String> {
+        let tag = WordKind::from_ty(&Ty::U64).map_err(|why| err(&format!("{why:?}")))?;
+        let lanes = match ty {
+            Ty::Enum { .. } => {
+                super::sum_copy::enum_variants(ty)?;
+                vec![tag]
+            }
+            Ty::Sum { variants, .. } => {
+                let layout = ty
+                    .sum_layout()
+                    .filter(|l| l.scalar_only && l.words <= MAX_VALUE_WORDS)
+                    .ok_or_else(|| err("only direct scalar-payload nominal sum"))?;
+                if variants.len() != layout.variants.len() {
+                    return Err(err("nominal variant count"));
+                }
+                let mut lanes = vec![tag];
+                for ((_, fields), declared) in variants.iter().zip(&layout.variants) {
+                    if fields.len() != declared.fields.len() {
+                        return Err(err("nominal field count"));
+                    }
+                    for (field, stored) in fields.iter().zip(&declared.fields) {
+                        if stored.offset != lanes.len() || stored.words != 1 {
+                            return Err(err("nominal distinct variant lane layout"));
+                        }
+                        lanes.push(
+                            WordKind::from_ty(field)
+                                .map_err(|_| err("nominal scalar payload kind"))?,
+                        );
+                    }
+                }
+                if lanes.len() != layout.words {
+                    return Err(err("nominal payload extent"));
+                }
+                lanes
+            }
+            _ => return Self::new(ty),
+        };
+        Ok(Self { ty, lanes })
+    }
+    #[cfg(all(test, feature = "own-o0-nominal-abi-catalog"))]
+    pub(super) fn require_nominal_words(&self, raw: &[u64]) -> Result<(), String> {
+        self.require_canonical_words(raw)?;
+        match self.ty {
+            Ty::Enum { .. } => {
+                let variants = super::sum_copy::enum_variants(self.ty)?;
+                if raw[0] >= variants.len() as u64 {
+                    return Err(err("nominal tag outside declaration"));
+                }
+            }
+            Ty::Sum { .. } => {
+                let layout = self
+                    .ty
+                    .sum_layout()
+                    .ok_or_else(|| err("nominal sum layout"))?;
+                let active = usize::try_from(raw[0])
+                    .ok()
+                    .filter(|i| *i < layout.variants.len())
+                    .ok_or_else(|| err("nominal tag outside declaration"))?;
+                for (i, variant) in layout.variants.iter().enumerate() {
+                    if i != active && variant.fields.iter().any(|f| raw[f.offset] != 0) {
+                        return Err(err("nonzero inactive nominal payload"));
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
     pub(super) fn ty(&self) -> &'p Ty {
         self.ty
     }

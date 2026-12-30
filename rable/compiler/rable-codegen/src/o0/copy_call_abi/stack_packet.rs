@@ -26,7 +26,7 @@ pub(in super::super) struct Ingress<'p> {
 impl<'p> Ingress<'p> {
     pub(in super::super) fn from_frame(frame: &CopyCallFrame<'p>) -> Result<Self, String> {
         let source = frame.source();
-        let sig = Signature::derive(source, true)?;
+        let sig = Signature::derive_mode(source, true, frame.mode)?;
         let hidden_home = if sig.result.hidden() {
             Some(frame.returned_pointer()?)
         } else {
@@ -138,7 +138,10 @@ impl<'p> Packet<'p> {
         else {
             return Err(err("stack packet original site not call"));
         };
-        let sig = Signature::derive(h, true)?;
+        if caller.mode != callee.mode {
+            return Err(err("stack packet mode differs"));
+        }
+        let sig = Signature::derive_mode(h, true, callee.mode)?;
         let ingress = Ingress::from_frame(callee)?;
         if *function != h.name
             || *dest != site.destination

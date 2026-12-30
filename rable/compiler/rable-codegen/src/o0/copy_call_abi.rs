@@ -32,7 +32,22 @@ fn err(reason: &str) -> String {
     format!("private Copy call ABI: {reason}")
 }
 
-fn boundary_shape(ty: &Ty) -> Result<CopyShape<'_>, String> {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ShapeMode {
+    Original,
+    #[cfg(all(test, feature = "own-o0-nominal-abi-catalog"))]
+    Nominal,
+}
+impl ShapeMode {
+    fn shape(self, ty: &Ty) -> Result<CopyShape<'_>, String> {
+        match self {
+            Self::Original => CopyShape::new(ty),
+            #[cfg(all(test, feature = "own-o0-nominal-abi-catalog"))]
+            Self::Nominal => CopyShape::new_nominal_boundary(ty),
+        }
+    }
+}
+fn boundary_shape(ty: &Ty, mode: ShapeMode) -> Result<CopyShape<'_>, String> {
     // Match the existing private native signature's by-value scalar-array
     // restriction (local scalar arrays may be wider). Record arrays retain
     // their existing exact bounded MIR layout.
@@ -42,7 +57,7 @@ fn boundary_shape(ty: &Ty) -> Result<CopyShape<'_>, String> {
     {
         return Err(err("by-value scalar array exceeds original ABI's 16 words"));
     }
-    CopyShape::new(ty)
+    mode.shape(ty)
 }
 
 #[derive(Clone, Debug)]
@@ -51,9 +66,18 @@ pub(super) enum ReturnKind<'p> {
     Hidden(CopyShape<'p>),
 }
 impl<'p> ReturnKind<'p> {
-    fn new(ty: &'p Ty) -> Result<Self, String> {
+    fn new(ty: &'p Ty, mode: ShapeMode) -> Result<Self, String> {
         match ty {
-            Ty::Record { .. } | Ty::Array(..) => Ok(Self::Hidden(boundary_shape(ty)?)),
+            #[cfg(all(test, feature = "own-o0-nominal-abi-catalog"))]
+            Ty::Sum { .. } if mode == ShapeMode::Nominal => {
+                Ok(Self::Hidden(boundary_shape(ty, mode)?))
+            }
+            #[cfg(all(test, feature = "own-o0-nominal-abi-catalog"))]
+            Ty::Enum { .. } if mode == ShapeMode::Nominal => {
+                let shape = boundary_shape(ty, mode)?;
+                Ok(Self::Scalar(shape.lanes()[0]))
+            }
+            Ty::Record { .. } | Ty::Array(..) => Ok(Self::Hidden(boundary_shape(ty, mode)?)),
             _ => WordKind::from_ty(ty)
                 .map(Self::Scalar)
                 .map_err(|why| format!("Copy call result: {why:?}")),
@@ -141,6 +165,7 @@ struct Parameter<'p> {
 
 #[derive(Debug)]
 struct Signature<'p> {
+    mode: ShapeMode,
     source: &'p Function,
     params: Vec<Parameter<'p>>,
     result: ReturnKind<'p>,
@@ -154,6 +179,9 @@ impl<'p> Signature<'p> {
     /// A selected line frame is rederived only through its sealed source
     /// catalog with every original requirement preserved. No fake main.
     fn derive(source: &'p Function, selected: bool) -> Result<Self, String> {
+        Self::derive_mode(source, selected, ShapeMode::Original)
+    }
+    fn derive_mode(source: &'p Function, selected: bool, mode: ShapeMode) -> Result<Self, String> {
         if !source.verified
             || !source.total
             || source.blocks.is_empty()
@@ -168,7 +196,7 @@ impl<'p> Signature<'p> {
         {
             return Err(err("function outside restricted verified total shape"));
         }
-        let result = ReturnKind::new(&source.ret)?;
+        let result = ReturnKind::new(&source.ret, mode)?;
         if !selected && source.name == "main" && (!source.params.is_empty() || result.hidden()) {
             return Err(err("entry must be parameterless scalar"));
         }
@@ -183,7 +211,7 @@ impl<'p> Signature<'p> {
             if local.mutable || !seen.insert(id) {
                 return Err(err("mutable or duplicate formal local"));
             }
-            let shape = boundary_shape(&local.ty)?;
+            let shape = boundary_shape(&local.ty, mode)?;
             let first_wire = wire_words;
             wire_words = wire_words
                 .checked_add(shape.word_count())
@@ -198,6 +226,7 @@ impl<'p> Signature<'p> {
             });
         }
         Ok(Self {
+            mode,
             source,
             params,
             result,
@@ -223,6 +252,7 @@ pub(super) struct ParameterIngress<'p> {
 
 #[derive(Debug)]
 pub(super) struct CopyCallFrame<'p> {
+    mode: ShapeMode,
     source: &'p Function,
     layout: FrameLayout,
     locals: Vec<(WordBank, CopyShape<'p>)>,
@@ -246,7 +276,7 @@ impl<'p> CopyCallFrame<'p> {
         let mut next = 0;
         let mut locals = Vec::new();
         for local in &signature.source.locals {
-            let shape = CopyShape::new(&local.ty)?;
+            let shape = signature.mode.shape(&local.ty)?;
             locals.push((WordBank::reserve(&mut next, shape.word_count())?, shape));
         }
         let scratch = WordBank::reserve(&mut next, scratch_words)?;
@@ -313,6 +343,7 @@ impl<'p> CopyCallFrame<'p> {
             });
         }
         Ok(Self {
+            mode: signature.mode,
             source: signature.source,
             layout,
             locals,
@@ -573,7 +604,10 @@ fn build_site<'p>(
     else {
         return Err(err("not original call site"));
     };
-    if function != &h.source.name
+    if c.mode != h.mode
+        || cf.mode != c.mode
+        || hf.mode != h.mode
+        || function != &h.source.name
         || args.len() != h.params.len()
         || cf.local_shape(*dest)?.ty() != &h.source.ret
     {
@@ -584,7 +618,7 @@ fn build_site<'p>(
         if &actual.ty != formal.shape.ty() {
             return Err(err("actual/formal nominal type differs"));
         }
-        let shape = boundary_shape(&actual.ty)?;
+        let shape = boundary_shape(&actual.ty, h.mode)?;
         if shape.lanes() != formal.shape.lanes() {
             return Err(err("actual/formal lane shape differs"));
         }
@@ -695,6 +729,14 @@ struct Catalog<'p> {
 }
 #[cfg(any(test, feature = "own-o0-experimental"))]
 fn catalog<'p>(program: &'p Program, scratch: &[usize]) -> Result<Catalog<'p>, String> {
+    catalog_mode(program, scratch, ShapeMode::Original)
+}
+#[cfg(any(test, feature = "own-o0-experimental"))]
+fn catalog_mode<'p>(
+    program: &'p Program,
+    scratch: &[usize],
+    mode: ShapeMode,
+) -> Result<Catalog<'p>, String> {
     let functions = &program.functions;
     if functions.is_empty() || functions.len() > MAX_FUNCTIONS || scratch.len() != functions.len() {
         return Err(err("source closure count or scratch-plan mismatch"));
@@ -705,7 +747,11 @@ fn catalog<'p>(program: &'p Program, scratch: &[usize]) -> Result<Catalog<'p>, S
         if ids.insert(function.name.as_str(), id).is_some() {
             return Err(err("duplicate exact source function identity"));
         }
-        signatures.push(Signature::new(function)?);
+        signatures.push(match mode {
+            ShapeMode::Original => Signature::new(function)?,
+            #[cfg(all(test, feature = "own-o0-nominal-abi-catalog"))]
+            ShapeMode::Nominal => Signature::derive_mode(function, false, mode)?,
+        });
     }
     let entry = *ids.get("main").ok_or_else(|| err("missing unique entry"))?;
     let mut max_wire = vec![0; functions.len()];
@@ -1436,3 +1482,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(all(test, feature = "own-o0-nominal-abi-catalog"))]
+#[path = "nominal_abi_catalog.rs"]
+mod nominal_abi_catalog;
