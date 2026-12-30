@@ -7,6 +7,7 @@ pub(crate) trait MachineView<'g> {
     fn graph(&self) -> &rable_logic::PreparedComposedTextGraph<'g>;
     fn frames(&self) -> &[TextMachineFrame];
     fn entry(&self) -> u16;
+    #[cfg(any(test, feature = "legacy-cranelift"))]
     fn capacity_limit(&self) -> u64;
     fn max_growth_responses(&self) -> usize;
     fn event_bound(&self) -> usize;
@@ -27,6 +28,7 @@ macro_rules! common_view {
         fn entry(&self) -> u16 {
             self.entry()
         }
+        #[cfg(any(test, feature = "legacy-cranelift"))]
         fn capacity_limit(&self) -> u64 {
             self.capacity_limit()
         }
