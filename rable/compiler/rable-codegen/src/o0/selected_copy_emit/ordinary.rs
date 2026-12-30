@@ -1078,8 +1078,15 @@ fn original_ordinary_stack32_full_hidden_packet_exact_bytes_and_roots_no_launch(
         .replace("[u64;15]", "[u64;16]")
         .replace("b[14]", "b[15]")
         .replace("13,17];", "13,17,1];");
-    let wide = proof(&too_wide);
-    assert!(OrdinaryStackEmission::new(&wide).is_err());
+    // The existing source ABI rejects the 33rd word even before a verified
+    // stack emitter can be formed; retain that stronger original refusal.
+    let parsed = rable_syntax::parse(&too_wide).unwrap();
+    let errors = rable_mir::lower(&parsed).unwrap_err();
+    assert!(
+        errors
+            .iter()
+            .any(|d| d.message.contains("exceeds 32 flattened ABI words"))
+    );
 
     // The existing selected Fold/Stream stack primitive still refuses the
     // original 32-word frame/site before writing any instruction. Merely
