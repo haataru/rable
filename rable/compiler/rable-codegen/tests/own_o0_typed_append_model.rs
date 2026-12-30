@@ -7,7 +7,8 @@
 // Normal library dependency. Vary actual payload, helper and source status
 // rather than requiring any fixed original fixture identity.
 use rable_codegen::{
-    OwnO0Error, OwnO0TypedAppendOutcome, validate_experimental_own_typed_append_model,
+    OwnO0Error, OwnO0TypedAppendOutcome, OwnO0TypedAppendRuntimeCorrespondence,
+    validate_experimental_own_typed_append_model,
 };
 use rable_logic::{
     VerifiedSequenceModule, prepare_composed_text_append_layout, prepare_composed_text_graph,
@@ -70,6 +71,20 @@ fn normal_library_models_distinct_append_proofs_growth_denial_and_short_historie
         let layout = prepare_composed_text_append_layout(&graph).unwrap();
         let report = validate_experimental_own_typed_append_model(&layout).unwrap();
         report.check_binding(&layout).unwrap();
+        assert_eq!(
+            report.runtime_correspondence(),
+            OwnO0TypedAppendRuntimeCorrespondence {
+                functions: 11,
+                relative_text: 179,
+                absolute_text: 16,
+                signed_absolute_text: 48,
+                state_bytes: 520,
+                table_bytes: 63,
+                linked_rodata_bytes: 63,
+                alignment_padding_bytes: 0,
+                original_unwind_references: 11,
+            }
+        );
         assert_eq!(report.history_counts(), (8, 7));
         assert_eq!(report.modeled_normal_status(), 58);
         assert_eq!(report.checked_statuses(), &BTreeSet::from([15, 16, 17, 58]));

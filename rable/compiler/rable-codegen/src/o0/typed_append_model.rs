@@ -1,15 +1,16 @@
 //! Opt-in finite TextAppend linked model, with the original sealed Append
 //! proof, exactly checked caller/startup/exports and original independent
 //! source/byte/proof/decoded history comparison. The compiler-owned
-//! bulk+UTF8 runtime object is retained across this comparison, but its
-//! object-to-image relocation/data correspondence is not yet independently
-//! bound. No immutable artifact, publication, native execution or fallback.
+//! bulk+UTF8 runtime is bound to the same retained image before and after the
+//! histories, including all exported text relocations, UTF8 tables and STATE.
+//! No immutable artifact, publication, native execution or fallback.
 use super::{
     experimental::OwnO0Error,
     typed_resource_abi::{TypedProfile, TypedResourceAbi},
     typed_text_actual_validate::descriptor,
     typed_text_loan_emit::Kind,
     typed_text_loan_reloc::Candidate,
+    typed_text_runtime_binding::bind_append_runtime,
     typed_vector_retained::{FUEL, Retained},
 };
 use crate::composed_text_model::{
@@ -22,6 +23,9 @@ use rable_semantics::{
     model_closed_text_append_elf,
 };
 use std::collections::BTreeSet;
+
+// Data-only counts, not a proof or a capability to admit either runtime.
+pub use super::typed_text_runtime_binding::OwnO0TypedTextRuntimeCorrespondence as OwnO0TypedAppendRuntimeCorrespondence;
 
 fn err(reason: &str) -> String {
     format!("own O0 generic TextAppend model report: {reason}")
@@ -55,13 +59,14 @@ impl OwnO0TypedAppendHistory {
 }
 
 /// Data-only, proof-bound finite Append model report. No path, retained image,
-/// artifact/execution token. Compiler-owned bulk+UTF8 runtime provenance
-/// and caller/startup/RX envelope only: independent runtime relocation,
-/// initializer and read-only data correspondence are not established.
+/// artifact/execution token. Correspondence covers original exported runtime
+/// text, relocations, STATE and readonly tables, not Rust runtime semantics
+/// or linker rewriting of unwind records.
 #[derive(Debug)]
 pub struct OwnO0TypedAppendModelReport<'p> {
     proof: &'p PreparedComposedTextAppendLayout<'p>,
     growth_bound: usize,
+    runtime: OwnO0TypedAppendRuntimeCorrespondence,
     histories: Vec<OwnO0TypedAppendHistory>,
     statuses: BTreeSet<u8>,
     normal_status: u8,
@@ -93,6 +98,10 @@ impl OwnO0TypedAppendModelReport<'_> {
         (full, self.histories.len() - full)
     }
 
+    pub fn runtime_correspondence(&self) -> OwnO0TypedAppendRuntimeCorrespondence {
+        self.runtime
+    }
+
     pub fn checked_statuses(&self) -> &BTreeSet<u8> {
         &self.statuses
     }
@@ -105,6 +114,7 @@ impl OwnO0TypedAppendModelReport<'_> {
 fn collect_model_report<'p>(
     proof: &'p PreparedComposedTextAppendLayout<'p>,
     desc: &TextTypedAppendFixturePlan,
+    runtime: OwnO0TypedAppendRuntimeCorrespondence,
     mut observe: impl FnMut(&[A]) -> Result<TextTypedAppendDecodedObservation, String>,
 ) -> Result<OwnO0TypedAppendModelReport<'p>, OwnO0Error> {
     let growth_bound = proof.max_growth_responses();
@@ -162,6 +172,7 @@ fn collect_model_report<'p>(
     let report = OwnO0TypedAppendModelReport {
         proof,
         growth_bound,
+        runtime,
         histories,
         statuses,
         normal_status: facts.normal,
@@ -192,9 +203,8 @@ fn collect_model_report<'p>(
 /// original K<=3 and 64 byte bound, source/owner/effect proofs (whole-owner loans excluded),
 /// independent source/byte/proof/decoded histories. No fixed source equality,
 /// alternate runtime producer, path, artifact or execution token. The
-/// compiler-owned runtime uses UTF8 and bulk together, not the previously
-/// independently bound Text-only runtime; its exact linked relocation/data
-/// correspondence remains an explicit missing component.
+/// compiler-owned runtime uses the separately measured UTF8+bulk catalog,
+/// not the plain Text or File runtime. The image is not published.
 pub fn validate_experimental_own_typed_append_model<'p>(
     proof: &'p PreparedComposedTextAppendLayout<'p>,
 ) -> Result<OwnO0TypedAppendModelReport<'p>, OwnO0Error> {
@@ -227,7 +237,9 @@ pub fn validate_experimental_own_typed_append_model<'p>(
     let desc = descriptor(&candidate).map_err(OwnO0Error::BindingRejected)?;
     // Source descriptor and all stored Append call sites are checked by the
     // unchanged original independent comparator, not by a fixture whitelist.
-    let report = collect_model_report(proof, &desc, |schedule| {
+    let runtime_facts =
+        bind_append_runtime(&runtime, &retained.bytes).map_err(OwnO0Error::BindingRejected)?;
+    let report = collect_model_report(proof, &desc, runtime_facts, |schedule| {
         retained.check()?;
         let actual = model_closed_text_append_elf(&retained.bytes, FUEL, &desc, schedule);
         retained.check()?;
@@ -240,6 +252,13 @@ pub fn validate_experimental_own_typed_append_model<'p>(
     candidate
         .bind_append_report_image(&retained.bytes)
         .map_err(OwnO0Error::BindingRejected)?;
+    if bind_append_runtime(&runtime, &retained.bytes).map_err(OwnO0Error::BindingRejected)?
+        != report.runtime
+    {
+        return Err(OwnO0Error::BindingRejected(err(
+            "retained Append runtime correspondence changed",
+        )));
+    }
     Ok(report)
 }
 
@@ -289,19 +308,20 @@ mod tests {
             held.check()?;
             actual
         };
-        let report = collect_model_report(&proof, &desc, observe).unwrap();
+        let runtime_facts = bind_append_runtime(&runtime, &held.bytes).unwrap();
+        let report = collect_model_report(&proof, &desc, runtime_facts, observe).unwrap();
         assert_eq!(report.history_counts(), (8, 7));
         assert_eq!(report.modeled_normal_status(), normal);
         let mut bad = desc.clone();
         bad.append_sites[0].role.src_local = bad.append_sites[0].role.dst_local;
-        assert!(collect_model_report(&proof, &bad, observe).is_err());
+        assert!(collect_model_report(&proof, &bad, runtime_facts, observe).is_err());
         let mut wrong = observe(&full).unwrap();
         let event = &mut wrong.appends[0];
         let id = event.source.id;
         event.after.iter_mut().find(|h| h.id == id).unwrap().bytes[0] ^= 1;
         assert_eq!(wrong.text.elf.exit, normal);
         assert!(
-            collect_model_report(&proof, &desc, |s| if s == full {
+            collect_model_report(&proof, &desc, runtime_facts, |s| if s == full {
                 Ok(wrong.clone())
             } else {
                 observe(s)
