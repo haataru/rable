@@ -3,6 +3,7 @@
 use super::{
     copy_emit::{CopyEmission, FillKind, RegionWitness, StageSite},
     copy_lower::ProjectionStep,
+    copy_nominal_words::flatten,
     width_lower::GuardSite,
     width_validate::expected_guard,
     word_width::WordKind,
@@ -562,40 +563,6 @@ fn witness(
         },
         sites,
     ))
-}
-fn flatten(v: &Value, t: &Ty, out: &mut Vec<u64>) -> Result<(), String> {
-    let bits = match (v, t) {
-        (
-            Value::Record { name, fields },
-            Ty::Record {
-                name: n,
-                fields: ts,
-            },
-        ) if name == n && fields.len() == ts.len() => {
-            for (v, (_, t)) in fields.iter().zip(ts) {
-                flatten(v, t, out)?;
-            }
-            return Ok(());
-        }
-        (Value::Array(v), Ty::Array(t, n)) if v.len() == *n => {
-            for v in v {
-                flatten(v, t, out)?;
-            }
-            return Ok(());
-        }
-        (Value::I8(v), Ty::I8) => *v as u64,
-        (Value::I16(v), Ty::I16) => *v as u64,
-        (Value::I32(v), Ty::I32) => *v as u64,
-        (Value::I64(v), Ty::I64) => *v as u64,
-        (Value::U8(v), Ty::U8) => u64::from(*v),
-        (Value::U16(v), Ty::U16) => u64::from(*v),
-        (Value::U32(v), Ty::U32) => u64::from(*v),
-        (Value::U64(v), Ty::U64) => *v,
-        (Value::Bool(v), Ty::Bool) => u64::from(*v),
-        _ => return Err("Copy original value nominal type differs".into()),
-    };
-    out.push(bits);
-    Ok(())
 }
 fn flatten_frame(f: &Function, values: &[Option<Value>]) -> Result<Vec<Option<u64>>, String> {
     if values.len() != f.locals.len() {

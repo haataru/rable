@@ -10,40 +10,10 @@ fn err(s: &str) -> String {
     format!("private selected Copy callback: {s}")
 }
 pub(super) fn flat(ty: &Ty, v: &Value) -> R<Vec<u64>> {
-    let one = match (ty, v) {
-        (Ty::U8, Value::U8(v)) => u64::from(*v),
-        (Ty::U16, Value::U16(v)) => u64::from(*v),
-        (Ty::U32, Value::U32(v)) => u64::from(*v),
-        (Ty::U64, Value::U64(v)) => *v,
-        (Ty::I8, Value::I8(v)) => *v as u64,
-        (Ty::I16, Value::I16(v)) => *v as u64,
-        (Ty::I32, Value::I32(v)) => *v as u64,
-        (Ty::I64, Value::I64(v)) => *v as u64,
-        (Ty::Bool, Value::Bool(v)) => u64::from(*v),
-        (Ty::Array(t, n), Value::Array(vs)) if *n == vs.len() => {
-            return vs
-                .iter()
-                .map(|v| flat(t, v))
-                .collect::<R<Vec<_>>>()
-                .map(|v| v.concat());
-        }
-        (
-            Ty::Record { name, fields },
-            Value::Record {
-                name: vn,
-                fields: values,
-            },
-        ) if name == vn && fields.len() == values.len() => {
-            return fields
-                .iter()
-                .zip(values)
-                .map(|((_, t), v)| flat(t, v))
-                .collect::<R<Vec<_>>>()
-                .map(|v| v.concat());
-        }
-        _ => return Err(err("source value not exact nominal Copy type")),
-    };
-    Ok(vec![one])
+    let mut out = vec![];
+    super::copy_nominal_words::flatten(v, ty, &mut out)
+        .map_err(|_| err("source value not exact nominal Copy type"))?;
+    Ok(out)
 }
 pub(super) fn words(t: &Ty) -> R<usize> {
     let n = match t {
