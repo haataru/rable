@@ -1000,7 +1000,7 @@ pub(super) fn compare_short(
         graph
             .blocks()
             .get(site.block)
-            .and_then(|b| b.instructions.get(site.op)),
+            .and_then(|b| site.op.and_then(|op| b.instructions.get(op))),
         Some(rable_logic::ByteSequenceInstruction::Reserve { .. })
     ));
     match observe(schedule) {
