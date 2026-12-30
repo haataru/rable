@@ -262,12 +262,22 @@ mod typed_scoped_descriptor;
 pub(super) mod typed_scoped_model;
 #[cfg(all(test, feature = "own-o0-typed-mutation-model"))]
 mod typed_tail_runtime_metadata;
-#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(
+    any(test, feature = "own-o0-typed-text-model"),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
 mod typed_text_actual_validate;
 #[cfg(any(test, feature = "own-o0-effects-experimental"))]
 mod typed_text_loan_emit;
 #[cfg(any(test, feature = "own-o0-effects-experimental"))]
 mod typed_text_loan_reloc;
+#[cfg(feature = "own-o0-typed-text-model")]
+pub(super) mod typed_text_model;
+#[cfg(feature = "own-o0-typed-text-model")]
+pub(super) mod typed_text_runtime_binding;
+#[cfg(all(test, feature = "own-o0-typed-text-model"))]
+mod typed_text_runtime_metadata;
 #[cfg(any(test, feature = "own-o0-effects-experimental"))]
 mod typed_vector_emit;
 #[cfg(feature = "own-o0-typed-vector-model")]

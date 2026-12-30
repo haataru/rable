@@ -448,11 +448,19 @@ impl<'a, 'g> Candidate<'a, 'g> {
     pub(super) fn kind(&self) -> Kind {
         self.view.kind
     }
-    #[cfg(any(test, feature = "own-o0-scoped-loan-model"))]
+    #[cfg(any(
+        test,
+        feature = "own-o0-scoped-loan-model",
+        feature = "own-o0-typed-text-model"
+    ))]
     pub(super) fn frames(&self) -> &[FrameCatalog] {
         &self.view.frames
     }
-    #[cfg(any(test, feature = "own-o0-scoped-loan-model"))]
+    #[cfg(any(
+        test,
+        feature = "own-o0-scoped-loan-model",
+        feature = "own-o0-typed-text-model"
+    ))]
     pub(super) fn shapes(&self) -> &[TypedGraphShape] {
         &self.view.shapes
     }
@@ -481,7 +489,11 @@ impl<'a, 'g> Candidate<'a, 'g> {
     }
     /// Existing fixed runtime provider; no authentication of arbitrary bytes
     /// merely by format check, actual linker must retain compiler output.
-    #[cfg(any(test, feature = "own-o0-scoped-loan-model"))]
+    #[cfg(any(
+        test,
+        feature = "own-o0-scoped-loan-model",
+        feature = "own-o0-typed-text-model"
+    ))]
     pub(super) fn validate_fixed_runtime(&self, runtime: &[u8]) -> R<()> {
         self.check(self.abi())?;
         let mut exports = crate::buffer_link::FUNCTIONS
@@ -503,7 +515,11 @@ impl<'a, 'g> Candidate<'a, 'g> {
     /// relocation fields must match and every E8 resolves to its exact
     /// source helper or fixed known runtime. An independent model is still
     /// required; this method never creates an ELF or executes anything.
-    #[cfg(any(test, feature = "own-o0-scoped-loan-model"))]
+    #[cfg(any(
+        test,
+        feature = "own-o0-scoped-loan-model",
+        feature = "own-o0-typed-text-model"
+    ))]
     pub(super) fn bind_linked_image(&self, image: &[u8]) -> R<()> {
         self.check(self.abi())?;
         use object_reader::{
@@ -581,6 +597,76 @@ impl<'a, 'g> Candidate<'a, 'g> {
             if expected != actual {
                 return Err(err("linked original function bytes/targets differ"));
             }
+        }
+        Ok(())
+    }
+    /// Report-only Text profile: original caller bytes/E8 relocations and
+    /// exact mapped RX symbol extents, including the startup and all fixed
+    /// runtime exports. The independent Text-only runtime binder is called
+    /// separately for object relocation and STATE/readonly correspondence.
+    #[cfg(feature = "own-o0-typed-text-model")]
+    pub(super) fn bind_text_report_image(&self, image: &[u8]) -> R<()> {
+        use super::fixed_runtime_image::{bind_startup, loads, mapped};
+        use object_reader::{
+            Object, ObjectSection, ObjectSymbol, SectionKind, SymbolKind, read::elf::ElfFile64,
+        };
+        if self.kind() != Kind::Text {
+            return Err(err("not the exact Text-only report profile"));
+        }
+        self.bind_linked_image(image)?;
+        bind_startup(image)?;
+        let load = loads(image)?;
+        let file =
+            ElfFile64::<object_reader::Endianness>::parse(image).map_err(|why| why.to_string())?;
+        let mut names = BTreeMap::new();
+        names.insert("_start", true);
+        for (&id, name) in &self.view.names {
+            if names.insert(name.as_str(), id == self.view.entry).is_some() {
+                return Err(err("duplicate exact source function identity"));
+            }
+        }
+        for (name, _) in crate::buffer_link::FUNCTIONS {
+            if names.insert(name, true).is_some() {
+                return Err(err("duplicate exact runtime export identity"));
+            }
+        }
+        if names.insert(TYPED_UTF8_NAME, true).is_some() {
+            return Err(err("duplicate exact UTF8 export identity"));
+        }
+        let mut extents = Vec::new();
+        for (name, global) in names {
+            let mut found = file.symbols().filter(|s| s.name() == Ok(name));
+            let s = found.next().ok_or_else(|| err("report symbol absent"))?;
+            if found.next().is_some()
+                || !s.is_definition()
+                || s.is_global() != global
+                || s.is_weak()
+                || s.kind() != SymbolKind::Text
+                || s.size() == 0
+            {
+                return Err(err("report symbol identity differs"));
+            }
+            let section = file
+                .section_by_index(
+                    s.section_index()
+                        .ok_or_else(|| err("report section absent"))?,
+                )
+                .map_err(|why| why.to_string())?;
+            let body = section
+                .data_range(s.address(), s.size())
+                .map_err(|why| why.to_string())?
+                .ok_or_else(|| err("report body absent"))?;
+            let end = s
+                .address()
+                .checked_add(s.size())
+                .ok_or_else(|| err("report extent overflow"))?;
+            if section.kind() != SectionKind::Text
+                || mapped(image, &load, s.address(), s.size(), 5)? != body
+                || extents.iter().any(|&(a, b)| a < end && s.address() < b)
+            {
+                return Err(err("report original RX mapping or disjoint extent differs"));
+            }
+            extents.push((s.address(), end));
         }
         Ok(())
     }

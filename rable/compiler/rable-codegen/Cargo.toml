@@ -20,6 +20,7 @@ own-o0-scoped-loan-model = ["own-o0-typed-vector-model"]
 own-o0-typed-mutation-model = ["own-o0-typed-vector-model"]
 own-o0-typed-heap-map-model = ["own-o0-effects-experimental"]
 own-o0-typed-heap-set-model = ["own-o0-effects-experimental"]
+own-o0-typed-text-model = ["own-o0-typed-vector-model"]
 
 [dependencies]
 rable-mir = { path = "../rable-mir" }

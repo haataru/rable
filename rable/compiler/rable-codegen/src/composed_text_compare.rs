@@ -26,7 +26,7 @@ type Result<T> = std::result::Result<T, String>;
 /// Deliberately narrow supported source catalog, including stored dormant
 /// declarations. The current independent native comparator does not encode
 /// nominal records, arbitrary scalar owners, loans or Unit calls.
-pub(super) fn check_scope(module: &seq::SequenceModule) -> Result<()> {
+pub(crate) fn check_scope(module: &seq::SequenceModule) -> Result<()> {
     if module
         .shapes
         .iter()
@@ -163,13 +163,13 @@ fn proof_history(source: &ModuleReport) -> Result<SequenceModuleObservation> {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct Complete {
-    pub(super) status: u8,
-    pub(super) consumed: usize,
-    pub(super) steps: Vec<ComposedByteStep>,
-    pub(super) proof: SequenceModuleObservation,
+pub(crate) struct Complete {
+    pub(crate) status: u8,
+    pub(crate) consumed: usize,
+    pub(crate) steps: Vec<ComposedByteStep>,
+    pub(crate) proof: SequenceModuleObservation,
 }
-pub(super) enum History {
+pub(crate) enum History {
     Complete(Complete),
     Exhausted {
         site: SequenceModuleSite,
@@ -177,7 +177,7 @@ pub(super) enum History {
     },
 }
 #[cfg(test)]
-pub(super) fn reference_history(
+pub(crate) fn reference_history(
     plan: &PreparedComposedTextMachineLayout<'_>,
     s: &[A],
 ) -> Result<Option<Complete>> {
@@ -186,7 +186,7 @@ pub(super) fn reference_history(
         History::Exhausted { .. } => None,
     })
 }
-pub(super) fn history(plan: &dyn super::MachineView<'_>, s: &[A]) -> Result<History> {
+pub(crate) fn history(plan: &dyn super::MachineView<'_>, s: &[A]) -> Result<History> {
     if s.len() > plan.max_growth_responses() || plan.max_growth_responses() > 3 {
         return Err("text reference history outside bound".into());
     }
@@ -286,12 +286,12 @@ pub(super) fn history(plan: &dyn super::MachineView<'_>, s: &[A]) -> Result<Hist
 
 /// A summary, deliberately without execution or publication authority.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) struct MatchedHistories {
-    pub(super) normal: u8,
-    pub(super) count: usize,
-    pub(super) growth: usize,
-    pub(super) short_complete: usize,
-    pub(super) short_exhausted: usize,
+pub(crate) struct MatchedHistories {
+    pub(crate) normal: u8,
+    pub(crate) count: usize,
+    pub(crate) growth: usize,
+    pub(crate) short_complete: usize,
+    pub(crate) short_exhausted: usize,
 }
 
 fn compare_history(
@@ -336,7 +336,7 @@ fn compare_history(
 
 /// Complete finite model correspondence of a closed text graph. The caller
 /// must bind the descriptor and observer to the actual retained image.
-pub(super) fn compare_all(
+pub(crate) fn compare_all(
     plan: &PreparedComposedTextMachineLayout<'_>,
     descriptor: &TextTypedFixturePlan,
     mut observe: impl FnMut(&[A]) -> Result<TextTypedObservation>,
@@ -420,7 +420,8 @@ pub(super) fn compare_all(
 // Separate append gate. Source/byte proof conversion uses exact append
 // transitions, while the independent decoder observes the actual linked
 // bulk call, both owner roles, allocation and prefix/suffix accesses.
-pub(super) fn check_append_descriptor(
+#[cfg(any(test, feature = "legacy-cranelift"))]
+pub(crate) fn check_append_descriptor(
     plan: &rable_logic::PreparedComposedTextAppendLayout<'_>,
     desc: &rable_semantics::TextTypedAppendFixturePlan,
 ) -> Result<()> {
@@ -450,6 +451,7 @@ pub(super) fn check_append_descriptor(
     }
     Ok(())
 }
+#[cfg(any(test, feature = "legacy-cranelift"))]
 fn compare_append_history(
     plan: &rable_logic::PreparedComposedTextAppendLayout<'_>,
     desc: &rable_semantics::TextTypedAppendFixturePlan,
@@ -490,7 +492,8 @@ fn compare_append_history(
     )?;
     Ok(History::Complete(fact))
 }
-pub(super) fn compare_all_append(
+#[cfg(any(test, feature = "legacy-cranelift"))]
+pub(crate) fn compare_all_append(
     plan: &rable_logic::PreparedComposedTextAppendLayout<'_>,
     desc: &rable_semantics::TextTypedAppendFixturePlan,
     mut observe: impl FnMut(&[A]) -> Result<rable_semantics::TextTypedAppendDecodedObservation>,

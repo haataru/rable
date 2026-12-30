@@ -180,6 +180,21 @@ pub use o0::typed_scoped_model::{
     validate_experimental_own_scoped_loan_model,
 };
 #[cfg(all(
+    feature = "own-o0-typed-text-model",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::typed_text_model::{
+    OwnO0TypedTextHistory, OwnO0TypedTextModelReport, OwnO0TypedTextOutcome,
+    validate_experimental_own_typed_text_model,
+};
+#[cfg(all(
+    feature = "own-o0-typed-text-model",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::typed_text_runtime_binding::OwnO0TypedTextRuntimeCorrespondence;
+#[cfg(all(
     feature = "own-o0-typed-vector-model",
     target_os = "linux",
     target_arch = "x86_64"
@@ -1550,6 +1565,16 @@ pub use closed_resource_graph_common::{
     validate_experimental_own_byte_resource_model,
 };
 
+#[cfg(all(
+    any(
+        test,
+        feature = "legacy-cranelift",
+        feature = "own-o0-typed-text-model"
+    ),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+mod composed_text_model;
 #[cfg(all(
     any(
         test,
