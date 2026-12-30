@@ -452,13 +452,7 @@ impl<'p> Prepared<'p> {
         if frames.len() != ranges.len() {
             return Err(err("incomplete exact linked helper ranges"));
         }
-        if observed
-            .roots
-            .iter()
-            .any(|r| (r.role == fc::RootRole::Step) != r.chunk.is_some())
-        {
-            return Err(err("retained source root chunk identity differs"));
-        }
+        check_root_chronology(observed)?;
         let activities = observed
             .roots
             .iter()
@@ -470,6 +464,19 @@ impl<'p> Prepared<'p> {
             activities,
         })
     }
+}
+fn check_root_chronology(observed: &SourceObservation<'_, '_>) -> R<()> {
+    if observed
+        .roots
+        .iter()
+        .enumerate()
+        .any(|(i, r)| r.ordinal != i || (r.role == fc::RootRole::Step) != r.chunk.is_some())
+    {
+        return Err(err(
+            "retained source root ordinal or chunk identity differs",
+        ));
+    }
+    Ok(())
 }
 fn frame_plan(
     original: &fc::Graph<'_>,
@@ -1479,8 +1486,13 @@ mod tests {
         let data = [0xff; 17];
         let reads = [ReadResponse::Data(&data), ReadResponse::Eof];
         let writes = [WriteReply::Error];
-        let source = p.source_activity(schedule(&reads), &writes).unwrap();
+        let mut source = p.source_activity(schedule(&reads), &writes).unwrap();
         assert_eq!(source.roots.len(), 5);
+        check_root_chronology(&source).unwrap();
+        source.roots[1].ordinal = 0;
+        assert!(check_root_chronology(&source).is_err());
+        source.roots[1].ordinal = 1;
+        check_root_chronology(&source).unwrap();
         // Diagnostic raw ranges only, not a purported linked image or a
         // machine observation. The actual linker must bind symbol addresses.
         let mut frames = BTreeMap::new();

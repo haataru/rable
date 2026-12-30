@@ -96,6 +96,7 @@ pub(super) struct Call<'a> {
     pub(super) source_index: usize,
     pub(super) source: &'a Function,
     pub(super) arguments: Vec<(Arg, Transport)>,
+    #[cfg(test)]
     pub(super) result: Option<Region>,
     #[cfg(test)]
     result_kinds: Vec<WordKind>,
@@ -403,6 +404,7 @@ fn plan<'a>(evidence: Evidence<'a>) -> R<FoldAbi<'a>> {
             source_index,
             source: f,
             arguments,
+            #[cfg(test)]
             result,
             #[cfg(test)]
             result_kinds: match role {
