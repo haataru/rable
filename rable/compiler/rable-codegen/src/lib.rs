@@ -63,12 +63,6 @@ pub use o0::experimental_object::{
     OwnO0ObjectArtifact, OwnO0ObjectRoute, compile_experimental_own_o0_object,
 };
 #[cfg(all(
-    feature = "own-o0-resource-model",
-    target_os = "linux",
-    target_arch = "x86_64"
-))]
-pub use o0::experimental_publish::publish_experimental_own_byte_resource_linked;
-#[cfg(all(
     feature = "own-o0-typed-heap-map-model",
     target_os = "linux",
     target_arch = "x86_64"
@@ -98,6 +92,14 @@ pub use o0::experimental_publish::publish_experimental_own_typed_text_linked;
     target_arch = "x86_64"
 ))]
 pub use o0::experimental_publish::{OwnO0PublishError, publish_experimental_own_o0};
+#[cfg(all(
+    feature = "own-o0-resource-model",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::experimental_publish::{
+    build_own_resource_profile, publish_experimental_own_byte_resource_linked,
+};
 #[cfg(all(
     feature = "own-o0-effects-experimental",
     target_os = "linux",
@@ -1554,7 +1556,19 @@ mod closed_resource_fixture;
     target_os = "linux",
     target_arch = "x86_64"
 ))]
-pub use closed_resource_fixture::{ClosedResourceArtifactReport, build_closed_resource_elf};
+pub use closed_resource_fixture::build_closed_resource_elf;
+#[cfg(all(
+    any(test, feature = "legacy-cranelift", feature = "own-o0-resource-model"),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+mod closed_resource_artifact_report;
+#[cfg(all(
+    any(test, feature = "legacy-cranelift", feature = "own-o0-resource-model"),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use closed_resource_artifact_report::ClosedResourceArtifactReport;
 #[cfg(all(
     any(test, feature = "legacy-cranelift", feature = "own-o0-resource-model"),
     target_os = "linux",

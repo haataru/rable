@@ -77,6 +77,108 @@ pub fn publish_experimental_own_byte_resource_linked(
 ) -> Result<(), OwnO0PublishError> {
     publish_checked(artifact.bytes(), output, || artifact.check_binding(proof))
 }
+/// Original resource profile with an explicitly chosen own O0 producer.
+/// Preserve the original output preflight, sealed closed graph admission,
+/// complete-history report and 0500/no-clobber publication contract. The
+/// immutable artifact also replays all shorter histories, without launch.
+#[cfg(feature = "own-o0-resource-model")]
+pub fn build_own_resource_profile(
+    proof: &rable_logic::VerifiedResourceProgram,
+    output: &Path,
+) -> Result<crate::ClosedResourceArtifactReport, String> {
+    use crate::{ClosedResourceArtifactReport, OwnO0ByteResourceOutcome};
+    use rable_logic::{prepare_bounded_resource_graph, prepare_closed_resource_plan};
+    let output = profile_destination(output)?;
+    let plan = proof
+        .execution_plan()
+        .map_err(|why| format!("closed resource execution plan: {why:?}"))?;
+    let prepared = prepare_closed_resource_plan(plan)
+        .map_err(|why| format!("closed resource preparation: {why:?}"))?;
+    let graph = prepare_bounded_resource_graph(&prepared)
+        .map_err(|why| format!("closed resource graph admission: {why:?}"))?;
+    let artifact = crate::compile_experimental_own_byte_resource_linked(&graph)
+        .map_err(|why| why.to_string())?;
+    let report = artifact.report();
+    let width = graph.entry_bound().positive_reserve_sites;
+    let (full, _) = report.history_counts();
+    if width > 3 || full != 1usize << width {
+        return Err("closed resource full modeled history coverage differs".into());
+    }
+    let mut modeled_events = 0usize;
+    let mut modeled_allocation_responses = 0usize;
+    let mut modeled_retired_owners = 0usize;
+    let mut modeled_return_acceptances = 0usize;
+    let mut modeled_all_available_exit = None;
+    for history in report
+        .histories()
+        .iter()
+        .filter(|h| h.schedule().len() == width)
+    {
+        let OwnO0ByteResourceOutcome::Returned {
+            result,
+            consumed,
+            events,
+            retired,
+            accepted_owners,
+        } = history.outcome()
+        else {
+            return Err("missing complete resource history".into());
+        };
+        for (sum, add) in [
+            (&mut modeled_events, events.len()),
+            (&mut modeled_allocation_responses, *consumed),
+            (&mut modeled_retired_owners, retired.len()),
+            (&mut modeled_return_acceptances, accepted_owners.len()),
+        ] {
+            *sum = sum
+                .checked_add(add)
+                .ok_or("closed resource modeled count overflow")?;
+        }
+        if history
+            .schedule()
+            .iter()
+            .all(|a| *a == rable_semantics::ResourceFixtureAllocation::Available)
+            && modeled_all_available_exit.replace(*result).is_some()
+        {
+            return Err("duplicate all-available resource history".into());
+        }
+    }
+    let summary = ClosedResourceArtifactReport {
+        max_positive_reserve_sites: width,
+        modeled_histories: full,
+        modeled_exit_codes: report.checked_statuses().iter().copied().collect(),
+        modeled_events,
+        modeled_allocation_responses,
+        modeled_retired_owners,
+        modeled_return_acceptances,
+        modeled_all_available_exit: modeled_all_available_exit
+            .ok_or("missing complete resource history")?,
+    };
+    publish_checked_profile(artifact.bytes(), &output, || artifact.check_binding(&graph))
+        .map_err(|why| why.to_string())?;
+    Ok(summary)
+}
+
+/// Keep the resource profile's original destination checks before preparation.
+#[cfg(feature = "own-o0-resource-model")]
+fn profile_destination(output: &Path) -> Result<std::path::PathBuf, String> {
+    let name = output
+        .file_name()
+        .ok_or("closed resource output must name a file")?;
+    let parent = output
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let parent = fs::canonicalize(parent).map_err(|e| e.to_string())?;
+    let output = parent.join(name);
+    match fs::symlink_metadata(&output) {
+        Ok(_) => return Err(format!("output already exists: {}", output.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+        Err(e) => return Err(format!("cannot inspect output {}: {e}", output.display())),
+    }
+    Ok(output)
+}
+
 /// Explicit finite model-only publication for a sealed typed Map8 artifact.
 /// Recheck the same typed proof and route, caller/runtime correspondence,
 /// complete/short/missing-response histories and independent image readback
@@ -199,6 +301,98 @@ fn publish_checked(
     check_binding().map_err(BindingRejected)?;
     // No fallible operation follows successful publication. Dropping the
     // private temporary directory only removes its own name for the inode.
+    fs::hard_link(&path, output)
+        .map_err(|why| OutputRejected(format!("cannot publish {}: {why}", output.display())))?;
+    Ok(())
+}
+
+// Profile-only private publication. A specific sealed wrapper supplies the
+// exact immutable bytes and binding check; no caller mode or bytes API.
+// This keeps the original fixed 0500 publication policy independent of umask.
+#[cfg(feature = "own-o0-resource-model")]
+fn publish_checked_profile(
+    bytes: &[u8],
+    output: &Path,
+    check_binding: impl Fn() -> Result<(), OwnO0Error>,
+) -> Result<(), OwnO0PublishError> {
+    use OwnO0PublishError::{BindingRejected, OutputRejected};
+    use std::os::unix::fs::{FileExt, PermissionsExt};
+    check_binding().map_err(BindingRejected)?;
+    let parent = output
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let temporary = tempfile::Builder::new()
+        .prefix(".rable-own-o0-profile-")
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in(parent)
+        .map_err(|why| OutputRejected(why.to_string()))?;
+    let path = temporary.path().join("program");
+    let directory =
+        fs::File::open(temporary.path()).map_err(|why| OutputRejected(why.to_string()))?;
+    let mut file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)
+        .map_err(|why| OutputRejected(why.to_string()))?;
+    file.write_all(bytes)
+        .and_then(|_| file.flush())
+        .map_err(|why| OutputRejected(why.to_string()))?;
+    file.set_permissions(fs::Permissions::from_mode(0o400))
+        .map_err(|why| OutputRejected(why.to_string()))?;
+    let check = |mode: u32| -> Result<(), OwnO0PublishError> {
+        let check_identity = || -> Result<(), OwnO0PublishError> {
+            let held = file
+                .metadata()
+                .map_err(|why| OutputRejected(why.to_string()))?;
+            let named =
+                fs::symlink_metadata(&path).map_err(|why| OutputRejected(why.to_string()))?;
+            let held_dir = directory
+                .metadata()
+                .map_err(|why| OutputRejected(why.to_string()))?;
+            let named_dir = fs::symlink_metadata(temporary.path())
+                .map_err(|why| OutputRejected(why.to_string()))?;
+            if !held.is_file()
+                || !named.is_file()
+                || held.dev() != named.dev()
+                || held.ino() != named.ino()
+                || held.nlink() != 1
+                || named.nlink() != 1
+                || held.len() != bytes.len() as u64
+                || named.len() != held.len()
+                || held.mode() & 0o7777 != mode
+                || named.mode() != held.mode()
+                || !held_dir.is_dir()
+                || !named_dir.is_dir()
+                || held_dir.dev() != named_dir.dev()
+                || held_dir.ino() != named_dir.ino()
+                || held_dir.mode() & 0o7777 != 0o700
+                || named_dir.mode() != held_dir.mode()
+            {
+                return Err(OutputRejected(
+                    "retained profile image extent, identity or mode differs".into(),
+                ));
+            }
+            Ok(())
+        };
+        check_identity()?;
+        let mut readback = vec![0; bytes.len()];
+        file.read_exact_at(&mut readback, 0)
+            .map_err(|why| OutputRejected(why.to_string()))?;
+        if readback.as_slice() != bytes {
+            return Err(OutputRejected("retained profile image bytes differ".into()));
+        }
+        check_identity()
+    };
+    check(0o400)?;
+    // Rebind all exact histories on this same sealed image before publication.
+    check_binding().map_err(BindingRejected)?;
+    check(0o400)?;
+    file.set_permissions(fs::Permissions::from_mode(0o500))
+        .map_err(|why| OutputRejected(why.to_string()))?;
+    check(0o500)?;
     fs::hard_link(&path, output)
         .map_err(|why| OutputRejected(format!("cannot publish {}: {why}", output.display())))?;
     Ok(())

@@ -265,6 +265,7 @@ With own-o0-typed-mutation-experimental: typed-mutation (bounded composed mixed 
 ))]
 pub(super) const BYTE_RESOURCE_HELP: &str = "
 With own-o0-resource-experimental: byte-resource (bounded closed Vec<u8> resource graph, finite model-only publication; own output mode 0755 subject to umask, not legacy mode parity; no native readiness, execution or fallback).
+Original resource profile: rable build FILE.rb --backend own-o0 --profile resource -o OUTPUT (same bounded resource proof and model-only report, exact mode 0500; no --o0-route, no fallback).
 ";
 
 #[cfg(all(

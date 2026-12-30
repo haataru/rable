@@ -84,23 +84,32 @@ pub(super) fn build(path: &Path, output: &Path) -> Result<u8, String> {
     #[cfg(feature = "legacy-cranelift")]
     {
         let report = rable_codegen::build_closed_resource_elf(&proof, output)?;
-        println!(
-            "built {}: resource profile; {} modeled allocation histories (maximum {} positive reserve sites), modeled exit statuses {:?}; modeled all-available exit {}",
-            output.display(),
-            report.modeled_histories,
-            report.max_positive_reserve_sites,
-            report.modeled_exit_codes,
-            report.modeled_all_available_exit
-        );
-        println!(
-            "{} modeled events, {} allocation responses, {} retired owners, {} accepted owner returns. Bounded closed byte-owner validation only; no generated process during compilation; not a physical heap trace.",
-            report.modeled_events,
-            report.modeled_allocation_responses,
-            report.modeled_retired_owners,
-            report.modeled_return_acceptances
-        );
+        print_profile_report(output, &report);
         Ok(0)
     }
+}
+
+#[cfg(all(
+    any(feature = "legacy-cranelift", feature = "own-o0-resource-experimental"),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+fn print_profile_report(output: &Path, report: &rable_codegen::ClosedResourceArtifactReport) {
+    println!(
+        "built {}: resource profile; {} modeled allocation histories (maximum {} positive reserve sites), modeled exit statuses {:?}; modeled all-available exit {}",
+        output.display(),
+        report.modeled_histories,
+        report.max_positive_reserve_sites,
+        report.modeled_exit_codes,
+        report.modeled_all_available_exit
+    );
+    println!(
+        "{} modeled events, {} allocation responses, {} retired owners, {} accepted owner returns. Bounded closed byte-owner validation only; no generated process during compilation; not a physical heap trace.",
+        report.modeled_events,
+        report.modeled_allocation_responses,
+        report.modeled_retired_owners,
+        report.modeled_return_acceptances
+    );
 }
 
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
@@ -151,4 +160,27 @@ pub(super) fn build_own_byte_resource(path: &Path, output: &Path) -> Result<u8, 
 pub(super) fn build_own_byte_resource(_path: &Path, _output: &Path) -> Result<u8, String> {
     super::Backend::Own(super::OwnRoute::ByteResource).check_available()?;
     Err("own O0 byte-resource unavailable".into())
+}
+
+/// Exact original resource profile, with an explicit own producer selection.
+/// Check the same proof and ordering even when the own feature is absent.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(super) fn build_own_resource_profile(path: &Path, output: &Path) -> Result<u8, String> {
+    let proof = checked_build_source(path, output)?;
+    #[cfg(feature = "own-o0-resource-experimental")]
+    {
+        let report = rable_codegen::build_own_resource_profile(&proof, output)?;
+        print_profile_report(output, &report);
+        Ok(0)
+    }
+    #[cfg(not(feature = "own-o0-resource-experimental"))]
+    {
+        let _ = proof;
+        Err("own O0 build --profile resource unavailable: enable the own-o0-resource-experimental CLI feature".into())
+    }
+}
+
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+pub(super) fn build_own_resource_profile(_path: &Path, _output: &Path) -> Result<u8, String> {
+    Err("build --profile resource requires Linux x86-64".into())
 }

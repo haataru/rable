@@ -130,6 +130,7 @@ enum Action {
     },
     Build(PathBuf),
     BuildResource(PathBuf),
+    BuildOwnResource(PathBuf),
     BuildTypedSequence(PathBuf),
     BuildText(PathBuf),
     BuildScopedLoan(PathBuf),
@@ -562,6 +563,7 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<CommandLine, S
         }
         match (own_backend, own_route) {
             (false, None) => {}
+            (true, None) if matches!(profile, Some(BuildProfile::Resource)) => {}
             (true, Some(route)) if profile.is_none() => backend = Backend::Own(route),
             (true, Some(_)) => {
                 return Err("own O0 ordinary build cannot be combined with --profile".into());
@@ -570,7 +572,12 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<CommandLine, S
         }
         match profile {
             Some(BuildProfile::Resource) => {
-                Action::BuildResource(output.ok_or("build --profile resource requires -o OUTPUT")?)
+                let output = output.ok_or("build --profile resource requires -o OUTPUT")?;
+                if own_backend {
+                    Action::BuildOwnResource(output)
+                } else {
+                    Action::BuildResource(output)
+                }
             }
             Some(BuildProfile::TypedSequence) => Action::BuildTypedSequence(
                 output.ok_or("build --profile typed-sequence requires -o OUTPUT")?,
@@ -971,6 +978,7 @@ fn dispatch(i: Invocation) -> Result<u8, String> {
         Action::Verify { json, vcs } => verify(path, json, vcs.as_deref()),
         Action::VerifyResource { json } => resource_cli::verify(path, json),
         Action::BuildResource(output) => resource_cli::build(path, &output),
+        Action::BuildOwnResource(output) => resource_cli::build_own_resource_profile(path, &output),
         Action::BuildTypedSequence(output) => sequence_module_cli::build(path, &output),
         Action::BuildText(output) => sequence_module_cli::build_text(path, &output),
         Action::BuildScopedLoan(output) => sequence_module_cli::build_scoped_loan(path, &output),

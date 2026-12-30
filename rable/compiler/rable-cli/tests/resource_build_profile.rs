@@ -331,3 +331,228 @@ fn proof_and_admission_failures_never_publish_or_fall_back() {
     rejected(build(&source, &parent.join("exe")));
     assert!(!parent.exists());
 }
+
+// Original profile syntax keeps the same loader/proof/report and output
+// mode. The producer is explicitly selected without a separate route flag.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn build_own_profile(source: &Path, output: &Path) -> Output {
+    run(
+        "build",
+        source,
+        &[
+            "--backend",
+            "own-o0",
+            "--profile",
+            "resource",
+            "-o",
+            output.to_str().unwrap(),
+        ],
+    )
+}
+
+#[test]
+fn own_resource_profile_syntax_is_explicit_and_never_uses_an_ordinary_route() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("input.rb");
+    fs::write(&source, "@").unwrap();
+    let output = dir.path().join("out");
+    let out = output.to_str().unwrap();
+    for args in [
+        vec!["--backend", "own-o0", "--profile", "resource"],
+        vec![
+            "--backend",
+            "own-o0",
+            "--profile",
+            "resource",
+            "--o0-route",
+            "byte-resource",
+            "-o",
+            out,
+        ],
+        vec![
+            "--backend",
+            "own-o0",
+            "--profile",
+            "resource",
+            "--backend",
+            "own-o0",
+            "-o",
+            out,
+        ],
+        vec![
+            "--backend",
+            "own-o0",
+            "--profile",
+            "resource",
+            "--profile",
+            "resource",
+            "-o",
+            out,
+        ],
+        vec!["--backend", "own-o0", "-o", out],
+    ] {
+        let result = run("build", &source, &args);
+        assert_eq!(result.status.code(), Some(2), "{}", text(&result));
+        assert!(result.stdout.is_empty());
+        assert!(!output.exists());
+    }
+    for action in ["run", "validate", "verify", "build-linear"] {
+        let result = run(
+            action,
+            &source,
+            &["--backend", "own-o0", "--profile", "resource", "-o", out],
+        );
+        assert_eq!(result.status.code(), Some(2), "{}", text(&result));
+        assert!(!output.exists());
+    }
+}
+
+#[cfg(all(
+    not(feature = "own-o0-resource-experimental"),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+#[test]
+fn own_resource_profile_feature_off_still_checks_original_source_and_destination() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source.rb");
+    let output = dir.path().join("out");
+    fs::write(&source, FRESH_READER).unwrap();
+    let unavailable = build_own_profile(&source, &output);
+    assert!(
+        String::from_utf8_lossy(&unavailable.stderr)
+            .contains("own O0 build --profile resource unavailable")
+    );
+    rejected(unavailable);
+    assert!(!output.exists());
+    fs::write(
+        &source,
+        FRESH_READER.replace("result==17 || result==173", "result==1"),
+    )
+    .unwrap();
+    let bad = build_own_profile(&source, &output);
+    assert!(!String::from_utf8_lossy(&bad.stderr).contains("unavailable"));
+    rejected(bad);
+    assert!(!output.exists());
+    fs::write(&output, b"existing").unwrap();
+    let existing = build_own_profile(&dir.path().join("missing.rb"), &output);
+    assert!(String::from_utf8_lossy(&existing.stderr).contains("output already exists"));
+    rejected(existing);
+    assert_eq!(fs::read(output).unwrap(), b"existing");
+}
+
+#[cfg(all(
+    feature = "own-o0-resource-experimental",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+#[test]
+fn own_resource_profile_original_two_sources_exact_reports_and_0500_without_launch() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    for (n, input, description, status) in [
+        (
+            "fresh",
+            FRESH_READER,
+            "2 modeled allocation histories (maximum 1 positive reserve sites), modeled exit statuses [17, 173]",
+            173,
+        ),
+        (
+            "moved",
+            DISTINCT_MOVED_OWNERS,
+            "4 modeled allocation histories (maximum 2 positive reserve sites), modeled exit statuses [21, 22, 255]",
+            255,
+        ),
+    ] {
+        let source = dir.path().join(format!("{n}.rb"));
+        let output = dir.path().join(n);
+        fs::write(&source, input).unwrap();
+        let own = build_own_profile(&source, &output);
+        assert_eq!(own.status.code(), Some(0), "{}", text(&own));
+        assert!(own.stderr.is_empty());
+        let report = String::from_utf8(own.stdout.clone()).unwrap();
+        assert!(report.contains(description), "{report}");
+        assert!(report.contains(&format!("modeled all-available exit {status}")));
+        assert!(
+            report.contains("modeled events")
+                && report.contains("allocation responses")
+                && report.contains("retired owners")
+                && report.contains("accepted owner returns")
+        );
+        let bytes = fs::read(&output).unwrap();
+        assert!(bytes.starts_with(b"\x7fELF"));
+        assert_eq!(
+            fs::metadata(&output).unwrap().permissions().mode() & 0o7777,
+            0o500
+        );
+        rejected(build_own_profile(&source, &output));
+        assert_eq!(fs::read(&output).unwrap(), bytes);
+        #[cfg(feature = "legacy-cranelift")]
+        {
+            // Same original destination and exact stdout fields, independent
+            // producer; the original legacy resource gate does not launch.
+            fs::remove_file(&output).unwrap();
+            let legacy = build(&source, &output);
+            assert_eq!(legacy.status.code(), Some(0), "{}", text(&legacy));
+            assert_eq!(legacy.stdout, own.stdout);
+            assert!(legacy.stderr.is_empty());
+            assert_eq!(
+                fs::metadata(&output).unwrap().permissions().mode() & 0o7777,
+                0o500
+            );
+        }
+        #[cfg(not(feature = "legacy-cranelift"))]
+        {
+            let other = dir.path().join(format!("legacy-{n}"));
+            let declined = build(&source, &other);
+            assert!(String::from_utf8_lossy(&declined.stderr).contains("legacy native"));
+            rejected(declined);
+            assert!(!other.exists());
+        }
+    }
+}
+
+#[cfg(all(
+    feature = "own-o0-resource-experimental",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+#[test]
+fn own_resource_profile_preserves_proof_bounds_diagnostics_and_no_clobber_without_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("out");
+    let source = dir.path().join("source.rb");
+    for input in [
+        FRESH_READER.replace("result==17 || result==173", "result==1"),
+        TOO_MANY_GROWTH_SITES.to_owned(),
+        "#[verified] fn main()->u8 ensures{true} {return 42;}".to_owned(),
+        format!("mod helper;\n{FRESH_READER}"),
+    ] {
+        fs::write(&source, input).unwrap();
+        let own = build_own_profile(&source, &output);
+        #[cfg(feature = "legacy-cranelift")]
+        {
+            let legacy = build(&source, &output);
+            assert_eq!(own.status.code(), legacy.status.code());
+            assert_eq!(own.stderr, legacy.stderr);
+        }
+        rejected(own);
+        assert!(!output.exists());
+    }
+    let missing = dir.path().join("missing.rb");
+    rejected(build_own_profile(&missing, &output));
+    fs::write(&output, b"sentinel").unwrap();
+    let existing = build_own_profile(&missing, &output);
+    assert!(String::from_utf8_lossy(&existing.stderr).contains("output already exists"));
+    rejected(existing);
+    assert_eq!(fs::read(&output).unwrap(), b"sentinel");
+    fs::write(&source, FRESH_READER).unwrap();
+    let dangling = dir.path().join("dangling");
+    std::os::unix::fs::symlink(&missing, &dangling).unwrap();
+    rejected(build_own_profile(&source, &dangling));
+    assert_eq!(fs::read_link(&dangling).unwrap(), missing);
+    let absent = dir.path().join("absent");
+    rejected(build_own_profile(&source, &absent.join("out")));
+    assert!(!absent.exists());
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 3);
+}

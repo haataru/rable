@@ -215,3 +215,90 @@ fn normal_linked_byte_resource_publication_rechecks_graph_and_never_clobbers() {
     assert!(!missing.exists());
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
 }
+
+#[test]
+fn normal_resource_profile_matches_full_history_report_mode_and_readback_without_launch() {
+    use rable_codegen::build_own_resource_profile;
+    use std::{fs, os::unix::fs::PermissionsExt};
+    let root = tempfile::tempdir().unwrap();
+    let sources=[GRAPH.to_owned(),"#[verified] fn main()->u8 effects [Alloc] ensures{result==61}{let mut v:Vec<u8>=vec_empty::<u8>();let ok:bool=vec_try_reserve(&mut v,0);if ok {} else {vec_drop(v);return 61;} vec_drop(v);return 61;}".to_owned()];
+    for (i, text) in sources.iter().enumerate() {
+        let verified = proof(text);
+        let plan = prepare_closed_resource_plan(verified.execution_plan().unwrap()).unwrap();
+        let graph = prepare_bounded_resource_graph(&plan).unwrap();
+        let artifact = compile_experimental_own_byte_resource_linked(&graph).unwrap();
+        let out = root.path().join(format!("own-{i}"));
+        let report = build_own_resource_profile(&verified, &out).unwrap();
+        let width = graph.entry_bound().positive_reserve_sites;
+        let full: Vec<_> = artifact
+            .report()
+            .histories()
+            .iter()
+            .filter(|h| h.schedule().len() == width)
+            .collect();
+        assert_eq!(report.max_positive_reserve_sites, width);
+        assert_eq!(report.modeled_histories, 1usize << width);
+        assert_eq!(
+            report.modeled_exit_codes,
+            artifact
+                .report()
+                .checked_statuses()
+                .iter()
+                .copied()
+                .collect::<Vec<_>>()
+        );
+        let mut totals = [0; 4];
+        for h in full {
+            let Outcome::Returned {
+                result,
+                consumed,
+                events,
+                retired,
+                accepted_owners,
+            } = h.outcome()
+            else {
+                panic!("full history is not returning")
+            };
+            for (slot, value) in totals.iter_mut().zip([
+                events.len(),
+                *consumed,
+                retired.len(),
+                accepted_owners.len(),
+            ]) {
+                *slot += value;
+            }
+            if h.schedule().iter().all(|a| *a == A::Available) {
+                assert_eq!(report.modeled_all_available_exit, *result);
+            }
+        }
+        assert_eq!(
+            totals,
+            [
+                report.modeled_events,
+                report.modeled_allocation_responses,
+                report.modeled_retired_owners,
+                report.modeled_return_acceptances
+            ]
+        );
+        let bytes = fs::read(&out).unwrap();
+        assert_eq!(bytes, artifact.bytes());
+        assert_eq!(
+            fs::metadata(&out).unwrap().permissions().mode() & 0o7777,
+            0o500
+        );
+        assert!(build_own_resource_profile(&verified, &out).is_err());
+        assert_eq!(fs::read(&out).unwrap(), bytes);
+        #[cfg(feature = "legacy-cranelift")]
+        {
+            let legacy = root.path().join(format!("legacy-{i}"));
+            assert_eq!(
+                rable_codegen::build_closed_resource_elf(&verified, &legacy).unwrap(),
+                report
+            );
+            assert_eq!(
+                fs::metadata(legacy).unwrap().permissions().mode() & 0o7777,
+                0o500
+            );
+        }
+    }
+}

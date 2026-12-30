@@ -332,7 +332,7 @@ pub(crate) use check::{compare_canonical_mixed_history, compare_canonical_nested
 
 #[path = "closed_resource_graph_build.rs"]
 mod build;
-pub use build::{ClosedResourceArtifactReport, build_closed_resource_elf};
+pub use build::build_closed_resource_elf;
 
 #[cfg(test)]
 #[path = "closed_resource_graph_fixture_cases.rs"]
