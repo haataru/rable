@@ -2,6 +2,7 @@
 //! byte-vector or effectful compiler admission route. The source witness,
 //! private image, complete independent observations and controlled normal
 //! process must agree before the sole atomic publication step.
+use super::typed_graph_common::observe_held;
 use super::typed_graph_compare::compare_all;
 use super::typed_sequence_kernel::{
     CAP, LinkedImage, check_image, graph_frame, link_image_in, object_model, required_primitives,
@@ -12,7 +13,6 @@ use rable_logic::{
 };
 use rable_semantics::{
     ResourceFixtureAllocation as A, TypedGraphFixtureFrame, TypedGraphFixtureObservation,
-    model_closed_typed_graph_elf,
 };
 use std::{
     fs,
@@ -23,7 +23,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-const FUEL: u64 = 5_000_000;
 const CHILD_LIMIT: Duration = Duration::from_secs(5);
 
 /// Finite exact model histories and one controlled normal process outcome.
@@ -89,13 +88,19 @@ impl<'p, 'g> Candidate<'p, 'g> {
         Ok(())
     }
     fn observe(&self, schedule: &[A]) -> Result<TypedGraphFixtureObservation, String> {
-        self.check_bytes()?;
-        if schedule.len() > self.plan.max_growth_responses() {
-            return Err("typed-sequence observation outside sealed bound".into());
-        }
-        let observed = model_closed_typed_graph_elf(&self.bytes, FUEL, &self.frame, schedule);
-        self.check_bytes()?;
-        observed
+        observe_held(
+            &self.bytes,
+            &self.frame,
+            schedule,
+            || {
+                self.check_bytes()?;
+                if schedule.len() > self.plan.max_growth_responses() {
+                    return Err("typed-sequence observation outside sealed bound".into());
+                }
+                Ok(())
+            },
+            || self.check_bytes(),
+        )
     }
 }
 

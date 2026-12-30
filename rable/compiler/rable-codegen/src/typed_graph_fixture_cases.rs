@@ -530,6 +530,65 @@ fn generic_same_width_distinct_nominal_graph_matches_full_source_and_decoder() {
 }
 
 #[test]
+fn neutral_single_graph_observer_preserves_exact_before_after_checks() {
+    use crate::typed_graph_common::observe_held;
+    use std::cell::Cell;
+
+    let module = lower(ZERO_ONLY);
+    let proof = verify_sequence_module(&module).unwrap();
+    let typed = prepare_native_sequence_layout(&proof).unwrap();
+    let graph = lower_byte_sequence_graph(&typed).unwrap();
+    let plan = prepare_typed_machine_layout(&graph).unwrap();
+    let fixture = prepare_model_fixture(&plan).unwrap();
+    let order = Cell::new(0);
+    let facts = compare_all(&plan, &fixture.frame, |schedule| {
+        observe_held(
+            &fixture.bytes,
+            &fixture.frame,
+            schedule,
+            || {
+                assert_eq!(order.replace(1), 0);
+                fixture.check_bytes()
+            },
+            || {
+                assert_eq!(order.replace(2), 1);
+                fixture.check_bytes()
+            },
+        )
+    })
+    .unwrap();
+    assert_eq!(order.get(), 2);
+    assert_eq!(facts.len(), 1);
+    assert_eq!((facts[0].status, facts[0].consumed), (83, 0));
+
+    let before = observe_held(
+        &fixture.bytes,
+        &fixture.frame,
+        &[],
+        || Err("before-original-identity".into()),
+        || panic!("a rejected precheck must not reach the after check"),
+    );
+    assert_eq!(before.unwrap_err(), "before-original-identity");
+    let after = observe_held(
+        &fixture.bytes,
+        &fixture.frame,
+        &[],
+        || fixture.check_bytes(),
+        || Err("after-original-identity".into()),
+    );
+    assert_eq!(after.unwrap_err(), "after-original-identity");
+    // The after check also runs when the independent decoder itself rejects.
+    let failed = observe_held(
+        &[],
+        &fixture.frame,
+        &[],
+        || Ok(()),
+        || Err("after-rejected-decoder".into()),
+    );
+    assert_eq!(failed.unwrap_err(), "after-rejected-decoder");
+}
+
+#[test]
 fn generic_literal_zero_reserve_uses_only_cap_and_no_allocation_response() {
     let module = lower(ZERO_ONLY);
     let proof = verify_sequence_module(&module).unwrap();
@@ -765,4 +824,270 @@ fn production_native_typed_nominal_build_publishes_only_after_exact_gate() {
 #[test]
 fn production_native_typed_zero_build_publishes_only_after_exact_gate() {
     published_typed_fixture(ZERO_ONLY, 0, 83);
+}
+
+#[test]
+fn private_original_single_vector_caller_captures_fixed_source_roles_calls_and_markers() {
+    use crate::o0::single_vector_caller::emit;
+
+    for (text, k) in [(SCALARS, 2), (NOMINALS, 3), (ZERO_ONLY, 0)] {
+        let module = lower(text);
+        let proof = verify_sequence_module(&module).unwrap();
+        let typed = prepare_native_sequence_layout(&proof).unwrap();
+        let graph = lower_byte_sequence_graph(&typed).unwrap();
+        let plan = prepare_typed_machine_layout(&graph).unwrap();
+        assert_eq!(plan.max_growth_responses(), k);
+        let own = emit(&proof, &plan).unwrap();
+        let descriptor = own.descriptor();
+        assert_descriptor(&plan, descriptor);
+        own.check_capture(own.text(), descriptor).unwrap();
+        // Static semantic tags, not byte addresses, agree with the original
+        // legacy fixture. The old retained image alone is CPU-replayed below.
+        let legacy = prepare_model_fixture(&plan).unwrap();
+        let logical_calls = |frame: &TypedGraphFixtureFrame| {
+            frame
+                .calls
+                .iter()
+                .map(|c| {
+                    (
+                        c.block,
+                        c.instruction,
+                        c.ordinal,
+                        c.operation,
+                        c.owner,
+                        c.lane,
+                    )
+                })
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        let logical_markers = |frame: &TypedGraphFixtureFrame| {
+            frame
+                .markers
+                .iter()
+                .map(|m| (m.block, m.instruction, m.value))
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        assert_eq!(logical_calls(descriptor), logical_calls(&legacy.frame));
+        assert_eq!(logical_markers(descriptor), logical_markers(&legacy.frame));
+        assert_eq!(descriptor.owners, legacy.frame.owners);
+        assert_eq!(descriptor.copies, legacy.frame.copies);
+        assert_eq!(descriptor.shapes, legacy.frame.shapes);
+        assert_eq!(descriptor.slot_words, legacy.frame.slot_words);
+        assert_eq!(descriptor.marker_slot, legacy.frame.marker_slot);
+        let histories =
+            compare_all(&plan, &legacy.frame, |schedule| legacy.observe(schedule)).unwrap();
+        assert_eq!(histories.len(), 1 << k);
+        legacy.check_bytes().unwrap();
+    }
+}
+
+#[test]
+fn private_original_single_vector_caller_rejects_detached_proof_and_paired_evidence() {
+    use crate::o0::single_vector_caller::emit;
+    let module = lower(SCALARS);
+    let proof = verify_sequence_module(&module).unwrap();
+    let detached = verify_sequence_module(&module).unwrap();
+    let typed = prepare_native_sequence_layout(&proof).unwrap();
+    let graph = lower_byte_sequence_graph(&typed).unwrap();
+    let plan = prepare_typed_machine_layout(&graph).unwrap();
+    assert!(emit(&detached, &plan).is_err());
+    let caller = emit(&proof, &plan).unwrap();
+    let mut descriptor = caller.descriptor().clone();
+    let mut text = caller.text().to_vec();
+    let at = descriptor.calls[0].offset as usize;
+    text[at + 1] = 1;
+    descriptor.calls[0].operation = P::Release;
+    assert!(caller.check_capture(&text, &descriptor).is_err());
+    let mut descriptor = caller.descriptor().clone();
+    let mut text = caller.text().to_vec();
+    let at = descriptor.markers[0].start as usize;
+    text[at - 8] ^= 1;
+    descriptor.markers[0].value ^= 1;
+    assert!(caller.check_capture(&text, &descriptor).is_err());
+    let mut descriptor = caller.descriptor().clone();
+    descriptor.owners[0].slot += 1;
+    assert!(caller.check_capture(caller.text(), &descriptor).is_err());
+    let peer = lower(ZERO_ONLY);
+    let peer_proof = verify_sequence_module(&peer).unwrap();
+    let peer_typed = prepare_native_sequence_layout(&peer_proof).unwrap();
+    let peer_graph = lower_byte_sequence_graph(&peer_typed).unwrap();
+    let peer_plan = prepare_typed_machine_layout(&peer_graph).unwrap();
+    let peer_caller = emit(&peer_proof, &peer_plan).unwrap();
+    assert!(
+        caller
+            .check_capture(peer_caller.text(), peer_caller.descriptor())
+            .is_err()
+    );
+    caller
+        .check_capture(caller.text(), caller.descriptor())
+        .unwrap();
+}
+
+#[cfg(feature = "own-o0-typed-vector-model")]
+#[test]
+fn original_single_vector_linked_own_all_source_cpu_owner_histories() {
+    use crate::o0::single_vector_caller::linked::Linked;
+
+    for (source, k, literal_statuses) in [
+        (SCALARS, 2, &[7, 11, 173][..]),
+        (NOMINALS, 3, &[51, 52, 199, 231][..]),
+        (ZERO_ONLY, 0, &[83][..]),
+    ] {
+        let module = lower(source);
+        let proof = verify_sequence_module(&module).unwrap();
+        let typed = prepare_native_sequence_layout(&proof).unwrap();
+        let graph = lower_byte_sequence_graph(&typed).unwrap();
+        let plan = prepare_typed_machine_layout(&graph).unwrap();
+        assert_eq!(plan.max_growth_responses(), k);
+        let own = Linked::new(&proof, &plan).unwrap();
+        assert_eq!(own.runtime_counts(), (8, 131, 16, 18, 520, 8));
+
+        // Actual held own image on every path of the original source proof;
+        // compare_all independently checks source semantics, byte graph,
+        // primitive data, ownership and all proof observations.
+        let histories =
+            compare_all(&plan, own.descriptor(), |schedule| own.observe(schedule)).unwrap();
+        assert_eq!(histories.len(), 1 << k);
+        let statuses = histories
+            .iter()
+            .map(|h| h.status)
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(statuses, literal_statuses.iter().copied().collect());
+        for h in &histories {
+            if h.consumed < h.schedule.len() {
+                let prefix = &h.schedule[..h.consumed];
+                let short = compare_case(&plan, own.descriptor(), prefix, |schedule| {
+                    own.observe(schedule)
+                })
+                .unwrap();
+                assert_eq!((short.status, short.consumed), (h.status, h.consumed));
+            }
+        }
+        let available = vec![A::Available; k];
+        for missing in 0..k {
+            let schedule = &available[..missing];
+            let choices = schedule.iter().copied().map(response).collect::<Vec<_>>();
+            let reference = run_module(&module, &choices, ir::MAX_WORK as u64).unwrap();
+            assert_eq!(
+                reference.completion,
+                ModuleCompletion::Incomplete(
+                    rable_semantics::owned_sequence_reference::Incomplete::MissingReserveResponse
+                )
+            );
+            assert_eq!(reference.reserves_consumed, missing);
+            let mut observed = false;
+            assert!(
+                compare_case(&plan, own.descriptor(), schedule, |schedule| {
+                    observed = true;
+                    own.observe(schedule)
+                })
+                .is_err()
+            );
+            assert!(!observed);
+            assert!(
+                own.observe(schedule)
+                    .unwrap_err()
+                    .contains("allocation schedule exhausted")
+            );
+        }
+        assert!(
+            own.observe(&vec![A::Available; k + 1])
+                .unwrap_err()
+                .contains("outside sealed bound")
+        );
+        own.check().unwrap();
+    }
+}
+
+#[cfg(feature = "own-o0-typed-vector-model")]
+#[test]
+fn original_single_vector_linked_own_rejects_detached_proof_and_corrupt_correspondence() {
+    use crate::o0::single_vector_caller::linked::Linked;
+    let module = lower(SCALARS);
+    let proof = verify_sequence_module(&module).unwrap();
+    let detached = verify_sequence_module(&module).unwrap();
+    let typed = prepare_native_sequence_layout(&proof).unwrap();
+    let graph = lower_byte_sequence_graph(&typed).unwrap();
+    let plan = prepare_typed_machine_layout(&graph).unwrap();
+    assert!(Linked::new(&detached, &plan).is_err());
+    let own = Linked::new(&proof, &plan).unwrap();
+    own.rejection_controls();
+
+    let schedule = [A::Available, A::Available];
+    let actual = own.observe(&schedule).unwrap();
+    // The full independent owner/event check, not just status, is mandatory.
+    assert!(
+        compare_case(&plan, own.descriptor(), &schedule, |_| {
+            let mut malformed = actual.clone();
+            malformed.boundaries[0].primitive_count = usize::MAX;
+            Ok(malformed)
+        })
+        .is_err()
+    );
+    let mut wrong_descriptor = own.descriptor().clone();
+    wrong_descriptor.markers[0].value ^= 1;
+    assert!(compare_case(&plan, &wrong_descriptor, &schedule, |_| Ok(actual.clone())).is_err());
+    own.check().unwrap();
+}
+
+#[cfg(feature = "own-o0-typed-sequence-profile-model")]
+#[test]
+fn original_single_vector_short_classification_rejects_nonexhaustion_and_detached_outcomes() {
+    use crate::{o0::single_vector_caller::linked::Linked, typed_graph_compare::compare_short};
+    let module = lower(SCALARS);
+    let proof = verify_sequence_module(&module).unwrap();
+    let typed = prepare_native_sequence_layout(&proof).unwrap();
+    let graph = lower_byte_sequence_graph(&typed).unwrap();
+    let plan = prepare_typed_machine_layout(&graph).unwrap();
+    let own = Linked::new(&proof, &plan).unwrap();
+    let desc = own.descriptor();
+    assert!(
+        compare_short(&plan, desc, &[], |s| own.observe(s))
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        compare_short(&plan, desc, &[A::Available], |s| own.observe(s))
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        compare_short(&plan, desc, &[A::Denied], |s| own.observe(s))
+            .unwrap()
+            .unwrap()
+            .status,
+        7
+    );
+    for why in [
+        "fuel",
+        "resource fixture allocation schedule exhausted (inconclusive) at 0xZZ (Syscall)",
+        "outside sealed bound",
+    ] {
+        assert!(compare_short(&plan, desc, &[], |_| Err(why.into())).is_err());
+    }
+    let complete = own.observe(&[A::Denied]).unwrap();
+    assert!(compare_short(&plan, desc, &[], |_| Ok(complete.clone())).is_err());
+    assert!(
+        compare_short(&plan, desc, &[A::Denied], |_| Err(
+            "resource fixture allocation schedule exhausted (inconclusive)".into()
+        ))
+        .is_err()
+    );
+    assert!(
+        compare_short(&plan, desc, &[A::Available, A::Available], |s| own
+            .observe(s))
+        .is_err()
+    );
+    own.finish().unwrap();
+    // Exercise the normal profile API at its maximal original K=3 as well:
+    // all seven strict prefixes include four complete and three incomplete.
+    let nominal = verify_sequence_module(&lower(NOMINALS)).unwrap();
+    let report = crate::validate_experimental_own_original_typed_sequence_model(&nominal).unwrap();
+    assert_eq!(report.max_growth_responses(), 3);
+    assert_eq!(report.history_counts(), (8, 4, 3));
+    assert_eq!(report.modeled_normal_status(), 231);
+    assert_eq!(
+        report.checked_full_statuses(),
+        &std::collections::BTreeSet::from([51, 52, 199, 231])
+    );
 }

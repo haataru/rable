@@ -20,8 +20,8 @@ use rable_logic::{
     PreparedTypedMachineLayout, TypedMachineRole,
 };
 use rable_semantics::{
-    ResourceFixturePrimitive as P, TypedGraphFixtureFrame, TypedGraphShape, TypedSampleCallSite,
-    TypedSampleCopy, TypedSampleFixtureFrame, TypedSampleMarker, TypedSampleOwner,
+    ResourceFixturePrimitive as P, TypedGraphShape, TypedSampleCallSite, TypedSampleCopy,
+    TypedSampleFixtureFrame, TypedSampleMarker, TypedSampleOwner,
 };
 
 #[path = "heap_map_fixture.rs"]
@@ -222,8 +222,8 @@ impl FramePlan<'_, '_> {
     }
 }
 
-pub(super) const CAP: u64 = 64;
-const MAX_EVENTS: usize = 4096;
+use super::typed_graph_common::MAX_EVENTS;
+pub(super) use super::typed_graph_common::{CAP, graph_frame, required_primitives};
 const TRAP: TrapCode = TrapCode::unwrap_user(1);
 pub(super) const PRIMITIVES: [(P, usize); 7] = [
     (P::New, 0),
@@ -1114,95 +1114,6 @@ impl Captured {
         Ok(())
     }
 }
-// Compute the exact reachable operation imports and a conservative static
-// upper bound on the combined call/marker/entry/return observation count.
-// No caller supplies a symbol, a byte address or an operation schedule.
-pub(super) fn required_primitives(
-    plan: &PreparedTypedMachineLayout<'_>,
-) -> Result<BTreeSet<P>, String> {
-    if plan.capacity_limit() != CAP || plan.max_growth_responses() > 3 {
-        return Err("typed graph outside machine capacity/growth limits".into());
-    }
-    let mut required = BTreeSet::new();
-    let mut event_count = 2usize;
-    let stride = |owner: usize| -> Result<usize, String> {
-        let Some(TypedMachineRole::Owner { shape, .. }) = plan.slots().get(owner).map(|s| s.role())
-        else {
-            return Err("typed graph primitive owner role invalid".into());
-        };
-        let width = plan
-            .graph()
-            .prepared()
-            .layout(shape)
-            .ok_or("typed graph owner shape missing")?
-            .stride();
-        if !(1..=CAP).contains(&width) {
-            return Err("typed graph owner stride outside machine bound".into());
-        }
-        Ok(width as usize)
-    };
-    for &block in plan.schedule() {
-        let body = plan
-            .graph()
-            .blocks()
-            .get(block)
-            .ok_or("typed graph schedule invalid")?;
-        for (index, op) in body.instructions.iter().enumerate() {
-            let calls = match op {
-                ByteSequenceInstruction::Copy { .. }
-                | ByteSequenceInstruction::Project { .. }
-                | ByteSequenceInstruction::Move { .. } => 0,
-                ByteSequenceInstruction::Empty { .. } => {
-                    required.insert(P::New);
-                    1
-                }
-                ByteSequenceInstruction::Reserve { .. } => {
-                    required.insert(P::Cap);
-                    let target = plan
-                        .reserve_byte_target(block, index)
-                        .ok_or("typed graph reserve target missing")?;
-                    if target == 0 {
-                        1
-                    } else {
-                        required.insert(P::Grow);
-                        2
-                    }
-                }
-                ByteSequenceInstruction::Push { owner, .. } => {
-                    required.extend([P::Cap, P::Len, P::Push]);
-                    2 + stride(*owner)?
-                }
-                ByteSequenceInstruction::At { owner, .. } => {
-                    required.extend([P::Len, P::Read]);
-                    1 + stride(*owner)?
-                }
-                ByteSequenceInstruction::Len { .. } => {
-                    required.insert(P::Len);
-                    1
-                }
-                ByteSequenceInstruction::Drop { .. } => {
-                    required.insert(P::Release);
-                    1
-                }
-            };
-            event_count = event_count
-                .checked_add(1 + calls)
-                .ok_or("typed graph event count overflow")?;
-        }
-        if matches!(&body.exit, ByteSequenceExit::Return(_)) {
-            event_count = event_count
-                .checked_add(1)
-                .ok_or("typed graph event count overflow")?;
-        }
-    }
-    if event_count > MAX_EVENTS || !required.contains(&P::New) || !required.contains(&P::Release) {
-        return Err(
-            "typed graph exceeds static event budget or lacks closed owner operations".into(),
-        );
-    }
-    Ok(required)
-}
-
 pub(super) fn object_model(
     plan: &PreparedTypedMachineLayout<'_>,
     name: &'static str,
@@ -1343,44 +1254,6 @@ pub(super) fn check_image(
     }
     Ok(())
 }
-pub(super) fn graph_frame(
-    plan: &PreparedTypedMachineLayout<'_>,
-    frame: TypedSampleFixtureFrame,
-) -> Result<TypedGraphFixtureFrame, String> {
-    let mut shapes = Vec::new();
-    let prepared = plan.graph().prepared();
-    // Include the complete exact catalog, even shapes unused by the active
-    // trajectory. The model descriptor is derived, never supplied by a caller.
-    for shape in 0..prepared.verified_module().module().shapes.len() {
-        let layout = prepared
-            .layout(shape)
-            .ok_or("typed graph shape metadata missing")?;
-        let bool_lanes = layout
-            .leaves()
-            .iter()
-            .filter(|leaf| leaf.ty() == &Ty::Bool)
-            .map(|leaf| narrow(leaf.offset() as usize))
-            .collect::<Result<Vec<_>, _>>()?;
-        shapes.push(TypedGraphShape {
-            shape: narrow(shape)?,
-            width: narrow(layout.stride() as usize)?,
-            bool_lanes,
-        });
-    }
-    Ok(TypedGraphFixtureFrame {
-        frame_size: frame.frame_size,
-        slot_offset: frame.slot_offset,
-        slot_words: frame.slot_words,
-        owners: frame.owners,
-        calls: frame.calls,
-        copies: frame.copies,
-        marker_slot: frame.marker_slot,
-        markers: frame.markers,
-        shapes,
-        max_growth_responses: narrow(plan.max_growth_responses())?,
-    })
-}
-
 #[cfg(test)]
 pub(crate) use composed_text_fixture::{
     compare_own_append, compare_own_text, own_append_sources, own_text_sources,

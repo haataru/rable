@@ -1,8 +1,9 @@
-//! Original typed-sequence dispatch, with only the already bound composed
-//! model-data producers. A report is not native execution or publication.
+//! Original typed-sequence dispatch with exact bound model-data producers.
+//! A report is not native execution or publication.
 use super::{
     experimental::OwnO0Error,
     experimental_effect::OwnO0EffectObjectRoute,
+    single_vector_caller::{linked::Linked, mutation::model_rows},
     typed_mutation_model::{
         OwnO0TypedMutationOutcome, compile_experimental_own_typed_mutation_linked,
     },
@@ -10,9 +11,10 @@ use super::{
 };
 use crate::{composed_mutation_profile, typed_mutation_profile};
 use rable_logic::{
-    TypedMutationProfile, VerifiedSequenceModule, prepare_composed_byte_graph,
-    prepare_composed_mutation_graph, prepare_composed_mutation_machine_layout,
-    prepare_composed_typed_machine_layout,
+    PreparedTypedMachineLayout, TypedMutationProfile, VerifiedSequenceModule,
+    lower_byte_sequence_graph, prepare_composed_byte_graph, prepare_composed_mutation_graph,
+    prepare_composed_mutation_machine_layout, prepare_composed_typed_machine_layout,
+    prepare_native_sequence_layout, prepare_typed_machine_layout,
 };
 use rable_semantics::ResourceFixtureAllocation as A;
 use std::collections::BTreeSet;
@@ -58,7 +60,7 @@ pub fn classify_experimental_own_original_typed_sequence(
 }
 
 /// Nonpublishable finite-model summary. At construction, the selected
-/// original composed plan and its real immutable linked artifact have
+/// original plan and its real retained linked image have
 /// already passed same-image source/byte/model replay. No bytes, runtime,
 /// file, executable token, or native status are retained in this summary.
 pub struct OwnO0OriginalTypedSequenceModelReport<'p> {
@@ -162,10 +164,102 @@ fn summarize<'p, 'h>(
     })
 }
 
-/// Authenticate one original classification before any producer. Currently
-/// only composed ordinary and composed mixed have exact immutable reusable
-/// model binders. Valid single routes are explicitly unavailable here;
-/// never prepare a composed source/graph as a substitute for one frame.
+// Each row comes only from the original full proof-coverage comparator or the
+// exact independently compared shorter source/byte/decoder classification.
+// Keep consumption in the private replay evidence even though the public
+// summary deliberately exposes only counts and statuses.
+type SingleRows = Vec<(Vec<A>, Option<(u8, usize)>)>;
+
+fn single_rows(
+    plan: &PreparedTypedMachineLayout<'_>,
+    image: &Linked<'_, '_>,
+) -> Result<SingleRows, OwnO0Error> {
+    use crate::typed_graph_compare::{compare_all, compare_short};
+    let k = plan.max_growth_responses();
+    let mut rows = compare_all(plan, image.descriptor(), |schedule| image.observe(schedule))
+        .map_err(OwnO0Error::ModelRejected)?
+        .into_iter()
+        .map(|fact| (fact.schedule, Some((fact.status, fact.consumed))))
+        .collect::<SingleRows>();
+    for n in 0..k {
+        for mask in 0..(1usize << n) {
+            let schedule = (0..n)
+                .map(|i| {
+                    if mask & (1 << i) == 0 {
+                        A::Denied
+                    } else {
+                        A::Available
+                    }
+                })
+                .collect::<Vec<_>>();
+            let outcome = compare_short(plan, image.descriptor(), &schedule, |s| image.observe(s))
+                .map_err(OwnO0Error::ModelRejected)?
+                .map(|fact| (fact.status, fact.consumed));
+            rows.push((schedule, outcome));
+        }
+    }
+    Ok(rows)
+}
+
+fn single_ordinary(
+    proof: &VerifiedSequenceModule,
+) -> Result<OwnO0OriginalTypedSequenceModelReport<'_>, OwnO0Error> {
+    let typed = prepare_native_sequence_layout(proof)
+        .map_err(|why| OwnO0Error::RouteRejected(format!("single typed layout: {why:?}")))?;
+    let graph = lower_byte_sequence_graph(&typed)
+        .map_err(|why| OwnO0Error::RouteRejected(format!("single typed byte graph: {why:?}")))?;
+    let plan = prepare_typed_machine_layout(&graph).map_err(|why| {
+        OwnO0Error::RouteRejected(format!("single typed machine preparation: {why:?}"))
+    })?;
+    let image = Linked::new(proof, &plan).map_err(OwnO0Error::BindingRejected)?;
+    let rows = single_rows(&plan, &image)?;
+    // No alternative linker or producer, no observations from a second image.
+    // Recompare the exact same held image and source identity, including all
+    // incomplete diagnostics and each completed ownership trajectory.
+    if single_rows(&plan, &image)? != rows {
+        return Err(OwnO0Error::BindingRejected(
+            "single typed model replay differs".into(),
+        ));
+    }
+    image.finish().map_err(OwnO0Error::BindingRejected)?;
+    let k = plan.max_growth_responses();
+    let statuses = rows
+        .iter()
+        .filter(|(s, _)| s.len() == k)
+        .filter_map(|(_, returned)| returned.map(|(status, _)| status))
+        .collect();
+    summarize(
+        proof,
+        Route::SingleOrdinary,
+        k,
+        rows.iter()
+            .map(|(s, returned)| (s.as_slice(), returned.map(|(status, _)| u64::from(status)))),
+        &statuses,
+    )
+}
+
+fn single_mutation(
+    proof: &VerifiedSequenceModule,
+    route: Route,
+    selected: TypedMutationProfile,
+) -> Result<OwnO0OriginalTypedSequenceModelReport<'_>, OwnO0Error> {
+    let report = model_rows(proof, selected)?;
+    summarize(
+        proof,
+        route,
+        report.growth,
+        report
+            .rows
+            .iter()
+            .map(|(schedule, status)| (schedule.as_slice(), *status)),
+        &report.statuses,
+    )
+}
+
+/// Authenticate one original classification before any producer. Ordinary
+/// single, single Pop/Replace/Mixed, composed ordinary and composed mixed
+/// have exact linked model binders; never prepare a composed source/graph
+/// as a substitute for one frame.
 /// This cannot replace the original controlled native observation gate.
 pub fn validate_experimental_own_original_typed_sequence_model(
     proof: &VerifiedSequenceModule,
@@ -173,6 +267,7 @@ pub fn validate_experimental_own_original_typed_sequence_model(
     let route = classify_experimental_own_original_typed_sequence(proof)
         .map_err(OwnO0Error::RouteRejected)?;
     match route {
+        Route::SingleOrdinary => single_ordinary(proof),
         Route::ComposedOrdinary => {
             let graph = prepare_composed_byte_graph(proof).map_err(|e| {
                 OwnO0Error::RouteRejected(format!("composed typed byte graph: {e:?}"))
@@ -233,10 +328,12 @@ pub fn validate_experimental_own_original_typed_sequence_model(
                 report.checked_statuses(),
             )
         }
-        Route::SingleOrdinary | Route::SinglePop | Route::SingleReplace | Route::SingleMixed => {
-            Err(OwnO0Error::RouteRejected(format!(
-                "original {route:?} typed-sequence model unavailable"
-            )))
+        Route::SinglePop => single_mutation(proof, Route::SinglePop, TypedMutationProfile::Pop),
+        Route::SingleReplace => {
+            single_mutation(proof, Route::SingleReplace, TypedMutationProfile::Replace)
+        }
+        Route::SingleMixed => {
+            single_mutation(proof, Route::SingleMixed, TypedMutationProfile::Mixed)
         }
     }
 }

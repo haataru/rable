@@ -531,6 +531,18 @@ impl Assembler {
         self.emit(&[0x48, 0x89, 0xec, 0x5d, 0xc3])
     }
 
+    /// Original single resource frame close: the independent
+    /// ownership observer checks vacancy at the explicit deallocation site
+    /// before the ordinary frame-pointer restoration.
+    #[cfg(any(test, feature = "own-o0-typed-sequence-profile-model"))]
+    pub(super) fn explicit_resource_epilogue(&mut self) -> Result<(), AsmError> {
+        let frame = self.frame.ok_or(AsmError::MissingFrame)?;
+        let mut bytes = [0x48, 0x81, 0xc4, 0, 0, 0, 0];
+        bytes[3..].copy_from_slice(&frame.frame_bytes().to_le_bytes());
+        self.emit(&bytes)?;
+        self.epilogue()
+    }
+
     pub(super) fn mov_imm(&mut self, dst: Register, imm: u64) -> Result<(), AsmError> {
         dst.require_scratch()?;
         let mut bytes = [0x48, 0xb8 + dst.low(), 0, 0, 0, 0, 0, 0, 0, 0];

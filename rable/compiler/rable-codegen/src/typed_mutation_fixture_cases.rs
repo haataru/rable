@@ -498,3 +498,397 @@ fn mixed_literal(schedule: &[A], observation: &TypedMutationObservation) -> R<()
     }
     Ok(())
 }
+
+#[cfg(feature = "own-o0-typed-mutation-model")]
+#[test]
+fn original_one_frame_own_pop_replace_all_full_and_short_histories_no_launch() {
+    use crate::o0::single_vector_caller::mutation::with_linked;
+    for (source, pop, success, counts) in [
+        (POP, true, 73, (9, 147, 16, 22, 520, 9)),
+        (REPLACE, false, 42, (8, 131, 16, 18, 520, 8)),
+    ] {
+        let p = proof(source);
+        with_linked(&p, |plan, own| {
+            assert_eq!(plan.max_growth_responses(), 3);
+            assert_eq!(own.runtime_counts(), counts);
+            let coverage = compare_all(plan, own.descriptor(), |schedule| {
+                let actual = own.observe(schedule)?;
+                literal(schedule, &actual, pop)?;
+                Ok(actual)
+            })
+            .map_err(|why| why.to_string())?;
+            assert_eq!(coverage.full.len(), 8);
+            assert_eq!(
+                (coverage.shorter_complete, coverage.shorter_incomplete),
+                (3, 4)
+            );
+            assert_eq!(
+                coverage
+                    .full
+                    .iter()
+                    .map(|h| h.status)
+                    .collect::<BTreeSet<_>>(),
+                BTreeSet::from([17, success])
+            );
+            for n in 0..3 {
+                let schedule = vec![A::Available; n];
+                let mut observed = false;
+                assert!(
+                    matches!(compare_case(plan, own.descriptor(), &schedule, |s| {
+                    observed=true; own.observe(s)
+                }), Err(CompareFailure::Incomplete { consumed }) if consumed==n)
+                );
+                assert!(!observed);
+                assert!(
+                    own.observe(&schedule)
+                        .unwrap_err()
+                        .contains("allocation schedule exhausted")
+                );
+            }
+            assert!(
+                own.observe(&[A::Available; 4])
+                    .unwrap_err()
+                    .contains("outside sealed bound")
+            );
+            own.rejection_controls();
+            Ok(())
+        })
+        .unwrap();
+    }
+}
+
+#[cfg(feature = "own-o0-typed-mutation-model")]
+#[test]
+fn original_one_frame_own_mutation_examples_old_value_and_no_alternative_route_no_launch() {
+    use crate::o0::single_vector_caller::mutation::with_linked;
+    for (source, expected) in [
+        (
+            include_str!("../../../examples/closed-typed-sequence/pop-status.rb"),
+            93,
+        ),
+        (
+            include_str!("../../../examples/closed-typed-sequence/replace-sample.rb"),
+            137,
+        ),
+    ] {
+        with_linked(&proof(source), |plan, own| {
+            let coverage = compare_all(plan, own.descriptor(), |s| own.observe(s))
+                .map_err(|why| why.to_string())?;
+            assert_eq!(coverage.full.len(), 2);
+            assert_eq!(
+                (coverage.shorter_complete, coverage.shorter_incomplete),
+                (0, 1)
+            );
+            assert_eq!(own.observe(&[A::Available])?.elf.exit, expected);
+            let mut wrong = own.descriptor().clone();
+            wrong.markers[0].value ^= 1;
+            assert!(compare_case(plan, &wrong, &[A::Available], |s| own.observe(s)).is_err());
+            let actual = own.observe(&[A::Available])?;
+            assert!(
+                compare_case(plan, own.descriptor(), &[A::Available], |_| {
+                    let mut bad = actual.clone();
+                    bad.boundaries[0].primitive_count = usize::MAX;
+                    Ok(bad)
+                })
+                .is_err()
+            );
+            Ok(())
+        })
+        .unwrap();
+    }
+    // The original Mixed route now also has its own private linked model.
+    with_linked(&proof(MIXED), |plan, own| {
+        assert_eq!(plan.profile(), rable_logic::TypedMutationProfile::Mixed);
+        let coverage = compare_all(plan, own.descriptor(), |schedule| {
+            let actual = own.observe(schedule)?;
+            mixed_literal(schedule, &actual)?;
+            Ok(actual)
+        })
+        .map_err(|why| why.to_string())?;
+        assert_eq!(coverage.full.len(), 2);
+        assert_eq!(
+            (coverage.shorter_complete, coverage.shorter_incomplete),
+            (0, 1)
+        );
+        Ok(())
+    })
+    .unwrap();
+    for source in [
+        include_str!("../../../examples/closed-typed-sequence/zero-growth.rb"),
+        include_str!("../../../examples/closed-typed-sequence/composed-mixed.rb"),
+    ] {
+        let mut called = false;
+        assert!(
+            with_linked(&proof(source), |_, _| {
+                called = true;
+                Ok(())
+            })
+            .is_err()
+        );
+        assert!(!called);
+    }
+}
+
+// Distinct one-function source, with both operations on the same moved
+// nominal owner and an independent same-width peer. All three growth
+// responses remain original source-dependent; the fixed bounds are unchanged.
+#[cfg(feature = "own-o0-typed-mutation-model")]
+const MIXED_NOMINAL: &str = r#"
+struct Packet {reading:i16,present:bool,code:u8}
+struct Peer {reading:i16,present:bool,code:u8}
+#[verified] fn main()->u8 effects [Alloc] ensures{result==17 || result==42}
+{
+ let mut values:Vec<Packet>=vec_empty::<Packet>();
+ let mut peer:Vec<Peer>=vec_empty::<Peer>();
+ let first:Packet=new Packet{reading:-32768,present:true,code:42};
+ let second:Packet=new Packet{reading:32767,present:false,code:17};
+ let third:Packet=new Packet{reading:-1,present:true,code:173};
+ match vec_try_pop(&mut values){Option::<Packet>::Some(impossible)=>{vec_drop(peer);vec_drop(values);return 99;},Option::<Packet>::None=>{},}
+ let ready:bool=vec_try_reserve(&mut values,2);
+ if ready {} else {vec_drop(peer);vec_drop(values);return 17;}
+ let added:bool=vec_try_push(&mut values,first);
+ let second_added:bool=vec_try_push(&mut values,second);
+ let peer_ready:bool=vec_try_reserve(&mut peer,1);
+ if peer_ready {let item:Peer=new Peer{reading:-32768,present:true,code:42};let put:bool=vec_try_push(&mut peer,item);} else {}
+ let mut moved:Vec<Packet>=values;
+ let grew:bool=vec_try_reserve(&mut moved,3);
+ match vec_try_replace(&mut moved,18446744073709551615,third){Option::<Packet>::Some(wrapped)=>{vec_drop(peer);vec_drop(moved);return 99;},Option::<Packet>::None=>{},}
+ match vec_try_replace(&mut moved,1,third){Option::<Packet>::Some(old_second)=>{},Option::<Packet>::None=>{vec_drop(peer);vec_drop(moved);return 99;},}
+ match vec_try_replace(&mut moved,1,first){Option::<Packet>::Some(old_third)=>{},Option::<Packet>::None=>{vec_drop(peer);vec_drop(moved);return 99;},}
+ match vec_try_replace(&mut moved,0,second){Option::<Packet>::Some(old_first)=>{},Option::<Packet>::None=>{vec_drop(peer);vec_drop(moved);return 99;},}
+ match vec_try_pop(&mut moved){Option::<Packet>::Some(tail)=>{let code:u8=tail.code;vec_drop(moved);vec_drop(peer);return code;},Option::<Packet>::None=>{vec_drop(peer);vec_drop(moved);return 99;},}
+}
+"#;
+
+#[cfg(feature = "own-o0-typed-mutation-model")]
+fn mixed_nominal_literal(schedule: &[A], actual: &TypedMutationObservation) -> R<()> {
+    let denied = schedule.first().ok_or("missing first response")? == &A::Denied;
+    require!(schedule.len() <= 3 && (denied || schedule.len() == 3));
+    require_eq!(actual.elf.exit_arg, if denied { 17 } else { 42 });
+    require_eq!(actual.allocations_consumed, if denied { 1 } else { 3 });
+    require_eq!(
+        actual.unused_allocations,
+        schedule.len() - actual.allocations_consumed
+    );
+    let mut previous = 0;
+    let mut outcomes = Vec::new();
+    let mut old = Vec::new();
+    let mut changes = Vec::new();
+    for b in &actual.boundaries {
+        let issued = actual
+            .events
+            .get(previous..b.primitive_count)
+            .ok_or("mixed nominal primitive range")?;
+        previous = b.primitive_count;
+        if let S::Exit { .. } = b.site.site {
+            outcomes.push(b.site.outcome);
+            if b.site.outcome == O::None {
+                require_eq!(
+                    issued.iter().map(|e| e.site.primitive).collect::<Vec<_>>(),
+                    [P::Cap, P::Len]
+                );
+                require!(
+                    b.copies
+                        .iter()
+                        .all(|c| c.freshly_written.iter().all(|f| !*f))
+                );
+            } else {
+                let fresh = b
+                    .copies
+                    .iter()
+                    .filter(|c| c.freshly_written.iter().all(|f| *f))
+                    .collect::<Vec<_>>();
+                require_eq!(fresh.len(), 1);
+                old.push(fresh[0].bytes.clone());
+                changes.push(
+                    issued
+                        .iter()
+                        .filter_map(|e| {
+                            matches!(e.site.primitive, P::Write | P::TruncateTail)
+                                .then_some(e.site.primitive)
+                        })
+                        .collect::<Vec<_>>(),
+                );
+            }
+        }
+    }
+    require_eq!(previous, actual.events.len());
+    if denied {
+        require_eq!(outcomes, [O::None]);
+        require!(old.is_empty() && changes.is_empty());
+    } else {
+        require_eq!(
+            outcomes,
+            [O::None, O::None, O::Some, O::Some, O::Some, O::Some]
+        );
+        require_eq!(
+            old,
+            [
+                vec![255, 127, 0, 17],
+                vec![255, 255, 1, 173],
+                vec![0, 128, 1, 42],
+                vec![0, 128, 1, 42]
+            ]
+        );
+        require_eq!(
+            changes,
+            [
+                vec![P::Write; 4],
+                vec![P::Write; 4],
+                vec![P::Write; 4],
+                vec![P::TruncateTail]
+            ]
+        );
+    }
+    let releases = actual
+        .events
+        .iter()
+        .filter(|e| e.site.primitive == P::Release)
+        .collect::<Vec<_>>();
+    require_eq!(releases.len(), 2);
+    for e in releases {
+        let backing = e
+            .before
+            .iter()
+            .find(|map| map.id == e.owner_id)
+            .ok_or("missing retired owner")?;
+        if e.owner_id == 1 {
+            require_eq!(
+                backing.capacity,
+                if denied {
+                    0
+                } else if schedule[2] == A::Available {
+                    12
+                } else {
+                    8
+                }
+            );
+            require_eq!(
+                backing.bytes,
+                if denied {
+                    vec![]
+                } else {
+                    vec![255, 127, 0, 17]
+                }
+            );
+        } else {
+            require_eq!(e.owner_id, 2);
+            let available = !denied && schedule[1] == A::Available;
+            require_eq!(backing.capacity, if available { 4 } else { 0 });
+            require_eq!(
+                backing.bytes,
+                if available {
+                    vec![0, 128, 1, 42]
+                } else {
+                    vec![]
+                }
+            );
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "own-o0-typed-mutation-model")]
+#[test]
+fn original_one_frame_own_mixed_same_owner_exact_histories_and_mutations_no_launch() {
+    use crate::o0::single_vector_caller::mutation::with_linked;
+    use rable_logic::TypedMutationProfile;
+    assert_eq!(
+        MIXED.trim(),
+        include_str!("../../../examples/closed-typed-sequence/mixed-status.rb").trim()
+    );
+    for (source, k) in [(MIXED, 1), (MIXED_NOMINAL, 3)] {
+        let p = proof(source);
+        with_linked(&p, |plan, own| {
+            assert_eq!(plan.profile(), TypedMutationProfile::Mixed);
+            assert_eq!(plan.max_growth_responses(), k);
+            assert_eq!(own.runtime_counts(), (9,147,16,22,520,9));
+            let oracle = if k == 1 { mixed_literal } else { mixed_nominal_literal };
+            let coverage = compare_all(plan, own.descriptor(), |s| {
+                let a = own.observe(s)?;
+                oracle(s, &a)?;
+                Ok(a)
+            }).map_err(|why| why.to_string())?;
+            assert_eq!(coverage.full.len(), 1 << k);
+            assert_eq!((coverage.shorter_complete, coverage.shorter_incomplete), if k == 1 {(0,1)} else {(3,4)});
+            let schedule = vec![A::Available; k];
+            let actual = own.observe(&schedule)?;
+            assert_eq!(actual, own.observe(&schedule)?);
+            for n in 0..k {
+                let short = &schedule[..n];
+                assert!(matches!(compare_case(plan, own.descriptor(), short, |_| panic!("incomplete must reject before callback")), Err(CompareFailure::Incomplete { consumed }) if consumed == n));
+                assert!(own.observe(short).unwrap_err().contains("allocation schedule exhausted"));
+            }
+            assert!(own.observe(&vec![A::Available; k+1]).unwrap_err().contains("outside sealed bound"));
+            let mut wrong = own.descriptor().clone();
+            wrong.markers[0].value ^= 1;
+            assert!(compare_case(plan, &wrong, &schedule, |s| own.observe(s)).is_err());
+            // Same final value, changed actual old copy or primitive chronology.
+            assert!(compare_case(plan, own.descriptor(), &schedule, |_| {
+                let mut bad = actual.clone();
+                let b = bad.boundaries.iter_mut().find(|b| matches!(b.site.site, S::Exit { .. }) && b.site.outcome == O::Some).unwrap();
+                let c = b.copies.iter_mut().find(|c| c.freshly_written.iter().all(|f| *f)).unwrap();
+                c.bytes[0] ^= 1;
+                Ok(bad)
+            }).is_err());
+            assert!(compare_case(plan, own.descriptor(), &schedule, |_| {
+                let mut bad = actual.clone();
+                bad.boundaries[0].primitive_count = usize::MAX;
+                Ok(bad)
+            }).is_err());
+            own.rejection_controls();
+            Ok(())
+        }).unwrap();
+    }
+}
+
+#[cfg(feature = "own-o0-typed-sequence-profile-model")]
+#[test]
+fn original_single_mutation_normal_summary_all_maximal_full_and_short_histories() {
+    use crate::{
+        OwnO0OriginalTypedSequenceRoute as R,
+        validate_experimental_own_original_typed_sequence_model as validate,
+    };
+    for (source, route, status) in [(POP, R::SinglePop, 73), (REPLACE, R::SingleReplace, 42)] {
+        let p = proof(source);
+        let report = validate(&p).unwrap();
+        assert_eq!(report.route(), route);
+        assert_eq!(report.max_growth_responses(), 3);
+        assert_eq!(report.history_counts(), (8, 3, 4));
+        assert_eq!(report.modeled_normal_status(), status);
+        assert_eq!(
+            report.checked_full_statuses(),
+            &BTreeSet::from([17, status])
+        );
+        report.check_proof_identity(&p, route).unwrap();
+    }
+}
+
+#[cfg(feature = "own-o0-typed-sequence-profile-model")]
+#[test]
+fn original_single_mixed_normal_summary_all_maximal_full_and_short_histories() {
+    use crate::{
+        OwnO0OriginalTypedSequenceRoute as R,
+        validate_experimental_own_original_typed_sequence_model as validate,
+    };
+    for (source, k, counts, status) in
+        [(MIXED, 1, (2, 0, 1), 41), (MIXED_NOMINAL, 3, (8, 3, 4), 42)]
+    {
+        let p = proof(source);
+        let report = validate(&p).unwrap();
+        assert_eq!(report.route(), R::SingleMixed);
+        assert_eq!(report.max_growth_responses(), k);
+        assert_eq!(report.history_counts(), counts);
+        assert_eq!(report.modeled_normal_status(), status);
+        assert_eq!(
+            report.checked_full_statuses(),
+            &BTreeSet::from([17, status])
+        );
+        report.check_proof_identity(&p, R::SingleMixed).unwrap();
+        assert!(
+            report
+                .check_proof_identity(&proof(source), R::SingleMixed)
+                .is_err()
+        );
+    }
+}

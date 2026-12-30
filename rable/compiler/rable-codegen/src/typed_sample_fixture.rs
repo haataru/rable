@@ -6,8 +6,7 @@ use rable_logic::PreparedTypedMachineLayout;
 use rable_mir::owned_sequence as seq;
 use rable_semantics::{
     ResourceFixtureAllocation, TypedGraphFixtureFrame, TypedGraphFixtureObservation,
-    TypedSampleFixtureFrame, TypedSampleFixtureObservation, model_closed_typed_graph_elf,
-    model_closed_typed_sample_fixture_elf,
+    TypedSampleFixtureFrame, TypedSampleFixtureObservation, model_closed_typed_sample_fixture_elf,
 };
 
 // Keep the existing private fixture names for sibling/descendant test modules;
@@ -152,9 +151,12 @@ impl PreparedTypedModelFixture<'_, '_> {
         if self.plan.capacity_limit() != CAP || schedule.len() > self.plan.max_growth_responses() {
             return Err("typed graph observation outside sealed bound".into());
         }
-        self.check_bytes()?;
-        let observed = model_closed_typed_graph_elf(&self.bytes, FUEL, &self.frame, schedule);
-        self.check_bytes()?;
-        observed
+        super::typed_graph_common::observe_held(
+            &self.bytes,
+            &self.frame,
+            schedule,
+            || self.check_bytes(),
+            || self.check_bytes(),
+        )
     }
 }
