@@ -944,3 +944,6 @@ mod pure_io_metadata;
 
 #[path = "implicit_byte_owner_pure_io_binding.rs"]
 mod pure_io_binding;
+
+#[path = "implicit_byte_owner_utf8_io_metadata.rs"]
+mod utf8_io_metadata;
