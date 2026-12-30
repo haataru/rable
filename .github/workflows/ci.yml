@@ -2915,6 +2915,232 @@ jobs:
           cargo +1.100.1 build --locked --target "$target" -p rable-codegen --lib --release --no-default-features --features "$joint"
           cargo +1.100.1 fmt --all -- --check
 
+  compiler_own_ordinary_abi:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    defaults: *rable_defaults
+    env: *rable_env
+    steps:
+      - uses: actions/checkout@v4
+      - *install_host
+      - *install_z3
+      - name: Require exact ordinary source, register and Stack32 machine chronology without host launch
+        run: |
+          set -euo pipefail
+          target=x86_64-unknown-linux-gnu
+          joint=own-o0-experimental,own-o0-line-model,own-o0-line-report-model,own-o0-stream-report-model
+          default=$(cargo +1.100.1 tree --locked -p rable-codegen --target "$target" -e normal,build --prefix none --format '{p}')
+          for crate in cranelift-codegen cranelift-frontend cranelift-module cranelift-object; do
+            grep -E "^${crate} v0\\.116\\.1([[:space:]]|$)" <<< "$default"
+          done
+          for feat in own-o0-experimental own-o0-line-model own-o0-line-report-model own-o0-stream-report-model "$joint"; do
+            graph=$(cargo +1.100.1 tree --locked -p rable-codegen --target "$target" -e normal,build --no-default-features --features "$feat" --prefix none --format '{p}')
+            if grep -E '^cranelift-' <<< "$graph"; then exit 1; fi
+            grep -E '^rable-codegen v' <<< "$graph"
+            cargo +1.100.1 check --locked --target "$target" -p rable-codegen --lib --no-default-features --features "$feat"
+            cargo +1.100.1 clippy --locked --target "$target" -p rable-codegen --all-targets --no-default-features --features "$feat" -- -D warnings
+          done
+          run_exact() {
+            local mode=$1 feat=$2
+            shift 2
+            local opts=()
+            if [[ "$mode" == own ]]; then opts=(--no-default-features); fi
+            if [[ -n "$feat" ]]; then opts+=(--features "$feat"); fi
+            local listed ignored case
+            listed=$(cargo +1.100.1 test --locked --target "$target" -p rable-codegen "${opts[@]}" --lib -- --list)
+            ignored=$(cargo +1.100.1 test --locked --target "$target" -p rable-codegen "${opts[@]}" --lib -- --ignored --list)
+            for case in "$@"; do
+              [[ $(grep -Fxc "$case: test" <<< "$listed") == 1 ]]
+              [[ $(grep -Fxc "$case: test" <<< "$ignored" || true) == 0 ]]
+              cargo +1.100.1 test --locked --target "$target" -p rable-codegen "${opts[@]}" --lib -- "$case" --exact --test-threads=1
+            done
+          }
+          # Only named original compiler and decoded x86-model checks.
+          # The machine observers run against actual selected-chunk bytes;
+          # there is no generated executable host process.
+          ordinary=(
+            'o0::copy_lower::selected::ordinary::original_ordinary_aggregate_hidden_result_and_full_32_word_source_packet_no_emit'
+            'o0::copy_lower::selected::ordinary::original_ordinary_aggregate_plan_rejects_conditional_entry_and_scalar_only_no_emit'
+            'o0::copy_lower::selected::ordinary::original_ordinary_record_array_empty_hidden_anchor_and_nominal_source_no_emit'
+            'o0::selected_copy_emit::ordinary::observation::exact_original_ordinary_register_machine_source_call_and_hidden_chronology_no_launch'
+            'o0::selected_copy_emit::ordinary::observation::exact_original_ordinary_register_same_status_machine_mutations_no_launch'
+            'o0::selected_copy_emit::ordinary::observation::exact_original_ordinary_stack32_machine_fresh_full_packet_and_hidden_chronology_no_launch'
+            'o0::selected_copy_emit::ordinary::observation::exact_original_ordinary_stack32_same_full_result_stack_and_hidden_mutations_no_launch'
+            'o0::selected_copy_emit::ordinary::original_ordinary_register_empty_hidden_anchor_and_zero_lanes_no_launch'
+            'o0::selected_copy_emit::ordinary::original_ordinary_register_rejects_stack_and_conditional_entry_before_emission'
+            'o0::selected_copy_emit::ordinary::original_ordinary_register_six_wire_hidden_and_scalar_bodies_exact_static_bytes_no_launch'
+            'o0::selected_copy_emit::ordinary::original_ordinary_stack32_full_hidden_packet_exact_bytes_and_roots_no_launch'
+            'o0::selected_copy_emit::ordinary::original_ordinary_stack32_typed_suffix_scalar_and_empty_anchor_exact_bytes_no_launch'
+          )
+          run_exact default "" "${ordinary[@]}"
+          run_exact own "$joint" "${ordinary[@]}"
+          # Preserve the accepted preexisting selected-copy, FileFold and
+          # Stream13 controls in the combined ordinary feature set.
+          controls=(
+            'o0::checked_copy_companion::tests::exact_hidden_result_role_cannot_enter_scalar_or_retyped_copy_object'
+            'o0::conditional_copy_project::tests::exact_original_stream_init_only_source_pc_and_detached_proof'
+            'o0::conditional_copy_project::tests::exact_original_stream_ranked_source_pc_projection_and_rollback'
+            'o0::copy_call_abi::stream::tests::original_repeated_root_and_internal_wrapper_exact_thirteen_word_stack_packets'
+            'o0::copy_call_abi::stream::tests::same_packet_geometry_reuses_original_file_fold_without_duplicate_layout'
+            'o0::copy_call_abi::tests::exact_hidden_result_and_named_argument_transport'
+            'o0::copy_call_abi::tests::exact_sealed_source_identity_not_emission_admission'
+            'o0::copy_call_abi::tests::exact_thirty_two_words_and_empty_hidden_result'
+            'o0::copy_call_abi::tests::nominal_graph_and_scalar_result_fail_closed'
+            'o0::copy_call_abi::tests::real_verified_aggregate_source_is_bound_without_emitting'
+            'o0::copy_lower::selected::fold::tests::original_fold_all_bodies_exact_payload_rank_and_stack'
+            'o0::copy_lower::selected::fold::tests::separate_report_scoped_aggregate_and_source_call_witnesses'
+            'o0::copy_lower::selected::stream::tests::exact_original_stream_shared_body_scope_state_array_and_rank'
+            'o0::copy_lower::selected::tests::exact_original_raw_echo_selected_body_hidden_return_and_field_cast'
+            'o0::copy_lower::selected::tests::original_line_exit_scalar_helpers_use_same_selected_body_plan'
+            'o0::copy_lower::selected::tests::selected_wrong_argument_order_and_narrowing_refused'
+            'o0::file_fold_contract_emit::stream_tests::detached_original_stream_field_path_fails_before_emission'
+            'o0::file_fold_contract_emit::stream_tests::exact_original_stream_nominal_canonical_and_ordered_complete_requires_diagnostic'
+            'o0::file_fold_contract_emit::tests::exact_original_state_projection_and_scalar_contract_machine_guard_model'
+            'o0::file_fold_contract_emit::tests::separate_formatter_root_nominal_state_requires_and_detached_lane_reject'
+            'o0::file_fold_linked::tests::own_file_fold_original_register_corpus_no_launch'
+            'o0::file_fold_linked::tests::own_file_fold_original_stack12_corpus_no_launch'
+            'o0::file_fold_linked::tests::own_file_report_original_register_corpus_no_launch'
+            'o0::file_fold_linked::tests::own_file_report_original_stack12_corpus_no_launch'
+            'o0::fold_aggregate_emit::tests::exact_original_eight_state_fold_stack12_full_word_bytes'
+            'o0::fold_aggregate_emit::tests::exact_original_fold_unlinked_conditional_bodies_and_rank'
+            'o0::fold_aggregate_emit::tests::exact_original_repeated_stream_eight_state_stack13_and_hidden_return'
+            'o0::fold_aggregate_emit::tests::exact_original_report_formatter_separate_namespace_and_hidden_lanes'
+            'o0::fold_aggregate_emit::tests::exact_stream_ranked_conditional_closure_array_and_hidden_transport'
+            'o0::io_abi::tests::exact_byte_stage_and_full_word_pair'
+            'o0::io_abi::tests::line_proof_exact_query_value_staging_and_report_extent'
+            'o0::io_abi::tests::prefix_identity_and_partial_read_after_exact_cleanup'
+            'o0::line_callback_plan::tests::original_line_exit_has_ordered_nontrivial_domain_and_exact_source_sites'
+            'o0::line_callback_plan::tests::original_report_retains_real_aggregate_callee_and_selector_domain'
+            'o0::line_callback_scalar::tests::aggregate_report_rejected_without_fallback'
+            'o0::line_callback_scalar::tests::original_scalar_line_callback_exact_ingress_query_and_value'
+            'o0::line_exit_linked::tests::actual_linked_own_scalar_line_exit_all_original_schedules_no_host'
+            'o0::line_exit_linked::tests::linked_line_artifact_rechecks_exact_proof_image_and_report_binding'
+            'o0::line_report_linked::tests::linked_report_artifact_rechecks_exact_proof_image_and_report_binding'
+            'o0::line_report_linked::tests::original_raw_echo_report_caller_source_and_full_corpus_without_companion'
+            'o0::line_report_linked::tests::original_raw_echo_report_own_copy_companion_actual_linked_model_no_host'
+            'o0::selected_copy_callback::tests::exact_original_report_full_sret_source_chronology'
+            'o0::selected_copy_callback::tests::exact_result_store_mutation_fails_chronology'
+            'o0::selected_copy_emit::tests::hidden_address_overlap_and_outside_lane_refused_before_machine_write'
+            'o0::selected_copy_emit::tests::original_report_sret_exact_actual_byte_stages_and_return_slots'
+            'o0::stream_callback_plan::tests::exact_original_root_lanes_symbols_guards_and_ranked_cfg'
+            'o0::stream_combined_manifest::tests::detached_or_mutated_exact_companion_manifest_fails_closed'
+            'o0::stream_combined_manifest::tests::exact_combined_stream13_local_functions_relocations_unlinked_only'
+            'o0::stream_link_plan::tests::detached_callback_and_actual_call_carriers_fail_closed'
+            'o0::stream_link_plan::tests::exact_local_definition_and_relocation_manifest_full_source_corpus'
+            'o0::stream_model_link::tests::exact_fixed_startup_direct_relocation_arithmetic_rejects_mutations'
+            'o0::stream_model_link::tests::exact_original_repeated_stream13_linked_full_corpus'
+            'o0::stream_model_link::tests::linked_stream_report_artifact_rechecks_exact_proof_image_and_report_binding'
+            'o0::stream_model_link::tests::same_held_private_scratch_file_mode_and_bytes_fail_closed'
+            'o0::stream_object::tests::actual_et_rel_mutations_fail_before_any_link_or_model'
+            'o0::stream_object::tests::exact_original_stream13_et_rel_local_symbols_and_independent_readback'
+            'o0::stream_report_abi::tests::exact_original_nominal_state_and_observer_outgoing_layout'
+            'o0::stream_report_abi::tests::rollback_and_transport_precedence_full_status_separation'
+            'o0::stream_report_emit::tests::exact_original_repeated_caller_static_sites_and_frame'
+            'o0::stream_source_trace::tests::exact_original_line_limit_and_partial_proposals'
+            'o0::stream_source_trace::tests::exact_original_ranked_activity_terminal_and_missing_reply'
+            'o0::stream_source_trace::tests::exact_original_repeated_root_commit_and_rollback'
+            'o0::stream_stack_watch_plan::tests::exact_original_stream_stackwatch_metadata_and_detached_capture'
+          )
+          run_exact own "$joint" "${controls[@]}"
+          cargo +1.100.1 clippy --locked --target "$target" -p rable-codegen --all-targets -- -D warnings
+          cargo +1.100.1 clippy --locked --target "$target" -p rable-codegen --all-targets --features "$joint" -- -D warnings
+          cargo +1.100.1 build --locked --target "$target" -p rable-codegen --lib --release --no-default-features --features "$joint"
+          cargo +1.100.1 fmt --all -- --check
+
+
+  compiler_own_legacy_map_model:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    defaults: *rable_defaults
+    env: *rable_env
+    steps:
+      - uses: actions/checkout@v4
+      - *install_host
+      - *install_z3
+      - name: Require exact original five-tier LegacyMap report and fixed model controls
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          gate_dir=$(mktemp -d)
+          # Accepted original private source/report route only. Metadata
+          # diagnostics stay explicitly ignored and are never run in this job.
+          c=(cargo +1.100.1)
+          h=x86_64-unknown-linux-gnu
+          p=(-p rable-codegen --target "$h" --locked)
+          a=own-o0-legacy-map-seams
+          b=own-o0-legacy-map-model
+          t=own-o0-typed-heap-map-model
+          j=$b,$t,own-o0-resource-model,own-o0-typed-mutation-model
+          mode(){ if [[ $1 == own ]]; then m=(--no-default-features); else m=(); fi; }
+          args(){ mode "$1"; f=(); if [[ -n "$2" ]]; then f=(--features "$2"); fi; }
+          graph(){ local feat=$1; local g; g=$("${c[@]}" tree --locked -p rable-codegen --target "$h" -e normal,build --no-default-features --features "$feat" --prefix none --format '{p}'); if grep -E '^cranelift-' <<< "$g"; then exit 1; fi; grep -E '^rable-codegen v' <<< "$g"; echo "NOCL_GRAPH $feat $(wc -l <<< "$g")"; }
+          target(){ local flag=$1 feat=$2 int=$3 count=$4; args "$flag" "$feat"; local cmd=("${c[@]}" test "${p[@]}" "${m[@]}" "${f[@]}" --test "$int"); echo "TARGET $flag $feat $int $count"; "${cmd[@]}" -- --list > "$gate_dir/map-list"; grep -Fx "$count tests, 0 benchmarks" "$gate_dir/map-list"; "${cmd[@]}" -- --ignored --list > "$gate_dir/map-ign"; grep -Fx "0 tests, 0 benchmarks" "$gate_dir/map-ign"; "${cmd[@]}" -- --nocapture --test-threads=1; }
+          exact(){ local flag=$1 feat=$2 case=$3; args "$flag" "$feat"; local cmd=("${c[@]}" test "${p[@]}" "${m[@]}" "${f[@]}" --lib "$case"); echo "EXACT $flag $feat $case"; "${cmd[@]}" -- --exact --list > "$gate_dir/map-list"; grep -Fx '1 test, 0 benchmarks' "$gate_dir/map-list"; "${cmd[@]}" -- --exact --ignored --list > "$gate_dir/map-ign"; grep -Fx '0 tests, 0 benchmarks' "$gate_dir/map-ign"; "${cmd[@]}" -- --exact --nocapture --test-threads=1; }
+          iexact(){ local flag=$1 feat=$2 int=$3 case=$4; args "$flag" "$feat"; local cmd=("${c[@]}" test "${p[@]}" "${m[@]}" "${f[@]}" --test "$int" "$case"); echo "IEXACT $flag $feat $int $case"; "${cmd[@]}" -- --exact --list > "$gate_dir/map-list"; grep -Fx '1 test, 0 benchmarks' "$gate_dir/map-list"; "${cmd[@]}" -- --exact --ignored --list > "$gate_dir/map-ign"; grep -Fx '0 tests, 0 benchmarks' "$gate_dir/map-ign"; "${cmd[@]}" -- --exact --nocapture --test-threads=1; }
+          g=$("${c[@]}" tree --locked -p rable-codegen --target "$h" -e normal,build --prefix none --format '{p}')
+          for pin in codegen frontend module object; do grep -E "^cranelift-$pin v0\\.116\\.1([[:space:]]|$)" <<< "$g"; done
+          for feat in "$a" "$b" "$t" "$j"; do graph "$feat"; done
+          for mode in own default; do
+            for feat in "$a" "$j"; do
+              for case in exact_original_classified_legacy_all_five_tiers_and_schedule_order_no_emission exact_original_classifier_disjoint_typed_and_detached_source_no_retry_no_emission; do exact "$mode" "$feat" "heap_map_compare::tests::$case"; done
+            done
+            for feat in "$t" "$j"; do target "$mode" "$feat" own_o0_typed_heap_map_model 5; done
+            for feat in "$b" "$j"; do
+              for case in exact_all_five_original_classified_legacy_map_model_reports_no_launch exact_legacy_map_report_keeps_typed_source_disjoint_and_no_retry_no_launch exact_legacy_map_model_original_zero_and_short_completed_schedules_no_launch; do
+                iexact "$mode" "$feat" own_o0_legacy_heap_map_model "$case"
+              done
+              exact "$mode" "$feat" o0::legacy_heap_map_model::tests::exact_original_legacy_report_rejects_detached_candidate_and_source_no_launch
+            done
+          done
+          # Every named original legacy Map test in the old finite gate, no physical
+          # fixture execution, no user output. These call the old model-only builder
+          # and/or compiler-owned temporary images, never a generated child.
+          legacy=(
+           candidate_heap_map_source_preparation_is_exact_and_non_fixture_specific
+           fixed_heap_map_all_proof_and_independent_reference_histories_agree
+           fixed_heap_map_rejects_bad_contract_capacity_and_ownership_before_emission
+           private_heap_map_exact_same_image_proof_reference_and_decoded_histories
+           fixed_full_probe_has_literal_slot_order_and_previous_value
+           candidate_heap_map_model_only_publication_without_launch
+           candidate_heap_map_rejects_bad_source_and_output_without_launch
+           candidate_heap_map_rejects_changed_original_source_and_late_occupant
+           private_wide_heap_map_fixed_literal_proof_and_reference_histories
+           private_wide_heap_map_bad_tier_capacity_and_contract_rejected_before_link
+           private_wide_heap_map_exact_same_image_proof_reference_and_decoded_histories
+           candidate_heap_map_public_requires_exact_selected_tier_before_publication
+           candidate_heap_map_public_sparse4096_model_only_same_image_publication
+           candidate_heap_map_public_sparse4096_rejects_work_capacity_and_bad_source_before_link
+           candidate_heap_map_public_wide_model_only_same_image_publication
+           candidate_heap_map_public_wide_rejects_bad_source_marker_and_late_tamper
+           private_slots256_fixed_literal_sparse_and_maximal_collision_histories
+           private_slots256_sparse_exact_same_retained_image_all_histories
+           private_slots256_dense_collision_exact_byte_work_boundary_model_only
+           private_slots256_refuses_public_and_wrong_tier_or_contract_without_launch
+           private_sparse4096_exact_same_image_proof_reference_and_decoded_histories
+           private_sparse4096_public_denial_and_wrong_source_before_link
+          )
+          for case in "${legacy[@]}"; do exact default "$a" "heap_map_gate::$case"; done
+          typed=(
+           typed_map_i16_bool_collision_peer_and_status_all_exact_decoded_histories
+           typed_map_u8_i16_negative_payload_and_u8_return_all_exact_decoded_histories
+           typed_map_rejects_relabelled_source_plan_stale_bits_and_return
+           typed_map_rejects_bad_contract_coercion_and_full_width_exit_before_link
+           typed_selected_public_same_retained_image_model_only
+           typed_selected_public_rejects_mixed_false_and_changed_artifact_without_launch
+          )
+          for case in "${typed[@]}"; do exact default "$a" "typed_heap_map_gate::$case"; done
+          for case in o0::typed_heap_map_model::tests::linked_typed_map_artifact_rechecks_proof_runtime_and_all_report_histories_no_launch o0::typed_heap_map_runtime_binding::tests::exact_typed_map_slots8_runtime_correspondence_rejects_pair_and_mapping_mutations_no_launch o0::wide_map_validate::exact_own_o0_wide_map_all_original_tiered_and_typed_linked_histories_without_launch o0::heap_associative_validate::exact_own_o0_map_and_set_all_eighty_two_linked_histories_without_launch; do exact own "$j" "$case"; done
+          for feat in '' "$a" "$b" "$j"; do
+            for mode in default own; do
+              args "$mode" "$feat"
+              echo "STRICT/RELEASE $mode $feat"
+              "${c[@]}" clippy "${p[@]}" "${m[@]}" "${f[@]}" --all-targets -- -D warnings
+              "${c[@]}" check "${p[@]}" "${m[@]}" "${f[@]}" --release --lib
+            done
+          done
+          "${c[@]}" build "${p[@]}" --no-default-features --features "$j" --release --lib
+          "${c[@]}" fmt --all -- --check
+
   # Preserve the existing required-check name. No failed, cancelled or skipped
   # predecessor (including either standalone matrix member) counts as success.
   verify:
@@ -2943,6 +3169,8 @@ jobs:
       - compiler_own_profile_parity
       - compiler_own_text_profile_parity
       - compiler_own_unit_enum
+      - compiler_own_ordinary_abi
+      - compiler_own_legacy_map_model
       - compiler_codegen_stream_corpus
       - integration_memory
       - integration_collections
@@ -2980,6 +3208,8 @@ jobs:
           OWN_ONLY_TEXT_CLI: ${{ needs.compiler_own_only_text_cli.result }}
           OWN_ONLY_SET_CLI: ${{ needs.compiler_own_only_set_cli.result }}
           OWN_UNIT_ENUM: ${{ needs.compiler_own_unit_enum.result }}
+          OWN_ORDINARY_ABI: ${{ needs.compiler_own_ordinary_abi.result }}
+          OWN_LEGACY_MAP_MODEL: ${{ needs.compiler_own_legacy_map_model.result }}
           OWN_TEXT_PROFILE_PARITY: ${{ needs.compiler_own_text_profile_parity.result }}
           OWN_PROFILE_PARITY: ${{ needs.compiler_own_profile_parity.result }}
           CODEGEN_STREAM_CORPUS: ${{ needs.compiler_codegen_stream_corpus.result }}
@@ -2997,7 +3227,7 @@ jobs:
           LEAN_OWN_O0_BRIDGES: ${{ needs.lean_own_o0_bridges.result }}
         run: |
           failed=0
-          for job in STANDALONE COMPILER COMPILER_TESTS COMPILER_LOGIC_PROOFS COMPILER_ASSOCIATIVE_MODELS CLI_TESTS CODEGEN_TESTS CODEGEN_PROOF_CORPUS CODEGEN_BOOTSTRAP_CORPUS OWN_O0_EXPERIMENTAL OWN_O0_LINKED_MODELS OWN_O0_LINKED_MODELS_JOINT OWN_O0_PREFIX_RUNTIME OWN_O0_NO_CRANELIFT OWN_ONLY_CLI OWN_ONLY_RESOURCE_CLI OWN_ONLY_MAP_CLI OWN_ONLY_TEXT_CLI OWN_ONLY_SET_CLI OWN_PROFILE_PARITY OWN_TEXT_PROFILE_PARITY OWN_UNIT_ENUM CODEGEN_STREAM_CORPUS MEMORY COLLECTIONS TEXT APPLICATION LINE_STDIO LINE_OUTPUT_FIELDS LINE_REPORT TEMPERATURE_STREAM_STEP STREAM_REFERENCE STREAM_REPORT LEAN LEAN_OWN_O0_BRIDGES; do
+          for job in STANDALONE COMPILER COMPILER_TESTS COMPILER_LOGIC_PROOFS COMPILER_ASSOCIATIVE_MODELS CLI_TESTS CODEGEN_TESTS CODEGEN_PROOF_CORPUS CODEGEN_BOOTSTRAP_CORPUS OWN_O0_EXPERIMENTAL OWN_O0_LINKED_MODELS OWN_O0_LINKED_MODELS_JOINT OWN_O0_PREFIX_RUNTIME OWN_O0_NO_CRANELIFT OWN_ONLY_CLI OWN_ONLY_RESOURCE_CLI OWN_ONLY_MAP_CLI OWN_ONLY_TEXT_CLI OWN_ONLY_SET_CLI OWN_PROFILE_PARITY OWN_TEXT_PROFILE_PARITY OWN_UNIT_ENUM OWN_ORDINARY_ABI OWN_LEGACY_MAP_MODEL CODEGEN_STREAM_CORPUS MEMORY COLLECTIONS TEXT APPLICATION LINE_STDIO LINE_OUTPUT_FIELDS LINE_REPORT TEMPERATURE_STREAM_STEP STREAM_REFERENCE STREAM_REPORT LEAN LEAN_OWN_O0_BRIDGES; do
             result="${!job}"
             printf '%s: %s\n' "$job" "$result"
             if [[ "$result" != success ]]; then
