@@ -422,7 +422,17 @@ fn own_resource_profile_syntax_is_explicit_and_never_uses_an_ordinary_route() {
             text(&result)
         );
         assert!(result.stdout.is_empty());
-        assert!(String::from_utf8_lossy(&result.stderr).contains("syntax:"));
+        let diagnostic = String::from_utf8_lossy(&result.stderr);
+        let expected = if profile == "heap-map" {
+            "heap-map rejected: map proof: Projection(Syntax("
+        } else {
+            "syntax:"
+        };
+        assert!(diagnostic.contains(expected), "{profile}: {diagnostic}");
+        assert!(
+            diagnostic.contains("unexpected character '@'"),
+            "{profile}: {diagnostic}"
+        );
         assert!(!output.exists());
     }
     for action in ["run", "validate", "verify", "build-linear"] {
