@@ -23,7 +23,7 @@ struct ExpectedCall {
 }
 
 #[derive(Debug)]
-struct OrdinaryAggregatePlan<'p> {
+pub(in super::super::super) struct OrdinaryAggregatePlan<'p> {
     proof: &'p VerifiedProgram,
     bodies: BTreeMap<usize, Body<'p>>,
     abi: CopyCallPlan<'p>,
@@ -197,7 +197,19 @@ fn expected_calls(abi: &CopyCallPlan<'_>, events: &[Event]) -> R<Vec<ExpectedCal
 }
 
 impl<'p> OrdinaryAggregatePlan<'p> {
-    fn prepare(proof: &'p VerifiedProgram) -> R<Self> {
+    pub(in super::super::super) fn bodies(&self) -> &BTreeMap<usize, Body<'p>> {
+        &self.bodies
+    }
+
+    pub(in super::super::super) fn abi(&self) -> &CopyCallPlan<'p> {
+        &self.abi
+    }
+
+    pub(in super::super::super) fn source_return(&self) -> &SourceValue {
+        &self.source_return
+    }
+
+    pub(in super::super::super) fn prepare(proof: &'p VerifiedProgram) -> R<Self> {
         let functions = &proof.program().functions;
         let preliminary = CopyCallPlan::from_proof(proof, &vec![0; functions.len()])?;
         let calls = original_calls(&preliminary)?;
@@ -249,7 +261,7 @@ impl<'p> OrdinaryAggregatePlan<'p> {
         Ok(plan)
     }
 
-    fn check_binding(&self, proof: &VerifiedProgram) -> R<()> {
+    pub(in super::super::super) fn check_binding(&self, proof: &VerifiedProgram) -> R<()> {
         if !std::ptr::eq(self.proof, proof)
             || !std::ptr::eq(self.abi.proof(), proof)
             || self.bodies.len() != proof.program().functions.len()

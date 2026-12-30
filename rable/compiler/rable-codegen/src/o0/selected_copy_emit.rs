@@ -7,7 +7,7 @@ use super::{
         StackSlot,
         sret::{AddressCapture, StoreCapture},
     },
-    copy_call_abi::{CopyCallFrame, ReturnKind, SiteResult, WirePosition},
+    copy_call_abi::{CallSite, CopyCallFrame, ReturnKind, SiteResult, WirePosition},
     copy_emit::{RegionWitness, mark_lanes, scalar_guard},
     copy_lower::{
         Fill, Region,
@@ -19,6 +19,7 @@ use super::{
     width_lower::GuardSite,
     word_width::{MathValue, Signedness, Width, WordKind},
 };
+use rable_logic::VerifiedProgram;
 use rable_mir::{CheckKind, Ty};
 type R<T> = Result<T, String>;
 fn err(s: &str) -> String {
@@ -439,18 +440,14 @@ impl<'a, 'p> Machine<'a, 'p> {
     }
     fn call(
         &mut self,
-        plan: &SelectedBodyPlan<'p>,
+        site: &CallSite<'p>,
+        live: bool,
         ordinal: usize,
         callee: usize,
         destination: &Region<'p>,
         actuals: &[Value<'p>],
     ) -> R<()> {
-        let site = plan
-            .abi
-            .sites()
-            .get(ordinal)
-            .ok_or_else(|| err("selected original call site absent"))?;
-        if !plan.abi.live(site)
+        if !live
             || site.caller != self.body.id
             || site.callee != callee
             || site.destination != destination.local
@@ -618,9 +615,30 @@ fn emit_body<'p>(plan: &SelectedBodyPlan<'p>, id: usize) -> R<BodyEmission> {
         .abi
         .frame(id)
         .ok_or_else(|| err("selected original ABI frame absent"))?;
+    emit_body_core(
+        plan.abi.proof(),
+        body,
+        frame,
+        plan.abi.sites(),
+        |site| plan.abi.live(site),
+        |scalar| guard_selected_copy_entry(scalar, plan, id),
+    )
+}
+
+// Neutral bounded machine body primitives. Source-owned callers separately
+// supply the exact original ABI/site inventory and their own entry proof
+// restrictions. Never fabricate a callback to use this emitter.
+fn emit_body_core<'a, 'p>(
+    proof: &'p VerifiedProgram,
+    body: &'a Body<'p>,
+    frame: &'a CopyCallFrame<'p>,
+    sites: &[CallSite<'p>],
+    live: impl Fn(&CallSite<'p>) -> bool,
+    entry_contracts: impl FnOnce(&mut Emitter<'a, 'p>) -> R<ContractEmission>,
+) -> R<BodyEmission> {
+    let id = body.id;
     let stage = asm(frame.layout().region(body.locals.words(), body.stage_words))?;
-    let scalar =
-        Emitter::for_selected_copy(plan.abi.proof(), frame, body.stage_words, body.scalar_words)?;
+    let scalar = Emitter::for_selected_copy(proof, frame, body.stage_words, body.scalar_words)?;
     let mut m = Machine {
         scalar,
         frame,
@@ -631,7 +649,7 @@ fn emit_body<'p>(plan: &SelectedBodyPlan<'p>, id: usize) -> R<BodyEmission> {
         returns: vec![],
     };
     let ingress = m.ingress()?;
-    let contracts = guard_selected_copy_entry(&mut m.scalar, plan, id)?;
+    let contracts = entry_contracts(&mut m.scalar)?;
     let labels = (0..body.blocks.len())
         .map(|_| asm(m.scalar.a.new_label()))
         .collect::<R<Vec<_>>>()?;
@@ -666,7 +684,10 @@ fn emit_body<'p>(plan: &SelectedBodyPlan<'p>, id: usize) -> R<BodyEmission> {
                     actuals,
                 } => {
                     adjacent.take();
-                    m.call(plan, *ordinal, *callee, destination, actuals)?;
+                    let site = sites
+                        .get(*ordinal)
+                        .ok_or_else(|| err("selected original call site absent"))?;
+                    m.call(site, live(site), *ordinal, *callee, destination, actuals)?;
                 }
             }
         }
@@ -731,6 +752,9 @@ pub(super) fn emit_selected_copy(source: line::Source<'_>) -> R<SelectedCopyEmis
         .collect::<R<Vec<_>>>()?;
     Ok(SelectedCopyEmission { plan, frames })
 }
+
+#[cfg(test)]
+mod ordinary;
 
 #[cfg(test)]
 mod tests {

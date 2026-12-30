@@ -849,7 +849,7 @@ pub(in super::super) fn plan_selected(source: line::Source<'_>) -> R<SelectedBod
 }
 
 #[cfg(test)]
-mod ordinary;
+pub(in super::super) mod ordinary;
 
 #[cfg(test)]
 mod tests {
