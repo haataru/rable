@@ -433,6 +433,29 @@ pub(super) fn bind_original_bulk_io_runtime(
     bind(runtime, image, &BULK_ONLY, Some(io))
 }
 
+// Independently selected/remeasured original UTF8+Append+IO pair at
+// 4b2ccffe, distinct exact APPEND catalogue and relocation-free IO.
+#[cfg(all(
+    test,
+    feature = "own-o0-typed-append-model",
+    feature = "own-o0-scalar-stream-model"
+))]
+pub(super) fn bind_original_utf8_append_io_runtime(
+    runtime: &[u8],
+    image: &[u8],
+    io: &BTreeMap<&'static str, &[u8]>,
+) -> R<OwnO0TypedTextRuntimeCorrespondence> {
+    if io.len() != 2
+        || io.get("rable_io_read_byte").is_none_or(|b| b.len() != 52)
+        || io.get("rable_io_write_byte").is_none_or(|b| b.len() != 59)
+    {
+        return Err(err(
+            "exact original UTF8+Append+IO support body inventory differs",
+        ));
+    }
+    bind(runtime, image, &APPEND, Some(io))
+}
+
 fn bind(
     runtime: &[u8],
     image: &[u8],

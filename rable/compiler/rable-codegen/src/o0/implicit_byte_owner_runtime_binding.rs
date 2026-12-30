@@ -1,19 +1,19 @@
-//! Original implicit ByteBuffer runtime correspondence for eight exact
+//! Original implicit ByteBuffer runtime correspondence for nine exact
 //! pre-existing support configurations; source selects the mode before
 //! the producer. No new normal/public/native or linker route.
 //! The fixed support compiler/object bytes are trusted inputs, not an
 //! arbitrary object admission. Callable bytes, original text relocations,
 //! data, exact section-to-PT_LOAD identity and semantic NOP alignment gaps
 //! are checked. Linker CIE/FDE rewriting and unique NOP fill are not proved.
-//! UTF8+Append+IO remains out
-//! of scope; the old generic model is preserved, not used as a fallback.
+//! All nine nonempty original support configurations are separately tested;
+//! the old finite proof/trace envelope is preserved, not used as fallback.
 use super::*;
 use crate::o0::{
     fixed_runtime_image::{Load, bind_startup_for, bytes_at, elf_flags, loads, mapped, scalar},
     implicit_byte_owner::RuntimeNeeds,
     typed_text_runtime_binding::{
         bind_append_runtime, bind_original_bulk_io_runtime, bind_original_bulk_only_runtime,
-        bind_original_utf8_io_runtime, bind_text_runtime,
+        bind_original_utf8_append_io_runtime, bind_original_utf8_io_runtime, bind_text_runtime,
     },
     typed_vector_runtime_binding::{bind_fixed_runtime, bind_scalar_stream_runtime},
 };
@@ -34,6 +34,7 @@ enum Mode {
     PureIo,
     Utf8Io,
     BulkIo,
+    Utf8AppendIo,
 }
 impl Mode {
     fn select(n: &RuntimeNeeds) -> R<Self> {
@@ -46,6 +47,7 @@ impl Mode {
             (false, false, false, true) => Ok(Self::PureIo),
             (true, true, false, true) => Ok(Self::Utf8Io),
             (true, false, true, true) => Ok(Self::BulkIo),
+            (true, true, true, true) => Ok(Self::Utf8AppendIo),
             _ => Err(err(
                 "original byte runtime correspondence mode not admitted",
             )),
@@ -54,14 +56,20 @@ impl Mode {
     fn io(self) -> bool {
         matches!(
             self,
-            Self::PlainIo | Self::PureIo | Self::Utf8Io | Self::BulkIo
+            Self::PlainIo | Self::PureIo | Self::Utf8Io | Self::BulkIo | Self::Utf8AppendIo
         )
     }
     fn utf8(self) -> bool {
-        matches!(self, Self::Utf8 | Self::Utf8Append | Self::Utf8Io)
+        matches!(
+            self,
+            Self::Utf8 | Self::Utf8Append | Self::Utf8Io | Self::Utf8AppendIo
+        )
     }
     fn bulk(self) -> bool {
-        matches!(self, Self::Utf8Append | Self::BulkOnly | Self::BulkIo)
+        matches!(
+            self,
+            Self::Utf8Append | Self::BulkOnly | Self::BulkIo | Self::Utf8AppendIo
+        )
     }
     fn names(self) -> BTreeSet<&'static str> {
         let mut names: BTreeSet<_> = BTreeSet::new();
@@ -100,6 +108,7 @@ impl Mode {
             Self::PureIo => (2, 0, 0, 0, 0, 2),
             Self::Utf8Io => (11, 147, 16, 23, 520, 11),
             Self::BulkIo => (12, 163, 16, 43, 520, 12),
+            Self::Utf8AppendIo => (13, 179, 16, 48, 520, 13),
         }
     }
 }
@@ -480,6 +489,25 @@ fn bind_data(
             let f = bind_original_bulk_io_runtime(buffer, image, &original_io)?;
             if f.table_bytes != 0 || f.linked_rodata_bytes != 0 || f.alignment_padding_bytes != 0 {
                 return Err(err("original bulk+IO unexpectedly has readonly tables"));
+            }
+            (
+                f.functions,
+                f.relative_text,
+                f.absolute_text,
+                f.signed_absolute_text,
+                f.state_bytes,
+                f.original_unwind_references,
+            )
+        }
+        Mode::Utf8AppendIo => {
+            let original_io = pure_io_binding::original_io(
+                io.ok_or_else(|| err("original UTF8+Append+IO support absent"))?,
+            )?;
+            let f = bind_original_utf8_append_io_runtime(buffer, image, &original_io)?;
+            if f.table_bytes != 63 || f.linked_rodata_bytes != 63 {
+                return Err(err(
+                    "original UTF8+Append+IO exact readonly table extent differs",
+                ));
             }
             (
                 f.functions,
@@ -1325,23 +1353,215 @@ fn original_byte_bulk_io_support_pair_same_held_original_model_no_launch() {
 }
 
 #[test]
-fn original_byte_runtime_unsupported_modes_refused_by_source_before_producer_no_launch() {
-    let src = utf8_append_source();
-    let combined = src.replace("effects [Alloc]", "effects [Alloc, Io]")
-        .replace("let appended: bool = string_try_append(&mut left, &right);", "let appended: bool = string_try_append(&mut left, &right); let sent: bool = io_write_byte(7);");
-    let proof = source_proof(&combined);
+fn original_byte_utf8_append_io_support_pair_same_held_original_model_no_launch() {
+    // Measured exact original source: allocated Append plus one write,
+    // successful suffix 66 and failure paths, actual UTF8 validation.
+    let proof = source_proof(&utf8_append_io_metadata::source());
     let prepared = Prepared::new(&proof).unwrap();
-    assert!(Mode::select(&prepared.plan.payload().needs).is_err());
-    let failure = HeldBinding::stage(&prepared).err().unwrap();
-    assert!(failure.contains("mode not admitted"), "{failure}");
+    assert_eq!(
+        Mode::select(&prepared.plan.payload().needs).unwrap(),
+        Mode::Utf8AppendIo
+    );
+    let mut bound = HeldBinding::stage(&prepared).unwrap();
+    let facts = bound.check(&prepared).unwrap();
+    assert_eq!(
+        (
+            facts.functions,
+            facts.relative,
+            facts.absolute,
+            facts.signed,
+            facts.state,
+            facts.unwind_refs
+        ),
+        (13, 179, 16, 48, 520, 13)
+    );
+    mutate_retained(&bound, &facts);
+    let file = Elf::parse(bound.held.bytes.as_slice()).unwrap();
+    let ro = file.section_by_name(".rodata").unwrap();
+    let (ro_at, ro_size) = ro.file_range().unwrap();
+    assert_eq!(ro_size, 63);
+    let check = |bytes: &[u8]| {
+        bind_data(
+            &bound.candidate,
+            bound.mode,
+            &bound.buffer,
+            bound.io.as_deref(),
+            bytes,
+        )
+    };
+    let mut mutations = 0;
+    for name in ["rable_io_read_byte", "rable_io_write_byte"] {
+        let start = symbol_offset(&file, name);
+        let (_, size) = facts.layout.bodies[name];
+        for at in start..start + size as usize {
+            let mut changed = bound.held.bytes.clone();
+            changed[at] ^= 1;
+            assert!(check(&changed).is_err());
+            mutations += 1;
+        }
+    }
+    assert_eq!(mutations, 111);
+    for at in ro_at..ro_at + ro_size {
+        let mut changed = bound.held.bytes.clone();
+        changed[at as usize] ^= 1;
+        assert!(check(&changed).is_err());
+    }
+    for name in [
+        "rable_buffer_append_from",
+        "rable_buffer_reserve_additional",
+    ] {
+        let mut changed = bound.held.bytes.clone();
+        changed[symbol_offset(&file, name)] ^= 1;
+        assert!(check(&changed).is_err());
+    }
+    let wrong = crate::buffer_link::compile_buffer_runtime(false, true).unwrap();
     assert!(
-        Mode::select(&RuntimeNeeds {
-            buffer: true,
-            utf8: true,
-            bulk: true,
-            io: true
-        })
+        bind_data(
+            &bound.candidate,
+            bound.mode,
+            &wrong,
+            bound.io.as_deref(),
+            &bound.held.bytes
+        )
         .is_err()
+    );
+    assert!(
+        bind_data(
+            &bound.candidate,
+            bound.mode,
+            &bound.buffer,
+            Some(&wrong),
+            &bound.held.bytes
+        )
+        .is_err()
+    );
+    assert!(
+        bind_data(
+            &bound.candidate,
+            bound.mode,
+            &bound.buffer,
+            None,
+            &bound.held.bytes
+        )
+        .is_err()
+    );
+
+    let orig = Elf::parse(bound.buffer.as_slice()).unwrap();
+    let (offset, _) = orig
+        .section_by_name(".rela.text.rable_buffer_append_from")
+        .unwrap()
+        .file_range()
+        .unwrap();
+    let mut changed = bound.buffer.clone();
+    changed[offset as usize] ^= 1;
+    assert!(
+        bind_data(
+            &bound.candidate,
+            bound.mode,
+            &changed,
+            bound.io.as_deref(),
+            &bound.held.bytes
+        )
+        .is_err()
+    );
+
+    let io = bound.io.as_ref().unwrap();
+    let raw = Elf::parse(io.as_slice()).unwrap();
+    let raw_at = symbol_offset(&raw, "rable_io_write_byte");
+    let link_at = symbol_offset(&file, "rable_io_write_byte");
+    let mut changed_io = io.clone();
+    changed_io[raw_at] ^= 1;
+    assert!(
+        bind_data(
+            &bound.candidate,
+            bound.mode,
+            &bound.buffer,
+            Some(&changed_io),
+            &bound.held.bytes
+        )
+        .is_err()
+    );
+    let detached = source_proof(&utf8_append_io_metadata::source());
+    assert!(bound.check(&Prepared::new(&detached).unwrap()).is_err());
+    bound.io.as_mut().unwrap()[raw_at] ^= 1;
+    bound.held.bytes[link_at] ^= 1;
+    assert!(bound.check(&prepared).unwrap_err().contains("seal differs"));
+    bound.io.as_mut().unwrap()[raw_at] ^= 1;
+    bound.held.bytes[link_at] ^= 1;
+    bound.held.bytes[0] ^= 1;
+    bound.image_seal[0] ^= 1;
+    assert!(bound.check(&prepared).is_err());
+    bound.held.bytes[0] ^= 1;
+    bound.image_seal[0] ^= 1;
+
+    let mut negatives = Negatives::default();
+    let (report, actual) = bound.run(prepared, &mut negatives).unwrap();
+    assert_eq!(facts, actual);
+    assert_eq!(
+        (
+            report.actual.complete,
+            report.actual.missing,
+            report.actual.policies
+        ),
+        (12, 11, 1032)
+    );
+    assert_eq!(report.actual.utf8_false, 0);
+    assert!(report.actual.utf8_true > 0);
+    assert!(report.actual.writes > 0 && report.actual.releases > 0);
+    // Full event/byte/call comparator was run over each exact history.
+    // The successful suffix comes from the actual checked Append path,
+    // and both write replies must coexist with it.
+    for success in [false, true] {
+        assert!(report.histories.iter().any(|h| matches!(&h.completion, Completion::Returned(obs) if obs.return_value == Value::U8(66) && obs.write.is_some_and(|w| w.byte==7 && w.success==success))));
+    }
+    report.check_source(&proof).unwrap();
+    assert!(report.check_source(&detached).is_err());
+    println!(
+        "original UTF8+Append+IO actual UTF8: {} true, {} false",
+        report.actual.utf8_true, report.actual.utf8_false
+    );
+    println!(
+        "original UTF8+Append+IO: {} funcs, 243 text relocation mutations +111 IO body bytes +63 table bytes, 12 complete +11 missing,1032 policies, {} runtime calls, {} storage writes, {} releases, {} alignment gaps",
+        facts.functions,
+        report.actual.runtime_calls,
+        report.actual.writes,
+        report.actual.releases,
+        facts.layout.gaps.len()
+    );
+}
+
+#[test]
+fn original_byte_runtime_unsupported_modes_refused_by_source_before_producer_no_launch() {
+    // The remaining impossible/no-support mode shapes fail closed.
+    // These are selector-only controls, not claimed accepted source.
+    for (utf8, bulk, io) in [
+        (false, false, false),
+        (true, false, false),
+        (false, true, false),
+        (true, true, false),
+        (true, false, true),
+        (false, true, true),
+        (true, true, true),
+    ] {
+        assert!(
+            Mode::select(&RuntimeNeeds {
+                buffer: false,
+                utf8,
+                bulk,
+                io
+            })
+            .is_err()
+        );
+    }
+    // A real original proof can still exceed the narrower trace envelope:
+    // reject before any producer, even though its mode is now catalogued.
+    let combined = utf8_append_io_metadata::source()
+        .replace("vec_try_reserve(&mut a, 1)", "vec_try_reserve(&mut a, 65)");
+    let proof = source_proof(&combined);
+    let failure = Prepared::new(&proof).err().unwrap();
+    assert!(
+        failure.contains("fixed allocation extent exceeded"),
+        "{failure}"
     );
 }
 
