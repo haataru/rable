@@ -368,7 +368,8 @@ impl Emitter<'_, '_> {
         } else {
             self.core.token_arg(slot)?;
             asm(self.core.a.load(R::Rsi, len))?;
-            asm(self.core.a.mov_imm(R::Rdx, stride as u64))?;
+            self.core.imm(stride as u64)?;
+            asm(self.core.a.mov_reg(R::Rdx, R::Rax))?;
             self.call(P::TruncateTail, owner, None)?;
             self.core.require(0, C::Ne)?;
         }
