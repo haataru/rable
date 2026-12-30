@@ -127,6 +127,22 @@ pub fn publish_experimental_own_typed_heap_set_linked(
     })
 }
 
+/// Explicit original heap-set profile publication with the original 0500
+/// file mode, never the ordinary own route's umask-dependent executable mode.
+/// The exact distinct Set proof and immutable image are replayed at both
+/// private publication boundaries; no legacy-token forgery or Map conversion.
+#[cfg(feature = "own-o0-typed-heap-set-model")]
+pub fn publish_own_heap_set_profile_linked(
+    artifact: &crate::OwnO0TypedHeapSetLinkedArtifact<'_>,
+    proof: &rable_logic::heap_map_proof::VerifiedHeapSet,
+    output: &Path,
+) -> Result<(), OwnO0PublishError> {
+    use super::experimental_heap::OwnO0HeapObjectRoute;
+    publish_checked_profile(artifact.bytes(), output, || {
+        artifact.check_binding(proof, OwnO0HeapObjectRoute::TypedSet)
+    })
+}
+
 // Keep this staging operation private to the typed publication wrappers in
 // this module. Only immutable bytes from an existing proof-bound artifact
 // and that same artifact's exact binding check may enter it. There is no
