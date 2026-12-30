@@ -412,6 +412,27 @@ pub(super) fn bind_original_utf8_io_runtime(
     bind(runtime, image, &TEXT, Some(io))
 }
 
+// Independently selected/remeasured original bulk-only+IO pair at
+// d67c2092. Distinct from UTF8+IO (no tables); no extra support imports.
+#[cfg(all(
+    test,
+    feature = "own-o0-typed-append-model",
+    feature = "own-o0-scalar-stream-model"
+))]
+pub(super) fn bind_original_bulk_io_runtime(
+    runtime: &[u8],
+    image: &[u8],
+    io: &BTreeMap<&'static str, &[u8]>,
+) -> R<OwnO0TypedTextRuntimeCorrespondence> {
+    if io.len() != 2
+        || io.get("rable_io_read_byte").is_none_or(|b| b.len() != 52)
+        || io.get("rable_io_write_byte").is_none_or(|b| b.len() != 59)
+    {
+        return Err(err("exact original bulk+IO support body inventory differs"));
+    }
+    bind(runtime, image, &BULK_ONLY, Some(io))
+}
+
 fn bind(
     runtime: &[u8],
     image: &[u8],
