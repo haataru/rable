@@ -22,6 +22,13 @@ fn build_help_describes_the_output_without_opening_any_input() {
     let expected = format!(
         "{expected}\nExperimental ordinary build: rable build FILE.rb --backend own-o0 --o0-route ROUTE [-o OUTPUT]\nRoutes: closed-scalar, closed-width, closed-scalar-direct, wide-direct, ranked-scalar-loop, fixed-copy, dynamic-copy, nominal-sum-copy, fixed-shared-array. Explicit selection only; no profiles, retry, fallback, run or validate.\n"
     );
+    // A native-disabled CLI advertises that boundary explicitly. Keep the
+    // exact help bytes in both feature configurations, rather than dropping
+    // the notice or allowing arbitrary extra text.
+    #[cfg(not(feature = "legacy-cranelift"))]
+    let expected = format!(
+        "{expected}\nThis CLI was built without legacy-cranelift. Legacy native build/run/validate,\nobject and native proof-artifact publication routes are disabled; verification\nand interpretation remain available. No automatic backend replacement.\n"
+    );
     for args in [["build", "--help"], ["build", "-h"], ["help", "build"]] {
         let out = Command::new(env!("CARGO_BIN_EXE_rable"))
             .current_dir(dir.path())
