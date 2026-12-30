@@ -276,6 +276,14 @@ pub use o0::typed_vector_model::{
     OwnO0TypedVectorOutcome, compile_experimental_own_typed_vector_linked,
     validate_experimental_own_typed_vector_model,
 };
+#[cfg(all(
+    feature = "own-o0-nominal-call-model",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::{
+    OwnO0NominalCallModel, OwnO0NominalCallModelReport, model_experimental_own_o0_nominal_call,
+};
 
 #[cfg(all(
     feature = "own-o0-typed-sequence-profile-model",

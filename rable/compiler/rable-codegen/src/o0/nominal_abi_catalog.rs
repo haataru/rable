@@ -179,6 +179,7 @@ pub(in crate::o0) struct NominalCatalog<'p> {
     scratch: Vec<usize>,
 }
 impl<'p> NominalCatalog<'p> {
+    #[cfg(test)]
     fn new(proof: &'p VerifiedProgram) -> Result<Self, String> {
         Self::new_with_scratch(proof, &vec![0; proof.program().functions.len()])
     }
@@ -256,6 +257,7 @@ impl<'p> NominalCatalog<'p> {
     }
 }
 
+#[cfg(test)]
 pub(in crate::o0) const SOURCE: &str = r#"
 enum M { Empty, Signed(i16), Flag(bool) }
 enum N { Empty, Signed(i16), Flag(bool) }

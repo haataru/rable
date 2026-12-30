@@ -7,7 +7,7 @@ use crate::o0::{
     asm::{FunctionId, FunctionRange, RelocatableFunction, StackSlot, link_functions},
     copy_call_abi::{
         CallSite, CopyCallFrame, ReturnKind, SiteResult,
-        nominal_abi_catalog::{NominalCatalog, SOURCE},
+        nominal_abi_catalog::NominalCatalog,
         stack_packet::{Ingress, Packet},
     },
     image,
@@ -1232,6 +1232,147 @@ fn compare(
     }
     Ok(actual)
 }
+
+#[cfg(feature = "own-o0-nominal-call-model")]
+mod normal_model {
+    use super::*;
+    use crate::o0::{
+        experimental::OwnO0Error,
+        ordinary_nominal_source_model::{NominalSourceCall, NominalSourceWords},
+    };
+
+    /// Closed original nominal-call source values and counts from a matching
+    /// independent CPU chronology. No executable image or host authority.
+    #[derive(Clone, Debug, Eq, PartialEq)]
+    pub struct OwnO0NominalCallModelReport {
+        pub result: NominalSourceWords,
+        pub calls: Vec<NominalSourceCall>,
+        pub machine_events: usize,
+        pub stack_word_events: usize,
+        pub hidden_store_events: usize,
+    }
+
+    fn observe(
+        c: &Candidate<'_>,
+        proof: &VerifiedProgram,
+    ) -> Result<OwnO0NominalCallModelReport, String> {
+        let mut plan = c.geometry(proof)?;
+        // The entire stored original call graph uses the bounded 13-word
+        // envelope, not merely the calls reached by this closed invocation.
+        if c.catalog.sites().iter().any(|site| site.wire_words > 13) {
+            return Err(err("nominal model original stored packet exceeds 13 words"));
+        }
+        let (v, expected, traffic) = required(c, &mut plan)?;
+        let observed = compare(&c.image, &plan, v, &expected, &traffic)?;
+        let source = c.catalog.source_model();
+        Ok(OwnO0NominalCallModelReport {
+            result: source.source_result().clone(),
+            calls: source.calls().to_vec(),
+            machine_events: observed.ordinary.events.len(),
+            stack_word_events: observed.stack_words.len(),
+            hidden_store_events: observed
+                .ordinary
+                .events
+                .iter()
+                .filter(|e| matches!(e, Actual::HiddenStore { .. }))
+                .count(),
+        })
+    }
+
+    /// Retains only private model authority over the same read-only machine
+    /// image and original verification token; cannot be used as an artifact.
+    /// No bytes, process, path or native execution API.
+    ///
+    /// ```compile_fail
+    /// use rable_codegen::{OwnO0NominalCallModel, OwnO0Route, publish_experimental_own_o0};
+    /// fn cannot_publish(model: &OwnO0NominalCallModel<'_>, proof: &rable_logic::VerifiedProgram) {
+    ///     let _ = publish_experimental_own_o0(model, proof, OwnO0Route::NominalSumCopy, std::path::Path::new(""));
+    /// }
+    /// ```
+    pub struct OwnO0NominalCallModel<'p> {
+        candidate: Candidate<'p>,
+        report: OwnO0NominalCallModelReport,
+    }
+    impl std::fmt::Debug for OwnO0NominalCallModel<'_> {
+        fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            out.debug_struct("OwnO0NominalCallModel")
+                .field("report", &self.report)
+                .finish_non_exhaustive()
+        }
+    }
+    impl OwnO0NominalCallModel<'_> {
+        pub fn report(&self) -> &OwnO0NominalCallModelReport {
+            &self.report
+        }
+
+        pub fn check_binding(&self, proof: &VerifiedProgram) -> Result<(), OwnO0Error> {
+            // Geometry validates proof identity, retained readback and original
+            // packet ABI. Independently rerun source/CPU on that same image,
+            // without recompiling or relinking a replacement program.
+            let fresh = observe(&self.candidate, proof).map_err(OwnO0Error::BindingRejected)?;
+            if fresh != self.report {
+                return Err(OwnO0Error::BindingRejected(err(
+                    "nominal model sealed report differs",
+                )));
+            }
+            Ok(())
+        }
+    }
+
+    pub fn model_experimental_own_o0_nominal_call(
+        proof: &VerifiedProgram,
+    ) -> Result<OwnO0NominalCallModel<'_>, OwnO0Error> {
+        let candidate = Candidate::new(proof).map_err(OwnO0Error::RouteRejected)?;
+        let report = observe(&candidate, proof).map_err(OwnO0Error::ModelRejected)?;
+        Ok(OwnO0NominalCallModel { candidate, report })
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn exact_normal_nominal_call_model_refuses_paired_image_and_report_changes() {
+        let p = proof(SOURCE);
+        let mut m = model_experimental_own_o0_nominal_call(&p).unwrap();
+        m.report.hidden_store_events += 1;
+        assert!(m.check_binding(&p).is_err());
+        m.report.hidden_store_events -= 1;
+        assert!(m.check_binding(&p).is_ok());
+        let c = &mut m.candidate;
+        let s = c
+            .catalog
+            .sites()
+            .iter()
+            .find(|s| s.wire_words == 9)
+            .unwrap();
+        let call = &c.frames[s.caller].calls[&(s.block, s.statement)];
+        let r = c
+            .ranges
+            .iter()
+            .find(|r| r.function.index() == s.caller)
+            .unwrap();
+        let at = r.start + call.opcode - 42 - 14 + 3;
+        let displaced = c.catalog.frame(s.caller).staging(7).unwrap().displacement();
+        let mut raw = c.text.bytes.clone();
+        raw[at..at + 4].copy_from_slice(&displaced.to_le_bytes());
+        c.text = Text::new(raw, 0).unwrap();
+        c.image = image(&c.text).unwrap();
+        assert_eq!(
+            rable_semantics::model_linux_elf(&c.image, FUEL)
+                .unwrap()
+                .exit_arg,
+            42
+        );
+        assert!(m.check_binding(&p).is_err());
+    }
+}
+
+#[cfg(feature = "own-o0-nominal-call-model")]
+pub use normal_model::{
+    OwnO0NominalCallModel, OwnO0NominalCallModelReport, model_experimental_own_o0_nominal_call,
+};
+
+#[cfg(test)]
+use crate::o0::copy_call_abi::nominal_abi_catalog::SOURCE;
+#[cfg(test)]
 fn proof(source: &str) -> VerifiedProgram {
     let p = rable_mir::lower(&rable_syntax::parse(source).unwrap()).unwrap();
     rable_logic::verify(&p).verified.unwrap()

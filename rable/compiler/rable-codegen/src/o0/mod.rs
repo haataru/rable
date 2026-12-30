@@ -248,6 +248,10 @@ mod stream_source_trace;
 mod stream_stack_watch_plan;
 #[cfg(any(test, feature = "own-o0-experimental"))]
 mod sum_copy;
+#[cfg(feature = "own-o0-nominal-call-model")]
+pub use sum_copy::{
+    OwnO0NominalCallModel, OwnO0NominalCallModelReport, model_experimental_own_o0_nominal_call,
+};
 #[cfg(feature = "own-o0-typed-append-model")]
 pub(super) mod typed_append_model;
 #[cfg(all(test, feature = "own-o0-typed-append-model"))]

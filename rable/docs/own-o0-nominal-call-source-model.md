@@ -90,3 +90,24 @@ word negative changes type, tag, payload kind and the retained inactive lane;
 fresh replay rejects. No generated process or ignored host selector is part
 of the guard. This source prerequisite is not evidence that nominal machine
 code compilation or general original route parity is complete.
+
+
+## Normal opt-in machine-model data
+
+With `own-o0-nominal-call-model` (which includes the source and private
+ABI prerequisites), `model_experimental_own_o0_nominal_call(&proof)`
+accepts the existing original closed verified scalar-return direct-call graph
+with direct scalar or scalar-payload nominal locals and at most 13 wire words
+per stored call, including the hidden result pointer. The independent source
+model and independent x86 observer must match the complete selected activation,
+block, branch, assignment, call/return, local and hidden-result store chronology
+and exact stack words on the same held original emitted image.
+
+The report exposes only typed source call/result value words and matching
+machine event counts; the immutable model retains its private candidate and
+original proof token. Its binding check independently replays that same held
+image, not a relinked replacement. No publication, executable bytes, implicit
+route selection, native authority or fallback are exposed. The existing source
+model remains the broader source-only diagnostic, not machine readiness;
+nested aggregate payloads, record/array locals, ranked loops, and larger
+packets are not admitted by this machine-model API.

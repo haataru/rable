@@ -1372,6 +1372,14 @@ enum State{Idle,Ready,Done}
     }
 }
 
-#[cfg(all(test, feature = "own-o0-nominal-call-emit"))]
+#[cfg(any(
+    all(test, feature = "own-o0-nominal-call-emit"),
+    feature = "own-o0-nominal-call-model"
+))]
 #[path = "nominal_call_emit.rs"]
-mod nominal_call_emit;
+pub(in crate::o0) mod nominal_call_emit;
+
+#[cfg(feature = "own-o0-nominal-call-model")]
+pub use nominal_call_emit::{
+    OwnO0NominalCallModel, OwnO0NominalCallModelReport, model_experimental_own_o0_nominal_call,
+};

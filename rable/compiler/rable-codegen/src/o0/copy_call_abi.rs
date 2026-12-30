@@ -35,14 +35,20 @@ fn err(reason: &str) -> String {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ShapeMode {
     Original,
-    #[cfg(all(test, feature = "own-o0-nominal-abi-catalog"))]
+    #[cfg(any(
+        all(test, feature = "own-o0-nominal-abi-catalog"),
+        feature = "own-o0-nominal-call-model"
+    ))]
     Nominal,
 }
 impl ShapeMode {
     fn shape(self, ty: &Ty) -> Result<CopyShape<'_>, String> {
         match self {
             Self::Original => CopyShape::new(ty),
-            #[cfg(all(test, feature = "own-o0-nominal-abi-catalog"))]
+            #[cfg(any(
+                all(test, feature = "own-o0-nominal-abi-catalog"),
+                feature = "own-o0-nominal-call-model"
+            ))]
             Self::Nominal => CopyShape::new_nominal_boundary(ty),
         }
     }
@@ -68,11 +74,17 @@ pub(super) enum ReturnKind<'p> {
 impl<'p> ReturnKind<'p> {
     fn new(ty: &'p Ty, mode: ShapeMode) -> Result<Self, String> {
         match ty {
-            #[cfg(all(test, feature = "own-o0-nominal-abi-catalog"))]
+            #[cfg(any(
+                all(test, feature = "own-o0-nominal-abi-catalog"),
+                feature = "own-o0-nominal-call-model"
+            ))]
             Ty::Sum { .. } if mode == ShapeMode::Nominal => {
                 Ok(Self::Hidden(boundary_shape(ty, mode)?))
             }
-            #[cfg(all(test, feature = "own-o0-nominal-abi-catalog"))]
+            #[cfg(any(
+                all(test, feature = "own-o0-nominal-abi-catalog"),
+                feature = "own-o0-nominal-call-model"
+            ))]
             Ty::Enum { .. } if mode == ShapeMode::Nominal => {
                 let shape = boundary_shape(ty, mode)?;
                 Ok(Self::Scalar(shape.lanes()[0]))
@@ -749,7 +761,10 @@ fn catalog_mode<'p>(
         }
         signatures.push(match mode {
             ShapeMode::Original => Signature::new(function)?,
-            #[cfg(all(test, feature = "own-o0-nominal-abi-catalog"))]
+            #[cfg(any(
+                all(test, feature = "own-o0-nominal-abi-catalog"),
+                feature = "own-o0-nominal-call-model"
+            ))]
             ShapeMode::Nominal => Signature::derive_mode(function, false, mode)?,
         });
     }
@@ -1483,6 +1498,9 @@ mod tests {
     }
 }
 
-#[cfg(all(test, feature = "own-o0-nominal-abi-catalog"))]
+#[cfg(any(
+    all(test, feature = "own-o0-nominal-abi-catalog"),
+    feature = "own-o0-nominal-call-model"
+))]
 #[path = "nominal_abi_catalog.rs"]
 pub(in crate::o0) mod nominal_abi_catalog;

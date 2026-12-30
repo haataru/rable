@@ -103,7 +103,10 @@ impl<'p> CopyShape<'p> {
         flatten(ty, &mut lanes)?;
         Ok(Self { ty, lanes })
     }
-    #[cfg(all(test, feature = "own-o0-nominal-abi-catalog"))]
+    #[cfg(any(
+        all(test, feature = "own-o0-nominal-abi-catalog"),
+        feature = "own-o0-nominal-call-model"
+    ))]
     pub(super) fn new_nominal_boundary(ty: &'p Ty) -> Result<Self, String> {
         let tag = WordKind::from_ty(&Ty::U64).map_err(|why| err(&format!("{why:?}")))?;
         let lanes = match ty {
@@ -143,7 +146,10 @@ impl<'p> CopyShape<'p> {
         };
         Ok(Self { ty, lanes })
     }
-    #[cfg(all(test, feature = "own-o0-nominal-abi-catalog"))]
+    #[cfg(any(
+        all(test, feature = "own-o0-nominal-abi-catalog"),
+        feature = "own-o0-nominal-call-model"
+    ))]
     pub(super) fn require_nominal_words(&self, raw: &[u64]) -> Result<(), String> {
         self.require_canonical_words(raw)?;
         match self.ty {
