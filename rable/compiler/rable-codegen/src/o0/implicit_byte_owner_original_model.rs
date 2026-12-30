@@ -309,6 +309,21 @@ fn model<'p>(prepared: Prepared<'p>, negatives: &mut Negatives) -> R<Report<'p>>
         .transpose()?;
     let io = needs.io.then(crate::io_link::compile_runtime).transpose()?;
     let held = Retained::link(&c, buffer.as_deref(), io.as_deref())?;
+    let summary = observe_held(&prepared, &c, &held, negatives)?;
+    finish_report(prepared, held, summary)
+}
+
+// The original report rehearsal and the narrower runtime-correspondence
+// gate use exactly the same owner/UTF8/source and deterministic comparers.
+// The caller owns the one retained image before and after this function.
+fn observe_held(
+    prepared: &Prepared<'_>,
+    c: &Candidate<'_>,
+    held: &Retained,
+    negatives: &mut Negatives,
+) -> R<ActualSummary> {
+    let proof = prepared.proof;
+    c.check(proof)?;
     let owner_locals = proof
         .function()
         .locals
@@ -402,6 +417,15 @@ fn model<'p>(prepared: Prepared<'p>, negatives: &mut Negatives) -> R<Report<'p>>
         return Err(err("actual exact model row inventory differs"));
     }
     c.bind_linked_image(&held.bytes)?;
+    held.check()?;
+    Ok(summary)
+}
+fn finish_report<'p>(
+    prepared: Prepared<'p>,
+    held: Retained,
+    summary: ActualSummary,
+) -> R<Report<'p>> {
+    let proof = prepared.proof;
     held.check()?;
     // Explicit cleanup of the same held original private directory/inode;
     // no bytes or executable path leave this operation.
@@ -512,3 +536,10 @@ fn original_byte_source_model_envelope_refuses_large_and_detached_before_emissio
     p.rows.swap(0, 1);
     assert!(p.check(&proof).is_err());
 }
+
+#[cfg(all(
+    feature = "own-o0-scalar-stream-model",
+    feature = "own-o0-typed-append-model"
+))]
+#[path = "implicit_byte_owner_runtime_binding.rs"]
+mod runtime_binding;
