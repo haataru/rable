@@ -129,7 +129,7 @@ fn packet(c: &Catalog<'_>, source: &NominalSourceCall) -> Result<ObservedPacket,
         return Err(err("nominal original complete register/stack chronology"));
     }
     let expected = &source.result;
-    if &expected.ty != &callee.source.ret
+    if expected.ty != callee.source.ret
         || caller.local_shape(site.destination)?.ty() != &expected.ty
     {
         return Err(err("nominal return exact source type"));
