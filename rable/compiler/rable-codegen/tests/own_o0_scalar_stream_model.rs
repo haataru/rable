@@ -6,7 +6,7 @@
 //! Normal-library model feature, not a unit-test fixture producer.
 //! Use independently named source locals and different literal bounds.
 use rable_codegen::{
-    OwnO0Error, OwnO0ScalarStreamPolicy, OwnO0ScalarStreamReserve,
+    OwnO0Error, OwnO0ScalarStreamCoveragePhase, OwnO0ScalarStreamPolicy, OwnO0ScalarStreamReserve,
     compile_experimental_own_scalar_stream_linked, validate_experimental_own_scalar_stream,
 };
 use rable_logic::VerifiedStreamLoop;
@@ -257,4 +257,102 @@ fn normal_linked_scalar_artifact_preserves_exact_source_policy_and_typed_pending
         compile_experimental_own_scalar_stream_linked(&first, policy(Available, vec![Eof; 8])),
         Err(OwnO0Error::RouteRejected(_))
     ));
+}
+
+#[test]
+fn exact_normal_original_scalar_validate_corpus_zero_nonfixture_and_maximum() {
+    use OwnO0ScalarStreamCoveragePhase as Phase;
+    use OwnO0ScalarStreamReserve::{Available, Denied};
+    use ReadOutcome::{Byte, Eof, Error};
+    for n in [0, 5, 64] {
+        let proof = proof(n);
+        let selected = policy(Available, if n == 0 { vec![Eof] } else { vec![] });
+        let artifact =
+            compile_experimental_own_scalar_stream_linked(&proof, selected.clone()).unwrap();
+        let coverage = artifact.validate_original_policy_corpus(&proof).unwrap();
+        let completed = 4 * (n + 2) + 2;
+        assert_eq!(coverage.completed_cases() as u64, completed);
+        assert_eq!(coverage.missing_cases() as u64, n);
+        assert_eq!(coverage.rejected_policies().len(), 2);
+        assert!(coverage.completed_decoded_instructions() > 0);
+        let mut expected = Vec::new();
+        for length in 0..=n + 1 {
+            for (phase, terminal) in [
+                (Phase::LegacyEof { length }, Eof),
+                (Phase::LegacyError { length }, Error),
+            ] {
+                for reserve in [Denied, Available] {
+                    let mut reads = (0..length)
+                        .map(|i| Byte(((i * 73 + length * 17) & 255) as u8))
+                        .collect::<Vec<_>>();
+                    reads.push(terminal);
+                    expected.push((phase, policy(reserve, reads)));
+                }
+            }
+        }
+        for reserve in [Denied, Available] {
+            expected.push((Phase::LegacyInitialError, policy(reserve, vec![Error])));
+        }
+        for length in 0..n {
+            expected.push((
+                Phase::MissingPrefix { length },
+                policy(
+                    Available,
+                    (0..length)
+                        .map(|i| Byte(((i * 73 + length * 17) & 255) as u8))
+                        .collect(),
+                ),
+            ));
+        }
+        assert_eq!(coverage.rows().len(), expected.len());
+        for (i, (row, (phase, policy))) in coverage.rows().iter().zip(expected).enumerate() {
+            assert_eq!(row.ordinal(), i);
+            assert_eq!(row.phase(), phase);
+            assert_eq!(row.policy(), &policy);
+            assert!(row.compared_cutpoints() > 0);
+            if let Phase::MissingPrefix { length } = phase {
+                let source = row.source_report();
+                assert_eq!(
+                    source.completion,
+                    Completion::Incomplete(Incomplete::MissingReadResponse)
+                );
+                assert_eq!(source.reads.len() as u64, length);
+                assert!(source.owner_live);
+                assert!(source.returned_length().is_none());
+                assert!(row.completed_observation().is_none());
+                assert!(
+                    row.missing_read_diagnostic()
+                        .unwrap()
+                        .starts_with("stream read schedule exhausted (inconclusive) at 0x")
+                );
+            } else {
+                let source = row.source_report();
+                let actual = row.completed_observation().unwrap();
+                assert!(row.missing_read_diagnostic().is_none());
+                assert_eq!(source.returned_length(), Some(actual.elf.exit_arg));
+                assert_eq!(actual.elf.exit, actual.elf.exit_arg as u8);
+                assert!(!source.owner_live);
+            }
+        }
+        for (bad, reason) in coverage.rejected_policies() {
+            assert_eq!(bad.reads.len() as u64, n + 3);
+            assert_eq!(
+                reason,
+                "canonical scalar stream policy outside original bound"
+            );
+        }
+        // The original artifact and selected one-policy report are unchanged;
+        // complete corpus evidence does not promote a selected pending row.
+        assert!(artifact.report().check_binding(&proof, &selected).is_ok());
+        if n > 0 {
+            assert_eq!(
+                artifact.report().source_report().completion,
+                Completion::Incomplete(Incomplete::MissingReadResponse)
+            );
+        }
+        if n == 5 {
+            coverage.check_binding(&artifact, &proof).unwrap();
+            assert!(coverage.check_binding(&artifact, &proof.clone()).is_err());
+        }
+    }
 }
