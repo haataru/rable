@@ -488,19 +488,19 @@ fn exact_all_three_fixed_prefix_preflight_runtime_and_literal_partitions_no_laun
     let gate = &mut gates.ready[1];
     let original = gate.preflight.clone();
     gate.preflight.cases[2].expected = 3;
-    gate.seal = Box::new(gate.preflight.clone());
+    *gate.seal = gate.preflight.clone();
     assert!(gate.recheck().is_err());
     gate.preflight = original.clone();
     gate.preflight.accounting.inventory.swap(0, 1);
-    gate.seal = Box::new(gate.preflight.clone());
+    *gate.seal = gate.preflight.clone();
     assert!(gate.recheck().is_err());
     gate.preflight = original.clone();
     gate.preflight.accounting.inventory[0].policy = original.accounting.inventory[1].policy.clone();
-    gate.seal = Box::new(gate.preflight.clone());
+    *gate.seal = gate.preflight.clone();
     assert!(gate.recheck().is_err());
     gate.preflight = original.clone();
     assert!(gate.preflight.cases.pop().is_some());
-    gate.seal = Box::new(gate.preflight.clone());
+    *gate.seal = gate.preflight.clone();
     assert!(gate.recheck().is_err());
     gate.preflight = original.clone();
     let row = gate
@@ -514,10 +514,10 @@ fn exact_all_three_fixed_prefix_preflight_runtime_and_literal_partitions_no_laun
         unreachable!()
     };
     actual.decoded.file.elf.instructions += 1;
-    gate.seal = Box::new(gate.preflight.clone());
+    *gate.seal = gate.preflight.clone();
     assert!(gate.recheck().is_err());
     gate.preflight = original;
-    gate.seal = Box::new(gate.preflight.clone());
+    *gate.seal = gate.preflight.clone();
     gate.runtime.relative_text -= 1;
     assert!(gate.recheck().is_err());
     gate.runtime = gate.candidate.bind_runtime().unwrap();
