@@ -104,7 +104,7 @@ impl Catalog {
 
 // Independently bind the section parser to the identical physical bytes the
 // loader maps (even a detached byte-identical duplicate is insufficient).
-fn physical_sections(file: &Elf<'_>, image: &[u8], segments: &[Load]) -> Result<()> {
+pub(super) fn physical_sections(file: &Elf<'_>, image: &[u8], segments: &[Load]) -> Result<()> {
     for (name, flags, sh_flags) in [(".text", 5, 6), (".data", 6, 3), (".eh_frame", 4, 2)] {
         let section = file
             .section_by_name(name)
@@ -134,7 +134,7 @@ fn physical_sections(file: &Elf<'_>, image: &[u8], segments: &[Load]) -> Result<
     Ok(())
 }
 
-fn text<'a>(file: &Elf<'a>, name: &str) -> Result<(u64, &'a [u8])> {
+pub(super) fn text<'a>(file: &Elf<'a>, name: &str) -> Result<(u64, &'a [u8])> {
     let mut found = file.symbols().filter(|s| s.name() == Ok(name));
     let s = found.next().ok_or_else(|| err("linked function missing"))?;
     if found.next().is_some()

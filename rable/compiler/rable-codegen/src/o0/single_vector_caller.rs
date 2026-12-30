@@ -110,8 +110,52 @@ impl<'a, 'g> SingleVectorCaller<'a, 'g> {
         Ok(())
     }
 }
+#[derive(Clone, Copy)]
+enum OriginalLayout<'a, 'g> {
+    Ordinary(&'a PreparedTypedMachineLayout<'g>),
+    #[cfg(all(test, feature = "own-o0-typed-mutation-model"))]
+    Mutation(&'a rable_logic::PreparedTypedMutationMachineLayout<'g>),
+}
+impl OriginalLayout<'_, '_> {
+    fn slots(&self) -> &[rable_logic::TypedMachineSlot] {
+        match self {
+            Self::Ordinary(p) => p.slots(),
+            #[cfg(all(test, feature = "own-o0-typed-mutation-model"))]
+            Self::Mutation(p) => p.slots(),
+        }
+    }
+    fn layout(&self, shape: usize) -> Option<&rable_logic::NativeSequenceLayout<'_>> {
+        match self {
+            Self::Ordinary(p) => p.graph().prepared().layout(shape),
+            #[cfg(all(test, feature = "own-o0-typed-mutation-model"))]
+            Self::Mutation(p) => p.layout(shape),
+        }
+    }
+    fn frame_bytes(&self) -> u32 {
+        match self {
+            Self::Ordinary(p) => p.frame_bytes(),
+            #[cfg(all(test, feature = "own-o0-typed-mutation-model"))]
+            Self::Mutation(p) => p.frame_bytes(),
+        }
+    }
+    fn reserve_byte_target(&self, block: usize, op: usize) -> Option<u64> {
+        match self {
+            Self::Ordinary(p) => p.reserve_byte_target(block, op),
+            #[cfg(all(test, feature = "own-o0-typed-mutation-model"))]
+            Self::Mutation(p) => p.reserve_byte_target(block, op),
+        }
+    }
+    fn read_byte_range(&self, block: usize, op: usize) -> Option<std::ops::Range<u64>> {
+        match self {
+            Self::Ordinary(p) => p.read_byte_range(block, op),
+            #[cfg(all(test, feature = "own-o0-typed-mutation-model"))]
+            Self::Mutation(p) => p.read_byte_range(block, op),
+        }
+    }
+}
+
 struct Lower<'a, 'g> {
-    plan: &'a PreparedTypedMachineLayout<'g>,
+    plan: OriginalLayout<'a, 'g>,
     frame: FrameLayout,
     a: Assembler,
     labels: BTreeMap<usize, Label>,
@@ -167,19 +211,13 @@ impl Lower<'_, '_> {
     }
     fn stride(&self, shape: usize) -> Result<usize> {
         self.plan
-            .graph()
-            .prepared()
             .layout(shape)
             .map(|p| p.stride() as usize)
             .filter(|n| (1..=64).contains(n))
             .ok_or_else(|| err("shape stride outside bound"))
     }
     fn ty(&self, shape: usize, ty: Ty) -> bool {
-        self.plan
-            .graph()
-            .prepared()
-            .layout(shape)
-            .is_some_and(|p| p.ty() == &ty)
+        self.plan.layout(shape).is_some_and(|p| p.ty() == &ty)
     }
     fn stage(&self) -> usize {
         self.plan.frame_bytes() as usize + 8
@@ -221,8 +259,6 @@ impl Lower<'_, '_> {
     fn canonical(&mut self, shape: usize, base: usize) -> Result<()> {
         let offsets = self
             .plan
-            .graph()
-            .prepared()
             .layout(shape)
             .ok_or_else(|| err("shape absent"))?
             .leaves()
@@ -325,7 +361,7 @@ impl Lower<'_, '_> {
         });
         Ok(())
     }
-    fn op(&mut self, op: &I) -> Result<()> {
+    fn instruction(&mut self, op: &I) -> Result<()> {
         match op {
             I::Copy { dest, value } => {
                 let shape = self.operand(value)?;
@@ -499,6 +535,10 @@ impl Lower<'_, '_> {
                 asm(self.a.store(slot, R::Rax))?;
             }
         }
+        Ok(())
+    }
+    fn op(&mut self, op: &I) -> Result<()> {
+        self.instruction(op)?;
         self.marker(Some(self.op))
     }
 }
@@ -609,7 +649,7 @@ pub(crate) fn emit<'a, 'g>(
     }
     asm(a.prologue(frame))?;
     let mut lower = Lower {
-        plan,
+        plan: OriginalLayout::Ordinary(plan),
         frame,
         a,
         labels,
@@ -715,3 +755,6 @@ pub(crate) fn emit<'a, 'g>(
 // Linked observation is a separate private, feature-gated model prerequisite.
 #[cfg(feature = "own-o0-typed-vector-model")]
 pub(crate) mod linked;
+
+#[cfg(all(test, feature = "own-o0-typed-mutation-model"))]
+pub(crate) mod mutation;

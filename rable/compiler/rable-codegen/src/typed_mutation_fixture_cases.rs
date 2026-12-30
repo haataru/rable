@@ -498,3 +498,117 @@ fn mixed_literal(schedule: &[A], observation: &TypedMutationObservation) -> R<()
     }
     Ok(())
 }
+
+#[cfg(feature = "own-o0-typed-mutation-model")]
+#[test]
+fn original_one_frame_own_pop_replace_all_full_and_short_histories_no_launch() {
+    use crate::o0::single_vector_caller::mutation::with_linked;
+    for (source, pop, success, counts) in [
+        (POP, true, 73, (9, 147, 16, 22, 520, 9)),
+        (REPLACE, false, 42, (8, 131, 16, 18, 520, 8)),
+    ] {
+        let p = proof(source);
+        with_linked(&p, |plan, own| {
+            assert_eq!(plan.max_growth_responses(), 3);
+            assert_eq!(own.runtime_counts(), counts);
+            let coverage = compare_all(plan, own.descriptor(), |schedule| {
+                let actual = own.observe(schedule)?;
+                literal(schedule, &actual, pop)?;
+                Ok(actual)
+            })
+            .map_err(|why| why.to_string())?;
+            assert_eq!(coverage.full.len(), 8);
+            assert_eq!(
+                (coverage.shorter_complete, coverage.shorter_incomplete),
+                (3, 4)
+            );
+            assert_eq!(
+                coverage
+                    .full
+                    .iter()
+                    .map(|h| h.status)
+                    .collect::<BTreeSet<_>>(),
+                BTreeSet::from([17, success])
+            );
+            for n in 0..3 {
+                let schedule = vec![A::Available; n];
+                let mut observed = false;
+                assert!(
+                    matches!(compare_case(plan, own.descriptor(), &schedule, |s| {
+                    observed=true; own.observe(s)
+                }), Err(CompareFailure::Incomplete { consumed }) if consumed==n)
+                );
+                assert!(!observed);
+                assert!(
+                    own.observe(&schedule)
+                        .unwrap_err()
+                        .contains("allocation schedule exhausted")
+                );
+            }
+            assert!(
+                own.observe(&[A::Available; 4])
+                    .unwrap_err()
+                    .contains("outside sealed bound")
+            );
+            own.rejection_controls();
+            Ok(())
+        })
+        .unwrap();
+    }
+}
+
+#[cfg(feature = "own-o0-typed-mutation-model")]
+#[test]
+fn original_one_frame_own_mutation_examples_old_value_and_no_alternative_route_no_launch() {
+    use crate::o0::single_vector_caller::mutation::with_linked;
+    for (source, expected) in [
+        (
+            include_str!("../../../examples/closed-typed-sequence/pop-status.rb"),
+            93,
+        ),
+        (
+            include_str!("../../../examples/closed-typed-sequence/replace-sample.rb"),
+            137,
+        ),
+    ] {
+        with_linked(&proof(source), |plan, own| {
+            let coverage = compare_all(plan, own.descriptor(), |s| own.observe(s))
+                .map_err(|why| why.to_string())?;
+            assert_eq!(coverage.full.len(), 2);
+            assert_eq!(
+                (coverage.shorter_complete, coverage.shorter_incomplete),
+                (0, 1)
+            );
+            assert_eq!(own.observe(&[A::Available])?.elf.exit, expected);
+            let mut wrong = own.descriptor().clone();
+            wrong.markers[0].value ^= 1;
+            assert!(compare_case(plan, &wrong, &[A::Available], |s| own.observe(s)).is_err());
+            let actual = own.observe(&[A::Available])?;
+            assert!(
+                compare_case(plan, own.descriptor(), &[A::Available], |_| {
+                    let mut bad = actual.clone();
+                    bad.boundaries[0].primitive_count = usize::MAX;
+                    Ok(bad)
+                })
+                .is_err()
+            );
+            Ok(())
+        })
+        .unwrap();
+    }
+    for source in [
+        include_str!("../../../examples/closed-typed-sequence/mixed-status.rb"),
+        include_str!("../../../examples/closed-typed-sequence/zero-growth.rb"),
+        include_str!("../../../examples/closed-typed-sequence/composed-mixed.rb"),
+    ] {
+        let mut called = false;
+        assert!(
+            with_linked(&proof(source), |_, _| {
+                called = true;
+                Ok(())
+            })
+            .is_err()
+        );
+        assert!(!called);
+    }
+}
