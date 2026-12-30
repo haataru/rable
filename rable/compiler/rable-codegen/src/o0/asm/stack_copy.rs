@@ -48,11 +48,23 @@ impl Assembler {
         projection: usize,
         ordinal: usize,
     ) -> R<StackIngressCapture> {
+        self.spill_stack_formal_limit(frame, formal, projection, ordinal, MAX_WIRES)
+    }
+    // Private encoding primitive only. The existing selected caller always
+    // passes 13; the test-only ordinary capability below binds 32 separately.
+    fn spill_stack_formal_limit(
+        &mut self,
+        frame: &CopyCallFrame<'_>,
+        formal: usize,
+        projection: usize,
+        ordinal: usize,
+        limit: usize,
+    ) -> R<StackIngressCapture> {
         let ingress = Ingress::from_frame(frame)?;
         if self.frame != Some(frame.layout())
             || ingress.layout != frame.layout()
             || !std::ptr::eq(ingress.source, frame.source())
-            || ingress.register_ordinals.len() + ingress.stack_ordinals.len() > MAX_WIRES
+            || ingress.register_ordinals.len() + ingress.stack_ordinals.len() > limit
             || !ingress.stack_ordinals.contains(&ordinal)
         {
             return Err(err("incoming exact frame/ordinal envelope"));
@@ -69,7 +81,7 @@ impl Assembler {
             || l.projection != projection
             || l.ordinal != ordinal
             || l.home != frame.local_word(formal, projection)?
-            || !(6..MAX_WIRES).contains(&ordinal)
+            || !(6..limit).contains(&ordinal)
             || caller_rsp_offset != 8 * (ordinal - 6)
             || callee_rbp_offset != 16 + caller_rsp_offset
         {
@@ -119,11 +131,21 @@ impl Assembler {
         site: &CallSite<'_>,
         ordinal: usize,
     ) -> R<StackInstallCapture> {
+        self.install_copy_stack_word_limit(caller, callee, site, ordinal, MAX_WIRES)
+    }
+    fn install_copy_stack_word_limit(
+        &mut self,
+        caller: &CopyCallFrame<'_>,
+        callee: &CopyCallFrame<'_>,
+        site: &CallSite<'_>,
+        ordinal: usize,
+        limit: usize,
+    ) -> R<StackInstallCapture> {
         let packet = Packet::from_site(caller, callee, site)?;
         if self.frame != Some(caller.layout())
             || !std::ptr::eq(packet.caller, caller.source())
             || !std::ptr::eq(packet.callee, callee.source())
-            || packet.wire_words > MAX_WIRES
+            || packet.wire_words > limit
             || !packet.stack_install.contains(&ordinal)
         {
             return Err(err("outgoing exact caller/callee/site envelope"));
@@ -143,7 +165,7 @@ impl Assembler {
         let outgoing = t
             .outgoing
             .ok_or_else(|| err("outgoing exact slot absent"))?;
-        if !(6..MAX_WIRES).contains(&ordinal)
+        if !(6..limit).contains(&ordinal)
             || caller_rsp_offset != 8 * (ordinal - 6)
             || callee_rbp_offset != 16 + caller_rsp_offset
             || t.stage != caller.staging(ordinal)?
@@ -171,5 +193,139 @@ impl Assembler {
             store: load + 7,
             end: load + 14,
         })
+    }
+}
+
+/// A separate test-only envelope tied to the exact original ordinary proof.
+/// No selected callback may derive this capability. No unbound raw offset,
+/// external pointer, native execution or public backend entry is exposed.
+#[cfg(test)]
+pub(in super::super) struct OrdinaryStack32<'a, 'p> {
+    plan: &'a crate::o0::copy_lower::selected::ordinary::OrdinaryAggregatePlan<'p>,
+}
+#[cfg(test)]
+impl<'a, 'p> OrdinaryStack32<'a, 'p> {
+    const CAP: usize = 32;
+
+    pub(in super::super) fn new(
+        plan: &'a crate::o0::copy_lower::selected::ordinary::OrdinaryAggregatePlan<'p>,
+        proof: &rable_logic::VerifiedProgram,
+    ) -> R<Self> {
+        plan.check_binding(proof)?;
+        let abi = plan.abi();
+        let entry = abi
+            .frame(abi.entry())
+            .ok_or_else(|| err("ordinary root absent"))?;
+        if entry.source().name != "main"
+            || !entry.parameters().is_empty()
+            || !matches!(
+                entry.result_kind(),
+                crate::o0::copy_call_abi::ReturnKind::Scalar(_)
+            )
+            || !abi.sites().iter().any(|s| s.wire_words > 6)
+        {
+            return Err(err("ordinary stack32 root/profile"));
+        }
+        let capability = Self { plan };
+        for (&id, body) in plan.bodies() {
+            if body
+                .source
+                .requires
+                .iter()
+                .any(|e| e.ty != rable_mir::Ty::Bool || e.kind != rable_mir::ExprKind::Bool(true))
+                || body
+                    .source
+                    .blocks
+                    .iter()
+                    .any(|b| !b.invariants.is_empty() || b.decreases.is_some())
+            {
+                return Err(err(
+                    "ordinary stack32 unconditional acyclic source envelope",
+                ));
+            }
+            capability.ingress(id)?;
+        }
+        for ordinal in 0..abi.sites().len() {
+            capability.packet(ordinal)?;
+        }
+        Ok(capability)
+    }
+
+    pub(in super::super) fn ingress(&self, id: usize) -> R<Ingress<'p>> {
+        let frame = self
+            .plan
+            .abi()
+            .frame(id)
+            .ok_or_else(|| err("ordinary stack32 original frame"))?;
+        let ingress = Ingress::from_frame(frame)?;
+        if ingress.register_ordinals.len() + ingress.stack_ordinals.len() > Self::CAP {
+            return Err(err("ordinary stack32 incoming cap"));
+        }
+        Ok(ingress)
+    }
+
+    pub(in super::super) fn packet(&self, ordinal: usize) -> R<Packet<'p>> {
+        let abi = self.plan.abi();
+        let s = abi
+            .sites()
+            .get(ordinal)
+            .ok_or_else(|| err("ordinary stack32 exact source site"))?;
+        let caller = abi
+            .frame(s.caller)
+            .ok_or_else(|| err("ordinary stack32 caller"))?;
+        let callee = abi
+            .frame(s.callee)
+            .ok_or_else(|| err("ordinary stack32 callee"))?;
+        let packet = Packet::from_site(caller, callee, s)?;
+        if packet.wire_words > Self::CAP {
+            return Err(err("ordinary stack32 outgoing cap"));
+        }
+        Ok(packet)
+    }
+
+    pub(in super::super) fn spill(
+        &self,
+        a: &mut Assembler,
+        id: usize,
+        frame: &CopyCallFrame<'p>,
+        ordinal: usize,
+    ) -> R<StackIngressCapture> {
+        let original = self
+            .plan
+            .abi()
+            .frame(id)
+            .ok_or_else(|| err("ordinary stack32 original ingress frame"))?;
+        if !std::ptr::eq(original, frame) {
+            return Err(err("ordinary stack32 detached ingress frame"));
+        }
+        let ingress = self.ingress(id)?;
+        let lane = ingress.lane(ordinal)?;
+        a.spill_stack_formal_limit(original, lane.formal, lane.projection, ordinal, Self::CAP)
+    }
+
+    pub(in super::super) fn install(
+        &self,
+        a: &mut Assembler,
+        frame: &CopyCallFrame<'p>,
+        site: &CallSite<'p>,
+        index: usize,
+        ordinal: usize,
+    ) -> R<StackInstallCapture> {
+        let abi = self.plan.abi();
+        let original = abi
+            .sites()
+            .get(index)
+            .ok_or_else(|| err("ordinary stack32 original site absent"))?;
+        let caller = abi
+            .frame(original.caller)
+            .ok_or_else(|| err("ordinary stack32 original caller absent"))?;
+        let callee = abi
+            .frame(original.callee)
+            .ok_or_else(|| err("ordinary stack32 original callee absent"))?;
+        if !std::ptr::eq(original, site) || !std::ptr::eq(caller, frame) {
+            return Err(err("ordinary stack32 detached call/frame"));
+        }
+        self.packet(index)?;
+        a.install_copy_stack_word_limit(caller, callee, original, ordinal, Self::CAP)
     }
 }

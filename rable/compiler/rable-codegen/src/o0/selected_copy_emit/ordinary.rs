@@ -1,7 +1,8 @@
 //! Test-only ordinary register aggregate emitter prerequisite. The original
 //! ordinary proof/ABI/body plan owns all source identities. Static byte and
 //! relocation readback only: no independent CPU execution/observer, no
-//! admission, runtime file, public artifact or launch authority.
+//! admission, runtime file, public artifact or launch authority. The separate
+//! register test observation is retained; Stack32 remains static-only.
 use super::*;
 use crate::o0::{
     Text,
@@ -66,6 +67,21 @@ impl<'p> OrdinaryRegisterEmission<'p> {
     fn new(proof: &'p VerifiedProgram) -> R<Self> {
         let plan = OrdinaryAggregatePlan::prepare(proof)?;
         register_only(&plan)?;
+        let result = Self::assemble(proof, plan, false)?;
+        result.check_binding(proof)?;
+        Ok(result)
+    }
+
+    // Only the two private constructors can call this shared retained-image
+    // assembly. The stack capability has its own exact original proof gate.
+    fn assemble(
+        proof: &'p VerifiedProgram,
+        plan: OrdinaryAggregatePlan<'p>,
+        stacked: bool,
+    ) -> R<Self> {
+        let transport = stacked
+            .then(|| OrdinaryStack32::new(&plan, proof))
+            .transpose()?;
         let mut frames = Vec::new();
         // Keep real source IDs, not callback-selected IDs or fake main.
         for id in std::iter::once(plan.abi().entry()).chain(
@@ -84,6 +100,7 @@ impl<'p> OrdinaryRegisterEmission<'p> {
                 body,
                 frame,
                 plan.abi().sites(),
+                transport.as_ref(),
                 |s| !proof.block_unreachable(&body.source.name, s.block),
                 |scalar| {
                     // The original ordinary verifier/ABI admits only literal
@@ -106,21 +123,27 @@ impl<'p> OrdinaryRegisterEmission<'p> {
         .into_parts();
         let text = Text::new(bytes, 0)?;
         let image = image(&text)?;
-        let result = Self {
+        Ok(Self {
             plan,
             frames,
             ranges,
             calls,
             text,
             image,
-        };
-        result.check_binding(proof)?;
-        Ok(result)
+        })
     }
 
     fn check_binding(&self, proof: &VerifiedProgram) -> R<()> {
         self.plan.check_binding(proof)?;
         register_only(&self.plan)?;
+        self.check_linked(proof, None)
+    }
+
+    fn check_linked(
+        &self,
+        proof: &VerifiedProgram,
+        transport: Option<&OrdinaryStack32<'_, 'p>>,
+    ) -> R<()> {
         let entry = self.plan.abi().entry();
         let expected_ids = std::iter::once(entry)
             .chain(self.plan.bodies().keys().copied().filter(|id| *id != entry));
@@ -153,7 +176,7 @@ impl<'p> OrdinaryRegisterEmission<'p> {
                     "ordinary linked frame identity, range or extent differs",
                 ));
             }
-            check_body(proof, body, abi, self.plan.abi().sites(), frame)?;
+            check_body(proof, body, abi, self.plan.abi().sites(), frame, transport)?;
             let linked = raw
                 .get(range.start..range.end)
                 .ok_or_else(|| err("ordinary linked code extent absent"))?;
@@ -239,6 +262,24 @@ impl<'p> OrdinaryRegisterEmission<'p> {
                 0xe8, 12, 0, 0, 0, 0x48, 0x89, 0xc7, 0xb8, 0x3c, 0, 0, 0, 0x0f, 0x05, 0x0f, 0x0b,
             ],
         )
+    }
+}
+
+/// Retained test-only ordinary stack image. Actual CPU stack observation is
+/// NOT yet implemented. This type has no public or normal backend route.
+#[derive(Debug)]
+struct OrdinaryStackEmission<'p>(OrdinaryRegisterEmission<'p>);
+impl<'p> OrdinaryStackEmission<'p> {
+    fn new(proof: &'p VerifiedProgram) -> R<Self> {
+        let plan = OrdinaryAggregatePlan::prepare(proof)?;
+        let e = Self(OrdinaryRegisterEmission::assemble(proof, plan, true)?);
+        e.check_binding(proof)?;
+        Ok(e)
+    }
+
+    fn check_binding(&self, proof: &VerifiedProgram) -> R<()> {
+        let transport = OrdinaryStack32::new(&self.0.plan, proof)?;
+        self.0.check_linked(proof, Some(&transport))
     }
 }
 
@@ -341,6 +382,7 @@ fn check_body(
     abi: &CopyCallFrame<'_>,
     sites: &[CallSite<'_>],
     frame: &BodyEmission,
+    transport: Option<&OrdinaryStack32<'_, '_>>,
 ) -> R<()> {
     let raw = frame.function.bytes();
     if frame.id != body.id
@@ -374,21 +416,86 @@ fn check_body(
         return Err(err("ordinary scalar body has unexpected hidden ingress"));
     }
     let mut stores = frame.ingress.formal_stores.iter();
+    let mut stack_stores = frame.ingress.stack_ingress.iter();
+    let packet = transport.map(|t| t.ingress(frame.id)).transpose()?;
     for formal in abi.parameters() {
-        for lane in &formal.lanes {
-            let (_, rex, rm) = argument_register(lane.ordinal)?;
-            if stores.next() != Some(&(lane.ordinal, lane.received_in, ingress_at)) {
-                return Err(err("ordinary formal ingress metadata differs"));
+        for (projection, lane) in formal.lanes.iter().enumerate() {
+            match lane.position {
+                WirePosition::Register(position) => {
+                    let (_, rex, rm) = argument_register(position)?;
+                    if position != lane.ordinal
+                        || stores.next() != Some(&(lane.ordinal, lane.received_in, ingress_at))
+                    {
+                        return Err(err("ordinary formal ingress metadata differs"));
+                    }
+                    check_bytes(
+                        raw,
+                        ingress_at,
+                        &memory_word([rex, 0x89, rm], lane.received_in.displacement()),
+                    )?;
+                    ingress_at += 7;
+                }
+                WirePosition::Stack {
+                    caller_rsp_offset,
+                    callee_rbp_offset,
+                } => {
+                    let p = packet
+                        .as_ref()
+                        .ok_or_else(|| err("ordinary register path cannot bind stack ingress"))?;
+                    let original = p.lane(lane.ordinal)?;
+                    let capture = stack_stores
+                        .next()
+                        .ok_or_else(|| err("ordinary stack32 actual ingress absent"))?;
+                    if original.formal != formal.formal
+                        || original.projection != projection
+                        || original.home != lane.received_in
+                        || original.kind != lane.kind
+                        || original.ordinal != lane.ordinal
+                        || original.position != lane.position
+                        || !(6..32).contains(&lane.ordinal)
+                        || caller_rsp_offset != 8 * (lane.ordinal - 6)
+                        || callee_rbp_offset != 16 + caller_rsp_offset
+                        || (
+                            capture.formal,
+                            capture.projection,
+                            capture.ordinal,
+                            capture.kind,
+                            capture.incoming_offset,
+                            capture.home,
+                            capture.load,
+                            capture.store,
+                            capture.end,
+                        ) != (
+                            formal.formal,
+                            projection,
+                            lane.ordinal,
+                            lane.kind,
+                            callee_rbp_offset,
+                            lane.received_in,
+                            ingress_at,
+                            ingress_at + 7,
+                            ingress_at + 14,
+                        )
+                        || stores.next() != Some(&(lane.ordinal, lane.received_in, ingress_at + 7))
+                    {
+                        return Err(err("ordinary stack32 exact ingress identity/geometry"));
+                    }
+                    check_bytes(
+                        raw,
+                        ingress_at,
+                        &memory_word([0x48, 0x8b, 0x85], callee_rbp_offset as i32),
+                    )?;
+                    check_bytes(
+                        raw,
+                        ingress_at + 7,
+                        &memory_word([0x48, 0x89, 0x85], lane.received_in.displacement()),
+                    )?;
+                    ingress_at += 14;
+                }
             }
-            check_bytes(
-                raw,
-                ingress_at,
-                &memory_word([rex, 0x89, rm], lane.received_in.displacement()),
-            )?;
-            ingress_at += 7;
         }
     }
-    if stores.next().is_some() || ingress_at != frame.ingress.end {
+    if stores.next().is_some() || stack_stores.next().is_some() || ingress_at != frame.ingress.end {
         return Err(err("ordinary exact formal ingress inventory differs"));
     }
 
@@ -422,7 +529,7 @@ fn check_body(
                 {
                     return Err(err("ordinary original body call identity differs"));
                 }
-                check_call(raw, stage, frame, s, c)?;
+                check_call(raw, stage, frame, s, c, transport)?;
             }
         }
         if let Tail::Return(v) = &b.tail {
@@ -447,6 +554,7 @@ fn check_call(
     frame: &BodyEmission,
     site: &CallSite<'_>,
     call: &CallCapture,
+    transport: Option<&OrdinaryStack32<'_, '_>>,
 ) -> R<()> {
     let mut args = frame.stages.iter().filter(|s| {
         matches!(s.site,
@@ -514,20 +622,82 @@ fn check_call(
     }
     for arg in &site.arguments {
         for lane in &arg.lanes {
-            if lane.position != WirePosition::Register(lane.ordinal) {
-                return Err(err("ordinary wire outside exact register packet"));
-            }
             expected.push((lane.ordinal, lane.staged_in));
         }
     }
     if expected.len() != site.wire_words
-        || call.wires.len() != expected.len()
+        || call.wires.len() != expected.len().min(6)
         || !expected.iter().map(|(i, _)| *i).eq(0..site.wire_words)
     {
         return Err(err("ordinary wire extent differs"));
     }
     let mut at = call.stage_complete;
-    for (capture, (i, slot)) in call.wires.iter().zip(expected) {
+    if let Some(transport) = transport {
+        let packet = transport.packet(call.ordinal)?;
+        if packet.wire_words != site.wire_words
+            || call.stack_install.len() != packet.stack_install.len()
+        {
+            return Err(err("ordinary stack32 exact outgoing packet extent"));
+        }
+        for (&ordinal, capture) in packet.stack_install.iter().zip(&call.stack_install) {
+            let lane = packet
+                .transfers
+                .iter()
+                .find(|t| t.incoming.ordinal == ordinal)
+                .ok_or_else(|| err("ordinary stack32 exact outgoing ordinal absent"))?;
+            let off = 8 * (ordinal - 6);
+            let outgoing = lane
+                .outgoing
+                .ok_or_else(|| err("ordinary stack32 outgoing bank absent"))?;
+            if !(6..32).contains(&ordinal)
+                || lane.incoming.position
+                    != (WirePosition::Stack {
+                        caller_rsp_offset: off,
+                        callee_rbp_offset: off + 16,
+                    })
+                || expected.get(ordinal) != Some(&(ordinal, lane.stage))
+                || (
+                    capture.ordinal,
+                    capture.kind,
+                    capture.stage,
+                    capture.outgoing,
+                    capture.caller_rsp_offset,
+                    capture.load,
+                    capture.store,
+                    capture.end,
+                ) != (
+                    ordinal,
+                    lane.incoming.kind,
+                    lane.stage,
+                    outgoing,
+                    off,
+                    at,
+                    at + 7,
+                    at + 14,
+                )
+                || outgoing.displacement()
+                    != -(frame.function.frame().frame_bytes() as i32) + off as i32
+            {
+                return Err(err(
+                    "ordinary stack32 exact outgoing carrier geometry/chronology",
+                ));
+            }
+            check_bytes(
+                raw,
+                at,
+                &memory_word([0x48, 0x8b, 0x85], lane.stage.displacement()),
+            )?;
+            check_bytes(
+                raw,
+                at + 7,
+                &memory_word([0x48, 0x89, 0x85], outgoing.displacement()),
+            )?;
+            at += 14;
+        }
+    } else if site.wire_words > 6 || !call.stack_install.is_empty() {
+        return Err(err("ordinary register route has stack suffix"));
+    }
+    for (capture, (i, slot)) in call.wires.iter().zip(expected.into_iter().take(6)) {
         let (reg, rex, rm) = argument_register(i)?;
         if (
             capture.ordinal,
@@ -781,4 +951,218 @@ fn original_ordinary_register_rejects_stack_and_conditional_entry_before_emissio
 "#,
     );
     assert!(OrdinaryRegisterEmission::new(&conditional).is_err());
+}
+
+fn ordinary_full_stack_source() -> String {
+    let a = (0..16)
+        .map(|i| if i == 15 { 42 } else { i })
+        .map(|i| i.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    let b = (0..15)
+        .map(|i| if i == 14 { 17 } else { i })
+        .map(|i| i.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        r#"
+struct Pair{{first:u64,second:u64}}
+#[verified] #[total] fn relay(a:[u64;16],b:[u64;15])->Pair ensures{{result.first==a[15] && result.second==b[14]}} {{
+ let x:u64=a[15];let y:u64=b[14];return new Pair{{first:x,second:y}};
+}}
+#[verified] #[total] fn main()->u64 ensures{{result==42}} {{
+ let a:[u64;16]=[{a}];let b:[u64;15]=[{b}];
+ let first:Pair=relay(a,b);
+ let second:Pair=relay(a,b);
+ return second.first;
+}}
+"#
+    )
+}
+
+#[test]
+fn original_ordinary_stack32_full_hidden_packet_exact_bytes_and_roots_no_launch() {
+    let src = ordinary_full_stack_source();
+    let p = proof(&src);
+    let mut stacked = OrdinaryStackEmission::new(&p).unwrap();
+    let e = &stacked.0;
+    assert_eq!(e.plan.source_return(), &rable_semantics::Value::U64(42));
+    assert!(OrdinaryRegisterEmission::new(&p).is_err());
+    assert!(stacked.0.check_binding(&p).is_err());
+    let root = &e.frames[0];
+    assert_eq!(root.id, e.plan.abi().entry());
+    assert_eq!(root.calls.len(), 2);
+    let callee = e
+        .frames
+        .iter()
+        .find(|f| f.id == root.calls[0].callee)
+        .unwrap();
+    assert_eq!(callee.ingress.stack_ingress.len(), 26);
+    assert_eq!(callee.ingress.formal_stores.len(), 31);
+    assert!(callee.ingress.hidden.is_some());
+    let first = callee.ingress.stack_ingress[0];
+    let last = callee.ingress.stack_ingress[25];
+    assert_eq!(
+        (
+            first.ordinal,
+            first.incoming_offset,
+            last.ordinal,
+            last.incoming_offset
+        ),
+        (6, 16, 31, 216)
+    );
+    assert_eq!(last.end, callee.ingress.end);
+    assert!(
+        callee.ingress.formal_stores[..5]
+            .iter()
+            .all(|(ordinal, _, at)| *ordinal < 6 && *at < first.load)
+    );
+    for c in &root.calls {
+        let s = &e.plan.abi().sites()[c.ordinal];
+        assert_eq!(s.wire_words, 32);
+        assert_eq!(c.wires.len(), 6);
+        assert_eq!(c.stack_install.len(), 26);
+        assert_eq!(
+            (
+                c.stack_install[0].ordinal,
+                c.stack_install[0].caller_rsp_offset,
+                c.stack_install[25].ordinal,
+                c.stack_install[25].caller_rsp_offset
+            ),
+            (6, 0, 31, 200)
+        );
+        assert_eq!(c.stage_complete, c.stack_install[0].load);
+        assert_eq!(c.stack_install[25].end, c.wires[0].start);
+        assert_eq!(c.wires[5].end, c.opcode);
+        assert!(c.address.is_some() && c.result_slots.len() == 2);
+    }
+    let SiteResult::Hidden(a) = &e.plan.abi().sites()[0].result else {
+        panic!("first hidden");
+    };
+    let SiteResult::Hidden(b) = &e.plan.abi().sites()[1].result else {
+        panic!("second hidden");
+    };
+    assert_ne!(a.base, b.base);
+    assert_eq!(e.calls.len(), 2);
+    stacked.check_binding(&p).unwrap();
+
+    // Independent source-bound exact original records reject altered stack
+    // carriers even when the linked bytes are unchanged.
+    let saved = stacked.0.frames[0].calls[0].stack_install[25];
+    stacked.0.frames[0].calls[0].stack_install[25].caller_rsp_offset = 192;
+    assert!(stacked.check_binding(&p).is_err());
+    stacked.0.frames[0].calls[0].stack_install[25] = saved;
+    let callee = stacked
+        .0
+        .frames
+        .iter()
+        .position(|f| f.id == stacked.0.frames[0].calls[0].callee)
+        .unwrap();
+    let saved = stacked.0.frames[callee].ingress.stack_ingress[25];
+    stacked.0.frames[callee].ingress.stack_ingress[25].incoming_offset = 208;
+    assert!(stacked.check_binding(&p).is_err());
+    stacked.0.frames[callee].ingress.stack_ingress[25] = saved;
+
+    // Paired change of the actual linked text and retained ELF cannot alter
+    // the original selected function's positive incoming displacement.
+    let offset = stacked.0.ranges[callee].start + saved.load + 3;
+    let base = stacked.0.image.len() - stacked.0.text.bytes.len();
+    stacked.0.text.bytes[offset] ^= 8;
+    stacked.0.image[base + offset] ^= 8;
+    assert!(stacked.check_binding(&p).is_err());
+    stacked.0.text.bytes[offset] ^= 8;
+    stacked.0.image[base + offset] ^= 8;
+    stacked.check_binding(&p).unwrap();
+    assert!(stacked.check_binding(&proof(&src)).is_err());
+    let too_wide = src
+        .replace("[u64;15]", "[u64;16]")
+        .replace("b[14]", "b[15]")
+        .replace("13,17];", "13,17,1];");
+    let wide = proof(&too_wide);
+    assert!(OrdinaryStackEmission::new(&wide).is_err());
+
+    // The existing selected Fold/Stream stack primitive still refuses the
+    // original 32-word frame/site before writing any instruction. Merely
+    // possessing that original frame does not widen its cap13 envelope.
+    let abi = stacked.0.plan.abi();
+    let site = &abi.sites()[0];
+    let f = abi.frame(site.caller).unwrap();
+    let g = abi.frame(site.callee).unwrap();
+    let l = g
+        .parameters()
+        .iter()
+        .flat_map(|p| {
+            p.lanes
+                .iter()
+                .enumerate()
+                .map(move |(j, l)| (p.formal, j, l))
+        })
+        .find(|(_, _, l)| l.ordinal == 6)
+        .unwrap();
+    let mut a = Assembler::new();
+    asm(a.prologue(g.layout())).unwrap();
+    let pos = a.position();
+    assert!(a.spill_stack_formal(g, l.0, l.1, 6).is_err());
+    assert_eq!(a.position(), pos);
+    let mut a = Assembler::new();
+    asm(a.prologue(f.layout())).unwrap();
+    let pos = a.position();
+    assert!(a.install_copy_stack_word(f, g, site, 6).is_err());
+    assert_eq!(a.position(), pos);
+}
+
+#[test]
+fn original_ordinary_stack32_typed_suffix_scalar_and_empty_anchor_exact_bytes_no_launch() {
+    let p = proof(
+        r#"
+struct Pair{signed:i16,n:u64,flag:bool}
+#[verified] #[total] fn relay(a:[u64;5],s:i16,ok:bool)->Pair ensures{result.signed==s && result.n==a[4] && result.flag==ok}{
+ let n:u64=a[4];return new Pair{signed:s,n:n,flag:ok};
+}
+#[verified] #[total] fn score(a:Pair,b:[u64;4])->u64 ensures{result==b[3]}{let x:u64=b[3];return x;}
+#[verified] #[total] fn empty(a:[u64;6])->[u64;0]{return [];}
+#[verified] #[total] fn main()->u64 ensures{result==73}{
+ let a:[u64;5]=[1,2,3,4,73];
+ let pair:Pair=relay(a,-32768,true);
+ let b:[u64;4]=[0,1,2,73];
+ let z:[u64;6]=[0,1,2,3,4,5];
+ let nonempty:u64=score(pair,b);
+ let nothing:[u64;0]=empty(z);
+ if pair.flag {return nonempty;}return nothing.len();
+}
+"#,
+    );
+    let stacked = OrdinaryStackEmission::new(&p).unwrap();
+    let e = &stacked.0;
+    assert_eq!(e.plan.source_return(), &rable_semantics::Value::U64(73));
+    let calls = &e.frames[0].calls;
+    assert_eq!(calls.len(), 3);
+    assert_eq!(calls[0].stack_install.len(), 2);
+    assert_eq!(
+        calls[0].stack_install[0].kind,
+        WordKind::from_ty(&Ty::I16).unwrap()
+    );
+    assert_eq!(calls[0].stack_install[1].kind, WordKind::Bool);
+    assert_eq!(calls[0].stack_install[0].caller_rsp_offset, 0);
+    assert_eq!(calls[0].stack_install[1].caller_rsp_offset, 8);
+    assert_eq!(calls[1].stack_install.len(), 1);
+    assert!(calls[1].address.is_none());
+    assert_eq!(calls[1].result_slots.len(), 1);
+    assert_eq!(calls[2].stack_install.len(), 1);
+    assert!(calls[2].address.is_some());
+    assert!(calls[2].result_slots.is_empty());
+    let site = &e.plan.abi().sites()[calls[2].ordinal];
+    let SiteResult::Hidden(h) = &site.result else {
+        panic!("empty hidden anchor");
+    };
+    assert!(h.buffer.is_empty() && h.capture.is_empty() && h.destination.is_empty());
+    assert_ne!(h.base, h.pointer_stage);
+    let callee = e.frames.iter().find(|f| f.id == site.callee).unwrap();
+    assert!(callee.returns.iter().all(|r| r.stores.is_empty()));
+    stacked.check_binding(&p).unwrap();
+    // Existing pure register image remains accepted only by its register
+    // constructor and is not promoted to stack32 just for the test.
+    let reg = proof(REGISTER);
+    OrdinaryRegisterEmission::new(&reg).unwrap();
+    assert!(OrdinaryStackEmission::new(&reg).is_err());
 }
