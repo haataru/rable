@@ -141,7 +141,8 @@ pub use o0::typed_mutation_model::{
     target_arch = "x86_64"
 ))]
 pub use o0::typed_scoped_model::{
-    OwnO0ScopedLoanHistory, OwnO0ScopedLoanModelReport, OwnO0ScopedLoanOutcome,
+    OwnO0ScopedLoanHistory, OwnO0ScopedLoanLinkedArtifact, OwnO0ScopedLoanModelReport,
+    OwnO0ScopedLoanOutcome, compile_experimental_own_scoped_loan_linked,
     validate_experimental_own_scoped_loan_model,
 };
 #[cfg(all(

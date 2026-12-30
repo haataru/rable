@@ -7,7 +7,7 @@
 use rable_codegen::{
     OwnO0Error, OwnO0ScopedLoanOutcome,
     OwnO0ScopedObjectRoute::{ScopedLoan, ScopedPair},
-    validate_experimental_own_scoped_loan_model,
+    compile_experimental_own_scoped_loan_linked, validate_experimental_own_scoped_loan_model,
 };
 use rable_logic::{
     ComposedByteCompletion, ComposedByteEvent, SequenceByteError, VerifiedSequenceModule,
@@ -142,12 +142,92 @@ fn exact_normal_direct_exclusive_nonfixture_sources_restore_owner_on_both_growth
 }
 
 #[test]
+fn exact_normal_linked_direct_exclusive_same_status_distinct_source_and_restoration() {
+    let first = proof(SIGNED);
+    let second = proof(&SIGNED.replace("-1234", "-1235"));
+    let graph_a = prepare_scoped_loan_byte_graph(&first).unwrap();
+    let graph_b = prepare_scoped_loan_byte_graph(&second).unwrap();
+    let plan_a = prepare_scoped_loan_machine_layout(&graph_a).unwrap();
+    let plan_b = prepare_scoped_loan_machine_layout(&graph_b).unwrap();
+    let a = compile_experimental_own_scoped_loan_linked(&plan_a, ScopedLoan).unwrap();
+    let b = compile_experimental_own_scoped_loan_linked(&plan_b, ScopedLoan).unwrap();
+    assert_eq!(a.report().checked_statuses(), b.report().checked_statuses());
+    assert_ne!(a.bytes(), b.bytes());
+    assert_eq!(a.route(), ScopedLoan);
+    for (artifact, plan, expected) in [(&a, &plan_a, -1234i16), (&b, &plan_b, -1235i16)] {
+        artifact.check_binding(plan, ScopedLoan).unwrap();
+        let report = artifact.report();
+        assert_eq!(report.history_counts(), (2, 1));
+        assert_eq!(
+            report.runtime_correspondence_counts(),
+            (8, 131, 16, 18, 520, 8)
+        );
+        for history in report.histories() {
+            match (history.schedule(), history.outcome()) {
+                (
+                    [],
+                    OwnO0ScopedLoanOutcome::Incomplete {
+                        consumed,
+                        diagnostic,
+                    },
+                ) => {
+                    assert_eq!(*consumed, 0);
+                    assert!(diagnostic.starts_with(
+                        "resource fixture allocation schedule exhausted (inconclusive)"
+                    ));
+                    assert!(matches!(
+                        history.source_history().completion,
+                        ComposedByteCompletion::Stopped {
+                            error: SequenceByteError::MissingResponse,
+                            ..
+                        }
+                    ));
+                }
+                ([choice], OwnO0ScopedLoanOutcome::Returned(actual)) => {
+                    let [start, end] = actual.loans.as_slice() else {
+                        panic!("expected direct restoration")
+                    };
+                    assert_eq!(start.binding, end.binding);
+                    assert!(!end.edge.begin);
+                    assert_eq!(actual.machine.elf.exit, 147);
+                    assert_eq!(
+                        end.snapshot.bytes,
+                        if *choice == A::Available {
+                            expected.to_le_bytes().to_vec()
+                        } else {
+                            vec![]
+                        }
+                    );
+                }
+                _ => panic!("unexpected exact history"),
+            }
+        }
+    }
+    assert!(matches!(
+        a.check_binding(&plan_b, ScopedLoan),
+        Err(OwnO0Error::BindingRejected(_))
+    ));
+    assert!(matches!(
+        b.check_binding(&plan_a, ScopedLoan),
+        Err(OwnO0Error::BindingRejected(_))
+    ));
+    assert!(matches!(
+        a.check_binding(&plan_a, ScopedPair),
+        Err(OwnO0Error::BindingRejected(_))
+    ));
+}
+
+#[test]
 fn exact_normal_direct_exclusive_rejects_other_route_shared_and_extra_growth() {
     let origin = proof(SIGNED);
     let graph = prepare_scoped_loan_byte_graph(&origin).unwrap();
     let plan = prepare_scoped_loan_machine_layout(&graph).unwrap();
     assert!(matches!(
         validate_experimental_own_scoped_loan_model(&plan, ScopedPair),
+        Err(OwnO0Error::RouteRejected(_))
+    ));
+    assert!(matches!(
+        compile_experimental_own_scoped_loan_linked(&plan, ScopedPair),
         Err(OwnO0Error::RouteRejected(_))
     ));
     // Valid, independently prepared shared loan: still outside this report.
@@ -164,6 +244,10 @@ fn exact_normal_direct_exclusive_rejects_other_route_shared_and_extra_growth() {
         validate_experimental_own_scoped_loan_model(&plan, ScopedLoan),
         Err(OwnO0Error::RouteRejected(_))
     ));
+    assert!(matches!(
+        compile_experimental_own_scoped_loan_linked(&plan, ScopedLoan),
+        Err(OwnO0Error::RouteRejected(_))
+    ));
     let extra = proof(&SIGNED.replace(
         "let pushed:bool=vec_try_push(v,-1234);",
         "let more:bool=vec_try_reserve(v,2);if more{let pushed:bool=vec_try_push(v,-1234);}else{}",
@@ -173,6 +257,10 @@ fn exact_normal_direct_exclusive_rejects_other_route_shared_and_extra_growth() {
     assert_eq!(plan.max_growth_responses(), 2);
     assert!(matches!(
         validate_experimental_own_scoped_loan_model(&plan, ScopedLoan),
+        Err(OwnO0Error::RouteRejected(_))
+    ));
+    assert!(matches!(
+        compile_experimental_own_scoped_loan_linked(&plan, ScopedLoan),
         Err(OwnO0Error::RouteRejected(_))
     ));
 }
