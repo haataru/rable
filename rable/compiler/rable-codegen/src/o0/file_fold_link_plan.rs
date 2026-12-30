@@ -10,7 +10,9 @@ use super::{
 use rable_logic::file_fold::{VerifiedFileFold, VerifiedFileFoldReport};
 use rable_mir::{Function, Ty};
 use rable_semantics::{FileFoldFrame, FileFoldReportFrame, StreamFixtureScalar};
-use std::collections::{BTreeMap, BTreeSet};
+#[cfg(test)]
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
 type R<T> = Result<T, String>;
 fn err(why: &str) -> String {

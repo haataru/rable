@@ -1,6 +1,8 @@
 //! Own O0 conditional FileFold body emitter, separate from ordinary proof
 //! authority. Emits original named fold and formatter bodies only; caller,
 //! object linkage, independent model and native execution are separate gates.
+#[cfg(test)]
+use super::file_fold_contract_emit::GuardKind as ContractKind;
 use super::{
     asm::{
         Condition, FrameRegion, FunctionId, Register as G, RelocatableFunction, StackSlot,
@@ -32,7 +34,7 @@ use super::{
 use super::{
     copy_lower::selected::fold::{self, Plan},
     file_fold_callback_plan as fc,
-    file_fold_contract_emit::{GuardKind as ContractKind, guard_fold_entry},
+    file_fold_contract_emit::guard_fold_entry,
 };
 use rable_mir::{BinOp, CheckKind, Ty, UnOp};
 type R<T> = Result<T, String>;
@@ -246,7 +248,7 @@ impl<'a, 'p, I> Machine<'a, 'p, I> {
             hidden,
             formal_stores,
             // Legacy Fold/Stream retains its separate cap13 stack catalogue.
-            #[cfg(any(test, feature = "own-o0-file-fold-model"))]
+            #[cfg(test)]
             stack_ingress: vec![],
             end: self.scalar.position(),
         })
@@ -636,7 +638,7 @@ impl<'a, 'p, I> Machine<'a, 'p, I> {
             address,
             wires,
             // Ordinary-only capture; legacy stack_calls is unchanged.
-            #[cfg(any(test, feature = "own-o0-file-fold-model"))]
+            #[cfg(test)]
             stack_install: vec![],
             opcode: c.opcode_offset,
             continuation: c.return_offset,
