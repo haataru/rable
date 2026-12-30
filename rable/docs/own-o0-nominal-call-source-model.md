@@ -159,3 +159,18 @@ empty traffic. Wrong register-stage and aggregate peer-slot substitutions
 are rejected even with the same full scalar result. Earlier stack-only
 normal APIs continue to refuse register-only graphs, and no new normal,
 native, publication or implicit route is exposed.
+
+
+The separate normal feature `own-o0-nominal-copy-locals-model` exposes
+`model_experimental_own_o0_nominal_copy_locals(&proof)` and its own summary
+type. It chooses one exact Register6, Stack13 or Stack32 envelope from
+original source signatures and an actually reached matching nominal
+boundary, with a live original nonempty fixed Copy-local assignment.
+Dead-only larger signatures fail closed; no other mode is retried.
+The model replays one held actual image with the selected independent
+register or stack CPU observer and complete original version of the
+source chronology. Its summary returns typed source calls/results, counts,
+and typed original aggregate-local assignment values/identities checked
+against full machine snapshots. Old source-only, narrow/wide and standalone
+Copy/sum APIs stay separate; the mixed local-only shape restrictions remain.
+No executable bytes, path, native or publication authority are exposed.

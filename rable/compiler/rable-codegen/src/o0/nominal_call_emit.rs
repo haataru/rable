@@ -116,7 +116,10 @@ fn plan_body<'p>(
         nodes: 0,
         saw_enum: false,
         mode: local_mode,
-        #[cfg(all(test, feature = "own-o0-nominal-copy-locals-private"))]
+        #[cfg(any(
+            all(test, feature = "own-o0-nominal-copy-locals-private"),
+            feature = "own-o0-nominal-copy-locals-model"
+        ))]
         adjacent: None,
     };
     let mut blocks = vec![];
@@ -131,14 +134,20 @@ fn plan_body<'p>(
     for (block, b) in f.blocks.iter().enumerate() {
         let dead = proof.block_unreachable(&f.name, block);
         let mut steps = vec![];
-        #[cfg(all(test, feature = "own-o0-nominal-copy-locals-private"))]
+        #[cfg(any(
+            all(test, feature = "own-o0-nominal-copy-locals-private"),
+            feature = "own-o0-nominal-copy-locals-model"
+        ))]
         {
             p.adjacent = None;
         }
         for (i, s) in b.statements.iter().enumerate() {
             let op = match s {
                 Statement::Check { id, .. } if dead || proof.check_proved(&f.name, *id) => {
-                    #[cfg(all(test, feature = "own-o0-nominal-copy-locals-private"))]
+                    #[cfg(any(
+                        all(test, feature = "own-o0-nominal-copy-locals-private"),
+                        feature = "own-o0-nominal-copy-locals-model"
+                    ))]
                     if local_mode == LocalMode::CopyLocals {
                         let Statement::Check {
                             kind, predicate, ..
@@ -182,7 +191,10 @@ fn plan_body<'p>(
                 },
                 _ => return Err(err("unsupported nominal call body statement")),
             };
-            #[cfg(all(test, feature = "own-o0-nominal-copy-locals-private"))]
+            #[cfg(any(
+                all(test, feature = "own-o0-nominal-copy-locals-private"),
+                feature = "own-o0-nominal-copy-locals-model"
+            ))]
             if !matches!(s, Statement::Check { .. }) {
                 p.adjacent = None;
             }
@@ -323,7 +335,10 @@ struct FrameEmission {
 }
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum PacketMode {
-    #[cfg(all(test, feature = "own-o0-nominal-register-private"))]
+    #[cfg(any(
+        all(test, feature = "own-o0-nominal-register-private"),
+        feature = "own-o0-nominal-copy-locals-model"
+    ))]
     Register,
     Narrow,
     #[cfg(any(
@@ -335,7 +350,10 @@ enum PacketMode {
 impl PacketMode {
     fn cap(self) -> usize {
         match self {
-            #[cfg(all(test, feature = "own-o0-nominal-register-private"))]
+            #[cfg(any(
+                all(test, feature = "own-o0-nominal-register-private"),
+                feature = "own-o0-nominal-copy-locals-model"
+            ))]
             Self::Register => 6,
             Self::Narrow => 13,
             #[cfg(any(
@@ -350,7 +368,10 @@ impl PacketMode {
 /// Source-only separate register capability; no stack encoder or arbitrary
 /// displacement authority. Every stored source signature and call packet
 /// must fit the original six-register ABI, including hidden result pointer.
-#[cfg(all(test, feature = "own-o0-nominal-register-private"))]
+#[cfg(any(
+    all(test, feature = "own-o0-nominal-register-private"),
+    feature = "own-o0-nominal-copy-locals-model"
+))]
 fn check_register_source(
     catalog: &NominalCatalog<'_>,
     proof: &VerifiedProgram,
@@ -359,7 +380,7 @@ fn check_register_source(
     for (id, original) in proof.program().functions.iter().enumerate() {
         let f = catalog.frame(id);
         let ingress = Ingress::from_frame(f)?;
-        let words = crate::signature_words(original)?;
+        let words = crate::o0::asm::stack_copy::nominal_direct_signature_words(original)?;
         if !std::ptr::eq(original, f.source())
             || words > 6
             || !ingress.stack_ordinals.is_empty()
@@ -380,7 +401,8 @@ fn check_register_source(
             .ok_or_else(|| err("nominal register original call absent"))?;
         if !std::ptr::eq(packet.source, original)
             || packet.wire_words > 6
-            || packet.wire_words != crate::signature_words(callee.source())?
+            || packet.wire_words
+                != crate::o0::asm::stack_copy::nominal_direct_signature_words(callee.source())?
             || !packet.stack_install.is_empty()
             || packet.transfers.iter().any(|t| t.outgoing.is_some())
             || !packet
@@ -423,7 +445,10 @@ impl<'a, 'p> Transport<'a, 'p> {
         mode: PacketMode,
     ) -> Result<Self, String> {
         catalog.check(proof)?;
-        #[cfg(all(test, feature = "own-o0-nominal-register-private"))]
+        #[cfg(any(
+            all(test, feature = "own-o0-nominal-register-private"),
+            feature = "own-o0-nominal-copy-locals-model"
+        ))]
         if mode == PacketMode::Register {
             check_register_source(catalog, proof)?;
         }
@@ -435,7 +460,10 @@ impl<'a, 'p> Transport<'a, 'p> {
                 feature = "own-o0-nominal-call-wide-model"
             ))]
             wide: match mode {
-                #[cfg(all(test, feature = "own-o0-nominal-register-private"))]
+                #[cfg(any(
+                    all(test, feature = "own-o0-nominal-register-private"),
+                    feature = "own-o0-nominal-copy-locals-model"
+                ))]
                 PacketMode::Register => None,
                 PacketMode::Narrow => None,
                 PacketMode::Wide => Some(crate::o0::asm::stack_copy::NominalStack32::new(
@@ -451,7 +479,10 @@ impl<'a, 'p> Transport<'a, 'p> {
         id: usize,
         n: usize,
     ) -> Result<crate::o0::asm::stack_copy::StackIngressCapture, String> {
-        #[cfg(all(test, feature = "own-o0-nominal-register-private"))]
+        #[cfg(any(
+            all(test, feature = "own-o0-nominal-register-private"),
+            feature = "own-o0-nominal-copy-locals-model"
+        ))]
         if self.mode == PacketMode::Register {
             return Err(err("nominal register cannot spill stack formal"));
         }
@@ -476,7 +507,10 @@ impl<'a, 'p> Transport<'a, 'p> {
         ordinal: usize,
         n: usize,
     ) -> Result<(), String> {
-        #[cfg(all(test, feature = "own-o0-nominal-register-private"))]
+        #[cfg(any(
+            all(test, feature = "own-o0-nominal-register-private"),
+            feature = "own-o0-nominal-copy-locals-model"
+        ))]
         if self.mode == PacketMode::Register {
             return Err(err("nominal register cannot install stack word"));
         }
@@ -935,7 +969,10 @@ impl<'p> Candidate<'p> {
             .collect::<Result<Vec<_>, _>>()?;
         let catalog = NominalCatalog::new_with_scratch(proof, &scratch)?;
         let transport = Transport::new(&catalog, proof, mode)?;
-        #[cfg(all(test, feature = "own-o0-nominal-copy-locals-private"))]
+        #[cfg(any(
+            all(test, feature = "own-o0-nominal-copy-locals-private"),
+            feature = "own-o0-nominal-copy-locals-model"
+        ))]
         if local_mode == LocalMode::CopyLocals {
             check_copy_local_source(&catalog, proof)?;
         }
@@ -967,7 +1004,10 @@ impl<'p> Candidate<'p> {
             return Err(err("nominal detached proof/image"));
         }
         let _transport = Transport::new(&self.catalog, proof, self.mode)?;
-        #[cfg(all(test, feature = "own-o0-nominal-copy-locals-private"))]
+        #[cfg(any(
+            all(test, feature = "own-o0-nominal-copy-locals-private"),
+            feature = "own-o0-nominal-copy-locals-model"
+        ))]
         if self.local_mode == LocalMode::CopyLocals {
             check_copy_local_source(&self.catalog, proof)?;
         }
@@ -1042,7 +1082,10 @@ impl<'p> Candidate<'p> {
         })
     }
 }
-#[cfg(all(test, feature = "own-o0-nominal-copy-locals-private"))]
+#[cfg(any(
+    all(test, feature = "own-o0-nominal-copy-locals-private"),
+    feature = "own-o0-nominal-copy-locals-model"
+))]
 fn check_copy_local_source(
     catalog: &NominalCatalog<'_>,
     proof: &VerifiedProgram,
@@ -1097,7 +1140,10 @@ fn check_copy_local_source(
 
 fn bits(mode: LocalMode, ty: &Ty, v: &Value) -> Result<Vec<u64>, String> {
     let shape = mode.shape(ty)?;
-    #[cfg(all(test, feature = "own-o0-nominal-copy-locals-private"))]
+    #[cfg(any(
+        all(test, feature = "own-o0-nominal-copy-locals-private"),
+        feature = "own-o0-nominal-copy-locals-model"
+    ))]
     if mode == LocalMode::CopyLocals && is_copy_aggregate(ty) {
         let words = crate::o0::copy_source_facts::flat(ty, v)?;
         if words.len() != shape.words {
@@ -1565,7 +1611,10 @@ fn compare(
     Ok(actual)
 }
 
-#[cfg(all(test, feature = "own-o0-nominal-register-private"))]
+#[cfg(any(
+    all(test, feature = "own-o0-nominal-register-private"),
+    feature = "own-o0-nominal-copy-locals-model"
+))]
 fn compare_register(
     image: &[u8],
     plan: &OrdinaryCopyPlan,
@@ -1594,6 +1643,344 @@ fn compare_register(
     }
     Ok(actual)
 }
+
+#[cfg(feature = "own-o0-nominal-copy-locals-model")]
+mod combined_model {
+    use super::normal_model::OwnO0NominalCallModelReport;
+    use super::*;
+    use crate::o0::{
+        asm::stack_copy::nominal_direct_signature_words,
+        experimental::OwnO0Error,
+        ordinary_nominal_source_model::{
+            NominalSourceWords, model_experimental_own_o0_nominal_call_source,
+        },
+    };
+
+    /// Source-selected ABI envelope, never a retry/fallback decision.
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    pub enum NominalCopyPacketProfile {
+        Register6,
+        Stack13,
+        Stack32,
+    }
+    impl NominalCopyPacketProfile {
+        fn mode(self) -> PacketMode {
+            match self {
+                Self::Register6 => PacketMode::Register,
+                Self::Stack13 => PacketMode::Narrow,
+                Self::Stack32 => PacketMode::Wide,
+            }
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    struct Selection {
+        profile: NominalCopyPacketProfile,
+        largest_stored_signature_words: usize,
+        largest_live_nominal_packet_words: usize,
+    }
+    fn select(proof: &VerifiedProgram) -> Result<Selection, String> {
+        // Original source signatures independently determine the one
+        // admitted ABI envelope before any body emitter/linker is called.
+        let mut largest_stored_signature_words = 0;
+        for f in &proof.program().functions {
+            largest_stored_signature_words =
+                largest_stored_signature_words.max(nominal_direct_signature_words(f)?);
+            for local in &f.locals {
+                LocalMode::CopyLocals.shape(&local.ty)?;
+            }
+        }
+        let source = model_experimental_own_o0_nominal_call_source(proof)
+            .map_err(|why| format!("{why:?}"))?;
+        if !source.source_trace().iter().any(|e| {
+            matches!(
+                e,
+                Event::Assign {
+                    value: Value::Record { .. } | Value::Array(..),
+                    ..
+                }
+            )
+        }) {
+            return Err(err(
+                "nominal Copy-local model requires live original aggregate value",
+            ));
+        }
+        let mut largest_live_nominal_packet_words = 0;
+        let mut live_nominal = false;
+        for call in source.calls() {
+            let callee = proof
+                .program()
+                .functions
+                .get(call.callee)
+                .ok_or_else(|| err("nominal Copy-local source callee absent"))?;
+            let words = usize::from(matches!(call.result.ty, Ty::Sum { .. }))
+                + call.arguments.iter().map(|a| a.words.len()).sum::<usize>();
+            if words != nominal_direct_signature_words(callee)? {
+                return Err(err("nominal Copy-local live/source signature differs"));
+            }
+            if call
+                .arguments
+                .iter()
+                .any(|a| matches!(a.ty, Ty::Sum { .. } | Ty::Enum { .. }))
+                || matches!(call.result.ty, Ty::Sum { .. } | Ty::Enum { .. })
+            {
+                live_nominal = true;
+                largest_live_nominal_packet_words = largest_live_nominal_packet_words.max(words);
+            }
+        }
+        if !live_nominal {
+            return Err(err("nominal Copy-local source lacks live nominal boundary"));
+        }
+        // A dead-only larger signature does not select a wider machine
+        // route. No lower route is tried if this check rejects.
+        let profile = match (
+            largest_stored_signature_words,
+            largest_live_nominal_packet_words,
+        ) {
+            (0..=6, 0..=6) => NominalCopyPacketProfile::Register6,
+            (7..=13, 7..=13) => NominalCopyPacketProfile::Stack13,
+            (14..=32, 14..=32) => NominalCopyPacketProfile::Stack32,
+            _ => {
+                return Err(err(
+                    "nominal Copy-local stored/live packet envelope differs",
+                ));
+            }
+        };
+        Ok(Selection {
+            profile,
+            largest_stored_signature_words,
+            largest_live_nominal_packet_words,
+        })
+    }
+
+    /// Original interpreted aggregate-local value assignment after the
+    /// independent CPU has matched its entire before/stage/after chronology.
+    /// No physical memory addresses or executable data.
+    #[derive(Clone, Debug, Eq, PartialEq)]
+    pub struct NominalCopyLocalAssignment {
+        pub activation: usize,
+        pub function: usize,
+        pub block: usize,
+        pub statement: usize,
+        pub destination: usize,
+        pub source_value: NominalSourceWords,
+    }
+    fn aggregate_assignments(c: &Candidate<'_>) -> Result<Vec<NominalCopyLocalAssignment>, String> {
+        let mut entries = BTreeMap::new();
+        let mut assignments = vec![];
+        for e in c.catalog.source_model().source_trace() {
+            match e {
+                Event::Enter { id, function, .. } => {
+                    if entries.insert(*id, *function).is_some() {
+                        return Err(err("nominal Copy-local duplicate source activation"));
+                    }
+                }
+                Event::Assign {
+                    id,
+                    block,
+                    statement,
+                    value: value @ (Value::Record { .. } | Value::Array(..)),
+                    ..
+                } => {
+                    let function = *entries
+                        .get(id)
+                        .ok_or_else(|| err("nominal Copy-local assignment activation absent"))?;
+                    let f = c.catalog.frame(function).source();
+                    let Some(Statement::Assign {
+                        place: Place::Local(dest),
+                        value: original,
+                    }) = f
+                        .blocks
+                        .get(*block)
+                        .and_then(|b| b.statements.get(*statement))
+                    else {
+                        return Err(err("nominal Copy-local original whole assignment absent"));
+                    };
+                    if !is_copy_aggregate(&original.ty)
+                        || f.locals.get(*dest).is_none_or(|l| l.ty != original.ty)
+                    {
+                        return Err(err("nominal Copy-local assignment exact original type"));
+                    }
+                    assignments.push(NominalCopyLocalAssignment {
+                        activation: *id,
+                        function,
+                        block: *block,
+                        statement: *statement,
+                        destination: *dest,
+                        source_value: NominalSourceWords {
+                            ty: original.ty.clone(),
+                            words: bits(LocalMode::CopyLocals, &original.ty, value)?,
+                        },
+                    });
+                }
+                _ => {}
+            }
+        }
+        if assignments.is_empty() {
+            return Err(err(
+                "nominal Copy-local no observed original aggregate assignment",
+            ));
+        }
+        Ok(assignments)
+    }
+
+    #[derive(Clone, Debug, Eq, PartialEq)]
+    pub struct OwnO0NominalCopyLocalModelReport {
+        pub profile: NominalCopyPacketProfile,
+        pub largest_stored_signature_words: usize,
+        pub largest_live_nominal_packet_words: usize,
+        pub matched: OwnO0NominalCallModelReport,
+        pub local_assignments: Vec<NominalCopyLocalAssignment>,
+    }
+    fn observe(
+        c: &Candidate<'_>,
+        proof: &VerifiedProgram,
+    ) -> Result<OwnO0NominalCopyLocalModelReport, String> {
+        let mut plan = c.geometry(proof)?;
+        let selection = select(proof)?;
+        if c.mode != selection.profile.mode() || c.local_mode != LocalMode::CopyLocals {
+            return Err(err(
+                "nominal Copy-local held source-selected profile differs",
+            ));
+        }
+        let (v, expected, traffic) = required(c, &mut plan)?;
+        let (actual, stack_word_events) = match selection.profile {
+            NominalCopyPacketProfile::Register6 => (
+                compare_register(&c.image, &plan, v, &expected, &traffic)?,
+                0,
+            ),
+            NominalCopyPacketProfile::Stack13 | NominalCopyPacketProfile::Stack32 => {
+                let actual = compare(&c.image, &plan, v, &expected, &traffic)?;
+                (actual.ordinary, actual.stack_words.len())
+            }
+        };
+        let source = c.catalog.source_model();
+        Ok(OwnO0NominalCopyLocalModelReport {
+            profile: selection.profile,
+            largest_stored_signature_words: selection.largest_stored_signature_words,
+            largest_live_nominal_packet_words: selection.largest_live_nominal_packet_words,
+            matched: OwnO0NominalCallModelReport {
+                result: source.source_result().clone(),
+                calls: source.calls().to_vec(),
+                machine_events: actual.events.len(),
+                stack_word_events,
+                hidden_store_events: actual
+                    .events
+                    .iter()
+                    .filter(|e| matches!(e, Actual::HiddenStore { .. }))
+                    .count(),
+            },
+            local_assignments: aggregate_assignments(c)?,
+        })
+    }
+
+    /// Explicit opt-in model data only. It retains private machine bytes and
+    /// original verification token for same-image replay, without exposing
+    /// those bytes or providing publication/native/output authority.
+    ///
+    /// ```compile_fail
+    /// use rable_codegen::{OwnO0NominalCopyLocalModel, OwnO0Route, publish_experimental_own_o0};
+    /// fn cannot_publish(model: &OwnO0NominalCopyLocalModel<'_>, proof: &rable_logic::VerifiedProgram) {
+    ///     let _ = publish_experimental_own_o0(model, proof, OwnO0Route::NominalSumCopy, std::path::Path::new(""));
+    /// }
+    /// ```
+    pub struct OwnO0NominalCopyLocalModel<'p> {
+        candidate: Candidate<'p>,
+        report: OwnO0NominalCopyLocalModelReport,
+    }
+    impl std::fmt::Debug for OwnO0NominalCopyLocalModel<'_> {
+        fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            out.debug_struct("OwnO0NominalCopyLocalModel")
+                .field("report", &self.report)
+                .finish_non_exhaustive()
+        }
+    }
+    impl OwnO0NominalCopyLocalModel<'_> {
+        pub fn report(&self) -> &OwnO0NominalCopyLocalModelReport {
+            &self.report
+        }
+        pub fn check_binding(&self, proof: &VerifiedProgram) -> Result<(), OwnO0Error> {
+            let fresh = observe(&self.candidate, proof).map_err(OwnO0Error::BindingRejected)?;
+            if fresh != self.report {
+                return Err(OwnO0Error::BindingRejected(err(
+                    "nominal Copy-local sealed report differs",
+                )));
+            }
+            Ok(())
+        }
+    }
+    pub fn model_experimental_own_o0_nominal_copy_locals(
+        proof: &VerifiedProgram,
+    ) -> Result<OwnO0NominalCopyLocalModel<'_>, OwnO0Error> {
+        let selection = select(proof).map_err(OwnO0Error::RouteRejected)?;
+        let candidate =
+            Candidate::new_modes(proof, selection.profile.mode(), LocalMode::CopyLocals)
+                .map_err(OwnO0Error::RouteRejected)?;
+        let report = observe(&candidate, proof).map_err(OwnO0Error::ModelRejected)?;
+        Ok(OwnO0NominalCopyLocalModel { candidate, report })
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn exact_normal_nominal_copy_local_replay_rejects_paired_image_and_local_report_mutation() {
+        let p = proof(copy_local_tests::MIXED);
+        let mut m = model_experimental_own_o0_nominal_copy_locals(&p).unwrap();
+        m.report.local_assignments[0].source_value.words[0] ^= 1;
+        assert!(m.check_binding(&p).is_err());
+        m.report.local_assignments[0].source_value.words[0] ^= 1;
+        assert!(m.check_binding(&p).is_ok());
+        let c = &mut m.candidate;
+        let (id, block, statement) = p
+            .program()
+            .functions
+            .iter()
+            .enumerate()
+            .find_map(|(id, f)| {
+                f.blocks.iter().enumerate().find_map(|(block, b)| {
+                    b.statements.iter().enumerate().find_map(|(i, s)| {
+                        matches!(
+                            s,
+                            Statement::Assign {
+                                value: Expr {
+                                    kind: ExprKind::Local(_),
+                                    ty: Ty::Record { .. }
+                                },
+                                ..
+                            }
+                        )
+                        .then_some((id, block, i))
+                    })
+                })
+            })
+            .unwrap();
+        let stage = &c.frames[id].assigns[&(block, statement)];
+        assert_eq!(stage.slots.len(), 2);
+        let range = c.ranges.iter().find(|r| r.function.index() == id).unwrap();
+        let at = range.start + stage.end + 14;
+        let mut raw = c.text.bytes.clone();
+        assert_eq!(&raw[at..at + 3], &[0x48, 0x8b, 0x85]);
+        assert_eq!(
+            &raw[at + 3..at + 7],
+            &stage.slots[1].displacement().to_le_bytes()
+        );
+        raw[at + 3..at + 7].copy_from_slice(&stage.slots[0].displacement().to_le_bytes());
+        c.text = Text::new(raw, 0).unwrap();
+        c.image = image(&c.text).unwrap();
+        assert_eq!(
+            rable_semantics::model_linux_elf(&c.image, FUEL)
+                .unwrap()
+                .exit_arg,
+            (-32768i64) as u64
+        );
+        assert!(m.check_binding(&p).is_err());
+    }
+}
+
+#[cfg(feature = "own-o0-nominal-copy-locals-model")]
+pub use combined_model::{
+    NominalCopyLocalAssignment, NominalCopyPacketProfile, OwnO0NominalCopyLocalModel,
+    OwnO0NominalCopyLocalModelReport, model_experimental_own_o0_nominal_copy_locals,
+};
 
 #[cfg(feature = "own-o0-nominal-call-model")]
 mod normal_model {

@@ -367,6 +367,50 @@ impl<'a, 'p> OrdinaryStack32<'a, 'p> {
     }
 }
 
+// Derive from original MIR alone, not observed packet width or any
+// generated code. The optional old compiler remains an additional
+// independently evaluated check in dual/test configurations.
+#[cfg(any(
+    all(test, feature = "own-o0-nominal-call-wide-private"),
+    feature = "own-o0-nominal-call-wide-model"
+))]
+pub(in crate::o0) fn nominal_direct_signature_words(f: &rable_mir::Function) -> R<usize> {
+    use rable_mir::Ty;
+    fn words(t: &Ty) -> R<usize> {
+        match t {
+            Ty::Enum { .. } => crate::o0::sum_copy::enum_variants(t).map(|_| 1),
+            Ty::Sum { .. } => t
+                .sum_layout()
+                .filter(|l| l.scalar_only && l.words <= 32)
+                .map(|l| l.words)
+                .ok_or_else(|| err("nominal stack32 direct scalar-payload source shape")),
+            _ => WordKind::from_ty(t)
+                .map(|_| 1)
+                .map_err(|_| err("nominal stack32 direct scalar source shape")),
+        }
+    }
+    words(&f.ret)?;
+    let mut total = usize::from(matches!(f.ret, Ty::Sum { .. }));
+    for &formal in &f.params {
+        let local = f
+            .locals
+            .get(formal)
+            .ok_or_else(|| err("nominal stack32 original formal absent"))?;
+        if local.mutable {
+            return Err(err("nominal stack32 mutable original formal"));
+        }
+        total = total
+            .checked_add(words(&local.ty)?)
+            .filter(|n| *n <= 32)
+            .ok_or_else(|| err("nominal stack32 source width exceeds 32"))?;
+    }
+    #[cfg(any(test, feature = "legacy-cranelift"))]
+    if total != crate::signature_words(f)? {
+        return Err(err("nominal stack32 legacy/source signature differs"));
+    }
+    Ok(total)
+}
+
 /// Separate private nominal capability. It cannot be made from an ordinary
 /// aggregate plan, a raw word count or an arbitrary stack address.
 #[cfg(any(
@@ -383,46 +427,6 @@ pub(in crate::o0) struct NominalStack32<'a, 'p> {
 impl<'a, 'p> NominalStack32<'a, 'p> {
     const CAP: usize = 32;
 
-    // Derive from original MIR alone, not observed packet width or any
-    // generated code. The optional old compiler remains an additional
-    // independently evaluated check in dual/test configurations.
-    fn source_width(f: &rable_mir::Function) -> R<usize> {
-        use rable_mir::Ty;
-        fn words(t: &Ty) -> R<usize> {
-            match t {
-                Ty::Enum { .. } => crate::o0::sum_copy::enum_variants(t).map(|_| 1),
-                Ty::Sum { .. } => t
-                    .sum_layout()
-                    .filter(|l| l.scalar_only && l.words <= 32)
-                    .map(|l| l.words)
-                    .ok_or_else(|| err("nominal stack32 direct scalar-payload source shape")),
-                _ => WordKind::from_ty(t)
-                    .map(|_| 1)
-                    .map_err(|_| err("nominal stack32 direct scalar source shape")),
-            }
-        }
-        words(&f.ret)?;
-        let mut total = usize::from(matches!(f.ret, Ty::Sum { .. }));
-        for &formal in &f.params {
-            let local = f
-                .locals
-                .get(formal)
-                .ok_or_else(|| err("nominal stack32 original formal absent"))?;
-            if local.mutable {
-                return Err(err("nominal stack32 mutable original formal"));
-            }
-            total = total
-                .checked_add(words(&local.ty)?)
-                .filter(|n| *n <= Self::CAP)
-                .ok_or_else(|| err("nominal stack32 source width exceeds 32"))?;
-        }
-        #[cfg(any(test, feature = "legacy-cranelift"))]
-        if total != crate::signature_words(f)? {
-            return Err(err("nominal stack32 legacy/source signature differs"));
-        }
-        Ok(total)
-    }
-
     pub(in crate::o0) fn new(
         catalog: &'a crate::o0::copy_call_abi::nominal_abi_catalog::NominalCatalog<'p>,
         proof: &rable_logic::VerifiedProgram,
@@ -435,7 +439,7 @@ impl<'a, 'p> NominalStack32<'a, 'p> {
             let ingress = Ingress::from_frame(frame)?;
             let n = ingress.register_ordinals.len() + ingress.stack_ordinals.len();
             if !std::ptr::eq(original, frame.source())
-                || n != Self::source_width(original)?
+                || n != nominal_direct_signature_words(original)?
                 || n > Self::CAP
             {
                 return Err(err("nominal stack32 original signature/ingress cap"));
@@ -490,7 +494,7 @@ impl<'a, 'p> NominalStack32<'a, 'p> {
             .ok_or_else(|| err("nominal stack32 original source call"))?;
         if !std::ptr::eq(p.source, original)
             || p.wire_words > Self::CAP
-            || p.wire_words != Self::source_width(callee.source())?
+            || p.wire_words != nominal_direct_signature_words(callee.source())?
             || !p
                 .register_install
                 .iter()

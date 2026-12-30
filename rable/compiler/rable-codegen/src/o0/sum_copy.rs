@@ -55,7 +55,10 @@ pub(super) fn enum_variants(ty: &Ty) -> Result<&[String], String> {
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum LocalMode {
     Nominal,
-    #[cfg(all(test, feature = "own-o0-nominal-copy-locals-private"))]
+    #[cfg(any(
+        all(test, feature = "own-o0-nominal-copy-locals-private"),
+        feature = "own-o0-nominal-copy-locals-model"
+    ))]
     CopyLocals,
 }
 
@@ -63,7 +66,10 @@ impl LocalMode {
     fn shape(self, ty: &Ty) -> Result<Shape<'_>, String> {
         match self {
             Self::Nominal => Shape::new(ty),
-            #[cfg(all(test, feature = "own-o0-nominal-copy-locals-private"))]
+            #[cfg(any(
+                all(test, feature = "own-o0-nominal-copy-locals-private"),
+                feature = "own-o0-nominal-copy-locals-model"
+            ))]
             Self::CopyLocals if is_copy_aggregate(ty) => {
                 let shape = copy_local_shape(ty)?;
                 Ok(Shape {
@@ -72,18 +78,27 @@ impl LocalMode {
                     variants: vec![],
                 })
             }
-            #[cfg(all(test, feature = "own-o0-nominal-copy-locals-private"))]
+            #[cfg(any(
+                all(test, feature = "own-o0-nominal-copy-locals-private"),
+                feature = "own-o0-nominal-copy-locals-model"
+            ))]
             Self::CopyLocals => Shape::new(ty),
         }
     }
 }
 
-#[cfg(all(test, feature = "own-o0-nominal-copy-locals-private"))]
+#[cfg(any(
+    all(test, feature = "own-o0-nominal-copy-locals-private"),
+    feature = "own-o0-nominal-copy-locals-model"
+))]
 fn is_copy_aggregate(ty: &Ty) -> bool {
     matches!(ty, Ty::Record { .. } | Ty::Array(..))
 }
 
-#[cfg(all(test, feature = "own-o0-nominal-copy-locals-private"))]
+#[cfg(any(
+    all(test, feature = "own-o0-nominal-copy-locals-private"),
+    feature = "own-o0-nominal-copy-locals-model"
+))]
 fn copy_local_shape(ty: &Ty) -> Result<crate::o0::copy_abi::CopyShape<'_>, String> {
     // Reuse existing ordinary Copy layout and its independent original
     // scalar-leaf width, with a nonempty local-only envelope. No nominal
@@ -278,7 +293,10 @@ struct Planner<'p> {
     nodes: usize,
     saw_enum: bool,
     mode: LocalMode,
-    #[cfg(all(test, feature = "own-o0-nominal-copy-locals-private"))]
+    #[cfg(any(
+        all(test, feature = "own-o0-nominal-copy-locals-private"),
+        feature = "own-o0-nominal-copy-locals-model"
+    ))]
     adjacent: Option<crate::o0::copy_lower::Adjacent<'p>>,
 }
 impl<'p> Planner<'p> {
@@ -302,7 +320,10 @@ impl<'p> Planner<'p> {
         }
         Ok(l)
     }
-    #[cfg(all(test, feature = "own-o0-nominal-copy-locals-private"))]
+    #[cfg(any(
+        all(test, feature = "own-o0-nominal-copy-locals-private"),
+        feature = "own-o0-nominal-copy-locals-model"
+    ))]
     fn copy_projection(&mut self, e: &Expr, depth: usize) -> Result<(usize, usize), String> {
         self.budget(depth)?;
         let shape = copy_local_shape(&e.ty)?;
@@ -345,7 +366,10 @@ impl<'p> Planner<'p> {
         }
     }
 
-    #[cfg(all(test, feature = "own-o0-nominal-copy-locals-private"))]
+    #[cfg(any(
+        all(test, feature = "own-o0-nominal-copy-locals-private"),
+        feature = "own-o0-nominal-copy-locals-model"
+    ))]
     fn copy_fills(&mut self, e: &Expr, depth: usize) -> Result<Vec<Fill>, String> {
         self.budget(depth)?;
         if !is_copy_aggregate(&e.ty) {
@@ -506,7 +530,10 @@ impl<'p> Planner<'p> {
                     right: Box::new(right),
                 })
             }
-            #[cfg(all(test, feature = "own-o0-nominal-copy-locals-private"))]
+            #[cfg(any(
+                all(test, feature = "own-o0-nominal-copy-locals-private"),
+                feature = "own-o0-nominal-copy-locals-model"
+            ))]
             ExprKind::Field(..) | ExprKind::Index(..) if self.mode == LocalMode::CopyLocals => {
                 let (root, slot) = self.copy_projection(e, depth + 1)?;
                 Ok(Scalar::Load { root, slot })
@@ -517,7 +544,10 @@ impl<'p> Planner<'p> {
     fn value_fills(&mut self, e: &'p Expr) -> Result<(Vec<Fill>, usize), String> {
         self.budget(0)?;
         let shape = self.mode.shape(&e.ty)?;
-        #[cfg(all(test, feature = "own-o0-nominal-copy-locals-private"))]
+        #[cfg(any(
+            all(test, feature = "own-o0-nominal-copy-locals-private"),
+            feature = "own-o0-nominal-copy-locals-model"
+        ))]
         if self.mode == LocalMode::CopyLocals && is_copy_aggregate(&e.ty) {
             return Ok((self.copy_fills(e, 0)?, shape.words));
         }
@@ -646,7 +676,10 @@ fn plan(proof: &VerifiedProgram) -> Result<Plan<'_>, String> {
         nodes: 0,
         saw_enum: false,
         mode: LocalMode::Nominal,
-        #[cfg(all(test, feature = "own-o0-nominal-copy-locals-private"))]
+        #[cfg(any(
+            all(test, feature = "own-o0-nominal-copy-locals-private"),
+            feature = "own-o0-nominal-copy-locals-model"
+        ))]
         adjacent: None,
     };
     let mut blocks = vec![];
@@ -1418,7 +1451,10 @@ enum Other{Idle,Ready,Done}
             nodes: 0,
             saw_enum: false,
             mode: LocalMode::Nominal,
-            #[cfg(all(test, feature = "own-o0-nominal-copy-locals-private"))]
+            #[cfg(any(
+                all(test, feature = "own-o0-nominal-copy-locals-private"),
+                feature = "own-o0-nominal-copy-locals-model"
+            ))]
             adjacent: None,
         };
         let variant = |ty: &Ty, tag| Expr {
@@ -1570,6 +1606,11 @@ enum State{Idle,Ready,Done}
 #[path = "nominal_call_emit.rs"]
 pub(in crate::o0) mod nominal_call_emit;
 
+#[cfg(feature = "own-o0-nominal-copy-locals-model")]
+pub use nominal_call_emit::{
+    NominalCopyLocalAssignment, NominalCopyPacketProfile, OwnO0NominalCopyLocalModel,
+    OwnO0NominalCopyLocalModelReport, model_experimental_own_o0_nominal_copy_locals,
+};
 #[cfg(feature = "own-o0-nominal-call-model")]
 pub use nominal_call_emit::{
     OwnO0NominalCallModel, OwnO0NominalCallModelReport, model_experimental_own_o0_nominal_call,
