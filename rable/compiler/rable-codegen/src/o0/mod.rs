@@ -23,9 +23,9 @@ mod conditional_copy_project;
 mod copy_abi;
 #[cfg(any(test, feature = "own-o0-experimental"))]
 mod copy_artifact;
-#[cfg(any(test, feature = "own-o0-line-report-model"))]
+#[cfg(any(test, feature = "own-o0-experimental"))]
 mod copy_call_abi;
-#[cfg(any(test, feature = "own-o0-line-model"))]
+#[cfg(any(test, feature = "own-o0-experimental"))]
 mod copy_contract_evidence;
 #[cfg(any(test, feature = "own-o0-experimental"))]
 mod copy_emit;
@@ -35,7 +35,7 @@ mod copy_fixed_smoke;
 mod copy_lower;
 #[cfg(any(test, feature = "own-o0-experimental"))]
 mod copy_nominal_words;
-#[cfg(any(test, feature = "own-o0-line-report-model"))]
+#[cfg(any(test, feature = "own-o0-experimental"))]
 mod copy_source_facts;
 #[cfg(any(test, feature = "own-o0-experimental"))]
 mod copy_validate;
@@ -194,6 +194,8 @@ pub(crate) mod nested_resource_actual;
 mod object;
 #[cfg(test)]
 mod object_route_parity;
+#[cfg(feature = "own-o0-experimental")]
+pub(super) mod ordinary_fixed_copy_model;
 #[cfg(any(test, feature = "own-o0-effects-experimental"))]
 mod reloc_object;
 #[cfg(any(test, feature = "own-o0-resource-model"))]
@@ -210,7 +212,7 @@ mod scalar_wide_object;
 mod selected_companion;
 #[cfg(any(test, feature = "own-o0-line-report-model"))]
 mod selected_copy_callback;
-#[cfg(any(test, feature = "own-o0-line-report-model"))]
+#[cfg(any(test, feature = "own-o0-experimental"))]
 mod selected_copy_emit;
 #[cfg(test)]
 mod shared_slice;

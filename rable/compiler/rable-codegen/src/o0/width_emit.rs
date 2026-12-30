@@ -153,7 +153,7 @@ enum ScalarSlots<'a, 'p> {
         stage_words: usize,
         scalar_words: usize,
     },
-    #[cfg(any(test, feature = "own-o0-line-report-model"))]
+    #[cfg(any(test, feature = "own-o0-experimental"))]
     SelectedCopy {
         frame: &'a super::copy_call_abi::CopyCallFrame<'p>,
         stage_words: usize,
@@ -404,7 +404,7 @@ impl<'a, 'p> Emitter<'a, 'p> {
         })
     }
 
-    #[cfg(any(test, feature = "own-o0-line-report-model"))]
+    #[cfg(any(test, feature = "own-o0-experimental"))]
     pub(super) fn for_selected_copy(
         proof: &'p VerifiedProgram,
         frame: &'a super::copy_call_abi::CopyCallFrame<'p>,
@@ -619,7 +619,7 @@ impl<'a, 'p> Emitter<'a, 'p> {
                 }
                 local.word(0)
             }
-            #[cfg(any(test, feature = "own-o0-line-report-model"))]
+            #[cfg(any(test, feature = "own-o0-experimental"))]
             ScalarSlots::SelectedCopy { frame, .. } => {
                 let shape = frame.local_shape(i)?;
                 if shape.lanes() != [kind] || WordKind::from_ty(shape.ty()).ok() != Some(kind) {
@@ -660,7 +660,7 @@ impl<'a, 'p> Emitter<'a, 'p> {
                     .ok_or_else(|| error("Copy scalar scratch index overflow"))?;
                 frame.scratch(offset)
             }
-            #[cfg(any(test, feature = "own-o0-line-report-model"))]
+            #[cfg(any(test, feature = "own-o0-experimental"))]
             ScalarSlots::SelectedCopy {
                 frame,
                 stage_words,

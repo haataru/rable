@@ -6,7 +6,7 @@
 use super::asm::{FrameLayout, StackSlot};
 #[cfg(test)]
 pub(super) mod fold;
-#[cfg(any(test, feature = "own-o0-stream-report-model"))]
+#[cfg(any(test, feature = "own-o0-experimental"))]
 pub(super) mod stack_packet;
 #[cfg(any(test, feature = "own-o0-stream-report-model"))]
 pub(super) mod stream;
@@ -15,7 +15,7 @@ use super::copy_abi::CopyShape;
 use super::width_abi::TransportWord;
 use super::word_width::WordKind;
 use rable_logic::VerifiedProgram;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-experimental"))]
 use rable_mir::Program;
 use rable_mir::{Expr, ExprKind, Function, Statement, Ty};
 use std::collections::{BTreeMap, BTreeSet};
@@ -147,7 +147,7 @@ struct Signature<'p> {
     wire_words: usize,
 }
 impl<'p> Signature<'p> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-experimental"))]
     fn new(source: &'p Function) -> Result<Self, String> {
         Self::derive(source, false)
     }
@@ -651,7 +651,7 @@ fn build_site<'p>(
     })
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-experimental"))]
 fn visit(
     id: usize,
     edges: &[BTreeSet<usize>],
@@ -684,7 +684,7 @@ fn visit(
     Ok((depth, bytes))
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-experimental"))]
 #[derive(Debug)]
 struct Catalog<'p> {
     entry: usize,
@@ -693,7 +693,7 @@ struct Catalog<'p> {
     depth: usize,
     chain_bytes: usize,
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-experimental"))]
 fn catalog<'p>(program: &'p Program, scratch: &[usize]) -> Result<Catalog<'p>, String> {
     let functions = &program.functions;
     if functions.is_empty() || functions.len() > MAX_FUNCTIONS || scratch.len() != functions.len() {
@@ -768,13 +768,13 @@ fn catalog<'p>(program: &'p Program, scratch: &[usize]) -> Result<Catalog<'p>, S
     })
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-experimental"))]
 #[derive(Debug)]
 pub(super) struct CopyCallPlan<'p> {
     proof: &'p VerifiedProgram,
     catalog: Catalog<'p>,
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-experimental"))]
 impl<'p> CopyCallPlan<'p> {
     pub(super) fn from_proof(
         proof: &'p VerifiedProgram,

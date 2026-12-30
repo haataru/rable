@@ -1,4 +1,4 @@
-//! Test-side proof-to-observation adapter. Source facts are interpreted anew;
+//! Proof-to-observation adapter. Source facts are interpreted anew;
 //! emitter capture offsets are only candidates for decoded machine probes.
 use super::*;
 use crate::o0::copy_source_facts::{flat, snapshot};
@@ -244,6 +244,9 @@ fn required(
     plan: &mut OrdinaryCopyPlan,
 ) -> R<(u64, Vec<Actual>)> {
     let (ret, trace) = trace_selected_copy(proof.program(), "main", &[], 100_000)?;
+    if &ret != e.plan.source_return() {
+        return Err(err("ordinary retained source return differs"));
+    }
     let root = e
         .plan
         .abi()
@@ -1148,12 +1151,15 @@ fn exact_original_ordinary_stack32_same_full_result_stack_and_hidden_mutations_n
 }
 
 /// Normal experimental feature configuration exercises the neutral source
-/// facts and existing independent emitter/observer without adding an ordinary
-/// candidate to the public FixedCopy dispatch. No path, publication, or launch.
+/// facts and existing independent emitter/observer against the same normal
+/// model-data candidate. No path, publication, or launch.
 #[cfg(feature = "own-o0-experimental")]
 #[test]
 fn exact_normal_feature_private_ordinary_register_and_stack32_source_facts_no_launch() {
-    use crate::o0::experimental::{OwnO0Error, OwnO0Route, compile_experimental_own_o0};
+    use crate::o0::{
+        experimental::{OwnO0Error, OwnO0Route, compile_experimental_own_o0},
+        ordinary_fixed_copy_model::model_experimental_own_o0_fixed_copy,
+    };
     let old = proof(
         r#"
 #[verified] #[total] fn main()->u64 ensures{result==73}{let a:[u64;2]=[0,73];return a[1];}
@@ -1181,6 +1187,15 @@ fn exact_normal_feature_private_ordinary_register_and_stack32_source_facts_no_la
                 .count(),
             6
         );
+        let candidate = model_experimental_own_o0_fixed_copy(p).unwrap();
+        assert_eq!(candidate.bytes(), e.image);
+        assert_eq!(candidate.ordinary_aggregate_observation(), Some(&actual));
+        assert!(
+            candidate
+                .ordinary_aggregate_stack_words()
+                .unwrap()
+                .is_empty()
+        );
         assert!(matches!(
             compile_experimental_own_o0(p, OwnO0Route::FixedCopy),
             Err(OwnO0Error::RouteRejected(_))
@@ -1199,6 +1214,16 @@ fn exact_normal_feature_private_ordinary_register_and_stack32_source_facts_no_la
         let actual = compare_stack(&e.0.image, &plan, result, &expected, &traffic).unwrap();
         assert_eq!(actual.ordinary.elf.exit_arg, 42);
         assert_eq!(actual.stack_words.len(), 104);
+        let candidate = model_experimental_own_o0_fixed_copy(p).unwrap();
+        assert_eq!(candidate.bytes(), e.0.image);
+        assert_eq!(
+            candidate.ordinary_aggregate_observation(),
+            Some(&actual.ordinary)
+        );
+        assert_eq!(
+            candidate.ordinary_aggregate_stack_words(),
+            Some(actual.stack_words.as_slice())
+        );
         assert!(matches!(
             compile_experimental_own_o0(p, OwnO0Route::FixedCopy),
             Err(OwnO0Error::RouteRejected(_))
@@ -1206,4 +1231,169 @@ fn exact_normal_feature_private_ordinary_register_and_stack32_source_facts_no_la
     }
     let unchanged = compile_experimental_own_o0(&old, OwnO0Route::FixedCopy).unwrap();
     assert_eq!(unchanged.bytes(), old_bytes);
+}
+
+#[cfg(feature = "own-o0-experimental")]
+#[derive(Debug)]
+enum ModelImage<'p> {
+    Register(OrdinaryRegisterEmission<'p>),
+    Stack(OrdinaryStackEmission<'p>),
+}
+#[cfg(feature = "own-o0-experimental")]
+impl<'p> ModelImage<'p> {
+    fn emission(&self) -> &OrdinaryRegisterEmission<'p> {
+        match self {
+            Self::Register(e) => e,
+            Self::Stack(e) => &e.0,
+        }
+    }
+    fn observe(&self, proof: &VerifiedProgram) -> R<ModelObservation> {
+        let observed = match self {
+            Self::Register(e) => {
+                let (plan, result, expected) = prepared(e, proof)?;
+                ModelObservation::Register(compare(&e.image, &plan, result, &expected)?)
+            }
+            Self::Stack(e) => {
+                let (plan, result, expected, traffic) = prepared_stack(e, proof)?;
+                ModelObservation::Stack(compare_stack(
+                    &e.0.image, &plan, result, &expected, &traffic,
+                )?)
+            }
+        };
+        let abi = self.emission().plan.abi();
+        if observed.ordinary().depth > abi.depth() || abi.chain_bytes() > 32 * 1024 {
+            return Err(err("ordinary actual depth or source stack bound differs"));
+        }
+        Ok(observed)
+    }
+}
+#[cfg(feature = "own-o0-experimental")]
+#[derive(Debug, Eq, PartialEq)]
+enum ModelObservation {
+    Register(OrdinaryCopyObservation),
+    Stack(OrdinaryStackCopyObservation),
+}
+#[cfg(feature = "own-o0-experimental")]
+impl ModelObservation {
+    fn ordinary(&self) -> &OrdinaryCopyObservation {
+        match self {
+            Self::Register(o) => o,
+            Self::Stack(o) => &o.ordinary,
+        }
+    }
+    fn traffic(&self) -> &[OrdinaryStackWord] {
+        match self {
+            Self::Register(_) => &[],
+            Self::Stack(o) => &o.stack_words,
+        }
+    }
+}
+/// Private immutable data retained by the existing experimental FixedCopy
+/// artifact. Neither this type nor its observations authorize publication.
+#[cfg(feature = "own-o0-experimental")]
+#[derive(Debug)]
+pub(in super::super::super) struct ModelCandidate<'p> {
+    image: ModelImage<'p>,
+    observed: ModelObservation,
+}
+#[cfg(feature = "own-o0-experimental")]
+impl<'p> ModelCandidate<'p> {
+    pub(in super::super::super) fn build(
+        proof: &'p VerifiedProgram,
+    ) -> Result<Self, crate::o0::experimental::OwnO0Error> {
+        use crate::o0::experimental::OwnO0Error::{ModelRejected, RouteRejected};
+        let plan = OrdinaryAggregatePlan::prepare(proof).map_err(RouteRejected)?;
+        let max = plan
+            .abi()
+            .sites()
+            .iter()
+            .map(|s| s.wire_words)
+            .max()
+            .ok_or_else(|| RouteRejected(err("ordinary aggregate call absent")))?;
+        // Determine the exact sole transport from the original ABI before
+        // producing any bytes. Failure is final, never retry another mode.
+        let image = match max {
+            0..=6 => {
+                register_only(&plan).map_err(RouteRejected)?;
+                ModelImage::Register(
+                    OrdinaryRegisterEmission::assemble(proof, plan, false)
+                        .map_err(RouteRejected)?,
+                )
+            }
+            7..=32 => ModelImage::Stack(OrdinaryStackEmission(
+                OrdinaryRegisterEmission::assemble(proof, plan, true).map_err(RouteRejected)?,
+            )),
+            _ => {
+                return Err(RouteRejected(err(
+                    "ordinary original transport exceeds 32 words",
+                )));
+            }
+        };
+        let observed = image.observe(proof).map_err(ModelRejected)?;
+        Ok(Self { image, observed })
+    }
+    pub(in super::super::super) fn bytes(&self) -> &[u8] {
+        &self.image.emission().image
+    }
+    pub(in super::super::super) fn observation(&self) -> &OrdinaryCopyObservation {
+        self.observed.ordinary()
+    }
+    pub(in super::super::super) fn stack_words(&self) -> &[OrdinaryStackWord] {
+        self.observed.traffic()
+    }
+    pub(in super::super::super) fn check_binding(&self, proof: &VerifiedProgram) -> R<()> {
+        // No reassembly, relink, detached source or supplied bytes. Recheck
+        // original identities, exact linked image and independently replay
+        // all events and traffic on the same retained bytes.
+        let actual = self.image.observe(proof)?;
+        if actual != self.observed {
+            return Err(err("ordinary retained actual observation differs"));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(feature = "own-o0-experimental")]
+#[test]
+fn exact_normal_ordinary_aggregate_model_replay_rejects_mutated_retained_evidence_no_launch() {
+    let p = proof(REGISTER);
+    let mut model = ModelCandidate::build(&p).unwrap();
+    model.check_binding(&p).unwrap();
+    assert!(model.check_binding(&proof(REGISTER)).is_err());
+    let ModelObservation::Register(report) = &mut model.observed else {
+        panic!("register profile")
+    };
+    report.depth += 1;
+    assert!(model.check_binding(&p).is_err());
+    let mut model = ModelCandidate::build(&p).unwrap();
+    let ModelImage::Register(image) = &mut model.image else {
+        panic!("register profile")
+    };
+    image.image[124] ^= 1;
+    assert!(model.check_binding(&p).is_err());
+    let mut model = ModelCandidate::build(&p).unwrap();
+    let ModelImage::Register(image) = &mut model.image else {
+        panic!("register profile")
+    };
+    // Same machine image and report; source-bound capture geometry differs.
+    let fill = image
+        .frames
+        .iter_mut()
+        .flat_map(|f| f.stages.iter_mut())
+        .flat_map(|s| s.fills.iter_mut())
+        .next()
+        .unwrap();
+    fill.to += 1;
+    assert!(model.check_binding(&p).is_err());
+    let source = ordinary_full_stack_source();
+    let p = proof(&source);
+    let mut model = ModelCandidate::build(&p).unwrap();
+    model.check_binding(&p).unwrap();
+    assert!(model.check_binding(&proof(&source)).is_err());
+    let ModelObservation::Stack(report) = &mut model.observed else {
+        panic!("stack profile")
+    };
+    // Same retained bytes and full scalar result, wrong actual stack event.
+    report.stack_words[0].ordinal += 1;
+    assert!(model.check_binding(&p).is_err());
 }

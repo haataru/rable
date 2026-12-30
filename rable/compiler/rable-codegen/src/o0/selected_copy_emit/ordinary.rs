@@ -1,8 +1,7 @@
-//! Test-only ordinary register aggregate emitter prerequisite. The original
-//! ordinary proof/ABI/body plan owns all source identities. Static byte and
-//! relocation readback only: no independent CPU execution/observer, no
-//! admission, runtime file, public artifact or launch authority. The separate
-//! register test observation is retained; Stack32 remains static-only.
+//! Proof-bound ordinary aggregate machine bodies. Original source identities,
+//! register or Stack32 transport, exact linked bytes, and independent decoded
+//! model evidence. The normal consumer is model-data only: no publication
+//! or execution authority, no selected callback or fallback.
 use super::*;
 use crate::o0::{
     Text,
@@ -14,6 +13,8 @@ use rable_mir::ExprKind;
 use std::collections::BTreeSet;
 #[path = "ordinary_observation.rs"]
 mod observation;
+#[cfg(feature = "own-o0-experimental")]
+pub(in super::super) use observation::ModelCandidate;
 
 #[derive(Debug)]
 struct OrdinaryRegisterEmission<'p> {
@@ -64,6 +65,7 @@ fn register_only(plan: &OrdinaryAggregatePlan<'_>) -> R<()> {
 }
 
 impl<'p> OrdinaryRegisterEmission<'p> {
+    #[cfg(test)]
     fn new(proof: &'p VerifiedProgram) -> R<Self> {
         let plan = OrdinaryAggregatePlan::prepare(proof)?;
         register_only(&plan)?;
@@ -265,11 +267,12 @@ impl<'p> OrdinaryRegisterEmission<'p> {
     }
 }
 
-/// Retained test-only ordinary stack image. Actual CPU stack observation is
-/// NOT yet implemented. This type has no public or normal backend route.
+/// Retained ordinary Stack32 image, consumed solely as independently modeled
+/// data. This type does not itself authorize a public file or host launch.
 #[derive(Debug)]
 struct OrdinaryStackEmission<'p>(OrdinaryRegisterEmission<'p>);
 impl<'p> OrdinaryStackEmission<'p> {
+    #[cfg(test)]
     fn new(proof: &'p VerifiedProgram) -> R<Self> {
         let plan = OrdinaryAggregatePlan::prepare(proof)?;
         let e = Self(OrdinaryRegisterEmission::assemble(proof, plan, true)?);
@@ -374,6 +377,85 @@ fn check_canonical(raw: &[u8], mut at: usize, kind: WordKind, trap: Option<usize
         .encode(MathValue::Integer(max))
         .map_err(|_| err("ordinary max encoding"))?;
     check_bound(raw, at, bits, if signed { 0x8f } else { 0x87 }, trap)
+}
+
+// Stage capture geometry is checked against the exact original body plan.
+// This is metadata correspondence, not an expected machine result: the
+// independent decoded observer still supplies every actual word and event.
+fn check_stage_metadata(
+    abi: &CopyCallFrame<'_>,
+    value: &Value<'_>,
+    capture: &StageCapture,
+    raw_len: usize,
+) -> R<()> {
+    if capture.ty != *value.shape().ty()
+        || capture.words != value.shape().word_count()
+        || capture.start > capture.end
+        || capture.end > capture.commit_start
+        || capture.commit_start > capture.commit_end
+        || capture.commit_end > raw_len
+    {
+        return Err(err("ordinary exact source stage extent"));
+    }
+    let (fills, bounds, roots) = match value {
+        Value::Staged { stage, .. } => {
+            let fills = stage
+                .fills
+                .iter()
+                .map(|fill| -> R<(usize, usize, FillKind)> {
+                    Ok(match fill {
+                        Fill::Copy { to, from } => {
+                            let (_, witness) = source_region(abi, from)?;
+                            (*to, witness.word_count, FillKind::Copy(witness))
+                        }
+                        Fill::Immediate { to, kind, bits } => {
+                            (*to, 1, FillKind::Immediate(*kind, *bits))
+                        }
+                        Fill::Scalar { to, kind, .. } => (*to, 1, FillKind::Scalar(*kind)),
+                    })
+                })
+                .collect::<R<Vec<_>>>()?;
+            (fills, stage.bounds.as_slice(), stage.len_roots.as_slice())
+        }
+        Value::WidenProjection {
+            from,
+            source_kind,
+            target_kind,
+            bounds,
+            ..
+        } => {
+            let (_, source) = source_region(abi, from)?;
+            (
+                vec![(
+                    0,
+                    1,
+                    FillKind::ProjectedWiden {
+                        source,
+                        from: *source_kind,
+                        to: *target_kind,
+                    },
+                )],
+                bounds.as_slice(),
+                &[][..],
+            )
+        }
+    };
+    if capture.bounds != bounds || capture.len_roots != roots || capture.fills.len() != fills.len()
+    {
+        return Err(err("ordinary exact source fill/bounds inventory"));
+    }
+    let mut previous = capture.start;
+    for (actual, (to, words, kind)) in capture.fills.iter().zip(fills) {
+        if (actual.to, actual.words, &actual.kind) != (to, words, &kind)
+            || actual.start < previous
+            || actual.start > actual.end
+            || actual.end > capture.end
+        {
+            return Err(err("ordinary exact source fill extent"));
+        }
+        previous = actual.end;
+    }
+    Ok(())
 }
 
 fn check_body(
@@ -499,6 +581,50 @@ fn check_body(
         return Err(err("ordinary exact formal ingress inventory differs"));
     }
 
+    if frame.guards.iter().any(|g| {
+        g.start > g.end || g.end > raw.len() || !proof.check_proved(&body.source.name, g.site.id)
+    }) {
+        return Err(err("ordinary exact original guard extent/proof"));
+    }
+    for capture in &frame.stages {
+        let value =
+            match capture.site {
+                StageSite::Assign { block, statement } => {
+                    match body.blocks.get(block).and_then(|b| b.steps.get(statement)) {
+                        Some(Step::Assign { value, .. }) => value,
+                        _ => return Err(err("ordinary source assignment stage absent")),
+                    }
+                }
+                StageSite::Argument { ordinal, argument } => {
+                    let site = sites
+                        .get(ordinal)
+                        .ok_or_else(|| err("ordinary source argument site absent"))?;
+                    match body
+                        .blocks
+                        .get(site.block)
+                        .and_then(|b| b.steps.get(site.statement))
+                    {
+                        Some(Step::Call {
+                            ordinal: original,
+                            actuals,
+                            ..
+                        }) if *original == ordinal && site.caller == body.id => actuals
+                            .get(argument)
+                            .ok_or_else(|| err("ordinary original argument absent"))?,
+                        _ => return Err(err("ordinary original call stage absent")),
+                    }
+                }
+                StageSite::Branch { block } => match body.blocks.get(block).map(|b| &b.tail) {
+                    Some(Tail::Branch { condition, .. }) => condition,
+                    _ => return Err(err("ordinary source branch stage absent")),
+                },
+                StageSite::Return { block } => match body.blocks.get(block).map(|b| &b.tail) {
+                    Some(Tail::Return(value)) => value,
+                    _ => return Err(err("ordinary source return stage absent")),
+                },
+            };
+        check_stage_metadata(abi, value, capture, raw.len())?;
+    }
     let stage = asm(abi.layout().region(body.locals.words(), body.stage_words))?;
     let mut calls = frame.calls.iter();
     let mut returns = frame.returns.iter();
@@ -837,12 +963,14 @@ fn check_return(
     check_bytes(raw, at, &[0x48, 0x89, 0xec, 0x5d, 0xc3])
 }
 
+#[cfg(test)]
 fn proof(source: &str) -> VerifiedProgram {
     let p = rable_mir::lower(&rable_syntax::parse(source).unwrap()).unwrap();
     let r = rable_logic::verify(&p);
     r.verified.unwrap_or_else(|| panic!("{:?}", r.findings))
 }
 
+#[cfg(test)]
 const REGISTER: &str = r#"
 struct Pair{signed:i16,n:u64,flag:bool}
 #[verified] #[total] fn relay(a:[u64;3],s:i16,ok:bool)->Pair ensures{result.signed==s && result.n==a[2] && result.flag==ok}{
@@ -953,6 +1081,7 @@ fn original_ordinary_register_rejects_stack_and_conditional_entry_before_emissio
     assert!(OrdinaryRegisterEmission::new(&conditional).is_err());
 }
 
+#[cfg(test)]
 fn ordinary_full_stack_source() -> String {
     let a = (0..16)
         .map(|i| if i == 15 { 42 } else { i })
@@ -1118,6 +1247,7 @@ fn original_ordinary_stack32_full_hidden_packet_exact_bytes_and_roots_no_launch(
     assert_eq!(a.position(), pos);
 }
 
+#[cfg(test)]
 fn ordinary_typed_stack_source() -> &'static str {
     r#"
 struct Pair{signed:i16,n:u64,flag:bool}

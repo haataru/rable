@@ -61,6 +61,7 @@ pub(super) fn snapshot(frame: &CopyCallFrame<'_>, values: &[Option<Value>]) -> R
     }
     Ok(result)
 }
+#[cfg(any(test, feature = "own-o0-line-report-model"))]
 pub(super) fn slots(slots: &[StackSlot], bits: &[u64]) -> R<Vec<(i32, u64)>> {
     if slots.len() != bits.len() {
         return Err(err("actual stage/source word count"));

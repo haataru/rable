@@ -855,7 +855,7 @@ pub(in super::super) fn plan_selected(source: line::Source<'_>) -> R<SelectedBod
     })
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-experimental"))]
 pub(in super::super) mod ordinary;
 
 #[cfg(test)]
