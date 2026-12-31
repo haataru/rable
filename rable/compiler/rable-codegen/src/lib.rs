@@ -202,6 +202,15 @@ pub use o0::ordinary_fixed_copy_model::{
     OwnO0FixedCopyModel, model_experimental_own_o0_fixed_copy,
 };
 #[cfg(all(
+    feature = "own-o0-nominal-source-model",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::ordinary_nominal_source_model::{
+    NominalSourceCall, NominalSourceWords, OwnO0NominalCallSourceModel,
+    model_experimental_own_o0_nominal_call_source,
+};
+#[cfg(all(
     feature = "own-o0-stream-report-model",
     target_os = "linux",
     target_arch = "x86_64"
@@ -302,6 +311,68 @@ pub use o0::typed_vector_model::{
 ))]
 pub use own_original_byte_report::{
     OwnO0OriginalByteModelMode, OwnO0OriginalByteModelReport, model_own_original_byte_buffer,
+};
+#[cfg(all(
+    feature = "own-o0-nominal-copy-locals-model",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::{
+    NominalCopyLocalAssignment, NominalCopyPacketProfile, OwnO0NominalCopyLocalModel,
+    OwnO0NominalCopyLocalModelReport, model_experimental_own_o0_nominal_copy_locals,
+};
+#[cfg(all(
+    feature = "own-o0-nominal-build-output",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::{OwnO0NominalBuildArtifact, prepare_experimental_own_o0_nominal_build};
+#[cfg(all(
+    feature = "own-o0-nominal-call-model",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::{
+    OwnO0NominalCallModel, OwnO0NominalCallModelReport, model_experimental_own_o0_nominal_call,
+};
+#[cfg(all(
+    feature = "own-o0-nominal-nonexec-publication",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::{
+    OwnO0NominalNonexecutingArtifact, OwnO0NominalOutputDirectory,
+    prepare_experimental_own_o0_nominal_nonexecuting,
+};
+#[cfg(all(
+    feature = "own-o0-nominal-register-model",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::{OwnO0RegisterNominalCallModel, model_experimental_own_o0_register_nominal_call};
+#[cfg(all(
+    feature = "own-o0-nominal-unified-model",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::{
+    OwnO0UnifiedNominalCallModel, OwnO0UnifiedNominalCallModelReport, UnifiedNominalModelRoute,
+    model_experimental_own_o0_unified_nominal_call,
+};
+#[cfg(all(
+    feature = "own-o0-nominal-unified-held-model",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::{OwnO0UnifiedNominalHeldModel, model_experimental_own_o0_unified_nominal_held};
+#[cfg(all(
+    feature = "own-o0-nominal-call-wide-model",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::{
+    OwnO0WideNominalCallModel, OwnO0WideNominalCallModelReport,
+    model_experimental_own_o0_wide_nominal_call,
 };
 
 #[cfg(all(

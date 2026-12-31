@@ -28,7 +28,7 @@ fn word(t: &Ty) -> Result<WordKind, String> {
 
 /// Exact original nominal all-unit declaration. Tags are canonical indices,
 /// not language integers; no cast, ordering or arithmetic is admitted.
-fn enum_variants(ty: &Ty) -> Result<&[String], String> {
+pub(super) fn enum_variants(ty: &Ty) -> Result<&[String], String> {
     let Ty::Enum { name, variants } = ty else {
         return Err(err("nominal unit enum expected"));
     };
@@ -50,6 +50,85 @@ fn enum_variants(ty: &Ty) -> Result<&[String], String> {
         return Err(err("invalid original nominal unit enum declaration"));
     }
     Ok(variants)
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum LocalMode {
+    Nominal,
+    #[cfg(any(
+        all(test, feature = "own-o0-nominal-copy-locals-private"),
+        feature = "own-o0-nominal-copy-locals-model"
+    ))]
+    CopyLocals,
+}
+
+impl LocalMode {
+    fn shape(self, ty: &Ty) -> Result<Shape<'_>, String> {
+        match self {
+            Self::Nominal => Shape::new(ty),
+            #[cfg(any(
+                all(test, feature = "own-o0-nominal-copy-locals-private"),
+                feature = "own-o0-nominal-copy-locals-model"
+            ))]
+            Self::CopyLocals if is_copy_aggregate(ty) => {
+                let shape = copy_local_shape(ty)?;
+                Ok(Shape {
+                    ty,
+                    words: shape.word_count(),
+                    variants: vec![],
+                })
+            }
+            #[cfg(any(
+                all(test, feature = "own-o0-nominal-copy-locals-private"),
+                feature = "own-o0-nominal-copy-locals-model"
+            ))]
+            Self::CopyLocals => Shape::new(ty),
+        }
+    }
+}
+
+#[cfg(any(
+    all(test, feature = "own-o0-nominal-copy-locals-private"),
+    feature = "own-o0-nominal-copy-locals-model"
+))]
+fn is_copy_aggregate(ty: &Ty) -> bool {
+    matches!(ty, Ty::Record { .. } | Ty::Array(..))
+}
+
+#[cfg(any(
+    all(test, feature = "own-o0-nominal-copy-locals-private"),
+    feature = "own-o0-nominal-copy-locals-model"
+))]
+fn copy_local_shape(ty: &Ty) -> Result<crate::o0::copy_abi::CopyShape<'_>, String> {
+    // Reuse existing ordinary Copy layout and its independent original
+    // scalar-leaf width, with a nonempty local-only envelope. No nominal
+    // payload nested in records/arrays or borrowed/owned runtime data.
+    fn nonempty(t: &Ty, depth: usize) -> Result<(), String> {
+        if depth > 64 {
+            return Err(err("nominal local Copy shape depth"));
+        }
+        match t {
+            Ty::Record { fields, .. } if !fields.is_empty() => {
+                for (_, field) in fields {
+                    nonempty(field, depth + 1)?;
+                }
+            }
+            Ty::Array(elem, n) if *n > 0 => nonempty(elem, depth + 1)?,
+            _ => {
+                word(t)?;
+            }
+        }
+        Ok(())
+    }
+    nonempty(ty, 0)?;
+    let shape = crate::o0::copy_abi::CopyShape::new(ty)?;
+    if shape.word_count() == 0
+        || shape.word_count() > 32
+        || shape.word_count() != crate::o0::copy_source_facts::words(ty)?
+    {
+        return Err(err("nominal local Copy exact original source shape"));
+    }
+    Ok(shape)
 }
 
 #[derive(Clone, Debug)]
@@ -162,6 +241,15 @@ enum Fill {
         words: usize,
     },
 }
+fn fill_words(fills: &[Fill]) -> usize {
+    fills
+        .iter()
+        .map(|f| match f {
+            Fill::Word(_) => 1,
+            Fill::Whole { words, .. } => *words,
+        })
+        .sum()
+}
 #[derive(Debug)]
 struct Stage<'p> {
     site: CopySourceSite,
@@ -204,6 +292,12 @@ struct Planner<'p> {
     locals: Vec<Local<'p>>,
     nodes: usize,
     saw_enum: bool,
+    mode: LocalMode,
+    #[cfg(any(
+        all(test, feature = "own-o0-nominal-copy-locals-private"),
+        feature = "own-o0-nominal-copy-locals-model"
+    ))]
+    adjacent: Option<crate::o0::copy_lower::Adjacent<'p>>,
 }
 impl<'p> Planner<'p> {
     fn budget(&mut self, depth: usize) -> Result<(), String> {
@@ -226,6 +320,118 @@ impl<'p> Planner<'p> {
         }
         Ok(l)
     }
+    #[cfg(any(
+        all(test, feature = "own-o0-nominal-copy-locals-private"),
+        feature = "own-o0-nominal-copy-locals-model"
+    ))]
+    fn copy_projection(&mut self, e: &Expr, depth: usize) -> Result<(usize, usize), String> {
+        self.budget(depth)?;
+        let shape = copy_local_shape(&e.ty)?;
+        match &e.kind {
+            ExprKind::Local(id) => {
+                let local = self.local(*id, &e.ty)?;
+                if local.shape.words != shape.word_count() {
+                    return Err(err("nominal local Copy root extent"));
+                }
+                Ok((*id, local.first))
+            }
+            ExprKind::Field(base, _) | ExprKind::Index(base, _) if is_copy_aggregate(&base.ty) => {
+                let (root, first) = self.copy_projection(base, depth + 1)?;
+                let parent = copy_local_shape(&base.ty)?;
+                let projection = match &e.kind {
+                    ExprKind::Field(_, i) => parent.field(*i)?,
+                    ExprKind::Index(_, index) => {
+                        let (i, _) =
+                            crate::o0::copy_lower::fixed_index(index, &parent, &mut self.adjacent)?;
+                        parent.element(i)?
+                    }
+                    _ => unreachable!(),
+                };
+                if projection.shape.ty() != &e.ty
+                    || projection.shape.word_count() != shape.word_count()
+                    || projection
+                        .offset
+                        .checked_add(shape.word_count())
+                        .is_none_or(|end| end > parent.word_count())
+                {
+                    return Err(err(
+                        "nominal local Copy exact projection source type/extent",
+                    ));
+                }
+                Ok((root, first + projection.offset))
+            }
+            _ => Err(err(
+                "nominal local Copy requires materialized original local projection",
+            )),
+        }
+    }
+
+    #[cfg(any(
+        all(test, feature = "own-o0-nominal-copy-locals-private"),
+        feature = "own-o0-nominal-copy-locals-model"
+    ))]
+    fn copy_fills(&mut self, e: &Expr, depth: usize) -> Result<Vec<Fill>, String> {
+        self.budget(depth)?;
+        if !is_copy_aggregate(&e.ty) {
+            return Ok(vec![Fill::Word(self.scalar(e, depth + 1)?)]);
+        }
+        let shape = copy_local_shape(&e.ty)?;
+        let fills = match &e.kind {
+            ExprKind::Local(_) | ExprKind::Field(..) | ExprKind::Index(..) => {
+                let (root, from) = self.copy_projection(e, depth + 1)?;
+                vec![Fill::Whole {
+                    root,
+                    from,
+                    words: shape.word_count(),
+                }]
+            }
+            ExprKind::Record(values) | ExprKind::Array(values) => {
+                let count = match &e.ty {
+                    Ty::Record { fields, .. } if matches!(e.kind, ExprKind::Record(..)) => {
+                        fields.len()
+                    }
+                    Ty::Array(_, n) if matches!(e.kind, ExprKind::Array(..)) => *n,
+                    _ => return Err(err("nominal local Copy constructor kind")),
+                };
+                if count != values.len() {
+                    return Err(err("nominal local Copy constructor extent"));
+                }
+                let mut out = vec![];
+                let mut cursor = 0;
+                for (i, v) in values.iter().enumerate() {
+                    let projection = if matches!(e.kind, ExprKind::Record(..)) {
+                        shape.field(i)?
+                    } else {
+                        shape.element(i)?
+                    };
+                    if projection.offset != cursor || projection.shape.ty() != &v.ty {
+                        return Err(err("nominal local Copy constructor field identity/order"));
+                    }
+                    // Ordinary fixed Copy does not allow an unconsumed
+                    // adjacent guard to be lent to nested constructor values;
+                    // MIR must materialize indexed scalar inputs first.
+                    self.adjacent = None;
+                    let field = self.copy_fills(v, depth + 1)?;
+                    let width = fill_words(&field);
+                    if width != projection.shape.word_count() {
+                        return Err(err("nominal local Copy constructor projected extent"));
+                    }
+                    cursor += width;
+                    out.extend(field);
+                }
+                if cursor != shape.word_count() {
+                    return Err(err("nominal local Copy constructor complete extent"));
+                }
+                out
+            }
+            _ => return Err(err("nominal local Copy unsupported aggregate expression")),
+        };
+        if fill_words(&fills) != shape.word_count() {
+            return Err(err("nominal local Copy full stage extent"));
+        }
+        Ok(fills)
+    }
+
     fn enum_operand(&mut self, e: &Expr, depth: usize) -> Result<Scalar, String> {
         self.budget(depth)?;
         let variants = enum_variants(&e.ty)?;
@@ -324,17 +530,27 @@ impl<'p> Planner<'p> {
                     right: Box::new(right),
                 })
             }
+            #[cfg(any(
+                all(test, feature = "own-o0-nominal-copy-locals-private"),
+                feature = "own-o0-nominal-copy-locals-model"
+            ))]
+            ExprKind::Field(..) | ExprKind::Index(..) if self.mode == LocalMode::CopyLocals => {
+                let (root, slot) = self.copy_projection(e, depth + 1)?;
+                Ok(Scalar::Load { root, slot })
+            }
             _ => Err(err("unsupported stored scalar operation")),
         }
     }
-    fn stage(
-        &mut self,
-        e: &'p Expr,
-        site: CopySourceSite,
-        dest: Option<usize>,
-    ) -> Result<Stage<'p>, String> {
+    fn value_fills(&mut self, e: &'p Expr) -> Result<(Vec<Fill>, usize), String> {
         self.budget(0)?;
-        let shape = Shape::new(&e.ty)?;
+        let shape = self.mode.shape(&e.ty)?;
+        #[cfg(any(
+            all(test, feature = "own-o0-nominal-copy-locals-private"),
+            feature = "own-o0-nominal-copy-locals-model"
+        ))]
+        if self.mode == LocalMode::CopyLocals && is_copy_aggregate(&e.ty) {
+            return Ok((self.copy_fills(e, 0)?, shape.words));
+        }
         let fills = if shape.is_sum() {
             match &e.kind {
                 ExprKind::Local(id) => {
@@ -381,22 +597,25 @@ impl<'p> Planner<'p> {
         } else {
             vec![Fill::Word(self.scalar(e, 0)?)]
         };
-        let count = fills
-            .iter()
-            .map(|f| match f {
-                Fill::Word(_) => 1,
-                Fill::Whole { words, .. } => *words,
-            })
-            .sum::<usize>();
+        let count = fill_words(&fills);
         if count != shape.words {
             return Err(err("incomplete exact stage"));
         }
+        Ok((fills, shape.words))
+    }
+    fn stage(
+        &mut self,
+        e: &'p Expr,
+        site: CopySourceSite,
+        dest: Option<usize>,
+    ) -> Result<Stage<'p>, String> {
+        let (fills, words) = self.value_fills(e)?;
         Ok(Stage {
             site,
             ty: &e.ty,
             dest,
             fills,
-            words: shape.words,
+            words,
         })
     }
 }
@@ -456,6 +675,12 @@ fn plan(proof: &VerifiedProgram) -> Result<Plan<'_>, String> {
         locals,
         nodes: 0,
         saw_enum: false,
+        mode: LocalMode::Nominal,
+        #[cfg(any(
+            all(test, feature = "own-o0-nominal-copy-locals-private"),
+            feature = "own-o0-nominal-copy-locals-model"
+        ))]
+        adjacent: None,
     };
     let mut blocks = vec![];
     let mut ids = BTreeSet::new();
@@ -828,7 +1053,7 @@ fn emit(p: &Plan<'_>) -> Result<Emission, String> {
 
 // Independent source Value -> observed lane encoding. Does not use Shape,
 // stage fills, emitter, or physical-offset metadata.
-fn flatten(v: &Value, t: &Ty) -> Result<Vec<u64>, String> {
+pub(super) fn flatten(v: &Value, t: &Ty) -> Result<Vec<u64>, String> {
     let bits = match (v, t) {
         (
             Value::Sum {
@@ -1225,6 +1450,12 @@ enum Other{Idle,Ready,Done}
             locals: vec![],
             nodes: 0,
             saw_enum: false,
+            mode: LocalMode::Nominal,
+            #[cfg(any(
+                all(test, feature = "own-o0-nominal-copy-locals-private"),
+                feature = "own-o0-nominal-copy-locals-model"
+            ))]
+            adjacent: None,
         };
         let variant = |ty: &Ty, tag| Expr {
             ty: ty.clone(),
@@ -1367,3 +1598,45 @@ enum State{Idle,Ready,Done}
         assert!(observe(&reordered, &e, &image).is_err());
     }
 }
+
+#[cfg(any(
+    all(test, feature = "own-o0-nominal-call-emit"),
+    feature = "own-o0-nominal-call-model"
+))]
+#[path = "nominal_call_emit.rs"]
+pub(in crate::o0) mod nominal_call_emit;
+
+#[cfg(feature = "own-o0-nominal-copy-locals-model")]
+pub use nominal_call_emit::{
+    NominalCopyLocalAssignment, NominalCopyPacketProfile, OwnO0NominalCopyLocalModel,
+    OwnO0NominalCopyLocalModelReport, model_experimental_own_o0_nominal_copy_locals,
+};
+#[cfg(feature = "own-o0-nominal-build-output")]
+pub use nominal_call_emit::{OwnO0NominalBuildArtifact, prepare_experimental_own_o0_nominal_build};
+#[cfg(feature = "own-o0-nominal-call-model")]
+pub use nominal_call_emit::{
+    OwnO0NominalCallModel, OwnO0NominalCallModelReport, model_experimental_own_o0_nominal_call,
+};
+#[cfg(feature = "own-o0-nominal-nonexec-publication")]
+pub use nominal_call_emit::{
+    OwnO0NominalNonexecutingArtifact, OwnO0NominalOutputDirectory,
+    prepare_experimental_own_o0_nominal_nonexecuting,
+};
+#[cfg(feature = "own-o0-nominal-register-model")]
+pub use nominal_call_emit::{
+    OwnO0RegisterNominalCallModel, model_experimental_own_o0_register_nominal_call,
+};
+#[cfg(feature = "own-o0-nominal-unified-model")]
+pub use nominal_call_emit::{
+    OwnO0UnifiedNominalCallModel, OwnO0UnifiedNominalCallModelReport, UnifiedNominalModelRoute,
+    model_experimental_own_o0_unified_nominal_call,
+};
+#[cfg(feature = "own-o0-nominal-unified-held-model")]
+pub use nominal_call_emit::{
+    OwnO0UnifiedNominalHeldModel, model_experimental_own_o0_unified_nominal_held,
+};
+#[cfg(feature = "own-o0-nominal-call-wide-model")]
+pub use nominal_call_emit::{
+    OwnO0WideNominalCallModel, OwnO0WideNominalCallModelReport,
+    model_experimental_own_o0_wide_nominal_call,
+};

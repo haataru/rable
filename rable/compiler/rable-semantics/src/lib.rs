@@ -188,6 +188,19 @@ pub fn trace_selected_copy(
         .map_err(|why| format!("selected Copy original source trace: {why:?}"))
 }
 
+/// Independent source chronology, with a separate direct nominal scalar-sum
+/// and unit-enum policy. No actual machine, emitted words or ABI admission.
+#[doc(hidden)]
+pub fn trace_selected_nominal_copy(
+    program: &Program,
+    entry: &str,
+    args: &[Value],
+    fuel: u64,
+) -> Result<(Value, Vec<SelectedCopySourceEvent>), String> {
+    machine::run_selected_nominal_copy_trace(program, entry, args, fuel)
+        .map_err(|why| format!("selected nominal Copy original source trace: {why:?}"))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Value {
     I8(i8),

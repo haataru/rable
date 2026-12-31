@@ -19,6 +19,7 @@ pub(super) enum OwnRoute {
     FixedCopy,
     DynamicCopy,
     NominalSumCopy,
+    NominalBuild,
     FixedSharedArray,
     TypedMutation,
     ByteResource,
@@ -39,6 +40,7 @@ impl OwnRoute {
             Some("fixed-copy") => Ok(Self::FixedCopy),
             Some("dynamic-copy") => Ok(Self::DynamicCopy),
             Some("nominal-sum-copy") => Ok(Self::NominalSumCopy),
+            Some("nominal-build") => Ok(Self::NominalBuild),
             Some("fixed-shared-array") => Ok(Self::FixedSharedArray),
             Some("typed-mutation") => Ok(Self::TypedMutation),
             Some("byte-resource") => Ok(Self::ByteResource),
@@ -62,6 +64,7 @@ impl OwnRoute {
             Self::FixedCopy => "fixed-copy",
             Self::DynamicCopy => "dynamic-copy",
             Self::NominalSumCopy => "nominal-sum-copy",
+            Self::NominalBuild => "nominal-build",
             Self::FixedSharedArray => "fixed-shared-array",
             Self::TypedMutation => "typed-mutation",
             Self::ByteResource => "byte-resource",
@@ -88,6 +91,7 @@ impl OwnRoute {
             Self::FixedCopy => Route::FixedCopy,
             Self::DynamicCopy => Route::DynamicCopy,
             Self::NominalSumCopy => Route::NominalSumCopy,
+            Self::NominalBuild => return Err("own O0 nominal-build requires its original source-bound Build authority; no backend fallback".into()),
             Self::FixedSharedArray => Route::FixedSharedArray,
             Self::TypedMutation => return Err(
                 "own O0 typed-mutation requires its original sequence proof; no backend fallback"
@@ -133,6 +137,15 @@ pub(super) fn require_legacy_native(command: &str) -> Result<(), String> {
 
 impl Backend {
     pub(super) fn check_available(self) -> Result<(), String> {
+        if matches!(self, Self::Own(OwnRoute::NominalBuild))
+            && !cfg!(all(
+                feature = "own-o0-nominal-build-experimental",
+                target_os = "linux",
+                target_arch = "x86_64"
+            ))
+        {
+            return Err("own O0 route nominal-build unavailable: use a Linux x86-64 CLI with the own-o0-nominal-build-experimental feature".into());
+        }
         if matches!(self, Self::Own(OwnRoute::TypedMutation))
             && !cfg!(all(
                 feature = "own-o0-typed-mutation-experimental",
@@ -345,4 +358,85 @@ Original scoped-loan profile: rable build FILE.rb --backend own-o0 --profile sco
 ))]
 pub(super) const ORIGINAL_BYTE_BUILD_HELP: &str = "
 With own-o0-original-byte-build-experimental: original-byte-buffer (original closed allocation/stdio proof; finite model-only Build, allocation extent 64 bytes, up to 4 allocation choices, 256 source steps and 1024 histories; -o OUTPUT or default leaf in an existing canonical caller-owned private 0700 directory, exact mode 0500; no full legacy parity, native readiness, generated execution or fallback).
+";
+
+// Called only after the original implicit profile dispatchers and ordinary
+// project loader/verification have selected and admitted the source. Never
+// retry a failed source seal via the generic own producer or legacy backend.
+#[cfg(all(
+    feature = "own-o0-nominal-build-experimental",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub(super) fn build_nominal(
+    p: &VerifiedProgram,
+    input: &Path,
+    output: &Path,
+) -> Result<(), String> {
+    use rable_codegen::{OwnO0NominalOutputDirectory, prepare_experimental_own_o0_nominal_build};
+    use std::{fs, os::unix::ffi::OsStrExt};
+    super::check_entry(p)?;
+    fn name(path: &Path) -> Result<&str, String> {
+        if path.as_os_str().as_bytes().ends_with(b"/") {
+            return Err("nominal-build requires a file leaf, not a trailing slash".into());
+        }
+        path.file_name()
+            .and_then(OsStr::to_str)
+            .ok_or_else(|| "nominal-build requires a UTF-8 file leaf".into())
+    }
+    fn parent(path: &Path) -> Result<std::path::PathBuf, String> {
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        fs::canonicalize(parent).map_err(|e| format!("nominal-build existing directory: {e}"))
+    }
+    let source_leaf = name(input)?;
+    let output_leaf = name(output)?;
+    if source_leaf == output_leaf {
+        return Err("nominal-build source and output must be distinct leaves".into());
+    }
+    let root = parent(input)?;
+    if parent(output)? != root {
+        return Err("nominal-build requires source and output leaves in the same canonical private directory".into());
+    }
+    let directory =
+        OwnO0NominalOutputDirectory::open_private(&root).map_err(|e| format!("codegen: {e}"))?;
+    let artifact = prepare_experimental_own_o0_nominal_build(p, &directory, source_leaf)
+        .map_err(|e| format!("codegen: {e}"))?;
+    let report = artifact.report();
+    let [full] = report.matched.result.words.as_slice() else {
+        return Err("nominal-build sealed scalar result differs".into());
+    };
+    artifact
+        .publish_build(p, output_leaf)
+        .map_err(|e| format!("codegen: {e}"))?;
+    println!(
+        "built {} with explicit own O0 route nominal-build ({:?}, independent model, full return {full:#018x}; mode 0500; no generated process)",
+        output.display(),
+        report.route
+    );
+    Ok(())
+}
+#[cfg(not(all(
+    feature = "own-o0-nominal-build-experimental",
+    target_os = "linux",
+    target_arch = "x86_64"
+)))]
+pub(super) fn build_nominal(
+    _p: &VerifiedProgram,
+    _input: &Path,
+    _output: &Path,
+) -> Result<(), String> {
+    Backend::Own(OwnRoute::NominalBuild).check_available()?;
+    Err("own O0 nominal-build unavailable".into())
+}
+#[cfg(all(
+    feature = "own-o0-nominal-build-experimental",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub(super) const NOMINAL_BUILD_HELP: &str = "
+Restricted nominal Build: rable build FILE.rb --backend own-o0 --o0-route nominal-build -o OUTPUT
+Single source and output leaves in one existing canonical private 0700 directory; six verified nominal pure/Copy-local register/stack routes, integer/Bool entry only, mode 0500. Build only; no generated process, fallback, run or validate.
 ";

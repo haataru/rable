@@ -204,6 +204,8 @@ mod object;
 mod object_route_parity;
 #[cfg(feature = "own-o0-experimental")]
 pub(super) mod ordinary_fixed_copy_model;
+#[cfg(feature = "own-o0-nominal-source-model")]
+pub(super) mod ordinary_nominal_source_model;
 #[cfg(any(test, feature = "own-o0-effects-experimental"))]
 mod reloc_object;
 #[cfg(any(test, feature = "own-o0-resource-model"))]
@@ -254,6 +256,38 @@ mod stream_source_trace;
 mod stream_stack_watch_plan;
 #[cfg(any(test, feature = "own-o0-experimental"))]
 mod sum_copy;
+#[cfg(feature = "own-o0-nominal-copy-locals-model")]
+pub use sum_copy::{
+    NominalCopyLocalAssignment, NominalCopyPacketProfile, OwnO0NominalCopyLocalModel,
+    OwnO0NominalCopyLocalModelReport, model_experimental_own_o0_nominal_copy_locals,
+};
+#[cfg(feature = "own-o0-nominal-build-output")]
+pub use sum_copy::{OwnO0NominalBuildArtifact, prepare_experimental_own_o0_nominal_build};
+#[cfg(feature = "own-o0-nominal-call-model")]
+pub use sum_copy::{
+    OwnO0NominalCallModel, OwnO0NominalCallModelReport, model_experimental_own_o0_nominal_call,
+};
+#[cfg(feature = "own-o0-nominal-nonexec-publication")]
+pub use sum_copy::{
+    OwnO0NominalNonexecutingArtifact, OwnO0NominalOutputDirectory,
+    prepare_experimental_own_o0_nominal_nonexecuting,
+};
+#[cfg(feature = "own-o0-nominal-register-model")]
+pub use sum_copy::{
+    OwnO0RegisterNominalCallModel, model_experimental_own_o0_register_nominal_call,
+};
+#[cfg(feature = "own-o0-nominal-unified-model")]
+pub use sum_copy::{
+    OwnO0UnifiedNominalCallModel, OwnO0UnifiedNominalCallModelReport, UnifiedNominalModelRoute,
+    model_experimental_own_o0_unified_nominal_call,
+};
+#[cfg(feature = "own-o0-nominal-unified-held-model")]
+pub use sum_copy::{OwnO0UnifiedNominalHeldModel, model_experimental_own_o0_unified_nominal_held};
+#[cfg(feature = "own-o0-nominal-call-wide-model")]
+pub use sum_copy::{
+    OwnO0WideNominalCallModel, OwnO0WideNominalCallModelReport,
+    model_experimental_own_o0_wide_nominal_call,
+};
 #[cfg(feature = "own-o0-typed-append-model")]
 pub(super) mod typed_append_model;
 #[cfg(all(test, feature = "own-o0-typed-append-model"))]
