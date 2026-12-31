@@ -779,3 +779,8 @@ pub(crate) mod linked;
     feature = "own-o0-typed-sequence-profile-model"
 ))]
 pub(crate) mod mutation;
+
+// Strictly private non-executing metadata fixture: no production publication
+// authority, including for the legacy native-required original profiles.
+#[cfg(all(test, feature = "own-o0-single-typed-sequence-artifact"))]
+mod metadata_stage;

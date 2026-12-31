@@ -381,4 +381,45 @@ mod tests {
         a.report_seal = report_seal;
         a.check_replay(&p, &plan).unwrap();
     }
+    #[cfg(feature = "own-o0-single-typed-sequence-artifact")]
+    #[test]
+    fn original_ordinary_closed_metadata_fixture_no_executable_authority() {
+        use crate::OwnO0OriginalTypedSequenceRoute as Route;
+        use crate::o0::single_vector_caller::metadata_stage::{exercise, rejects_before_staging};
+        let p = proof(SCALAR);
+        let detached = proof(SCALAR);
+        let layout = prepare_native_sequence_layout(&p).unwrap();
+        let graph = lower_byte_sequence_graph(&layout).unwrap();
+        let plan = prepare_typed_machine_layout(&graph).unwrap();
+        let mut a = Linked::new(&p, &plan).unwrap().into_artifact().unwrap();
+        let check = |artifact: &Artifact<'_, '_>, proof: &VerifiedSequenceModule, route: Route| {
+            if route != Route::SingleOrdinary {
+                return Err("ordinary fixture route differs".to_string());
+            }
+            artifact
+                .check_replay(proof, &plan)
+                .map_err(|why| why.to_string())
+        };
+        exercise(SCALAR, &a.bytes, || check(&a, &p, Route::SingleOrdinary));
+        rejects_before_staging(SCALAR, &a.bytes, || {
+            check(&a, &detached, Route::SingleOrdinary)
+        });
+        rejects_before_staging(SCALAR, &a.bytes, || check(&a, &p, Route::SingleMixed));
+        // Distinct original source/nominal layout with same success73.
+        let peer = proof(&NOMINAL.replace("149", "73"));
+        let peer_layout = prepare_native_sequence_layout(&peer).unwrap();
+        let peer_graph = lower_byte_sequence_graph(&peer_layout).unwrap();
+        let peer_plan = prepare_typed_machine_layout(&peer_graph).unwrap();
+        let other = Linked::new(&peer, &peer_plan)
+            .unwrap()
+            .into_artifact()
+            .unwrap();
+        assert_ne!(a.bytes, other.bytes);
+        let bytes = std::mem::replace(&mut a.bytes, other.bytes);
+        let readback = std::mem::replace(&mut a.readback, other.readback);
+        rejects_before_staging(SCALAR, &a.bytes, || check(&a, &p, Route::SingleOrdinary));
+        a.bytes = bytes;
+        a.readback = readback;
+        check(&a, &p, Route::SingleOrdinary).unwrap();
+    }
 }

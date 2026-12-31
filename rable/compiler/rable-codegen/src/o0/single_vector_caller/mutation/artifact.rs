@@ -427,4 +427,69 @@ mod tests {
             }).unwrap();
         }
     }
+    #[cfg(feature = "own-o0-single-typed-sequence-artifact")]
+    #[test]
+    fn original_mutation_closed_metadata_fixture_no_executable_authority() {
+        use crate::o0::single_vector_caller::metadata_stage::{exercise, rejects_before_staging};
+        use TypedMutationProfile as P;
+        for (src, profile) in [(POP, P::Pop), (REPLACE, P::Replace), (MIXED, P::Mixed)] {
+            let p = proof(src);
+            let detached = proof(src);
+            with_selected_caller(&p, profile, |caller| {
+                let plan = caller.plan();
+                let mut a = LinkedMutation::new(caller)?.into_artifact().unwrap();
+                exercise(src, &a.bytes, || {
+                    a.check_replay(&p, plan, profile)
+                        .map_err(|why| why.to_string())
+                });
+                rejects_before_staging(src, &a.bytes, || {
+                    a.check_replay(&detached, plan, profile)
+                        .map_err(|why| why.to_string())
+                });
+                let wrong = if profile == P::Replace {
+                    P::Pop
+                } else {
+                    P::Replace
+                };
+                rejects_before_staging(src, &a.bytes, || {
+                    a.check_replay(&p, plan, wrong)
+                        .map_err(|why| why.to_string())
+                });
+                if profile == P::Mixed {
+                    let changed = MIXED.replace(
+                        "vec_try_push(&mut codes,93)",
+                        "vec_try_push(&mut codes,173)",
+                    );
+                    let peer = proof(&changed);
+                    with_selected_caller(&peer, profile, |other| {
+                        let b = LinkedMutation::new(other)?.into_artifact().unwrap();
+                        let normal = |r: &Artifact<'_, '_>| {
+                            r.report
+                                .iter()
+                                .find(|(s, _)| s == &[A::Available])
+                                .unwrap()
+                                .1
+                                .as_ref()
+                                .unwrap()
+                                .elf
+                                .exit_arg
+                        };
+                        assert_eq!(normal(&a), normal(&b));
+                        let bytes = std::mem::replace(&mut a.bytes, b.bytes);
+                        let readback = std::mem::replace(&mut a.readback, b.readback);
+                        rejects_before_staging(src, &a.bytes, || {
+                            a.check_replay(&p, plan, profile)
+                                .map_err(|why| why.to_string())
+                        });
+                        a.bytes = bytes;
+                        a.readback = readback;
+                        Ok(())
+                    })?;
+                }
+                a.check_replay(&p, plan, profile).unwrap();
+                Ok(())
+            })
+            .unwrap();
+        }
+    }
 }
