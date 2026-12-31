@@ -26,6 +26,7 @@ pub(super) enum OwnRoute {
     TypedText,
     TypedSet8,
     OriginalByteBuffer,
+    OriginalFileBuffer,
 }
 
 impl OwnRoute {
@@ -46,6 +47,7 @@ impl OwnRoute {
             Some("typed-text") => Ok(Self::TypedText),
             Some("typed-set8") => Ok(Self::TypedSet8),
             Some("original-byte-buffer") => Ok(Self::OriginalByteBuffer),
+            Some("original-file-buffer") => Ok(Self::OriginalFileBuffer),
             _ => Err(
                 "unknown --o0-route; select an explicitly supported ordinary own O0 route".into(),
             ),
@@ -69,6 +71,7 @@ impl OwnRoute {
             Self::TypedText => "typed-text",
             Self::TypedSet8 => "typed-set8",
             Self::OriginalByteBuffer => "original-byte-buffer",
+            Self::OriginalFileBuffer => "original-file-buffer",
         }
     }
 
@@ -108,6 +111,9 @@ impl OwnRoute {
             Self::TypedSet8 => return Err(
                 "own O0 typed-set8 requires its original distinct Set proof; no backend fallback"
                     .into(),
+            ),
+            Self::OriginalFileBuffer => return Err(
+                "own O0 original-file-buffer requires its original closed File proof; no backend fallback".into(),
             ),
             Self::OriginalByteBuffer => return Err(
                 "own O0 original-byte-buffer requires its original closed effect proof; no backend fallback".into(),
@@ -186,6 +192,15 @@ impl Backend {
             ))
         {
             return Err("own O0 route original-byte-buffer unavailable: use a Linux x86-64 CLI with the own-o0-original-byte-build-experimental feature".into());
+        }
+        if matches!(self, Self::Own(OwnRoute::OriginalFileBuffer))
+            && !cfg!(all(
+                feature = "own-o0-original-file-build-experimental",
+                target_os = "linux",
+                target_arch = "x86_64"
+            ))
+        {
+            return Err("own O0 route original-file-buffer unavailable: use a Linux x86-64 CLI with the own-o0-original-file-build-experimental feature".into());
         }
         if let Self::Own(route) = self
             && !cfg!(all(
@@ -345,4 +360,13 @@ Original scoped-loan profile: rable build FILE.rb --backend own-o0 --profile sco
 ))]
 pub(super) const ORIGINAL_BYTE_BUILD_HELP: &str = "
 With own-o0-original-byte-build-experimental: original-byte-buffer (original closed allocation/stdio proof; finite model-only Build, allocation extent 64 bytes, up to 4 allocation choices, 256 source steps and 1024 histories; -o OUTPUT or default leaf in an existing canonical caller-owned private 0700 directory, exact mode 0500; no full legacy parity, native readiness, generated execution or fallback).
+";
+
+#[cfg(all(
+    feature = "own-o0-original-file-build-experimental",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub(super) const ORIGINAL_FILE_BUILD_HELP: &str = "
+With own-o0-original-file-build-experimental: original-file-buffer (original closed single-read File proof; raw/path-valid/standalone UTF-8 only; finite model-only Build, linked allocation extent at most 64 bytes, up to 4 allocation choices, 256 source steps and 1024 histories, one abstract basename; 1 MiB is an abstract threshold allowance only, not a larger linked extent; -o OUTPUT or default leaf in an existing canonical caller-owned private 0700 directory, exact mode 0500; no full legacy parity, native readiness, generated execution or fallback).
 ";

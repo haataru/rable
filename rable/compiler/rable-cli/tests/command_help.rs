@@ -94,6 +94,14 @@ fn build_help_describes_the_output_without_opening_any_input() {
     let expected = format!(
         "{expected}\nWith own-o0-original-byte-build-experimental: original-byte-buffer (original closed allocation/stdio proof; finite model-only Build, allocation extent 64 bytes, up to 4 allocation choices, 256 source steps and 1024 histories; -o OUTPUT or default leaf in an existing canonical caller-owned private 0700 directory, exact mode 0500; no full legacy parity, native readiness, generated execution or fallback).\n"
     );
+    #[cfg(all(
+        feature = "own-o0-original-file-build-experimental",
+        target_os = "linux",
+        target_arch = "x86_64"
+    ))]
+    let expected = format!(
+        "{expected}\nWith own-o0-original-file-build-experimental: original-file-buffer (original closed single-read File proof; raw/path-valid/standalone UTF-8 only; finite model-only Build, linked allocation extent at most 64 bytes, up to 4 allocation choices, 256 source steps and 1024 histories, one abstract basename; 1 MiB is an abstract threshold allowance only, not a larger linked extent; -o OUTPUT or default leaf in an existing canonical caller-owned private 0700 directory, exact mode 0500; no full legacy parity, native readiness, generated execution or fallback).\n"
+    );
     // A native-disabled CLI advertises that boundary explicitly. Keep the
     // exact help bytes in both feature configurations, rather than dropping
     // the notice or allowing arbitrary extra text.

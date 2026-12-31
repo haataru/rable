@@ -138,6 +138,43 @@ fn publish(proof: &VerifiedFileBuffer, output: &Path) -> Result<(), String> {
     rable_codegen::emit_file_buffer_elf(proof, &elf).map_err(|e| format!("codegen: {e}"))?;
     fs::hard_link(elf, output).map_err(|e| format!("cannot publish {}: {e}", output.display()))
 }
+#[cfg(all(
+    feature = "own-o0-original-file-build-experimental",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+fn own_build(proof: &VerifiedFileBuffer, output: &Path) -> Result<u8, String> {
+    use rable_codegen::{OwnO0ByteOutputDirectory, prepare_own_original_file_build};
+    // Original first terminal file claim and proof/reference already ran.
+    // Preserve the literal leaf, not normalization of trailing slash/dot.
+    let leaf = output
+        .as_os_str()
+        .to_str()
+        .and_then(|path| path.rsplit('/').next())
+        .filter(|leaf| !leaf.is_empty() && *leaf != "." && *leaf != "..")
+        .filter(|leaf| output.file_name().and_then(|name| name.to_str()) == Some(*leaf))
+        .ok_or("own O0 original-file-buffer output requires a single destination leaf")?;
+    let parent = output
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let parent = std::path::absolute(parent).map_err(|why| format!("output parent: {why}"))?;
+    let root = OwnO0ByteOutputDirectory::open_private(&parent)
+        .map_err(|why| format!("output parent: {why}"))?;
+    // Fresh original all-policy certificate, independent source/caller,
+    // support, CPU and original deterministic threshold inventory.
+    // No existing selected-policy data conversion or native process.
+    let build = prepare_own_original_file_build(proof).map_err(|why| format!("codegen: {why}"))?;
+    build
+        .publish(proof, &root, leaf)
+        .map_err(|why| format!("codegen: {why}"))?;
+    println!(
+        "built {} with explicit own O0 route original-file-buffer ({} complete source histories; exact bounded all-policy model, mode 0500, no native readiness or generated process)",
+        output.display(),
+        proof.normal_paths(),
+    );
+    Ok(0)
+}
 #[cfg(feature = "legacy-cranelift")]
 fn exit_byte(value: Option<Operand>) -> Option<u8> {
     match value {
@@ -376,6 +413,19 @@ pub(super) fn dispatch(i: &Invocation) -> Option<Result<u8, String>> {
                     proof.observed_returns()
                 );
                 Ok(0)
+            }
+            #[cfg(all(
+                feature = "own-o0-original-file-build-experimental",
+                target_os = "linux",
+                target_arch = "x86_64"
+            ))]
+            Action::Build(out)
+                if matches!(
+                    i.backend,
+                    super::Backend::Own(super::OwnRoute::OriginalFileBuffer)
+                ) =>
+            {
+                own_build(&proof, out)
             }
             #[cfg(feature = "legacy-cranelift")]
             Action::Build(out) => {

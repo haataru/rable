@@ -1157,6 +1157,8 @@ fn main() -> ExitCode {
                 print!("{}", backend_cli::TYPED_SET8_HELP);
                 #[cfg(feature = "own-o0-original-byte-build-experimental")]
                 print!("{}", backend_cli::ORIGINAL_BYTE_BUILD_HELP);
+                #[cfg(feature = "own-o0-original-file-build-experimental")]
+                print!("{}", backend_cli::ORIGINAL_FILE_BUILD_HELP);
             }
             #[cfg(not(feature = "legacy-cranelift"))]
             if text == HELP || text.starts_with("Usage: rable build FILE.rb ") {
