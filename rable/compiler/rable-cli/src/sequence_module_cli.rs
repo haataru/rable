@@ -807,13 +807,16 @@ fn reject_legacy_native(
 /// as verification; no reload, proof bypass or fallback to another profile.
 /// Backend eligibility and executable publication are separate checks.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-pub(super) fn build(path: &Path, output: &Path) -> Result<u8, String> {
+fn checked_typed_sequence_build(
+    path: &Path,
+    output: &Path,
+) -> Result<VerifiedSequenceModule, String> {
     match std::fs::symlink_metadata(output) {
         Ok(_) => return Err(format!("output already exists: {}", output.display())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
         Err(e) => return Err(format!("cannot inspect output {}: {e}", output.display())),
     }
-    let proof = checked(path).map_err(|why| match why {
+    checked(path).map_err(|why| match why {
         Failure::Source(error) => error.human(path),
         Failure::Proof(failure) => format!(
             "{}: {}: {}",
@@ -821,7 +824,12 @@ pub(super) fn build(path: &Path, output: &Path) -> Result<u8, String> {
             failure.status(),
             failure.describe()
         ),
-    })?;
+    })
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(super) fn build(path: &Path, output: &Path) -> Result<u8, String> {
+    let proof = checked_typed_sequence_build(path, output)?;
     #[cfg(feature = "legacy-cranelift")]
     {
         build_legacy_typed_sequence(proof, output)
@@ -830,6 +838,92 @@ pub(super) fn build(path: &Path, output: &Path) -> Result<u8, String> {
     {
         reject_legacy_native("build --profile typed-sequence", proof, output)
     }
+}
+
+// Only the explicit original SingleMixed own Build profile. The original
+// checked source is owned once; no implicit producer, ordinary native route,
+// or fallback can consume a source rejected by this selected graph.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(super) fn build_own_typed_sequence_profile(path: &Path, output: &Path) -> Result<u8, String> {
+    let proof = checked_typed_sequence_build(path, output)?;
+    let rejected = |why: &str| {
+        format!(
+            "{}: own O0 typed-sequence rejected: {why}; no backend fallback",
+            path.display()
+        )
+    };
+    // As with the original library profile, canonical destination/leaf
+    // validation follows the original source proof and precedes selection.
+    let leaf = output
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+        .ok_or_else(|| rejected("output requires a UTF-8 destination leaf"))?;
+    let parent = output
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let parent = std::fs::canonicalize(parent)
+        .map_err(|why| rejected(&format!("output directory: {why}")))?;
+    let canonical = parent.join(leaf);
+    match std::fs::symlink_metadata(&canonical) {
+        Ok(_) => {
+            return Err(rejected(&format!(
+                "output already exists: {}",
+                canonical.display()
+            )));
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+        Err(e) => {
+            return Err(rejected(&format!(
+                "cannot inspect output {}: {e}",
+                canonical.display()
+            )));
+        }
+    }
+    #[cfg(feature = "own-o0-typed-sequence-profile-experimental")]
+    {
+        let root = rable_codegen::OwnO0SingleMixedBuildDirectory::open_private(&parent)
+            .map_err(|why| rejected(&why.to_string()))?;
+        let report =
+            rable_codegen::build_experimental_own_single_mixed_model_elf(&proof, &root, leaf)
+                .map_err(|why| rejected(&why.to_string()))?;
+        println!(
+            "built {}: typed-sequence profile, single-mixed, explicit own O0; {} full modeled allocation histories (maximum {} positive growth responses), {} shorter complete and {} shorter incomplete histories; modeled normal exit {}",
+            output.display(),
+            report.modeled_full_histories,
+            report.max_growth_responses,
+            report.modeled_short_complete,
+            report.modeled_short_incomplete,
+            report.modeled_normal_status
+        );
+        println!(
+            "Exact finite source/byte/CPU/owner model-only publication, mode 0500. No generated process was executed during compilation. No physical heap trace or native readiness claim."
+        );
+        Ok(0)
+    }
+    #[cfg(not(feature = "own-o0-typed-sequence-profile-experimental"))]
+    {
+        // Pure original stored-site and source/graph layout classification,
+        // not native codegen, even in a CLI without either backend feature.
+        use rable_codegen::{
+            OwnO0OriginalTypedSequenceRoute as Route,
+            classify_experimental_own_original_typed_sequence as classify,
+        };
+        if classify(&proof).map_err(|why| rejected(&why))? != Route::SingleMixed {
+            return Err(rejected(
+                "original single Mixed model-only Build requires both stored operations in one frame",
+            ));
+        }
+        let graph = rable_logic::prepare_byte_mixed_graph(&proof)
+            .map_err(|why| rejected(&format!("typed Mixed byte graph: {why:?}")))?;
+        let _plan = rable_logic::prepare_typed_mixed_machine_layout(&graph)
+            .map_err(|why| rejected(&format!("typed Mixed machine preparation: {why:?}")))?;
+        Err("own O0 typed-sequence profile unavailable: use a Linux x86-64 CLI with the own-o0-typed-sequence-profile-experimental feature; no backend fallback".into())
+    }
+}
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+pub(super) fn build_own_typed_sequence_profile(_path: &Path, _output: &Path) -> Result<u8, String> {
+    Err("own O0 typed-sequence profile requires Linux x86-64; no backend fallback".into())
 }
 
 #[cfg(all(

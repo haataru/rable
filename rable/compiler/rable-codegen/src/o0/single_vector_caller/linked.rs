@@ -24,6 +24,11 @@ use std::collections::{BTreeMap, BTreeSet};
 type Result<T> = std::result::Result<T, String>;
 type Elf<'a> = ElfFile64<'a, object_reader::Endianness>;
 
+#[cfg(feature = "own-o0-typed-sequence-profile-model")]
+mod artifact;
+#[cfg(feature = "own-o0-single-ordinary-held-preflight")]
+pub mod held_preflight;
+
 fn primitive(p: P) -> RuntimeImport {
     match p {
         P::New => RuntimeImport::New,
@@ -288,7 +293,7 @@ impl<'a, 'g> Linked<'a, 'g> {
 
     /// Final exact held identity/readback and checked private cleanup.
     /// No bytes, output path or publication capability escapes the report.
-    #[cfg(feature = "own-o0-typed-sequence-profile-model")]
+    #[cfg(all(test, feature = "own-o0-typed-sequence-profile-model"))]
     pub(crate) fn finish(self) -> Result<()> {
         self.check()?;
         let closed = self.held.readback_and_close()?;

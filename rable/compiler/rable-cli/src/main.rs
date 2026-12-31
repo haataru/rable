@@ -132,6 +132,7 @@ enum Action {
     BuildResource(PathBuf),
     BuildOwnResource(PathBuf),
     BuildTypedSequence(PathBuf),
+    BuildOwnTypedSequence(PathBuf),
     BuildText(PathBuf),
     BuildOwnText(PathBuf),
     BuildScopedLoan(PathBuf),
@@ -572,6 +573,7 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<CommandLine, S
                     profile,
                     Some(
                         BuildProfile::Resource
+                            | BuildProfile::TypedSequence
                             | BuildProfile::HeapSet
                             | BuildProfile::HeapMap
                             | BuildProfile::Text
@@ -593,9 +595,14 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<CommandLine, S
                     Action::BuildResource(output)
                 }
             }
-            Some(BuildProfile::TypedSequence) => Action::BuildTypedSequence(
-                output.ok_or("build --profile typed-sequence requires -o OUTPUT")?,
-            ),
+            Some(BuildProfile::TypedSequence) => {
+                let output = output.ok_or("build --profile typed-sequence requires -o OUTPUT")?;
+                if own_backend {
+                    Action::BuildOwnTypedSequence(output)
+                } else {
+                    Action::BuildTypedSequence(output)
+                }
+            }
             Some(BuildProfile::Text) => {
                 let output = output.ok_or("build --profile text requires -o OUTPUT")?;
                 if own_backend {
@@ -1020,6 +1027,9 @@ fn dispatch(i: Invocation) -> Result<u8, String> {
         Action::BuildResource(output) => resource_cli::build(path, &output),
         Action::BuildOwnResource(output) => resource_cli::build_own_resource_profile(path, &output),
         Action::BuildTypedSequence(output) => sequence_module_cli::build(path, &output),
+        Action::BuildOwnTypedSequence(output) => {
+            sequence_module_cli::build_own_typed_sequence_profile(path, &output)
+        }
         Action::BuildText(output) => sequence_module_cli::build_text(path, &output),
         Action::BuildOwnText(output) => sequence_module_cli::build_own_text_profile(path, &output),
         Action::BuildScopedLoan(output) => sequence_module_cli::build_scoped_loan(path, &output),
@@ -1151,6 +1161,8 @@ fn main() -> ExitCode {
                 print!("{}", backend_cli::HELP);
                 #[cfg(feature = "own-o0-typed-mutation-experimental")]
                 print!("{}", backend_cli::TYPED_MUTATION_HELP);
+                #[cfg(feature = "own-o0-typed-sequence-profile-experimental")]
+                print!("{}", backend_cli::TYPED_SEQUENCE_PROFILE_HELP);
                 #[cfg(feature = "own-o0-resource-experimental")]
                 print!("{}", backend_cli::BYTE_RESOURCE_HELP);
                 #[cfg(feature = "own-o0-typed-map-experimental")]

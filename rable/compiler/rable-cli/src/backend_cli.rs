@@ -551,3 +551,12 @@ Single source and output leaves in one existing canonical private 0700 directory
 pub(super) const ORIGINAL_FILE_BUILD_HELP: &str = "
 With own-o0-original-file-build-experimental: original-file-buffer (original closed single-read File proof; raw/path-valid/standalone UTF-8 only; finite model-only Build, linked allocation extent at most 64 bytes, up to 4 allocation choices, 256 source steps and 1024 histories, one abstract basename; 1 MiB is an abstract threshold allowance only, not a larger linked extent; -o OUTPUT or default leaf in an existing canonical caller-owned private 0700 directory, exact mode 0500; no full legacy parity, native readiness, generated execution or fallback).
 ";
+
+#[cfg(all(
+    feature = "own-o0-typed-sequence-profile-experimental",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub(super) const TYPED_SEQUENCE_PROFILE_HELP: &str = "
+Original typed-sequence profile: rable build FILE.rb --backend own-o0 --profile typed-sequence -o OUTPUT (only original one-frame mixed Pop/Replace, model-only mode 0500 in an existing owned private 0700 directory; no --o0-route, generated process, native readiness or fallback).
+";

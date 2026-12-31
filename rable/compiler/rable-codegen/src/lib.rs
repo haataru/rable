@@ -446,9 +446,76 @@ pub use own_original_byte_report::{
     target_arch = "x86_64"
 ))]
 pub use o0::typed_sequence_profile_model::{
-    OwnO0OriginalTypedSequenceModelReport, OwnO0OriginalTypedSequenceRoute,
-    classify_experimental_own_original_typed_sequence,
-    validate_experimental_own_original_typed_sequence_model,
+    OwnO0OriginalTypedSequenceModelReport, validate_experimental_own_original_typed_sequence_model,
+};
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod typed_sequence_profile_classifier;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub use typed_sequence_profile_classifier::{
+    OwnO0OriginalTypedSequenceRoute, classify_experimental_own_original_typed_sequence,
+};
+
+#[cfg(all(
+    feature = "own-o0-single-typed-sequence-artifact",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::typed_sequence_profile_model::{
+    OwnO0OriginalSingleTypedSequenceModelArtifact,
+    with_experimental_own_original_single_typed_sequence_model_artifact,
+};
+
+#[cfg(all(
+    feature = "own-o0-single-typed-sequence-nonexec",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::typed_sequence_profile_model::{
+    OwnO0SingleTypedSequenceCaptureError, OwnO0SingleTypedSequenceOutputDirectory,
+};
+
+#[cfg(all(
+    feature = "own-o0-single-typed-sequence-native-preflight",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::typed_sequence_profile_model::OwnO0SingleTypedSequenceNativePreflightData;
+
+#[cfg(all(
+    feature = "own-o0-single-mutation-held-preflight",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::single_vector_caller::mutation::{
+    OwnO0SingleMutationHeldPreflightData, with_experimental_own_single_mutation_held_preflight,
+};
+
+#[cfg(all(
+    feature = "own-o0-single-ordinary-held-preflight",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::single_vector_caller::linked::held_preflight::{
+    OwnO0SingleOrdinaryHeldPreflightData, with_experimental_own_single_ordinary_held_preflight,
+};
+
+#[cfg(all(
+    feature = "own-o0-single-mixed-build-data",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::typed_sequence_profile_model::{
+    OwnO0SingleMixedBuildData, OwnO0SingleMixedWitnessCounts,
+};
+
+#[cfg(all(
+    feature = "own-o0-single-mixed-build",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::typed_sequence_profile_model::{
+    OwnO0SingleMixedBuildDirectory, OwnO0SingleMixedBuildError, OwnO0SingleMixedBuildReport,
+    build_experimental_own_single_mixed_model_elf,
 };
 
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
@@ -1962,25 +2029,9 @@ pub use scoped_loan_profile::ScopedLoanArtifactReport;
     target_arch = "x86_64"
 ))]
 pub use typed_sequence_kernel::{TextArtifactReport, build_text_elf};
-#[cfg(all(
-    any(
-        test,
-        feature = "legacy-cranelift",
-        feature = "own-o0-typed-mutation-model"
-    ),
-    target_os = "linux",
-    target_arch = "x86_64"
-))]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod composed_mutation_profile;
-#[cfg(all(
-    any(
-        test,
-        feature = "legacy-cranelift",
-        feature = "own-o0-typed-mutation-model"
-    ),
-    target_os = "linux",
-    target_arch = "x86_64"
-))]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use composed_mutation_profile::composed_mixed_mutation_profile;
 
 #[cfg(all(
@@ -2012,22 +2063,9 @@ mod typed_mutation_common;
     allow(dead_code, reason = "one-frame original profile model is not enabled")
 )]
 mod typed_mutation_compare;
-#[cfg(all(
-    any(
-        test,
-        feature = "legacy-cranelift",
-        feature = "own-o0-typed-mutation-model"
-    ),
-    target_os = "linux",
-    target_arch = "x86_64"
-))]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod typed_mutation_profile;
-#[cfg(all(
-    not(any(test, feature = "legacy-cranelift")),
-    feature = "own-o0-typed-mutation-model",
-    target_os = "linux",
-    target_arch = "x86_64"
-))]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use typed_mutation_profile::typed_mutation_profile;
 #[cfg(all(
     any(test, feature = "legacy-cranelift"),
@@ -2042,7 +2080,7 @@ mod typed_mutation_fixture;
 ))]
 pub use typed_mutation_fixture::{
     MixedMutationArtifactReport, TypedMutationArtifactReport, build_mixed_mutation_elf,
-    build_typed_mutation_elf, typed_mutation_profile,
+    build_typed_mutation_elf,
 };
 #[cfg(all(
     any(

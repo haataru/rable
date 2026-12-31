@@ -892,3 +892,189 @@ fn original_single_mixed_normal_summary_all_maximal_full_and_short_histories() {
         );
     }
 }
+
+#[cfg(feature = "own-o0-single-mixed-build-data")]
+#[test]
+fn original_mixed_build_data_full_and_short_nominal_owner_peer_witnesses_no_launch() {
+    use crate::{
+        OwnO0OriginalTypedSequenceRoute as R, OwnO0SingleMixedWitnessCounts as C,
+        with_experimental_own_original_single_typed_sequence_model_artifact as with_artifact,
+    };
+    for (source, counts, normal, expected) in [
+        (
+            MIXED,
+            (2, 0, 1),
+            41,
+            C {
+                pop_some: 1,
+                pop_none: 0,
+                replace_some: 1,
+                replace_none: 1,
+                old_payload_bytes: 2,
+                unchanged_peer_snapshots: 0,
+                retired_owners: 2,
+            },
+        ),
+        (
+            MIXED_NOMINAL,
+            (8, 3, 4),
+            42,
+            C {
+                pop_some: 4,
+                pop_none: 11,
+                replace_some: 12,
+                replace_none: 4,
+                old_payload_bytes: 64,
+                unchanged_peer_snapshots: 31,
+                retired_owners: 22,
+            },
+        ),
+    ] {
+        let p = proof(source);
+        with_artifact(&p, |artifact| {
+            let data = artifact.mixed_build_data(&p, R::SingleMixed)?;
+            assert_eq!(data.history_counts(), counts);
+            assert_eq!(data.modeled_normal_status(), normal);
+            assert_eq!(data.witness_counts(), expected);
+            data.check_binding(&p, R::SingleMixed)?;
+            Ok(())
+        })
+        .unwrap();
+    }
+}
+
+#[cfg(feature = "own-o0-single-mixed-build-data")]
+#[test]
+fn original_mixed_build_projection_independently_rejects_old_peer_fresh_and_chronology_no_launch() {
+    use crate::o0::single_vector_caller::mutation::with_linked;
+    use crate::o0::typed_sequence_profile_model::check_mixed_witness_projection as collect;
+    let p = proof(MIXED_NOMINAL);
+    with_linked(&p, |plan, own| {
+        let k = plan.max_growth_responses();
+        let mut rows = Vec::new();
+        for n in 0..=k {
+            for mask in 0..(1usize << n) {
+                let schedule = (0..n)
+                    .map(|i| {
+                        if mask & (1 << i) == 0 {
+                            A::Denied
+                        } else {
+                            A::Available
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                rows.push((schedule.clone(), own.observe(&schedule)));
+            }
+        }
+        // Independent projection controls on genuine retained observations;
+        // no substitution for the original source/byte/CPU comparator.
+        collect(k, own.descriptor(), &rows).unwrap();
+        for control in 0..4 {
+            let mut changed = rows.clone();
+            let actual = changed
+                .iter_mut()
+                .find(|(s, _)| s.len() == k && s.iter().all(|a| *a == A::Available))
+                .unwrap()
+                .1
+                .as_mut()
+                .unwrap();
+            let b = actual
+                .boundaries
+                .iter_mut()
+                .find(|b| matches!(b.site.site, S::Exit { .. }) && b.site.outcome == O::Some)
+                .unwrap();
+            match control {
+                0 => {
+                    b.copies
+                        .iter_mut()
+                        .find(|v| v.freshly_written.iter().all(|f| *f))
+                        .unwrap()
+                        .bytes[0] ^= 1
+                }
+                1 => b.live.iter_mut().find(|m| m.id == 2).unwrap().bytes[0] ^= 1,
+                2 => {
+                    b.copies
+                        .iter_mut()
+                        .find(|v| v.freshly_written.iter().all(|f| *f))
+                        .unwrap()
+                        .freshly_written[0] = false
+                }
+                _ => b.primitive_count -= 1,
+            }
+            assert!(
+                collect(k, own.descriptor(), &changed).is_err(),
+                "control {control}"
+            );
+        }
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[cfg(feature = "own-o0-single-mixed-build")]
+#[test]
+fn original_single_mixed_build_nominal_full_short_and_peer_report_no_launch() {
+    use crate::{
+        OwnO0SingleMixedBuildDirectory, OwnO0SingleMixedWitnessCounts as C,
+        build_experimental_own_single_mixed_model_elf as build,
+    };
+    use std::{
+        fs,
+        os::unix::fs::{MetadataExt, PermissionsExt},
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let root = OwnO0SingleMixedBuildDirectory::open_private(&fs::canonicalize(tmp.path()).unwrap())
+        .unwrap();
+    let p = proof(MIXED_NOMINAL);
+    let report = build(&p, &root, "nominal").unwrap();
+    assert_eq!(
+        (
+            report.modeled_full_histories,
+            report.modeled_short_complete,
+            report.modeled_short_incomplete,
+            report.max_growth_responses,
+            report.modeled_normal_status
+        ),
+        (8, 3, 4, 3, 42)
+    );
+    assert_eq!(
+        report.witnesses,
+        C {
+            pop_some: 4,
+            pop_none: 11,
+            replace_some: 12,
+            replace_none: 4,
+            old_payload_bytes: 64,
+            unchanged_peer_snapshots: 31,
+            retired_owners: 22
+        }
+    );
+    let path = tmp.path().join("nominal");
+    let metadata = fs::symlink_metadata(&path).unwrap();
+    assert_eq!(metadata.mode() & 0o7777, 0o500);
+    assert_eq!(metadata.nlink(), 1);
+    assert_eq!(&fs::read(path).unwrap()[..4], b"\x7fELF");
+    assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
+}
+
+#[cfg(feature = "own-o0-single-mutation-held-preflight")]
+#[test]
+fn original_one_kind_same_held_preflight_maximal_histories_no_launch() {
+    use crate::{
+        OwnO0OriginalTypedSequenceRoute as R,
+        with_experimental_own_single_mutation_held_preflight as check,
+    };
+    for (source, route, status) in [(POP, R::SinglePop, 73), (REPLACE, R::SingleReplace, 42)] {
+        let p = proof(source);
+        check(&p, |data| {
+            assert_eq!(data.route(), route);
+            assert_eq!(data.history_counts(), (8, 3, 4));
+            assert_eq!(data.expected_normal_exit(), status);
+            assert_eq!(data.modeled_allocation_consumption(), (3, 0));
+            data.check_binding(&p, route)?;
+            Ok(())
+        })
+        .unwrap();
+    }
+}

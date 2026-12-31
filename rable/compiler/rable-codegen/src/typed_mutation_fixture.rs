@@ -1342,7 +1342,9 @@ mod compare {
 }
 #[path = "typed_mutation_gate.rs"]
 mod gate;
+#[cfg(test)]
+use gate::typed_mutation_profile;
 pub use gate::{
     MixedMutationArtifactReport, TypedMutationArtifactReport, build_mixed_mutation_elf,
-    build_typed_mutation_elf, typed_mutation_profile,
+    build_typed_mutation_elf,
 };

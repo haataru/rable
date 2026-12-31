@@ -31,6 +31,14 @@ fn build_help_describes_the_output_without_opening_any_input() {
         "{expected}\nWith own-o0-typed-mutation-experimental: typed-mutation (bounded composed mixed typed Vec Pop/Replace, model-only, no execution or fallback).\n"
     );
     #[cfg(all(
+        feature = "own-o0-typed-sequence-profile-experimental",
+        target_os = "linux",
+        target_arch = "x86_64"
+    ))]
+    let expected = format!(
+        "{expected}\nOriginal typed-sequence profile: rable build FILE.rb --backend own-o0 --profile typed-sequence -o OUTPUT (only original one-frame mixed Pop/Replace, model-only mode 0500 in an existing owned private 0700 directory; no --o0-route, generated process, native readiness or fallback).\n"
+    );
+    #[cfg(all(
         feature = "own-o0-resource-experimental",
         target_os = "linux",
         target_arch = "x86_64"
