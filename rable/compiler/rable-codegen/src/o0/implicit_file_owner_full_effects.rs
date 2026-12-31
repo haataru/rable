@@ -1506,6 +1506,531 @@ mod normal {
             .collect()
     }
 
+    #[cfg(feature = "own-o0-original-file-build-admission")]
+    mod build_admission {
+        use super::*;
+        use rable_logic::ProofFileOpenOutcome;
+        use rable_semantics::{ElfFileObservation, FilePolicy, model_linux_file_elf};
+        use std::collections::BTreeSet;
+
+        /// Exact supported original closed FileBuffer configurations.
+        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        pub enum OwnO0OriginalFileMode {
+            Raw,
+            PathValid,
+            StandaloneUtf8,
+        }
+
+        /// Counts only, not a byte, native, publication, or execution authority.
+        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        pub struct OwnO0OriginalFileAdmissionReport {
+            pub mode: OwnO0OriginalFileMode,
+            pub complete_source_histories: usize,
+            pub missing_source_histories: usize,
+            pub decoded_histories: usize,
+            pub denied_stage_rows: usize,
+            pub deterministic_threshold_rows: usize,
+        }
+
+        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        enum RuntimeEvidence {
+            Raw(OwnO0RawFileRuntimeCorrespondence),
+            PathValid(OwnO0PathValidFileRuntimeCorrespondence),
+            Utf8(OwnO0Utf8FileRuntimeCorrespondence),
+        }
+
+        fn runtime_evidence(
+            mode: OwnO0OriginalFileMode,
+            candidate: &Candidate<'_>,
+            runtime: &[u8],
+            image: &[u8],
+        ) -> R<RuntimeEvidence> {
+            candidate.validate_fixed_runtime(runtime)?;
+            candidate.bind_linked_image(image)?;
+            Ok(match mode {
+                OwnO0OriginalFileMode::Raw => {
+                    RuntimeEvidence::Raw(bind_raw_file_runtime(runtime, image)?)
+                }
+                OwnO0OriginalFileMode::PathValid => {
+                    RuntimeEvidence::PathValid(bind_path_valid_file_runtime(runtime, image)?)
+                }
+                OwnO0OriginalFileMode::StandaloneUtf8 => {
+                    RuntimeEvidence::Utf8(bind_utf8_file_runtime(runtime, image)?)
+                }
+            })
+        }
+
+        fn mode(proof: &VerifiedFileBuffer, c: &Candidate<'_>) -> R<OwnO0OriginalFileMode> {
+            let config = c.config();
+            match (config.utf8, config.bulk, config.path_valid) {
+                (false, false, false) => Ok(OwnO0OriginalFileMode::Raw),
+                (false, false, true) => Ok(OwnO0OriginalFileMode::PathValid),
+                (true, false, false) if single_utf8_file_graph(proof) => {
+                    Ok(OwnO0OriginalFileMode::StandaloneUtf8)
+                }
+                _ => Err(err("unsupported original File all-policy runtime mode")),
+            }
+        }
+
+        struct Prepared {
+            histories: Vec<History>,
+            basenames: Vec<Option<Vec<u8>>>,
+            threshold_path: Vec<u8>,
+            has_path: bool,
+            has_read: bool,
+        }
+
+        impl Prepared {
+            fn original(proof: &VerifiedFileBuffer) -> R<Self> {
+                // Same independent proof/reference relation as legacy Build.
+                // The independent finite prefix catalog is strictly narrower
+                // than legacy Build, not a replacement for its admission.
+                let reference = rable_semantics::byte_buffer_cfg::explore_closed_file(
+                    proof.function(),
+                    200_000,
+                )
+                .map_err(|why| err(&format!("original File proof reference: {why:?}")))?;
+                proof
+                    .check_reference_observations(&reference)
+                    .map_err(|why| err(&format!("original File proof/reference: {why:?}")))?;
+                let histories = s::enumerate(proof.function())?;
+                let basenames = histories
+                    .iter()
+                    .map(|h| basename(proof, h))
+                    .collect::<R<Vec<_>>>()?;
+                // Original Validate admits at most one possible kernel pathname.
+                // Do not hide that inconclusive case by validating paths serially.
+                let rows = proof.observed_normal_observations();
+                let paths: BTreeSet<_> = rows
+                    .iter()
+                    .filter_map(|row| row.open.as_ref())
+                    .filter(|open| {
+                        matches!(
+                            open.outcome,
+                            ProofFileOpenOutcome::Opened | ProofFileOpenOutcome::Error(1)
+                        )
+                    })
+                    .map(|open| open.path.as_slice())
+                    .collect();
+                if paths.len() > 1 {
+                    return Err(err(
+                        "multiple original File host pathnames: deterministic validation inconclusive",
+                    ));
+                }
+                Ok(Self {
+                    histories,
+                    basenames,
+                    threshold_path: paths.first().copied().unwrap_or(&[]).to_vec(),
+                    has_path: !paths.is_empty(),
+                    has_read: rows.iter().any(|r| r.read.is_some()),
+                })
+            }
+        }
+
+        fn choices(h: &History) -> Vec<Option<FileOpenPolicy>> {
+            match h.replies.open {
+                None => vec![None],
+                Some(OpenChoice::Opened) => vec![Some(FileOpenPolicy::Opened)],
+                Some(OpenChoice::Denied) => OpenFailure::ALL
+                    .into_iter()
+                    .map(|stage| Some(FileOpenPolicy::Deny(stage)))
+                    .collect(),
+            }
+        }
+
+        fn replies(
+            h: &History,
+            basename: Option<Vec<u8>>,
+            open: Option<FileOpenPolicy>,
+        ) -> m::SourceReplies {
+            m::SourceReplies {
+                allocations: h
+                    .replies
+                    .allocations
+                    .iter()
+                    .map(|r| match r {
+                        AllocationChoice::Available => ResourceFixtureAllocation::Available,
+                        AllocationChoice::Denied => ResourceFixtureAllocation::Denied,
+                    })
+                    .collect(),
+                basename,
+                open,
+                read: h.replies.read.map(|r| match r {
+                    ReadChoice::Data(b) => FileReadPolicy::Data(b),
+                    ReadChoice::Eof => FileReadPolicy::Eof,
+                    ReadChoice::Error => FileReadPolicy::Error,
+                }),
+                close: h.replies.close.map(|r| match r {
+                    CloseChoice::Closed => FileClosePolicy::Closed,
+                    CloseChoice::Error => FileClosePolicy::Error,
+                }),
+            }
+        }
+
+        #[derive(Debug, Eq, PartialEq)]
+        struct Decoded {
+            index: usize,
+            open: Option<FileOpenPolicy>,
+            actual: m::Observation,
+        }
+
+        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        struct Threshold {
+            limit: u64,
+            open: FileOpenPolicy,
+            read: Option<FileReadPolicy>,
+            close: FileClosePolicy,
+        }
+
+        // Copy the original deterministic Validate policy inventory, not the
+        // small fixed threshold smoke catalog. Limit1MiB is an abstract mmap
+        // allowance only. The actual source trace still requires cap<=64.
+        fn thresholds(p: &Prepared) -> Vec<Threshold> {
+            let mut rows = vec![];
+            for limit in [0, 1_048_576] {
+                let base = Threshold {
+                    limit,
+                    open: FileOpenPolicy::Opened,
+                    read: None,
+                    close: FileClosePolicy::Closed,
+                };
+                if !p.has_path {
+                    rows.push(base);
+                    continue;
+                }
+                for stage in OpenFailure::ALL {
+                    rows.push(Threshold {
+                        open: FileOpenPolicy::Deny(stage),
+                        ..base
+                    });
+                }
+                if p.has_read {
+                    for read in (0..=u8::MAX)
+                        .map(FileReadPolicy::Data)
+                        .chain([FileReadPolicy::Eof, FileReadPolicy::Error])
+                    {
+                        for close in [FileClosePolicy::Closed, FileClosePolicy::Error] {
+                            rows.push(Threshold {
+                                read: Some(read),
+                                close,
+                                ..base
+                            });
+                        }
+                    }
+                } else {
+                    for close in [FileClosePolicy::Closed, FileClosePolicy::Error] {
+                        rows.push(Threshold { close, ..base });
+                    }
+                }
+            }
+            rows
+        }
+
+        fn threshold_source(h: &History, d: &Decoded, t: Threshold) -> bool {
+            if !matches!(h.completion, Completion::Returned(_)) {
+                return false;
+            }
+            // Independently derive consumed policies from source effects;
+            // original threshold Validate permits unused later responses.
+            if h.events.iter().any(|e| match e.effect {
+                Effect::Allocation {
+                    requested,
+                    response,
+                } => (requested <= t.limit) != (response == AllocationChoice::Available),
+                _ => false,
+            }) {
+                return false;
+            }
+            let r = replies(h, None, d.open);
+            r.open.is_none_or(|o| o == t.open)
+                && r.read.is_none_or(|r| Some(r) == t.read)
+                && r.close.is_none_or(|c| c == t.close)
+        }
+
+        #[derive(Debug, Eq, PartialEq)]
+        struct ThresholdEvidence {
+            policy: Threshold,
+            source_index: usize,
+            decoded: ElfFileObservation,
+        }
+
+        fn compare_threshold(d: &Decoded, a: &ElfFileObservation) -> R<()> {
+            let m::Completion::Returned { elf, file } = &d.actual.completion else {
+                return Err(err("deterministic File policy projected to pending prefix"));
+            };
+            // Source-complete row was already independently compared at every
+            // packet. Compare this second observer to its exact returned full
+            // word, open/read/close and physical descriptor sequence.
+            if (elf.exit_arg, elf.exit) != (a.elf.exit_arg, a.elf.exit)
+                || file.open != a.open
+                || file.read != a.read
+                || file.close != a.close
+                || file.events != a.descriptors
+                || file.live != [false; 3]
+            {
+                return Err(err(
+                    "original deterministic File threshold observation differs",
+                ));
+            }
+            Ok(())
+        }
+
+        #[derive(Debug, Eq, PartialEq)]
+        struct Evidence {
+            rows: Vec<Decoded>,
+            thresholds: Vec<ThresholdEvidence>,
+            report: OwnO0OriginalFileAdmissionReport,
+        }
+
+        fn replay_evidence(
+            proof: &VerifiedFileBuffer,
+            c: &Candidate<'_>,
+            p: &Prepared,
+            image: &[u8],
+            selected: OwnO0OriginalFileMode,
+            check_held: impl Fn() -> R<()>,
+        ) -> R<Evidence> {
+            let owners = owner_locals(proof);
+            let mut rows = vec![];
+            let mut complete = 0;
+            let mut denied = 0;
+            for (index, h) in p.histories.iter().enumerate() {
+                if matches!(h.completion, Completion::Returned(_)) {
+                    complete += 1;
+                }
+                for open in choices(h) {
+                    check_held()?;
+                    let actual = m::model_implicit_file_owner_source(
+                        image,
+                        FUEL,
+                        plan(c.emission(), h)?,
+                        replies(h, p.basenames[index].clone(), open),
+                    )?;
+                    compare_history(c.emission(), h, &actual, &owners, open)?;
+                    compare_calls(proof, c.emission(), h, &actual)?;
+                    if matches!(open, Some(FileOpenPolicy::Deny(_))) {
+                        denied += 1;
+                    }
+                    rows.push(Decoded {
+                        index,
+                        open,
+                        actual,
+                    });
+                    check_held()?;
+                }
+            }
+            if complete != proof.normal_paths() {
+                return Err(err("original File complete history count differs"));
+            }
+            let mut checked_thresholds = vec![];
+            for t in thresholds(p) {
+                let mut expected = rows
+                    .iter()
+                    .filter(|d| threshold_source(&p.histories[d.index], d, t));
+                let d = expected
+                    .next()
+                    .ok_or_else(|| err("deterministic File threshold source absent"))?;
+                if expected.next().is_some() {
+                    return Err(err("deterministic File threshold source is ambiguous"));
+                }
+                check_held()?;
+                let decoded = model_linux_file_elf(
+                    image,
+                    FUEL,
+                    FilePolicy {
+                        path: &p.threshold_path,
+                        open: t.open,
+                        read: t.read,
+                        close: t.close,
+                        allow_mmap_at_most: t.limit,
+                    },
+                )?;
+                compare_threshold(d, &decoded)?;
+                checked_thresholds.push(ThresholdEvidence {
+                    policy: t,
+                    source_index: d.index,
+                    decoded,
+                });
+                check_held()?;
+            }
+            Ok(Evidence {
+                report: OwnO0OriginalFileAdmissionReport {
+                    mode: selected,
+                    complete_source_histories: complete,
+                    missing_source_histories: p.histories.len() - complete,
+                    decoded_histories: rows.len(),
+                    denied_stage_rows: denied,
+                    deterministic_threshold_rows: checked_thresholds.len(),
+                },
+                rows,
+                thresholds: checked_thresholds,
+            })
+        }
+
+        /// Opaque exact bounded all-policy data. This does not authorize file
+        /// publication (including selected data), Run, Validate or Build.
+        /// No native process or caller path is supplied. Not a theorem about
+        /// the broader legacy FileBuffer profile or unbounded allocation.
+        pub struct OwnO0OriginalFileAdmissionData<'proof> {
+            proof: &'proof VerifiedFileBuffer,
+            candidate: Candidate<'proof>,
+            mode: OwnO0OriginalFileMode,
+            runtime: Box<[u8]>,
+            runtime_seal: Box<[u8]>,
+            image: Box<[u8]>,
+            readback: Box<[u8]>,
+            correspondence: RuntimeEvidence,
+            evidence: Evidence,
+        }
+        impl OwnO0OriginalFileAdmissionData<'_> {
+            /// Freshly rederive all original source/threshold policies and
+            /// independently decode the same retained bytes, not a relink.
+            pub fn replay(
+                &self,
+                proof: &VerifiedFileBuffer,
+            ) -> Result<OwnO0OriginalFileAdmissionReport, OwnO0Error> {
+                let check = || -> R<OwnO0OriginalFileAdmissionReport> {
+                    if !std::ptr::eq(self.proof, proof)
+                        || self.runtime != self.runtime_seal
+                        || self.image != self.readback
+                        || self.image.is_empty()
+                        || mode(proof, &self.candidate)? != self.mode
+                    {
+                        return Err(err("detached original File admission data"));
+                    }
+                    self.candidate.check(proof)?;
+                    let prepared = Prepared::original(proof)?;
+                    let bind =
+                        || runtime_evidence(self.mode, &self.candidate, &self.runtime, &self.image);
+                    if bind()? != self.correspondence {
+                        return Err(err("original File admission runtime/caller seal differs"));
+                    }
+                    let actual = replay_evidence(
+                        proof,
+                        &self.candidate,
+                        &prepared,
+                        &self.image,
+                        self.mode,
+                        || Ok(()),
+                    )?;
+                    if actual != self.evidence || bind()? != self.correspondence {
+                        return Err(err("original File admission all-policy evidence differs"));
+                    }
+                    Ok(actual.report)
+                };
+                check().map_err(OwnO0Error::BindingRejected)
+            }
+        }
+
+        /// Prepare data only for exact original source proof and supported
+        /// raw000/path001/standalone UTF8 mode100. Full bounded policy proof
+        /// and mode selection precede linking; no fallback or publication.
+        pub fn capture_own_original_file_admission_data(
+            proof: &VerifiedFileBuffer,
+        ) -> Result<OwnO0OriginalFileAdmissionData<'_>, OwnO0Error> {
+            let prepared = Prepared::original(proof).map_err(OwnO0Error::RouteRejected)?;
+            let candidate = Candidate::build(proof).map_err(OwnO0Error::RouteRejected)?;
+            let selected = mode(proof, &candidate).map_err(OwnO0Error::RouteRejected)?;
+            let config = candidate.config();
+            let runtime = crate::buffer_link::compile_buffer_runtime_config(
+                config.utf8,
+                config.bulk,
+                true,
+                config.path_valid,
+            )
+            .map_err(OwnO0Error::ModelRejected)?;
+            let held = Retained::link(&candidate, &runtime).map_err(OwnO0Error::ModelRejected)?;
+            let check = || -> R<_> {
+                held.check()?;
+                let correspondence = runtime_evidence(selected, &candidate, &runtime, &held.bytes)?;
+                let evidence =
+                    replay_evidence(proof, &candidate, &prepared, &held.bytes, selected, || {
+                        held.check()
+                    })?;
+                if runtime_evidence(selected, &candidate, &runtime, &held.bytes)? != correspondence
+                {
+                    return Err(err("original File all-policy runtime changed"));
+                }
+                candidate.check(proof)?;
+                held.check()?;
+                Ok((correspondence, evidence))
+            };
+            let (correspondence, evidence) = check().map_err(OwnO0Error::BindingRejected)?;
+            let ClosedReadback {
+                bytes: image,
+                readback,
+            } = held
+                .readback_and_close()
+                .map_err(OwnO0Error::BindingRejected)?;
+            let runtime = runtime.into_boxed_slice();
+            Ok(OwnO0OriginalFileAdmissionData {
+                proof,
+                candidate,
+                mode: selected,
+                runtime_seal: runtime.clone(),
+                runtime,
+                image,
+                readback,
+                correspondence,
+                evidence,
+            })
+        }
+
+        #[test]
+        fn original_file_return_threshold_and_detached_admission_data_no_launch() {
+            let proof = Case::Base.proof().unwrap();
+            let mut data = capture_own_original_file_admission_data(&proof).unwrap();
+            let summary = data.replay(&proof).unwrap();
+            assert_eq!(summary.complete_source_histories, proof.normal_paths());
+            assert_eq!(summary.mode, OwnO0OriginalFileMode::PathValid);
+            assert!(summary.denied_stage_rows > 1);
+            assert_eq!(
+                summary.deterministic_threshold_rows,
+                2 * (OpenFailure::ALL.len() + 516)
+            );
+            assert!(data.replay(&proof.clone()).is_err());
+            // Alter the observed result without altering the source proof or
+            // held image: fresh exact replay must reject even if count agrees.
+            let row = &mut data.evidence.thresholds[0];
+            row.decoded.elf.exit_arg ^= 1 << 32;
+            assert!(data.replay(&proof).is_err());
+            data.evidence.thresholds[0].decoded.elf.exit_arg ^= 1 << 32;
+            data.evidence.thresholds[0].policy.limit = 17;
+            assert!(data.replay(&proof).is_err());
+            data.evidence.thresholds[0].policy.limit = 0;
+            let index = data
+                .evidence
+                .rows
+                .iter()
+                .position(|r| matches!(r.actual.completion, m::Completion::Returned { .. }))
+                .unwrap();
+            let m::Completion::Returned { elf, .. } =
+                &mut data.evidence.rows[index].actual.completion
+            else {
+                unreachable!()
+            };
+            elf.instructions += 1;
+            assert!(data.replay(&proof).is_err());
+            let m::Completion::Returned { elf, .. } =
+                &mut data.evidence.rows[index].actual.completion
+            else {
+                unreachable!()
+            };
+            elf.instructions -= 1;
+            data.image[0] ^= 1;
+            data.readback[0] ^= 1;
+            assert!(data.replay(&proof).is_err());
+            data.image[0] ^= 1;
+            data.readback[0] ^= 1;
+            assert_eq!(data.replay(&proof).unwrap(), summary);
+        }
+    }
+
+    #[cfg(feature = "own-o0-original-file-build-admission")]
+    pub use build_admission::{
+        OwnO0OriginalFileAdmissionData, OwnO0OriginalFileAdmissionReport, OwnO0OriginalFileMode,
+        capture_own_original_file_admission_data,
+    };
     struct CheckedFile<'proof> {
         report: OwnO0FileBufferModelReport<'proof>,
         runtime: Vec<u8>,

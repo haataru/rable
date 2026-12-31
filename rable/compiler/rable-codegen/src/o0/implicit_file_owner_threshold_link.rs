@@ -258,3 +258,9 @@ pub use full_effects::{
     validate_experimental_own_raw_file_buffer_runtime,
     validate_experimental_own_utf8_file_buffer_runtime,
 };
+
+#[cfg(feature = "own-o0-original-file-build-admission")]
+pub use full_effects::{
+    OwnO0OriginalFileAdmissionData, OwnO0OriginalFileAdmissionReport, OwnO0OriginalFileMode,
+    capture_own_original_file_admission_data,
+};

@@ -40,6 +40,9 @@ own-o0-original-byte-build = ["own-o0-original-byte-nonexec-publication"]
 # Original FileBuffer (selected exact finite policy) data-only output.
 own-o0-original-file-nonexec-publication = ["own-o0-file-buffer-model", "own-o0-original-byte-nonexec-publication"]
 
+# Bounded original FileBuffer all-policy admission evidence only.
+own-o0-original-file-build-admission = ["own-o0-file-buffer-model"]
+
 [dependencies]
 rable-mir = { path = "../rable-mir" }
 rable-syntax = { path = "../rable-syntax", optional = true }

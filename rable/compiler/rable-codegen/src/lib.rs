@@ -2259,3 +2259,13 @@ mod ghost_value_equality_tests {
         );
     }
 }
+
+#[cfg(all(
+    feature = "own-o0-original-file-build-admission",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::implicit_file_owner_threshold_link::{
+    OwnO0OriginalFileAdmissionData, OwnO0OriginalFileAdmissionReport, OwnO0OriginalFileMode,
+    capture_own_original_file_admission_data,
+};

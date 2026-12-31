@@ -1224,3 +1224,54 @@ mod selected_data {
         ));
     }
 }
+
+#[cfg(feature = "own-o0-original-file-build-admission")]
+mod all_policy_admission {
+    use super::*;
+    use rable_codegen::{OwnO0OriginalFileMode, capture_own_original_file_admission_data};
+
+    #[test]
+    fn original_file_three_modes_all_policies_same_held_data_no_launch() {
+        for (text, mode) in [
+            (raw_text(b"r1", 4), OwnO0OriginalFileMode::Raw),
+            (text(b"p1", 4), OwnO0OriginalFileMode::PathValid),
+            (
+                standalone_utf8_text(b"u1", 4),
+                OwnO0OriginalFileMode::StandaloneUtf8,
+            ),
+        ] {
+            let proof = proof_source(&text);
+            let held = capture_own_original_file_admission_data(&proof).unwrap();
+            let report = held.replay(&proof).unwrap();
+            assert_eq!(report.mode, mode);
+            assert_eq!(report.complete_source_histories, proof.normal_paths());
+            assert!(report.missing_source_histories > 0);
+            assert!(report.denied_stage_rows > 1);
+            assert!(
+                report.decoded_histories
+                    > report.complete_source_histories + report.missing_source_histories
+            );
+            assert_eq!(
+                report.deterministic_threshold_rows,
+                2 * (OpenFailure::ALL.len() + 516)
+            );
+            assert!(held.replay(&proof.clone()).is_err());
+            eprintln!("original File {report:?}");
+        }
+    }
+
+    #[test]
+    fn original_file_admission_refuses_outside_existing_limits_and_mode_no_launch() {
+        for source in [
+            raw_text(b"x", 65),
+            raw_text(b"../x", 4),
+            standalone_utf8_text(b"x", 4).replace(
+                "let opened: Result<File,u8>",
+                "let valid_path: bool = file_path_valid(&name); let not_valid: bool = valid_path == false; if not_valid { vec_drop(name); return 6; } let opened: Result<File,u8>",
+            ),
+        ] {
+            let proof = proof_source(&source);
+            assert!(matches!(capture_own_original_file_admission_data(&proof), Err(OwnO0Error::RouteRejected(_))));
+        }
+    }
+}
