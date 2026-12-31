@@ -939,7 +939,10 @@ fn kind(k: WordKind) -> O0WordKind {
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum CopyBoundary {
     LocalsOnly,
-    #[cfg(all(test, feature = "own-o0-nominal-mixed-byvalue-private"))]
+    #[cfg(any(
+        all(test, feature = "own-o0-nominal-mixed-byvalue-private"),
+        feature = "own-o0-nominal-mixed-byvalue-model"
+    ))]
     MixedByValue,
 }
 struct Candidate<'p> {
@@ -978,7 +981,10 @@ impl<'p> Candidate<'p> {
         if copy_boundary != CopyBoundary::LocalsOnly && mode != PacketMode::Narrow {
             return Err(err("mixed by-value boundary requires original Stack13"));
         }
-        #[cfg(all(test, feature = "own-o0-nominal-mixed-byvalue-private"))]
+        #[cfg(any(
+            all(test, feature = "own-o0-nominal-mixed-byvalue-private"),
+            feature = "own-o0-nominal-mixed-byvalue-model"
+        ))]
         if copy_boundary == CopyBoundary::MixedByValue && local_mode != LocalMode::CopyLocals {
             return Err(err(
                 "mixed by-value boundary requires exact Copy-local shape",
@@ -1134,7 +1140,10 @@ fn check_copy_local_source(
     copy_boundary: CopyBoundary,
 ) -> Result<(), String> {
     catalog.check(proof)?;
-    #[cfg(all(test, feature = "own-o0-nominal-mixed-byvalue-private"))]
+    #[cfg(any(
+        all(test, feature = "own-o0-nominal-mixed-byvalue-private"),
+        feature = "own-o0-nominal-mixed-byvalue-model"
+    ))]
     if copy_boundary == CopyBoundary::MixedByValue {
         mixed_byvalue::validate(catalog, proof)?;
     }
@@ -1186,10 +1195,17 @@ fn check_copy_local_source(
     Ok(())
 }
 
-#[cfg(all(test, feature = "own-o0-nominal-mixed-byvalue-private"))]
+#[cfg(any(
+    all(test, feature = "own-o0-nominal-mixed-byvalue-private"),
+    feature = "own-o0-nominal-mixed-byvalue-model"
+))]
 mod mixed_byvalue {
     include!("nominal_mixed_byvalue.rs");
 }
+#[cfg(feature = "own-o0-nominal-mixed-byvalue-model")]
+pub use mixed_byvalue::{
+    OwnO0MixedNominalByValueModel, model_experimental_own_o0_mixed_nominal_byvalue,
+};
 
 fn bits(mode: LocalMode, ty: &Ty, v: &Value) -> Result<Vec<u64>, String> {
     let shape = mode.shape(ty)?;

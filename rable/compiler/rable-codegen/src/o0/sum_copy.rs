@@ -1611,6 +1611,10 @@ pub use nominal_call_emit::{
     NominalCopyLocalAssignment, NominalCopyPacketProfile, OwnO0NominalCopyLocalModel,
     OwnO0NominalCopyLocalModelReport, model_experimental_own_o0_nominal_copy_locals,
 };
+#[cfg(feature = "own-o0-nominal-mixed-byvalue-model")]
+pub use nominal_call_emit::{
+    OwnO0MixedNominalByValueModel, model_experimental_own_o0_mixed_nominal_byvalue,
+};
 #[cfg(feature = "own-o0-nominal-build-output")]
 pub use nominal_call_emit::{OwnO0NominalBuildArtifact, prepare_experimental_own_o0_nominal_build};
 #[cfg(feature = "own-o0-nominal-call-model")]

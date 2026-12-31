@@ -1,4 +1,4 @@
-// Separate test-only mixed nominal + nonempty fixed by-value aggregate ABI.
+// Separate private/opt-in model-only mixed nominal + nonempty fixed by-value aggregate ABI.
 // First envelope: real stack packet 7..13 words, original scalar root,
 // no shared/exclusive references, dynamic indices, partial writes or widening
 // of any existing local-only nominal, register or Stack32 route.
@@ -31,10 +31,222 @@ fn signature(f: &Function) -> Result<usize, String> {
             .filter(|n| *n <= 13)
             .ok_or_else(|| err("mixed by-value original Stack13 width exceeded"))?;
     }
+    #[cfg(test)]
     if total != crate::signature_words(f)? {
         return Err(err("mixed by-value source/legacy signature width differs"));
     }
     Ok(total)
+}
+
+// The normal route deliberately admits a conservative source-only subset.
+// Verified MIR establishes types, original nominal layout and proof safety;
+// this scan adds the original ordinary native admission exclusions, even in
+// contracts, omitted checks, dead blocks and unexecuted stored functions.
+// No legacy module is needed by normal (own-only or dual) builds.
+fn source_policy(proof: &VerifiedProgram) -> Result<(), String> {
+    let program = proof.program();
+    if !(2..=64).contains(&program.functions.len()) {
+        return Err(err("mixed by-value stored graph bound"));
+    }
+    let names = program
+        .functions
+        .iter()
+        .map(|f| f.name.as_str())
+        .collect::<BTreeSet<_>>();
+    if names.len() != program.functions.len() {
+        return Err(err("mixed by-value duplicate original name"));
+    }
+    let mut budget = 100_000usize;
+    let mut layouts = BTreeMap::<&str, &Ty>::new();
+    fn register<'a>(
+        t: &'a Ty,
+        names: &BTreeSet<&str>,
+        layouts: &mut BTreeMap<&'a str, &'a Ty>,
+        budget: &mut usize,
+    ) -> Result<(), String> {
+        let shape = LocalMode::CopyLocals.shape(t)?;
+        let weight = match t {
+            Ty::Record { .. } => {
+                let layout = t
+                    .record_layout()
+                    .ok_or_else(|| err("mixed by-value original record layout"))?;
+                1 + layout.words * (layout.depth + 1) * (1 + 2 * rable_mir::MAX_RECORD_FIELDS)
+            }
+            Ty::Sum { .. } => 2 + rable_mir::MAX_SUM_WORDS,
+            _ => 1 + shape.words,
+        };
+        *budget = budget
+            .checked_sub(weight)
+            .ok_or_else(|| err("mixed by-value source layout budget"))?;
+        match t {
+            Ty::Record { name, .. } | Ty::Enum { name, .. } | Ty::Sum { name, .. } => {
+                if names.contains(name.as_str())
+                    || layouts.get(name.as_str()).is_some_and(|old| *old != t)
+                {
+                    return Err(err(
+                        "mixed by-value conflicting original nominal declaration",
+                    ));
+                }
+                if layouts.insert(name, t).is_some() {
+                    return Ok(());
+                }
+                if layouts.len() > 1024 {
+                    return Err(err("mixed by-value original nominal declaration bound"));
+                }
+                if let Ty::Record { fields, .. } = t {
+                    for (_, field) in fields {
+                        register(field, names, layouts, budget)?;
+                    }
+                }
+            }
+            Ty::Array(element, _) => register(element, names, layouts, budget)?,
+            _ => {}
+        }
+        Ok(())
+    }
+    fn inspect<'a>(
+        root: &'a Expr,
+        names: &BTreeSet<&str>,
+        layouts: &mut BTreeMap<&'a str, &'a Ty>,
+        budget: &mut usize,
+    ) -> Result<(), String> {
+        let mut todo = vec![root];
+        while let Some(e) = todo.pop() {
+            register(&e.ty, names, layouts, budget)?;
+            match &e.kind {
+                ExprKind::ValueEq(..) => {
+                    return Err(err(
+                        "owned value equality is proof-only; native admission is not implemented",
+                    ));
+                }
+                ExprKind::Binary(_, a, b)
+                    if is_copy_aggregate(&a.ty) || is_copy_aggregate(&b.ty) =>
+                {
+                    return Err(err("native whole-record operators are not supported"));
+                }
+                ExprKind::Binary(op, a, b) => {
+                    let nominal = |t: &Ty| matches!(t, Ty::Enum { .. } | Ty::Sum { .. });
+                    if (nominal(&a.ty) || nominal(&b.ty))
+                        && (a.ty != b.ty
+                            || e.ty != Ty::Bool
+                            || !matches!(op, BinOp::Eq | BinOp::Ne))
+                    {
+                        return Err(err("mixed by-value invalid original nominal operator"));
+                    }
+                    todo.extend([a.as_ref(), b.as_ref()]);
+                }
+                ExprKind::Index(base, index) => {
+                    if !matches!(&base.ty, Ty::Array(t,_) if t.as_ref()==&e.ty)
+                        || !matches!(index.ty, Ty::I64 | Ty::U64)
+                    {
+                        return Err(err("mixed by-value original index shape"));
+                    }
+                    todo.extend([base.as_ref(), index.as_ref()]);
+                }
+                ExprKind::Int(_)
+                | ExprKind::Bool(_)
+                | ExprKind::Local(_)
+                | ExprKind::Old(_)
+                | ExprKind::Result
+                | ExprKind::EnumVariant(_) => {}
+                ExprKind::Unary(_, x)
+                | ExprKind::Cast(x)
+                | ExprKind::Len(x)
+                | ExprKind::Field(x, _)
+                | ExprKind::SumTag(x)
+                | ExprKind::SumField { base: x, .. } => todo.push(x),
+                ExprKind::Record(values)
+                | ExprKind::Array(values)
+                | ExprKind::SumVariant { fields: values, .. } => todo.extend(values.iter()),
+                ExprKind::Fits { ty, value } => {
+                    register(ty, names, layouts, budget)?;
+                    todo.push(value);
+                }
+                ExprKind::Unit
+                | ExprKind::Borrow { .. }
+                | ExprKind::BorrowSlice { .. }
+                | ExprKind::BorrowSharedSubslice { .. }
+                | ExprKind::BorrowExclusiveSubslice { .. }
+                | ExprKind::Deref(..)
+                | ExprKind::SliceIndex { .. }
+                | ExprKind::Quantifier { .. } => {
+                    return Err(err(
+                        "mixed by-value unsupported reference/specification shape",
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+    for f in &program.functions {
+        if !f.verified || !f.total || f.locals.len() > 256 || f.blocks.len() > 256 {
+            return Err(err("mixed by-value original verified total source extent"));
+        }
+        for e in f.requires.iter().chain(&f.ensures) {
+            inspect(e, &names, &mut layouts, &mut budget)?;
+        }
+        for block in &f.blocks {
+            if block.statements.len() > 4096 {
+                return Err(err("mixed by-value source block extent"));
+            }
+            for e in block.invariants.iter().chain(&block.decreases) {
+                inspect(e, &names, &mut layouts, &mut budget)?;
+            }
+            for stmt in &block.statements {
+                match stmt {
+                    Statement::Call { dest, args, .. } => {
+                        if f.params.contains(dest) {
+                            return Err(err("mixed by-value assignment to native formal"));
+                        }
+                        for e in args {
+                            inspect(e, &names, &mut layouts, &mut budget)?;
+                        }
+                    }
+                    Statement::Assign {
+                        place: Place::Local(dest),
+                        value,
+                    } => {
+                        if f.params.contains(dest) {
+                            return Err(err("mixed by-value assignment to native formal"));
+                        }
+                        inspect(value, &names, &mut layouts, &mut budget)?;
+                    }
+                    Statement::Assign { .. } => {
+                        return Err(err("mixed by-value partial or reference write excluded"));
+                    }
+                    Statement::Check {
+                        kind, predicate, ..
+                    } => {
+                        if predicate.ty != Ty::Bool
+                            || (*kind == rable_mir::CheckKind::Shift
+                                && !matches!(&predicate.kind,ExprKind::Binary(BinOp::Lt,count,width) if count.ty==Ty::U64 && width.ty==Ty::U64 && matches!(width.kind,ExprKind::Int(8|16|32|64))))
+                        {
+                            return Err(err("mixed by-value original check shape"));
+                        }
+                        inspect(predicate, &names, &mut layouts, &mut budget)?;
+                    }
+                }
+            }
+            match &block.terminator {
+                Terminator::Branch { condition, .. } => {
+                    inspect(condition, &names, &mut layouts, &mut budget)?
+                }
+                Terminator::Return(e) => inspect(e, &names, &mut layouts, &mut budget)?,
+                Terminator::Goto(..) | Terminator::Unreachable => {}
+            }
+        }
+    }
+    for f in &program.functions {
+        for t in f
+            .locals
+            .iter()
+            .map(|l| &l.ty)
+            .chain(std::iter::once(&f.ret))
+        {
+            register(t, &names, &mut layouts, &mut budget)?;
+        }
+    }
+    Ok(())
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct Selected {
@@ -42,9 +254,9 @@ struct Selected {
     live: Vec<(usize, usize, usize, usize, usize)>,
 }
 fn select(proof: &VerifiedProgram) -> Result<Selected, String> {
-    // Test-only original admission cross-check: this profile must not claim
-    // original native coverage for a verified but native-rejected contract
-    // (notably whole-record ValueEq). No legacy code generation here.
+    source_policy(proof)?;
+    // Independent legacy cross-check is test evidence, never runtime routing.
+    #[cfg(test)]
     crate::graph(proof.program())?;
     let widths = proof
         .program()
@@ -158,7 +370,13 @@ struct Mixed<'p> {
     seal: Vec<u8>,
 }
 impl<'p> Mixed<'p> {
+    #[cfg(all(test, feature = "own-o0-nominal-mixed-byvalue-private"))]
     fn capture(proof: &'p VerifiedProgram) -> Result<Self, String> {
+        Self::capture_observed(proof).map(|(held, _)| held)
+    }
+    fn capture_observed(
+        proof: &'p VerifiedProgram,
+    ) -> Result<(Self, rable_semantics::OrdinaryStackCopyObservation), String> {
         let selection = select(proof)?;
         let candidate = Candidate::new_modes_with_boundary(
             proof,
@@ -172,8 +390,8 @@ impl<'p> Mixed<'p> {
             selection,
             seal,
         };
-        c.observe(proof)?;
-        Ok(c)
+        let observed = c.observe(proof)?;
+        Ok((c, observed))
     }
     fn observe(
         &self,
@@ -189,6 +407,92 @@ impl<'p> Mixed<'p> {
         compare(&self.seal, &plan, full, &expected, &traffic)
     }
 }
+
+#[cfg(feature = "own-o0-nominal-mixed-byvalue-model")]
+use crate::o0::{OwnO0NominalCallModelReport, experimental::OwnO0Error};
+
+#[cfg(feature = "own-o0-nominal-mixed-byvalue-model")]
+fn summary(
+    c: &Mixed<'_>,
+    observed: &rable_semantics::OrdinaryStackCopyObservation,
+) -> OwnO0NominalCallModelReport {
+    let source = c.candidate.catalog.source_model();
+    OwnO0NominalCallModelReport {
+        result: source.source_result().clone(),
+        calls: source.calls().to_vec(),
+        machine_events: observed.ordinary.events.len(),
+        stack_word_events: observed.stack_words.len(),
+        hidden_store_events: observed
+            .ordinary
+            .events
+            .iter()
+            .filter(|e| matches!(e, Actual::HiddenStore { .. }))
+            .count(),
+    }
+}
+
+/// Model-only mixed original nominal and fixed Copy by-value call, 7-13
+/// ABI words including a hidden aggregate return pointer. The original
+/// proof and independently checked machine image remain private.
+/// No output, executable or generic publication authority.
+///
+/// ```compile_fail
+/// use rable_codegen::{OwnO0MixedNominalByValueModel, OwnO0Route, publish_experimental_own_o0};
+/// fn cannot_publish(model: &OwnO0MixedNominalByValueModel<'_>, proof: &rable_logic::VerifiedProgram) {
+///     let _ = publish_experimental_own_o0(model, proof, OwnO0Route::NominalSumCopy, std::path::Path::new(""));
+/// }
+/// ```
+#[cfg(feature = "own-o0-nominal-mixed-byvalue-model")]
+pub struct OwnO0MixedNominalByValueModel<'p> {
+    held: Mixed<'p>,
+    observed: rable_semantics::OrdinaryStackCopyObservation,
+    report: OwnO0NominalCallModelReport,
+}
+#[cfg(feature = "own-o0-nominal-mixed-byvalue-model")]
+impl std::fmt::Debug for OwnO0MixedNominalByValueModel<'_> {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.debug_struct("OwnO0MixedNominalByValueModel")
+            .field("report", self.report())
+            .finish_non_exhaustive()
+    }
+}
+#[cfg(feature = "own-o0-nominal-mixed-byvalue-model")]
+impl OwnO0MixedNominalByValueModel<'_> {
+    pub fn report(&self) -> &OwnO0NominalCallModelReport {
+        &self.report
+    }
+    pub fn check_binding(&self, proof: &VerifiedProgram) -> Result<(), OwnO0Error> {
+        let fresh = self
+            .held
+            .observe(proof)
+            .map_err(OwnO0Error::BindingRejected)?;
+        if fresh != self.observed || summary(&self.held, &fresh) != self.report {
+            return Err(OwnO0Error::BindingRejected(err(
+                "mixed by-value retained original observation/report differs",
+            )));
+        }
+        Ok(())
+    }
+}
+#[cfg(feature = "own-o0-nominal-mixed-byvalue-model")]
+pub fn model_experimental_own_o0_mixed_nominal_byvalue(
+    proof: &VerifiedProgram,
+) -> Result<OwnO0MixedNominalByValueModel<'_>, OwnO0Error> {
+    let (held, observed) = Mixed::capture_observed(proof).map_err(OwnO0Error::RouteRejected)?;
+    let report = summary(&held, &observed);
+    Ok(OwnO0MixedNominalByValueModel {
+        held,
+        observed,
+        report,
+    })
+}
+#[cfg(all(
+    test,
+    any(
+        feature = "own-o0-nominal-mixed-byvalue-private",
+        feature = "own-o0-nominal-mixed-byvalue-model"
+    )
+))]
 const RECORD: &str = r#"
 enum M { Empty, Signed(i16), Flag(bool) }
 struct Pair { x:i16, peer:i16 }
@@ -198,6 +502,7 @@ struct Pair { x:i16, peer:i16 }
  let q:Pair=mix(m,100,p);return q.x;
 }
 "#;
+#[cfg(all(test, feature = "own-o0-nominal-mixed-byvalue-private"))]
 const ARRAY: &str = r#"
 enum M { Empty, Signed(i16), Flag(bool) }
 #[verified] #[total] fn mix(v:M,p0:u64,p1:u64,p2:u64,p3:u64,p4:u64,p5:u64,p6:u64,a:[i16;2])->[i16;2] ensures{result[0]==old(a)[0] && result[1]==old(a)[1]}{return a;}
@@ -206,6 +511,7 @@ enum M { Empty, Signed(i16), Flag(bool) }
  let b:[i16;2]=mix(m,100,101,102,103,104,105,106,a);return b[0];
 }
 "#;
+#[cfg(all(test, feature = "own-o0-nominal-mixed-byvalue-private"))]
 #[test]
 fn exact_mixed_byvalue_record_and_array_caller_hidden_result_source_cpu_no_launch() {
     for (src, width, full, peer, nominal) in [
@@ -256,6 +562,7 @@ fn exact_mixed_byvalue_record_and_array_caller_hidden_result_source_cpu_no_launc
         assert!(Candidate::new_modes(&p, PacketMode::Narrow, LocalMode::CopyLocals).is_err());
     }
 }
+#[cfg(all(test, feature = "own-o0-nominal-mixed-byvalue-private"))]
 #[test]
 fn exact_mixed_byvalue_peer_stack_mutations_same_full_result_and_unsupported_shapes() {
     for (src, width) in [(RECORD, 7), (ARRAY, 13)] {
@@ -348,4 +655,88 @@ fn exact_mixed_byvalue_peer_stack_mutations_same_full_result_and_unsupported_sha
         .replace(",p0:u64,p:Pair", ",p:Pair")
         .replace("mix(m,100,p)", "mix(m,p)");
     assert!(Mixed::capture(&proof(&register)).is_err());
+}
+
+#[cfg(all(test, feature = "own-o0-nominal-mixed-byvalue-model"))]
+#[test]
+fn exact_normal_mixed_held_replay_rejects_report_seal_and_paired_peer_mutation() {
+    let p = proof(RECORD);
+    let mut model = model_experimental_own_o0_mixed_nominal_byvalue(&p).unwrap();
+    model.check_binding(&p).unwrap();
+    let old_report = model.report.clone();
+    model.report.calls[0].result.words[1] += 1;
+    assert!(matches!(
+        model.check_binding(&p),
+        Err(OwnO0Error::BindingRejected(_))
+    ));
+    model.report = old_report;
+    model.held.seal[0] ^= 1;
+    assert!(matches!(
+        model.check_binding(&p),
+        Err(OwnO0Error::BindingRejected(_))
+    ));
+    model.held.seal[0] ^= 1;
+    let c = &mut model.held.candidate;
+    let site = c
+        .catalog
+        .sites()
+        .iter()
+        .find(|s| s.wire_words == 7)
+        .unwrap();
+    let call = &c.frames[site.caller].calls[&(site.block, site.statement)];
+    let range = c
+        .ranges
+        .iter()
+        .find(|r| r.function.index() == site.caller)
+        .unwrap();
+    let f = c.catalog.frame(site.caller);
+    let at = range.start + call.opcode - 42 - 14;
+    let mut raw = c.text.bytes.clone();
+    assert_eq!(&raw[at..at + 3], &[0x48, 0x8b, 0x85]);
+    assert_eq!(
+        &raw[at + 3..at + 7],
+        &f.staging(6).unwrap().displacement().to_le_bytes()
+    );
+    raw[at + 3..at + 7].copy_from_slice(&f.staging(5).unwrap().displacement().to_le_bytes());
+    c.text = Text::new(raw, 0).unwrap();
+    c.image = image(&c.text).unwrap();
+    model.held.seal = c.image.clone();
+    assert_eq!(
+        rable_semantics::model_linux_elf(&model.held.seal, FUEL)
+            .unwrap()
+            .exit_arg,
+        (-32768i64) as u64
+    );
+    assert!(
+        c.geometry_with_boundary(&p, CopyBoundary::MixedByValue)
+            .is_ok()
+    );
+    assert!(matches!(
+        model.check_binding(&p),
+        Err(OwnO0Error::BindingRejected(_))
+    ));
+}
+
+#[cfg(all(test, feature = "own-o0-nominal-mixed-byvalue-model"))]
+#[test]
+fn exact_independent_mixed_policy_rejects_nested_value_eq_before_legacy_reference() {
+    let invalid = RECORD.replace(
+        "result.x==old(p).x && result.peer==old(p).peer",
+        "result.x==old(p).x && (true && result==old(p))",
+    );
+    let p = proof(&invalid);
+    assert!(
+        source_policy(&p)
+            .unwrap_err()
+            .contains("owned value equality is proof-only")
+    );
+    assert!(crate::graph(p.program()).is_err());
+    let dead=RECORD.replace("#[verified] #[total] fn main()", "#[verified] #[total] fn unused(a:Pair)->Pair ensures{true && result==old(a)}{return a;} #[verified] #[total] fn main()");
+    let p = proof(&dead);
+    assert!(
+        source_policy(&p)
+            .unwrap_err()
+            .contains("owned value equality is proof-only")
+    );
+    assert!(crate::graph(p.program()).is_err());
 }

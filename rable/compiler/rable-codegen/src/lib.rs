@@ -286,6 +286,12 @@ pub use o0::{
     OwnO0NominalCopyLocalModelReport, model_experimental_own_o0_nominal_copy_locals,
 };
 #[cfg(all(
+    feature = "own-o0-nominal-mixed-byvalue-model",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::{OwnO0MixedNominalByValueModel, model_experimental_own_o0_mixed_nominal_byvalue};
+#[cfg(all(
     feature = "own-o0-nominal-build-output",
     target_os = "linux",
     target_arch = "x86_64"
