@@ -86,6 +86,14 @@ fn build_help_describes_the_output_without_opening_any_input() {
     let expected = format!(
         "{expected}\nWith own-o0-typed-set-experimental: typed-set8 (original distinct Set proof, bool/u8/i16/u64 Copy keys, capacities 0/2/4/8 and bounded status/byte return; duplicate insertion is read-only; finite model-only publication, own output mode 0755 subject to umask, not legacy mode parity; no native readiness, execution or fallback).\nOriginal heap-set profile: rable build FILE.rb --backend own-o0 --profile heap-set -o OUTPUT (same distinct Set proof and model-only report, exact mode 0500; no --o0-route, no fallback).\n"
     );
+    #[cfg(all(
+        feature = "own-o0-original-byte-build-experimental",
+        target_os = "linux",
+        target_arch = "x86_64"
+    ))]
+    let expected = format!(
+        "{expected}\nWith own-o0-original-byte-build-experimental: original-byte-buffer (original closed allocation/stdio proof; finite model-only Build, allocation extent 64 bytes, up to 4 allocation choices, 256 source steps and 1024 histories; -o OUTPUT or default leaf in an existing canonical caller-owned private 0700 directory, exact mode 0500; no full legacy parity, native readiness, generated execution or fallback).\n"
+    );
     // A native-disabled CLI advertises that boundary explicitly. Keep the
     // exact help bytes in both feature configurations, rather than dropping
     // the notice or allowing arbitrary extra text.

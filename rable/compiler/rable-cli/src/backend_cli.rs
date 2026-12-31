@@ -25,6 +25,7 @@ pub(super) enum OwnRoute {
     TypedMap8,
     TypedText,
     TypedSet8,
+    OriginalByteBuffer,
 }
 
 impl OwnRoute {
@@ -44,6 +45,7 @@ impl OwnRoute {
             Some("typed-map8") => Ok(Self::TypedMap8),
             Some("typed-text") => Ok(Self::TypedText),
             Some("typed-set8") => Ok(Self::TypedSet8),
+            Some("original-byte-buffer") => Ok(Self::OriginalByteBuffer),
             _ => Err(
                 "unknown --o0-route; select an explicitly supported ordinary own O0 route".into(),
             ),
@@ -66,6 +68,7 @@ impl OwnRoute {
             Self::TypedMap8 => "typed-map8",
             Self::TypedText => "typed-text",
             Self::TypedSet8 => "typed-set8",
+            Self::OriginalByteBuffer => "original-byte-buffer",
         }
     }
 
@@ -105,6 +108,9 @@ impl OwnRoute {
             Self::TypedSet8 => return Err(
                 "own O0 typed-set8 requires its original distinct Set proof; no backend fallback"
                     .into(),
+            ),
+            Self::OriginalByteBuffer => return Err(
+                "own O0 original-byte-buffer requires its original closed effect proof; no backend fallback".into(),
             ),
         })
     }
@@ -171,6 +177,15 @@ impl Backend {
             ))
         {
             return Err("own O0 route typed-set8 unavailable: use a Linux x86-64 CLI with the own-o0-typed-set-experimental feature".into());
+        }
+        if matches!(self, Self::Own(OwnRoute::OriginalByteBuffer))
+            && !cfg!(all(
+                feature = "own-o0-original-byte-build-experimental",
+                target_os = "linux",
+                target_arch = "x86_64"
+            ))
+        {
+            return Err("own O0 route original-byte-buffer unavailable: use a Linux x86-64 CLI with the own-o0-original-byte-build-experimental feature".into());
         }
         if let Self::Own(route) = self
             && !cfg!(all(
@@ -321,4 +336,13 @@ Original heap-set profile: rable build FILE.rb --backend own-o0 --profile heap-s
 ))]
 pub(super) const SCOPED_PROFILE_HELP: &str = "
 Original scoped-loan profile: rable build FILE.rb --backend own-o0 --profile scoped-loan -o OUTPUT (same homogeneous direct one/two-loan Unit-helper proof, exact model-only report and mode 0500; no --o0-route, no generated execution or fallback).
+";
+
+#[cfg(all(
+    feature = "own-o0-original-byte-build-experimental",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub(super) const ORIGINAL_BYTE_BUILD_HELP: &str = "
+With own-o0-original-byte-build-experimental: original-byte-buffer (original closed allocation/stdio proof; finite model-only Build, allocation extent 64 bytes, up to 4 allocation choices, 256 source steps and 1024 histories; -o OUTPUT or default leaf in an existing canonical caller-owned private 0700 directory, exact mode 0500; no full legacy parity, native readiness, generated execution or fallback).
 ";
