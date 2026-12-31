@@ -150,6 +150,26 @@ impl Artifact<'_, '_> {
         }
         Ok(())
     }
+    fn observe_closed(
+        &self,
+        proof: &VerifiedSequenceModule,
+        plan: &PreparedTypedMutationMachineLayout<'_>,
+        selected: TypedMutationProfile,
+        schedule: &[A],
+    ) -> Result<TypedMutationObservation> {
+        if schedule.len() > plan.max_growth_responses() {
+            return Err("mutation allocation schedule outside sealed bound".into());
+        }
+        self.check_image(proof, plan, selected)?;
+        let actual = model::model_closed_typed_mutation_elf(
+            &self.bytes,
+            FUEL,
+            &self.emitted.frame,
+            schedule,
+        );
+        self.check_image(proof, plan, selected)?;
+        actual
+    }
     fn check_replay(
         &self,
         proof: &VerifiedSequenceModule,
@@ -159,15 +179,7 @@ impl Artifact<'_, '_> {
         self.check_image(proof, plan, selected)
             .map_err(OwnO0Error::BindingRejected)?;
         let evidence = replay(plan, &self.emitted.frame, |schedule| {
-            self.check_image(proof, plan, selected)?;
-            let actual = model::model_closed_typed_mutation_elf(
-                &self.bytes,
-                FUEL,
-                &self.emitted.frame,
-                schedule,
-            );
-            self.check_image(proof, plan, selected)?;
-            actual
+            self.observe_closed(proof, plan, selected, schedule)
         })?;
         if evidence != self.report {
             return Err(OwnO0Error::BindingRejected(err(
@@ -179,6 +191,104 @@ impl Artifact<'_, '_> {
         Ok(())
     }
 }
+#[cfg(feature = "own-o0-single-typed-sequence-native-preflight")]
+impl Artifact<'_, '_> {
+    fn preflight(
+        &self,
+        proof: &VerifiedSequenceModule,
+        plan: &PreparedTypedMutationMachineLayout<'_>,
+        profile: TypedMutationProfile,
+    ) -> ModelResult<crate::o0::typed_sequence_profile_model::native_preflight::NormalData> {
+        use crate::typed_mutation_compare::{CompareFailure, compare_case};
+        if profile == TypedMutationProfile::Mixed {
+            return Err(OwnO0Error::RouteRejected(
+                "original single Mixed has no controlled native Build requirement".into(),
+            ));
+        }
+        self.check_replay(proof, plan, profile)?;
+        let k = plan.max_growth_responses();
+        let normal = vec![A::Available; k];
+        let actual = self
+            .report
+            .iter()
+            .find(|(s, _)| *s == normal)
+            .and_then(|(_, a)| a.as_ref().ok())
+            .ok_or_else(|| {
+                OwnO0Error::BindingRejected(err("native preflight normal observation absent"))
+            })?;
+        // The original one-kind Build gate requires the generic negative
+        // controls as well as comparison of all full and shorter histories.
+        // Re-run them on this exact retained data, not a new caller or image.
+        let mut called = false;
+        let excessive = vec![A::Available; k + 1];
+        let outcome = compare_case(plan, &self.emitted.frame, &excessive, |_| {
+            called = true;
+            Err("unexpected native preflight callback".into())
+        });
+        if !matches!(outcome, Err(CompareFailure::OutsideSchedule)) || called {
+            return Err(OwnO0Error::ModelRejected(err(
+                "native preflight excessive schedule not rejected before decode",
+            )));
+        }
+        if self
+            .observe_closed(proof, plan, profile, &excessive)
+            .err()
+            .as_deref()
+            != Some("mutation allocation schedule outside sealed bound")
+        {
+            return Err(OwnO0Error::ModelRejected(err(
+                "native preflight excess decoder boundary differs",
+            )));
+        }
+        let mut changed = self.emitted.frame.clone();
+        changed.tag_bound ^= 1;
+        let outcome = compare_case(plan, &changed, &normal, |_| {
+            called = true;
+            Err("unexpected changed descriptor callback".into())
+        });
+        if !matches!(outcome, Err(CompareFailure::Descriptor(_))) || called {
+            return Err(OwnO0Error::ModelRejected(err(
+                "native preflight changed descriptor not rejected before decode",
+            )));
+        }
+        let forged = |mut value: TypedMutationObservation, role: bool| -> ModelResult<()> {
+            if role {
+                value
+                    .events
+                    .first_mut()
+                    .ok_or_else(|| {
+                        OwnO0Error::BindingRejected(err(
+                            "native preflight no actual primitive observation",
+                        ))
+                    })?
+                    .site
+                    .ordinal ^= 1;
+            } else {
+                value.elf.exit_arg ^= 1;
+            }
+            if !matches!(
+                compare_case(plan, &self.emitted.frame, &normal, |_| Ok(value.clone())),
+                Err(CompareFailure::Mismatch(_))
+            ) {
+                return Err(OwnO0Error::ModelRejected(err(
+                    "native preflight fabricated observation not rejected",
+                )));
+            }
+            Ok(())
+        };
+        forged(actual.clone(), false)?;
+        forged(actual.clone(), true)?;
+        self.check_image(proof, plan, profile)
+            .map_err(OwnO0Error::BindingRejected)?;
+        crate::o0::typed_sequence_profile_model::native_preflight::normal_data(
+            k,
+            self.bytes.len(),
+            &self.report,
+            |a| (&a.elf, a.allocations_consumed, a.unused_allocations),
+        )
+    }
+}
+
 impl<'a, 'g> LinkedMutation<'a, 'g> {
     fn into_artifact(self) -> ModelResult<Artifact<'a, 'g>> {
         let plan = self.plan;
@@ -234,6 +344,8 @@ impl<'a, 'g> LinkedMutation<'a, 'g> {
         let proof = plan.verified_module();
         let profile = artifact.profile;
         let replay = || artifact.check_replay(proof, plan, profile);
+        #[cfg(feature = "own-o0-single-typed-sequence-native-preflight")]
+        let preflight = || artifact.preflight(proof, plan, profile);
         let rows = artifact.summary_rows();
         #[cfg(feature = "own-o0-single-typed-sequence-nonexec")]
         let capture=|root:&crate::o0::typed_sequence_profile_model::OwnO0SingleTypedSequenceOutputDirectory,leaf:&str|{
@@ -243,6 +355,8 @@ impl<'a, 'g> LinkedMutation<'a, 'g> {
             rows,
             crate::o0::typed_sequence_profile_model::ClosedModelAccess {
                 replay: &replay,
+                #[cfg(feature = "own-o0-single-typed-sequence-native-preflight")]
+                native_preflight: &preflight,
                 #[cfg(feature = "own-o0-single-typed-sequence-nonexec")]
                 capture: &capture,
             },
@@ -296,6 +410,36 @@ mod tests {
     fn proof(source: &str) -> VerifiedSequenceModule {
         let source = owned_sequence::lower_module(&rable_syntax::parse(source).unwrap()).unwrap();
         verify_sequence_module(&source).unwrap()
+    }
+
+    #[cfg(feature = "own-o0-single-typed-sequence-native-preflight")]
+    #[test]
+    fn original_mutation_native_preflight_preserves_negative_controls_and_paired_old_payload_no_launch()
+     {
+        use TypedMutationProfile as P;
+        for (src, profile) in [(POP, P::Pop), (REPLACE, P::Replace)] {
+            let p = proof(src);
+            let detached = proof(src);
+            with_selected_caller(&p,profile,|caller| {
+                let plan=caller.plan();
+                let mut a=LinkedMutation::new(caller)?.into_artifact().unwrap();
+                let correct=a.preflight(&p,plan,profile).unwrap();
+                assert!(a.preflight(&detached,plan,profile).is_err());
+                assert!(a.preflight(&p,plan,if profile==P::Pop {P::Replace}else{P::Pop}).is_err());
+                let original=a.report.clone();
+                let obs=a.report.iter_mut().find(|(s,_)|s==&[A::Available]).unwrap().1.as_mut().unwrap();
+                let b=obs.boundaries.iter_mut().find(|b|matches!(b.site.site,S::Exit{..})&&b.site.outcome==O::Some).unwrap();
+                b.copies.iter_mut().find(|c|c.freshly_written.iter().all(|f|*f)).unwrap().bytes[0]^=1;
+                a.report_seal=a.report.clone();
+                assert!(matches!(a.preflight(&p,plan,profile),Err(OwnO0Error::BindingRejected(e)) if e.contains("independent same-byte replay differs")));
+                a.report=original.clone(); a.report_seal=original;
+                a.bytes[0]^=1; a.readback[0]^=1;
+                assert!(a.preflight(&p,plan,profile).is_err());
+                a.bytes[0]^=1; a.readback[0]^=1;
+                assert_eq!(a.preflight(&p,plan,profile).unwrap(),correct);
+                Ok(())
+            }).unwrap();
+        }
     }
 
     #[test]

@@ -153,6 +153,23 @@ impl Artifact<'_, '_> {
     }
 }
 
+#[cfg(feature = "own-o0-single-typed-sequence-native-preflight")]
+impl Artifact<'_, '_> {
+    fn preflight(
+        &self,
+        proof: &VerifiedSequenceModule,
+        plan: &PreparedTypedMachineLayout<'_>,
+    ) -> ModelResult<crate::o0::typed_sequence_profile_model::native_preflight::NormalData> {
+        self.check_replay(proof, plan)?;
+        crate::o0::typed_sequence_profile_model::native_preflight::normal_data(
+            plan.max_growth_responses(),
+            self.bytes.len(),
+            &self.report.observations,
+            |a| (&a.elf, a.allocations_consumed, a.unused_allocations),
+        )
+    }
+}
+
 impl<'a, 'g> Linked<'a, 'g> {
     fn into_artifact(self) -> ModelResult<Artifact<'a, 'g>> {
         let plan = self.caller.plan;
@@ -212,6 +229,8 @@ impl<'a, 'g> Linked<'a, 'g> {
         let plan = artifact.caller.plan;
         let proof = plan.graph().prepared().verified_module();
         let replay = || artifact.check_replay(proof, plan);
+        #[cfg(feature = "own-o0-single-typed-sequence-native-preflight")]
+        let preflight = || artifact.preflight(proof, plan);
         #[cfg(feature = "own-o0-single-typed-sequence-nonexec")]
         let capture=|root:&crate::o0::typed_sequence_profile_model::OwnO0SingleTypedSequenceOutputDirectory,leaf:&str|{
             crate::o0::typed_sequence_profile_model::nonexec::capture(&artifact.bytes,root,leaf,&replay)
@@ -220,6 +239,8 @@ impl<'a, 'g> Linked<'a, 'g> {
             &artifact.report.rows,
             crate::o0::typed_sequence_profile_model::ClosedModelAccess {
                 replay: &replay,
+                #[cfg(feature = "own-o0-single-typed-sequence-native-preflight")]
+                native_preflight: &preflight,
                 #[cfg(feature = "own-o0-single-typed-sequence-nonexec")]
                 capture: &capture,
             },
@@ -251,6 +272,43 @@ mod tests {
     fn proof(source: &str) -> VerifiedSequenceModule {
         let source = owned_sequence::lower_module(&rable_syntax::parse(source).unwrap()).unwrap();
         verify_sequence_module(&source).unwrap()
+    }
+
+    #[cfg(feature = "own-o0-single-typed-sequence-native-preflight")]
+    #[test]
+    fn original_ordinary_native_preflight_rejects_detached_and_paired_normal_projection_no_launch()
+    {
+        let p = proof(SCALAR);
+        let detached = proof(SCALAR);
+        let layout = prepare_native_sequence_layout(&p).unwrap();
+        let graph = lower_byte_sequence_graph(&layout).unwrap();
+        let plan = prepare_typed_machine_layout(&graph).unwrap();
+        let mut artifact = Linked::new(&p, &plan).unwrap().into_artifact().unwrap();
+        let correct = artifact.preflight(&p, &plan).unwrap();
+        assert!(artifact.preflight(&detached, &plan).is_err());
+        let original = artifact.report.clone();
+        let normal = artifact
+            .report
+            .observations
+            .iter_mut()
+            .find(|(s, _)| s.len() == 2 && s.iter().all(|r| *r == A::Available))
+            .unwrap()
+            .1
+            .as_mut()
+            .unwrap();
+        normal.elf.instructions += 1;
+        artifact.report_seal = artifact.report.clone();
+        assert!(
+            matches!(artifact.preflight(&p,&plan),Err(OwnO0Error::BindingRejected(e)) if e.contains("independent same-byte replay differs"))
+        );
+        artifact.report = original.clone();
+        artifact.report_seal = original;
+        artifact.bytes[0] ^= 1;
+        artifact.readback[0] ^= 1;
+        assert!(artifact.preflight(&p, &plan).is_err());
+        artifact.bytes[0] ^= 1;
+        artifact.readback[0] ^= 1;
+        assert_eq!(artifact.preflight(&p, &plan).unwrap(), correct);
     }
 
     #[test]
