@@ -5,6 +5,7 @@
 //!   the controlled normal child and native status before 0500 hard-link;
 //! - Mixed: typed_mutation_gate::build_mixed_mutation_elf is model-only but
 //!   emits a real 0500 Build artifact. Its original policy is not changed.
+//!
 //! The private 0600 fixture below grants none of those authorities. It only
 //! checks the exact source-bound immutable data, staging and inode policy.
 //! Like the legacy producer, this is a trusted fixture directory, not a
