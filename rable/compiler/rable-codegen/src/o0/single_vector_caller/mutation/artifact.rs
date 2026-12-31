@@ -199,13 +199,36 @@ impl Artifact<'_, '_> {
         plan: &PreparedTypedMutationMachineLayout<'_>,
         profile: TypedMutationProfile,
     ) -> ModelResult<crate::o0::typed_sequence_profile_model::native_preflight::NormalData> {
-        use crate::typed_mutation_compare::{CompareFailure, compare_case};
         if profile == TypedMutationProfile::Mixed {
             return Err(OwnO0Error::RouteRejected(
                 "original single Mixed has no controlled native Build requirement".into(),
             ));
         }
         self.check_replay(proof, plan, profile)?;
+        self.original_build_negative_controls(proof, plan, profile, "native preflight")?;
+        let k = plan.max_growth_responses();
+        crate::o0::typed_sequence_profile_model::native_preflight::normal_data(
+            k,
+            self.bytes.len(),
+            &self.report,
+            |a| (&a.elf, a.allocations_consumed, a.unused_allocations),
+        )
+    }
+}
+
+#[cfg(any(
+    feature = "own-o0-single-typed-sequence-native-preflight",
+    feature = "own-o0-single-mixed-build-data"
+))]
+impl Artifact<'_, '_> {
+    fn original_build_negative_controls(
+        &self,
+        proof: &VerifiedSequenceModule,
+        plan: &PreparedTypedMutationMachineLayout<'_>,
+        profile: TypedMutationProfile,
+        gate: &str,
+    ) -> ModelResult<()> {
+        use crate::typed_mutation_compare::{CompareFailure, compare_case};
         let k = plan.max_growth_responses();
         let normal = vec![A::Available; k];
         let actual = self
@@ -214,9 +237,9 @@ impl Artifact<'_, '_> {
             .find(|(s, _)| *s == normal)
             .and_then(|(_, a)| a.as_ref().ok())
             .ok_or_else(|| {
-                OwnO0Error::BindingRejected(err("native preflight normal observation absent"))
+                OwnO0Error::BindingRejected(err(&format!("{gate} normal observation absent")))
             })?;
-        // The original one-kind Build gate requires the generic negative
+        // All three original mutation Build modes require the generic negative
         // controls as well as comparison of all full and shorter histories.
         // Re-run them on this exact retained data, not a new caller or image.
         let mut called = false;
@@ -226,9 +249,9 @@ impl Artifact<'_, '_> {
             Err("unexpected native preflight callback".into())
         });
         if !matches!(outcome, Err(CompareFailure::OutsideSchedule)) || called {
-            return Err(OwnO0Error::ModelRejected(err(
-                "native preflight excessive schedule not rejected before decode",
-            )));
+            return Err(OwnO0Error::ModelRejected(err(&format!(
+                "{gate} excessive schedule not rejected before decode"
+            ))));
         }
         if self
             .observe_closed(proof, plan, profile, &excessive)
@@ -236,9 +259,9 @@ impl Artifact<'_, '_> {
             .as_deref()
             != Some("mutation allocation schedule outside sealed bound")
         {
-            return Err(OwnO0Error::ModelRejected(err(
-                "native preflight excess decoder boundary differs",
-            )));
+            return Err(OwnO0Error::ModelRejected(err(&format!(
+                "{gate} excess decoder boundary differs"
+            ))));
         }
         let mut changed = self.emitted.frame.clone();
         changed.tag_bound ^= 1;
@@ -247,9 +270,9 @@ impl Artifact<'_, '_> {
             Err("unexpected changed descriptor callback".into())
         });
         if !matches!(outcome, Err(CompareFailure::Descriptor(_))) || called {
-            return Err(OwnO0Error::ModelRejected(err(
-                "native preflight changed descriptor not rejected before decode",
-            )));
+            return Err(OwnO0Error::ModelRejected(err(&format!(
+                "{gate} changed descriptor not rejected before decode"
+            ))));
         }
         let forged = |mut value: TypedMutationObservation, role: bool| -> ModelResult<()> {
             if role {
@@ -257,9 +280,9 @@ impl Artifact<'_, '_> {
                     .events
                     .first_mut()
                     .ok_or_else(|| {
-                        OwnO0Error::BindingRejected(err(
-                            "native preflight no actual primitive observation",
-                        ))
+                        OwnO0Error::BindingRejected(err(&format!(
+                            "{gate} no actual primitive observation"
+                        )))
                     })?
                     .site
                     .ordinal ^= 1;
@@ -270,9 +293,9 @@ impl Artifact<'_, '_> {
                 compare_case(plan, &self.emitted.frame, &normal, |_| Ok(value.clone())),
                 Err(CompareFailure::Mismatch(_))
             ) {
-                return Err(OwnO0Error::ModelRejected(err(
-                    "native preflight fabricated observation not rejected",
-                )));
+                return Err(OwnO0Error::ModelRejected(err(&format!(
+                    "{gate} fabricated observation not rejected"
+                ))));
             }
             Ok(())
         };
@@ -280,11 +303,30 @@ impl Artifact<'_, '_> {
         forged(actual.clone(), true)?;
         self.check_image(proof, plan, profile)
             .map_err(OwnO0Error::BindingRejected)?;
-        crate::o0::typed_sequence_profile_model::native_preflight::normal_data(
-            k,
-            self.bytes.len(),
+        Ok(())
+    }
+}
+
+#[cfg(feature = "own-o0-single-mixed-build-data")]
+impl Artifact<'_, '_> {
+    fn mixed_build_data(
+        &self,
+        proof: &VerifiedSequenceModule,
+        plan: &PreparedTypedMutationMachineLayout<'_>,
+        profile: TypedMutationProfile,
+    ) -> ModelResult<crate::o0::typed_sequence_profile_model::mixed_build_data::MixedData> {
+        if profile != TypedMutationProfile::Mixed {
+            return Err(OwnO0Error::RouteRejected(
+                "original single Mixed model-only Build data requires both stored operations"
+                    .into(),
+            ));
+        }
+        self.check_replay(proof, plan, profile)?;
+        self.original_build_negative_controls(proof, plan, profile, "mixed model-only Build data")?;
+        crate::o0::typed_sequence_profile_model::mixed_build_data::collect(
+            plan.max_growth_responses(),
+            &self.emitted.frame,
             &self.report,
-            |a| (&a.elf, a.allocations_consumed, a.unused_allocations),
         )
     }
 }
@@ -346,6 +388,8 @@ impl<'a, 'g> LinkedMutation<'a, 'g> {
         let replay = || artifact.check_replay(proof, plan, profile);
         #[cfg(feature = "own-o0-single-typed-sequence-native-preflight")]
         let preflight = || artifact.preflight(proof, plan, profile);
+        #[cfg(feature = "own-o0-single-mixed-build-data")]
+        let mixed_data = || artifact.mixed_build_data(proof, plan, profile);
         let rows = artifact.summary_rows();
         #[cfg(feature = "own-o0-single-typed-sequence-nonexec")]
         let capture=|root:&crate::o0::typed_sequence_profile_model::OwnO0SingleTypedSequenceOutputDirectory,leaf:&str|{
@@ -357,6 +401,12 @@ impl<'a, 'g> LinkedMutation<'a, 'g> {
                 replay: &replay,
                 #[cfg(feature = "own-o0-single-typed-sequence-native-preflight")]
                 native_preflight: &preflight,
+                #[cfg(feature = "own-o0-single-mixed-build-data")]
+                mixed_build_data: if profile == TypedMutationProfile::Mixed {
+                    Some(&mixed_data)
+                } else {
+                    None
+                },
                 #[cfg(feature = "own-o0-single-typed-sequence-nonexec")]
                 capture: &capture,
             },
@@ -440,6 +490,45 @@ mod tests {
                 Ok(())
             }).unwrap();
         }
+    }
+
+    #[cfg(feature = "own-o0-single-mixed-build-data")]
+    #[test]
+    fn original_mixed_build_data_rejects_detached_paired_payload_image_and_peer_no_launch() {
+        use TypedMutationProfile as P;
+        let p = proof(MIXED);
+        let detached = proof(MIXED);
+        let peer = proof(&MIXED.replace(
+            "vec_try_push(&mut codes,93)",
+            "vec_try_push(&mut codes,173)",
+        ));
+        with_selected_caller(&p,P::Mixed,|caller| {
+            let plan=caller.plan();
+            let mut a=LinkedMutation::new(caller)?.into_artifact().unwrap();
+            let data=a.mixed_build_data(&p,plan,P::Mixed).unwrap();
+            assert!(a.mixed_build_data(&detached,plan,P::Mixed).is_err());
+            assert!(a.mixed_build_data(&p,plan,P::Pop).is_err());
+            with_selected_caller(&peer,P::Mixed,|other| {
+                let other_plan=other.plan();
+                let same=LinkedMutation::new(other)?.into_artifact().unwrap();
+                assert_ne!(same.mixed_build_data(&peer,other_plan,P::Mixed).unwrap(),data);
+                assert!(a.mixed_build_data(&peer,other_plan,P::Mixed).is_err());
+                let image=std::mem::replace(&mut a.bytes,same.bytes);
+                let readback=std::mem::replace(&mut a.readback,same.readback);
+                assert!(a.mixed_build_data(&p,plan,P::Mixed).is_err());
+                a.bytes=image;a.readback=readback;
+                Ok(())
+            })?;
+            let original=a.report.clone();
+            let obs=a.report.iter_mut().find(|(s,_)|s==&[A::Available]).unwrap().1.as_mut().unwrap();
+            let actual=obs.boundaries.iter_mut().find(|b|matches!(b.site.site,S::Exit{..})&&b.site.outcome==O::Some).unwrap();
+            actual.copies.iter_mut().find(|c|c.freshly_written.iter().all(|f|*f)).unwrap().bytes[0]^=1;
+            a.report_seal=a.report.clone();
+            assert!(matches!(a.mixed_build_data(&p,plan,P::Mixed),Err(OwnO0Error::BindingRejected(e)) if e.contains("independent same-byte replay differs")));
+            a.report=original.clone();a.report_seal=original;
+            assert_eq!(a.mixed_build_data(&p,plan,P::Mixed).unwrap(),data);
+            Ok(())
+        }).unwrap();
     }
 
     #[test]

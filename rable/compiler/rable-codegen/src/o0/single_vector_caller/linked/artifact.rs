@@ -241,6 +241,8 @@ impl<'a, 'g> Linked<'a, 'g> {
                 replay: &replay,
                 #[cfg(feature = "own-o0-single-typed-sequence-native-preflight")]
                 native_preflight: &preflight,
+                #[cfg(feature = "own-o0-single-mixed-build-data")]
+                mixed_build_data: None,
                 #[cfg(feature = "own-o0-single-typed-sequence-nonexec")]
                 capture: &capture,
             },

@@ -425,6 +425,13 @@ pub(super) mod native_preflight;
 #[cfg(feature = "own-o0-single-typed-sequence-native-preflight")]
 pub use native_preflight::OwnO0SingleTypedSequenceNativePreflightData;
 
+#[cfg(feature = "own-o0-single-mixed-build-data")]
+pub(super) mod mixed_build_data;
+#[cfg(all(test, feature = "own-o0-single-mixed-build-data"))]
+pub(crate) use mixed_build_data::check_mixed_witness_projection;
+#[cfg(feature = "own-o0-single-mixed-build-data")]
+pub use mixed_build_data::{OwnO0SingleMixedBuildData, OwnO0SingleMixedWitnessCounts};
+
 // Private scoped operations are constructed only by the two original
 // retained-image families. No raw image or capture closure crosses the
 // existing public callback artifact boundary.
@@ -435,4 +442,6 @@ pub(super) struct ClosedModelAccess<'a> {
     pub(super) capture: &'a Capture<'a>,
     #[cfg(feature = "own-o0-single-typed-sequence-native-preflight")]
     pub(super) native_preflight: &'a dyn Fn() -> Result<native_preflight::NormalData, OwnO0Error>,
+    #[cfg(feature = "own-o0-single-mixed-build-data")]
+    pub(super) mixed_build_data: Option<&'a mixed_build_data::Replay<'a>>,
 }

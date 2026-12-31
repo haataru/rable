@@ -892,3 +892,121 @@ fn original_single_mixed_normal_summary_all_maximal_full_and_short_histories() {
         );
     }
 }
+
+#[cfg(feature = "own-o0-single-mixed-build-data")]
+#[test]
+fn original_mixed_build_data_full_and_short_nominal_owner_peer_witnesses_no_launch() {
+    use crate::{
+        OwnO0OriginalTypedSequenceRoute as R, OwnO0SingleMixedWitnessCounts as C,
+        with_experimental_own_original_single_typed_sequence_model_artifact as with_artifact,
+    };
+    for (source, counts, normal, expected) in [
+        (
+            MIXED,
+            (2, 0, 1),
+            41,
+            C {
+                pop_some: 1,
+                pop_none: 0,
+                replace_some: 1,
+                replace_none: 1,
+                old_payload_bytes: 2,
+                unchanged_peer_snapshots: 0,
+                retired_owners: 2,
+            },
+        ),
+        (
+            MIXED_NOMINAL,
+            (8, 3, 4),
+            42,
+            C {
+                pop_some: 4,
+                pop_none: 11,
+                replace_some: 12,
+                replace_none: 4,
+                old_payload_bytes: 64,
+                unchanged_peer_snapshots: 31,
+                retired_owners: 22,
+            },
+        ),
+    ] {
+        let p = proof(source);
+        with_artifact(&p, |artifact| {
+            let data = artifact.mixed_build_data(&p, R::SingleMixed)?;
+            assert_eq!(data.history_counts(), counts);
+            assert_eq!(data.modeled_normal_status(), normal);
+            assert_eq!(data.witness_counts(), expected);
+            data.check_binding(&p, R::SingleMixed)?;
+            Ok(())
+        })
+        .unwrap();
+    }
+}
+
+#[cfg(feature = "own-o0-single-mixed-build-data")]
+#[test]
+fn original_mixed_build_projection_independently_rejects_old_peer_fresh_and_chronology_no_launch() {
+    use crate::o0::single_vector_caller::mutation::with_linked;
+    use crate::o0::typed_sequence_profile_model::check_mixed_witness_projection as collect;
+    let p = proof(MIXED_NOMINAL);
+    with_linked(&p, |plan, own| {
+        let k = plan.max_growth_responses();
+        let mut rows = Vec::new();
+        for n in 0..=k {
+            for mask in 0..(1usize << n) {
+                let schedule = (0..n)
+                    .map(|i| {
+                        if mask & (1 << i) == 0 {
+                            A::Denied
+                        } else {
+                            A::Available
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                rows.push((schedule.clone(), own.observe(&schedule)));
+            }
+        }
+        // Independent projection controls on genuine retained observations;
+        // no substitution for the original source/byte/CPU comparator.
+        collect(k, own.descriptor(), &rows).unwrap();
+        for control in 0..4 {
+            let mut changed = rows.clone();
+            let actual = changed
+                .iter_mut()
+                .find(|(s, _)| s.len() == k && s.iter().all(|a| *a == A::Available))
+                .unwrap()
+                .1
+                .as_mut()
+                .unwrap();
+            let b = actual
+                .boundaries
+                .iter_mut()
+                .find(|b| matches!(b.site.site, S::Exit { .. }) && b.site.outcome == O::Some)
+                .unwrap();
+            match control {
+                0 => {
+                    b.copies
+                        .iter_mut()
+                        .find(|v| v.freshly_written.iter().all(|f| *f))
+                        .unwrap()
+                        .bytes[0] ^= 1
+                }
+                1 => b.live.iter_mut().find(|m| m.id == 2).unwrap().bytes[0] ^= 1,
+                2 => {
+                    b.copies
+                        .iter_mut()
+                        .find(|v| v.freshly_written.iter().all(|f| *f))
+                        .unwrap()
+                        .freshly_written[0] = false
+                }
+                _ => b.primitive_count -= 1,
+            }
+            assert!(
+                collect(k, own.descriptor(), &changed).is_err(),
+                "control {control}"
+            );
+        }
+        Ok(())
+    })
+    .unwrap();
+}
