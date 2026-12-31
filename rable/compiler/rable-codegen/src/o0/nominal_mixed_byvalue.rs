@@ -42,6 +42,10 @@ struct Selected {
     live: Vec<(usize, usize, usize, usize, usize)>,
 }
 fn select(proof: &VerifiedProgram) -> Result<Selected, String> {
+    // Test-only original admission cross-check: this profile must not claim
+    // original native coverage for a verified but native-rejected contract
+    // (notably whole-record ValueEq). No legacy code generation here.
+    crate::graph(proof.program())?;
     let widths = proof
         .program()
         .functions
@@ -188,7 +192,7 @@ impl<'p> Mixed<'p> {
 const RECORD: &str = r#"
 enum M { Empty, Signed(i16), Flag(bool) }
 struct Pair { x:i16, peer:i16 }
-#[verified] #[total] fn mix(v:M,p0:u64,p:Pair)->Pair ensures{result==old(p)}{return p;}
+#[verified] #[total] fn mix(v:M,p0:u64,p:Pair)->Pair ensures{result.x==old(p).x && result.peer==old(p).peer}{return p;}
 #[verified] #[total] fn main()->i16 ensures{result==-32768}{
  let m:M=M::Signed(123);let p:Pair=new Pair{x:-32768,peer:77};
  let q:Pair=mix(m,100,p);return q.x;
@@ -196,7 +200,7 @@ struct Pair { x:i16, peer:i16 }
 "#;
 const ARRAY: &str = r#"
 enum M { Empty, Signed(i16), Flag(bool) }
-#[verified] #[total] fn mix(v:M,p0:u64,p1:u64,p2:u64,p3:u64,p4:u64,p5:u64,p6:u64,a:[i16;2])->[i16;2] ensures{result==old(a)}{return a;}
+#[verified] #[total] fn mix(v:M,p0:u64,p1:u64,p2:u64,p3:u64,p4:u64,p5:u64,p6:u64,a:[i16;2])->[i16;2] ensures{result[0]==old(a)[0] && result[1]==old(a)[1]}{return a;}
 #[verified] #[total] fn main()->i16 ensures{result==-12345}{
  let m:M=M::Flag(true);let a:[i16;2]=[-12345,88];
  let b:[i16;2]=mix(m,100,101,102,103,104,105,106,a);return b[0];
@@ -316,6 +320,27 @@ fn exact_mixed_byvalue_peer_stack_mutations_same_full_result_and_unsupported_sha
     assert!(Mixed::capture(&proof(&dynamic)).is_err());
     let borrowed=ARRAY.replace("#[verified] #[total] fn main()", "#[verified] #[total] fn read(a:&[i16;2])->i16 ensures{result==old(*a)[0]}{return (*a)[0];} #[verified] #[total] fn main()").replace("return b[0];","return read(&b);");
     assert!(Mixed::capture(&proof(&borrowed)).is_err());
+    let owned_equality = RECORD.replace(
+        "ensures{result.x==old(p).x && result.peer==old(p).peer}",
+        "ensures{result==old(p)}",
+    );
+    let p = proof(&owned_equality);
+    assert!(crate::graph(p.program()).is_err());
+    assert!(
+        Mixed::capture(&p)
+            .err()
+            .unwrap()
+            .contains("owned value equality is proof-only")
+    );
+    let array_equality = ARRAY.replace(
+        "ensures{result[0]==old(a)[0] && result[1]==old(a)[1]}",
+        "ensures{result==old(a)}",
+    );
+    let diagnostics = rable_mir::lower(&rable_syntax::parse(&array_equality).unwrap()).unwrap_err();
+    assert!(diagnostics.iter().any(|d| {
+        d.message
+            .contains("Eq cannot compare or compute values of type Array")
+    }));
     assert!(Mixed::capture(&proof(SOURCE)).is_err());
     // The identical live mixed packet without a true stack lane is outside
     // this first private envelope, not rerouted to the old register model.
