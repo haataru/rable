@@ -147,25 +147,41 @@ impl OwnO0ByteOutputDirectory {
 #[derive(Clone, Copy)]
 enum StagedMode {
     Data,
-    #[cfg(feature = "own-o0-original-byte-build")]
+    #[cfg(any(
+        feature = "own-o0-original-byte-build",
+        feature = "own-o0-original-file-build",
+        feature = "own-o0-original-file-combined-build"
+    ))]
     BuildReadOnly,
-    #[cfg(feature = "own-o0-original-byte-build")]
+    #[cfg(any(
+        feature = "own-o0-original-byte-build",
+        feature = "own-o0-original-file-build",
+        feature = "own-o0-original-file-combined-build"
+    ))]
     BuildExecutable,
 }
 impl StagedMode {
     fn permissions(self) -> u32 {
         match self {
             Self::Data => 0o600,
-            #[cfg(feature = "own-o0-original-byte-build")]
+            #[cfg(any(
+                feature = "own-o0-original-byte-build",
+                feature = "own-o0-original-file-build",
+                feature = "own-o0-original-file-combined-build"
+            ))]
             Self::BuildReadOnly => 0o400,
-            #[cfg(feature = "own-o0-original-byte-build")]
+            #[cfg(any(
+                feature = "own-o0-original-byte-build",
+                feature = "own-o0-original-file-build",
+                feature = "own-o0-original-file-combined-build"
+            ))]
             Self::BuildExecutable => 0o500,
         }
     }
 }
 
-struct Staged<'a, 'p> {
-    artifact: &'a Artifact<'p>,
+struct StageFiles<'a> {
+    bytes: &'a [u8],
     root: &'a OwnO0ByteOutputDirectory,
     destination: PathBuf,
     temporary: tempfile::TempDir,
@@ -175,16 +191,8 @@ struct Staged<'a, 'p> {
     image_id: Id,
 }
 
-impl<'a, 'p> Staged<'a, 'p> {
-    fn prepare(
-        artifact: &'a Artifact<'p>,
-        proof: &VerifiedByteBuffer,
-        root: &'a OwnO0ByteOutputDirectory,
-        leaf: &str,
-    ) -> R<Self> {
-        // Original exact finite admitted proof, support/loader/caller and
-        // source/CPU/policy replay before any output stage is created.
-        artifact.replay(proof)?;
+impl<'a> StageFiles<'a> {
+    fn prepare(bytes: &'a [u8], root: &'a OwnO0ByteOutputDirectory, leaf: &str) -> R<Self> {
         let destination = root.leaf(leaf)?;
         let temporary = tempfile::Builder::new()
             .prefix(".rable-byte-nonexec-")
@@ -207,15 +215,15 @@ impl<'a, 'p> Staged<'a, 'p> {
             .custom_flags(NOFOLLOW)
             .open(&path)
             .map_err(io_error)?;
-        file.write_all(&artifact.image)
+        file.write_all(bytes)
             .and_then(|_| file.flush())
             .map_err(io_error)?;
         file.set_permissions(fs::Permissions::from_mode(0o600))
             .map_err(io_error)?;
         let directory_id = Id::of(&directory.metadata().map_err(io_error)?);
         let image_id = Id::of(&file.metadata().map_err(io_error)?);
-        let staged = Self {
-            artifact,
+        Ok(Self {
+            bytes,
             root,
             destination,
             temporary,
@@ -223,9 +231,7 @@ impl<'a, 'p> Staged<'a, 'p> {
             directory_id,
             file,
             image_id,
-        };
-        staged.check()?;
-        Ok(staged)
+        })
     }
     fn path(&self) -> PathBuf {
         fd_path(&self.directory).join("program")
@@ -257,7 +263,7 @@ impl<'a, 'p> Staged<'a, 'p> {
             || self.image_id.dev != self.directory_id.dev
             || self.image_id.mode & 0o7777 != 0o600
             || self.image_id.links != 1
-            || self.image_id.len != self.artifact.image.len() as u64
+            || self.image_id.len != self.bytes.len() as u64
         {
             return Err(err(
                 "nonexecuting original byte staged identity/extent/mode differs",
@@ -272,18 +278,53 @@ impl<'a, 'p> Staged<'a, 'p> {
         }
         Ok(())
     }
+    fn check(&self, mode: StagedMode) -> R<()> {
+        self.check_identity(mode)?;
+        let mut bytes = vec![0; self.bytes.len()];
+        self.file.read_exact_at(&mut bytes, 0).map_err(io_error)?;
+        if bytes != self.bytes {
+            return Err(err("nonexecuting original byte staged readback differs"));
+        }
+        self.check_identity(mode)
+    }
+}
+
+// Preserve the private ByteBuffer artifact/proof binding on top of the
+// shared held filesystem stage. Only this wrapper can reach its existing
+// executable transitions, and only under that separate Build feature.
+struct Staged<'a, 'p> {
+    artifact: &'a Artifact<'p>,
+    files: StageFiles<'a>,
+}
+impl<'a, 'p> std::ops::Deref for Staged<'a, 'p> {
+    type Target = StageFiles<'a>;
+    fn deref(&self) -> &Self::Target {
+        &self.files
+    }
+}
+impl<'a, 'p> Staged<'a, 'p> {
+    fn prepare(
+        artifact: &'a Artifact<'p>,
+        proof: &VerifiedByteBuffer,
+        root: &'a OwnO0ByteOutputDirectory,
+        leaf: &str,
+    ) -> R<Self> {
+        // Original exact finite admitted proof, support/loader/caller and
+        // source/CPU/policy replay before any output stage is created.
+        artifact.replay(proof)?;
+        let staged = Self {
+            artifact,
+            files: StageFiles::prepare(&artifact.image, root, leaf)?,
+        };
+        staged.check()?;
+        Ok(staged)
+    }
     fn check(&self) -> R<()> {
         self.check_mode(StagedMode::Data)
     }
     fn check_mode(&self, mode: StagedMode) -> R<()> {
         self.artifact.seals()?;
-        self.check_identity(mode)?;
-        let mut bytes = vec![0; self.artifact.image.len()];
-        self.file.read_exact_at(&mut bytes, 0).map_err(io_error)?;
-        if bytes != self.artifact.image {
-            return Err(err("nonexecuting original byte staged readback differs"));
-        }
-        self.check_identity(mode)
+        self.files.check(mode)
     }
     fn install(self, artifact: &Artifact<'_>, proof: &VerifiedByteBuffer) -> R<()> {
         if !std::ptr::eq(self.artifact, artifact) || !std::ptr::eq(artifact.proof, proof) {
@@ -299,6 +340,231 @@ impl<'a, 'p> Staged<'a, 'p> {
         Ok(())
     }
 }
+// Crate-internal data-only seam for the exact typed original FileBuffer
+// adapter. It cannot change mode, select another result or return a raw
+// stage. Each caller must rebind the same sealed image and its own exact
+// original proof/policy before creation and immediately before installation.
+#[cfg(feature = "own-o0-original-file-nonexec-publication")]
+pub(crate) fn publish_selected_file_data(
+    bytes: &[u8],
+    root: &OwnO0ByteOutputDirectory,
+    leaf: &str,
+    replay_binding: impl Fn() -> R<()>,
+) -> R<()> {
+    replay_binding()?;
+    let stage = StageFiles::prepare(bytes, root, leaf)?;
+    stage.check(StagedMode::Data)?;
+    replay_binding()?;
+    stage.check(StagedMode::Data)?;
+    fs::hard_link(stage.path(), &stage.destination).map_err(|why| {
+        err(&format!(
+            "nonexecuting original FileBuffer cannot publish: {why}"
+        ))
+    })?;
+    Ok(())
+}
+
+// Separate typed File Build consumer. No generic executable bytes/callback
+// seam: only the privately constructed original all-policy payload can
+// enter. Existing Byte and selected File data stages remain unchanged.
+#[cfg(any(
+    feature = "own-o0-original-file-build",
+    feature = "own-o0-original-file-combined-build"
+))]
+mod restricted_file_build {
+    use super::*;
+    use crate::o0::implicit_file_owner_threshold_link::FileBuildPayload;
+
+    struct FileStage<'a, 'p> {
+        payload: FileBuildPayload<'a, 'p>,
+        files: StageFiles<'a>,
+    }
+    impl<'a, 'p> FileStage<'a, 'p> {
+        fn prepare(
+            payload: FileBuildPayload<'a, 'p>,
+            root: &'a OwnO0ByteOutputDirectory,
+            leaf: &str,
+        ) -> R<Self> {
+            payload.replay()?;
+            let files = StageFiles::prepare(payload.image, root, leaf)?;
+            files.check(StagedMode::Data)?;
+            Ok(Self { payload, files })
+        }
+        fn seal_read_only(&self) -> R<()> {
+            self.files.check(StagedMode::Data)?;
+            self.files
+                .file
+                .set_permissions(fs::Permissions::from_mode(0o400))
+                .map_err(io_error)?;
+            self.files.check(StagedMode::BuildReadOnly)
+        }
+        fn make_executable(self) -> R<ExecutableFileStage<'a>> {
+            self.files.check(StagedMode::BuildReadOnly)?;
+            self.payload.replay()?;
+            self.files.check(StagedMode::BuildReadOnly)?;
+            self.files
+                .file
+                .set_permissions(fs::Permissions::from_mode(0o500))
+                .map_err(io_error)?;
+            self.files.check(StagedMode::BuildExecutable)?;
+            Ok(ExecutableFileStage { files: self.files })
+        }
+    }
+
+    struct ExecutableFileStage<'a> {
+        files: StageFiles<'a>,
+    }
+    impl ExecutableFileStage<'_> {
+        fn install(self) -> R<()> {
+            self.files.check(StagedMode::BuildExecutable)?;
+            fs::hard_link(self.files.path(), &self.files.destination).map_err(|why| {
+                err(&format!(
+                    "restricted original File Build cannot publish: {why}"
+                ))
+            })?;
+            Ok(())
+        }
+    }
+
+    pub(crate) fn publish_restricted_file_build(
+        payload: FileBuildPayload<'_, '_>,
+        root: &OwnO0ByteOutputDirectory,
+        leaf: &str,
+    ) -> R<()> {
+        let stage = FileStage::prepare(payload, root, leaf)?;
+        stage.seal_read_only()?;
+        stage.make_executable()?.install()
+    }
+
+    #[cfg(feature = "own-o0-original-file-combined-build")]
+    #[test]
+    fn original_combined_file_build_same_bytes_wrong_inode_and_install_no_launch() {
+        let text = include_str!("../../../rable-mir/tests/fixtures/byte-buffer/file-read.rb").replace("\r\n","\n")
+            .replace("result == 7 }", "result == 7 || result == 8 }")
+            .replace("vec_drop(bytes);\n            if closed { return status; } else { return 7; }",
+                "let valid: bool = vec_utf8_valid(&bytes); let data: bool = status == 0; vec_drop(bytes); if closed { if data { if valid { return 0; } else { return 8; } } return status; } else { return 7; }");
+        let (f, returns) =
+            rable_mir::byte_buffer::lower_source_file(&rable_syntax::parse(&text).unwrap())
+                .unwrap();
+        let proof = rable_logic::verify_byte_buffer_file(&f, &returns).unwrap();
+        let built = crate::prepare_own_original_combined_file_build(&proof).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let root = OwnO0ByteOutputDirectory::open_private(tmp.path()).unwrap();
+        let stage = FileStage::prepare(built.test_payload(&proof), &root, "out").unwrap();
+        stage.seal_read_only().unwrap();
+        let path = stage.files.path();
+        let parked = path.with_file_name("parked");
+        fs::rename(&path, &parked).unwrap();
+        fs::write(&path, built.test_payload(&proof).image).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
+        assert_eq!(
+            fs::read(&path).unwrap().as_slice(),
+            built.test_payload(&proof).image
+        );
+        assert!(stage.make_executable().is_err());
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 0);
+
+        let stage = FileStage::prepare(built.test_payload(&proof), &root, "out").unwrap();
+        stage.seal_read_only().unwrap();
+        let stage = stage.make_executable().unwrap();
+        fs::write(tmp.path().join("out"), b"late").unwrap();
+        assert!(stage.install().is_err());
+        assert_eq!(fs::read(tmp.path().join("out")).unwrap(), b"late");
+        built.publish(&proof, &root, "exact").unwrap();
+        assert_eq!(
+            fs::read(tmp.path().join("exact")).unwrap().as_slice(),
+            built.test_payload(&proof).image
+        );
+        assert_eq!(
+            fs::metadata(tmp.path().join("exact")).unwrap().mode() & 0o7777,
+            0o500
+        );
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 2);
+    }
+
+    #[cfg(feature = "own-o0-original-file-build")]
+    #[test]
+    fn original_file_restricted_build_stage_transitions_and_mutations_no_launch() {
+        use crate::o0::implicit_file_owner_threshold::Case as FileCase;
+        let proof = FileCase::Base.proof().unwrap();
+        let built = crate::prepare_own_original_file_build(&proof).unwrap();
+        let outer = tempfile::tempdir().unwrap();
+        let dir = outer.path().join("private");
+        let swapped = outer.path().join("swapped");
+        fs::create_dir(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        let root = OwnO0ByteOutputDirectory::open_private(&dir).unwrap();
+        let stage = FileStage::prepare(built.test_payload(&proof), &root, "exact").unwrap();
+        assert_eq!(stage.files.image_id.mode & 0o7777, 0o600);
+        stage.seal_read_only().unwrap();
+        assert_eq!(stage.files.file.metadata().unwrap().mode() & 0o7777, 0o400);
+        let stage = stage.make_executable().unwrap();
+        assert_eq!(stage.files.file.metadata().unwrap().mode() & 0o7777, 0o500);
+        let expected = Id {
+            mode: (stage.files.image_id.mode & !0o7777) | 0o500,
+            ..stage.files.image_id
+        };
+        stage.install().unwrap();
+        assert!(Id::of(&fs::symlink_metadata(dir.join("exact")).unwrap()) == expected);
+        let original = fs::read(dir.join("exact")).unwrap();
+        assert_eq!(original, built.test_payload(&proof).image);
+        // Wrong image even with exact contents, not the held proof's image.
+        let mut detached = built.test_payload(&proof);
+        detached.image = &original;
+        assert!(FileStage::prepare(detached, &root, "out").is_err());
+        let stage = FileStage::prepare(built.test_payload(&proof), &root, "out").unwrap();
+        stage.files.file.write_at(&[original[0] ^ 1], 0).unwrap();
+        assert!(stage.seal_read_only().is_err());
+        drop(stage);
+
+        let stage = FileStage::prepare(built.test_payload(&proof), &root, "out").unwrap();
+        stage.seal_read_only().unwrap();
+        stage.files.file.write_at(&[original[0] ^ 1], 0).unwrap();
+        assert!(stage.make_executable().is_err());
+        let stage = FileStage::prepare(built.test_payload(&proof), &root, "out").unwrap();
+        stage.seal_read_only().unwrap();
+        let stage = stage.make_executable().unwrap();
+        stage
+            .files
+            .file
+            .set_permissions(fs::Permissions::from_mode(0o600))
+            .unwrap();
+        assert!(stage.install().is_err());
+        let stage = FileStage::prepare(built.test_payload(&proof), &root, "out").unwrap();
+        stage.seal_read_only().unwrap();
+        let stage = stage.make_executable().unwrap();
+        fs::hard_link(
+            stage.files.path(),
+            fd_path(&stage.files.directory).join("alias"),
+        )
+        .unwrap();
+        assert!(stage.install().is_err());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        let stage = FileStage::prepare(built.test_payload(&proof), &root, "out").unwrap();
+        stage.seal_read_only().unwrap();
+        let stage = stage.make_executable().unwrap();
+        fs::write(dir.join("out"), b"late").unwrap();
+        assert!(stage.install().unwrap_err().contains("cannot publish"));
+        assert_eq!(fs::read(dir.join("out")).unwrap(), b"late");
+        let stage = FileStage::prepare(built.test_payload(&proof), &root, "new").unwrap();
+        stage.seal_read_only().unwrap();
+        let stage = stage.make_executable().unwrap();
+        fs::rename(&dir, &swapped).unwrap();
+        fs::create_dir(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(stage.install().is_err());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(&swapped).unwrap().count(), 2);
+        assert_eq!(fs::read(swapped.join("exact")).unwrap(), original);
+    }
+}
+
+#[cfg(any(
+    feature = "own-o0-original-file-build",
+    feature = "own-o0-original-file-combined-build"
+))]
+pub(crate) use restricted_file_build::publish_restricted_file_build;
 impl OwnO0OriginalByteModelArtifact<'_> {
     /// Install exactly this retained, model-checked image as a new data file
     /// with mode 0600. Replays source and machine model twice without machine

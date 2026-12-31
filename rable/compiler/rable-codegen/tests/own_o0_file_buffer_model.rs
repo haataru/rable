@@ -1051,3 +1051,457 @@ fn normal_library_standalone_utf8_file_linked_artifact_preserves_exact_source_an
     assert!(observation.read.is_none() && observation.close.is_none());
     refused.check_binding(&first, &refusal).unwrap();
 }
+
+#[cfg(feature = "own-o0-original-file-nonexec-publication")]
+mod selected_data {
+    use super::*;
+    use rable_codegen::OwnO0ByteOutputDirectory;
+    use std::{
+        fs,
+        os::unix::fs::{MetadataExt, PermissionsExt, symlink},
+        path::Path,
+    };
+
+    fn private() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        dir
+    }
+    fn identity(path: &Path) -> (u64, u64, u64, u32, u64) {
+        let m = fs::symlink_metadata(path).unwrap();
+        (m.dev(), m.ino(), m.len(), m.mode(), m.nlink())
+    }
+    fn selected_policies() -> [OwnO0FileBufferModelPolicy; 3] {
+        use ResourceFixtureAllocation::{Available, Denied};
+        [
+            full(FileReadPolicy::Data(255), FileClosePolicy::Closed),
+            OwnO0FileBufferModelPolicy {
+                allocations: vec![Available, Available],
+                open: Some(FileOpenPolicy::Opened),
+                ..Default::default()
+            },
+            OwnO0FileBufferModelPolicy {
+                allocations: vec![Denied],
+                ..Default::default()
+            },
+        ]
+    }
+    #[test]
+    fn original_file_selected_data_three_modes_full_missing_denied_no_launch() {
+        let dir = private();
+        let root = OwnO0ByteOutputDirectory::open_private(dir.path()).unwrap();
+        // These are actual original source basenames. They are model
+        // roles, never host path inputs. The fixture file must be untouched.
+        fs::write(dir.path().join("q7"), b"not model data").unwrap();
+        let input_id = identity(&dir.path().join("q7"));
+        macro_rules! selected_mode {
+            ($mode:literal, $source:expr, $compile:ident) => {{
+                let p = proof_source(&$source);
+                let mut expected = None;
+                for (i, policy) in selected_policies().into_iter().enumerate() {
+                    let artifact = $compile(&p, policy.clone()).unwrap();
+                    let output = format!("{}-{i}", $mode);
+                    artifact.publish_selected_policy_data(&p, &policy, &root, &output).unwrap();
+                    let path = dir.path().join(&output);
+                    let bytes = fs::read(&path).unwrap();
+                    assert_eq!(bytes, artifact.bytes());
+                    let original = identity(&path);
+                    assert_eq!((original.2, original.3 & 0o7777, original.4), (bytes.len() as u64, 0o600, 1));
+                    if let Some(expected) = &expected {
+                        assert_eq!(expected, &bytes);
+                    } else { expected = Some(bytes.clone()); }
+                    if i == 1 {
+                        assert!(matches!(artifact.report().source_history().completion, Completion::Missing { need: Need::Read, .. }));
+                    } else {
+                        assert!(matches!(artifact.report().source_history().completion, Completion::Returned(_)));
+                    }
+                    assert!(artifact.publish_selected_policy_data(&p, &policy, &root, &output).is_err());
+                    assert!(artifact.publish_selected_policy_data(&p.clone(), &policy, &root, "detached").is_err());
+                    let changed = selected_policies()[(i+1)%3].clone();
+                    assert!(artifact.publish_selected_policy_data(&p, &changed, &root, "wrong-policy").is_err());
+                    assert_eq!(identity(&path), original);
+                    assert_eq!(fs::read(path).unwrap(), bytes);
+                    assert_eq!(identity(&dir.path().join("q7")), input_id);
+                    assert_eq!(fs::read(dir.path().join("q7")).unwrap(), b"not model data");
+                    println!("original selected FileBuffer {} policy {i}: {} exact data bytes, mode0600, no generated host", $mode, bytes.len());
+                }
+            }};
+        }
+        selected_mode!(
+            "raw000",
+            raw_text(b"q7", 4),
+            compile_experimental_own_raw_file_buffer_linked
+        );
+        selected_mode!(
+            "path001",
+            text(b"q7", 4),
+            compile_experimental_own_path_valid_file_buffer_linked
+        );
+        selected_mode!(
+            "utf8100",
+            standalone_utf8_text(b"q7", 4),
+            compile_experimental_own_utf8_file_buffer_linked
+        );
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 10);
+    }
+
+    #[test]
+    fn original_file_selected_data_refuses_existing_alias_unsafe_parent_no_launch() {
+        let p = proof_source(&raw_text(b"q7", 4));
+        let detached = proof_source(&raw_text(b"v8", 4));
+        let policy = full(FileReadPolicy::Data(255), FileClosePolicy::Closed);
+        let artifact = compile_experimental_own_raw_file_buffer_linked(&p, policy.clone()).unwrap();
+        let dir = private();
+        let root = OwnO0ByteOutputDirectory::open_private(dir.path()).unwrap();
+        let input = dir.path().join("q7");
+        fs::write(&input, b"not model data").unwrap();
+        assert!(
+            artifact
+                .publish_selected_policy_data(&detached, &policy, &root, "out")
+                .is_err()
+        );
+        let alias = dir.path().join("alias");
+        let dangling = dir.path().join("dangling");
+        let hard = dir.path().join("input-alias");
+        let directory = dir.path().join("directory");
+        let occupied = dir.path().join("occupied");
+        symlink("q7", &alias).unwrap();
+        symlink("missing", &dangling).unwrap();
+        fs::hard_link(&input, &hard).unwrap();
+        fs::create_dir(&directory).unwrap();
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(&occupied, b"occupant").unwrap();
+        let before = identity(&input);
+        let entries = fs::read_dir(dir.path()).unwrap().count();
+        assert!(OwnO0ByteOutputDirectory::open_private(&directory).is_err());
+        for leaf in [
+            "q7",
+            "alias",
+            "dangling",
+            "input-alias",
+            "directory",
+            "occupied",
+        ] {
+            let path = dir.path().join(leaf);
+            let held = identity(&path);
+            assert!(
+                artifact
+                    .publish_selected_policy_data(&p, &policy, &root, leaf)
+                    .is_err()
+            );
+            assert_eq!(identity(&path), held);
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), entries);
+        }
+        for leaf in ["", "/", "../out", ".", "..", "sub/file", "file/"] {
+            assert!(
+                artifact
+                    .publish_selected_policy_data(&p, &policy, &root, leaf)
+                    .is_err()
+            );
+        }
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(
+            artifact
+                .publish_selected_policy_data(&p, &policy, &root, "out")
+                .is_err()
+        );
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(identity(&input), before);
+        assert_eq!(fs::read(&input).unwrap(), b"not model data");
+        assert_eq!(fs::read(&occupied).unwrap(), b"occupant");
+        assert_eq!(fs::read_link(&alias).unwrap(), Path::new("q7"));
+        assert_eq!(fs::read_link(&dangling).unwrap(), Path::new("missing"));
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), entries);
+        let wrong_mode = proof_source(&standalone_utf8_text(b"q7", 4));
+        assert!(matches!(
+            compile_experimental_own_raw_file_buffer_linked(&wrong_mode, policy.clone()),
+            Err(OwnO0Error::RouteRejected(_))
+        ));
+        let too_large = proof_source(&raw_text(b"q7", 65));
+        assert!(matches!(
+            compile_experimental_own_raw_file_buffer_linked(&too_large, policy),
+            Err(OwnO0Error::RouteRejected(_))
+        ));
+    }
+}
+
+#[cfg(feature = "own-o0-original-file-build-admission")]
+mod all_policy_admission {
+    use super::*;
+    use rable_codegen::{OwnO0OriginalFileMode, capture_own_original_file_admission_data};
+
+    #[test]
+    fn original_file_three_modes_all_policies_same_held_data_no_launch() {
+        for (text, mode) in [
+            (raw_text(b"r1", 4), OwnO0OriginalFileMode::Raw),
+            (text(b"p1", 4), OwnO0OriginalFileMode::PathValid),
+            (
+                standalone_utf8_text(b"u1", 4),
+                OwnO0OriginalFileMode::StandaloneUtf8,
+            ),
+        ] {
+            let proof = proof_source(&text);
+            let held = capture_own_original_file_admission_data(&proof).unwrap();
+            let report = held.replay(&proof).unwrap();
+            assert_eq!(report.mode, mode);
+            assert_eq!(report.complete_source_histories, proof.normal_paths());
+            assert!(report.missing_source_histories > 0);
+            assert!(report.denied_stage_rows > 1);
+            assert!(
+                report.decoded_histories
+                    > report.complete_source_histories + report.missing_source_histories
+            );
+            assert_eq!(
+                report.deterministic_threshold_rows,
+                2 * (OpenFailure::ALL.len() + 516)
+            );
+            assert!(held.replay(&proof.clone()).is_err());
+            eprintln!("original File {report:?}");
+        }
+    }
+
+    #[test]
+    fn original_file_admission_refuses_outside_existing_limits_and_mode_no_launch() {
+        for source in [
+            raw_text(b"x", 65),
+            raw_text(b"../x", 4),
+            standalone_utf8_text(b"x", 4).replace(
+                "let opened: Result<File,u8>",
+                "let valid_path: bool = file_path_valid(&name); let not_valid: bool = valid_path == false; if not_valid { vec_drop(name); return 6; } let opened: Result<File,u8>",
+            ),
+        ] {
+            let proof = proof_source(&source);
+            assert!(matches!(capture_own_original_file_admission_data(&proof), Err(OwnO0Error::RouteRejected(_))));
+        }
+    }
+}
+
+#[cfg(feature = "own-o0-original-file-build")]
+mod restricted_all_policy_build {
+    use super::*;
+    use rable_codegen::{OwnO0ByteOutputDirectory, prepare_own_original_file_build};
+    use std::{
+        fs,
+        os::unix::fs::{PermissionsExt, symlink},
+    };
+
+    #[test]
+    fn original_file_restricted_build_three_modes_exact_output_no_launch() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let root = OwnO0ByteOutputDirectory::open_private(tmp.path()).unwrap();
+        fs::write(tmp.path().join("input"), b"fixture-unmodified").unwrap();
+        for (src, mode, leaf) in [
+            (raw_text(b"input", 4), 0, "raw"),
+            (text(b"input", 4), 1, "path"),
+            (standalone_utf8_text(b"input", 4), 2, "utf8"),
+        ] {
+            let proof = proof_source(&src);
+            let build = prepare_own_original_file_build(&proof).unwrap();
+            build.publish(&proof, &root, leaf).unwrap();
+            let exe = tmp.path().join(leaf);
+            let bytes = fs::read(&exe).unwrap();
+            assert_eq!(
+                fs::metadata(&exe).unwrap().permissions().mode() & 0o7777,
+                0o500
+            );
+            assert!(bytes.starts_with(b"\x7fELF"));
+            let policy = full(FileReadPolicy::Data(42), FileClosePolicy::Closed);
+            let data_leaf = format!("{leaf}-data");
+            let expected = match mode {
+                0 => {
+                    let a = compile_experimental_own_raw_file_buffer_linked(&proof, policy.clone())
+                        .unwrap();
+                    a.publish_selected_policy_data(&proof, &policy, &root, &data_leaf)
+                        .unwrap();
+                    a.bytes().to_vec()
+                }
+                1 => {
+                    let a = compile_experimental_own_path_valid_file_buffer_linked(
+                        &proof,
+                        policy.clone(),
+                    )
+                    .unwrap();
+                    a.publish_selected_policy_data(&proof, &policy, &root, &data_leaf)
+                        .unwrap();
+                    a.bytes().to_vec()
+                }
+                _ => {
+                    let a =
+                        compile_experimental_own_utf8_file_buffer_linked(&proof, policy.clone())
+                            .unwrap();
+                    a.publish_selected_policy_data(&proof, &policy, &root, &data_leaf)
+                        .unwrap();
+                    a.bytes().to_vec()
+                }
+            };
+            assert_eq!(bytes, expected);
+            assert_eq!(fs::read(tmp.path().join(&data_leaf)).unwrap(), expected);
+            assert_eq!(
+                fs::metadata(tmp.path().join(data_leaf))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o7777,
+                0o600
+            );
+            assert_eq!(
+                fs::read(tmp.path().join("input")).unwrap(),
+                b"fixture-unmodified"
+            );
+            eprintln!(
+                "restricted original File Build {leaf}: {} exact bytes, fixed0500 versus data0600",
+                bytes.len()
+            );
+        }
+    }
+
+    #[test]
+    fn original_file_restricted_build_refuses_existing_path_and_outside_limits_no_launch() {
+        let proof = proof_source(&raw_text(b"input", 4));
+        let build = prepare_own_original_file_build(&proof).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let root = OwnO0ByteOutputDirectory::open_private(tmp.path()).unwrap();
+        let input = tmp.path().join("input");
+        fs::write(&input, b"immutable input").unwrap();
+        fs::hard_link(&input, tmp.path().join("alias")).unwrap();
+        symlink(&input, tmp.path().join("symlink")).unwrap();
+        fs::create_dir(tmp.path().join("directory")).unwrap();
+        for leaf in [
+            "input",
+            "alias",
+            "symlink",
+            "directory",
+            "../out",
+            ".",
+            "x/",
+            "bad\0leaf",
+        ] {
+            assert!(build.publish(&proof, &root, leaf).is_err());
+        }
+        assert!(build.publish(&proof.clone(), &root, "out").is_err());
+        assert_eq!(fs::read(&input).unwrap(), b"immutable input");
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 4);
+        fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(build.publish(&proof, &root, "out").is_err());
+        fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        for source in [
+            raw_text(b"x", 65), raw_text(b"../x", 4),
+            standalone_utf8_text(b"x", 4).replace(
+                "let opened: Result<File,u8>",
+                "let valid_path: bool = file_path_valid(&name); let not_valid: bool = valid_path == false; if not_valid { vec_drop(name); return 6; } let opened: Result<File,u8>",
+            ),
+        ] {
+            let bad = proof_source(&source);
+            assert!(matches!(prepare_own_original_file_build(&bad), Err(OwnO0Error::RouteRejected(_))));
+        }
+    }
+}
+
+#[cfg(feature = "own-o0-original-file-combined-model")]
+mod combined_model {
+    use super::*;
+    use rable_codegen::capture_own_original_combined_file_model;
+    fn combined_text(path: &[u8], capacity: u64) -> String {
+        standalone_utf8_text(path, capacity).replace(
+            "let opened: Result<File,u8>",
+            "let valid_path: bool = file_path_valid(&name); let not_valid: bool = valid_path == false; if not_valid { vec_drop(name); return 6; } let opened: Result<File,u8>",
+        )
+    }
+
+    #[test]
+    fn original_combined_file_model_normal_scope_and_replay_no_launch() {
+        for name in [b"j1".as_slice(), b"k2".as_slice()] {
+            let p = proof_source(&combined_text(name, 4));
+            let a = capture_own_original_combined_file_model(&p).unwrap();
+            let report = a.replay(&p).unwrap();
+            assert_eq!(report.complete_source_histories, p.normal_paths());
+            assert!(report.missing_source_histories > 0);
+            assert!(report.denied_stage_rows > 1);
+            assert_eq!(
+                report.deterministic_threshold_rows,
+                2 * (OpenFailure::ALL.len() + 516)
+            );
+            assert!(a.replay(&p.clone()).is_err());
+            let different = proof_source(&combined_text(b"x3", 4));
+            assert!(a.replay(&different).is_err());
+            assert!(rable_codegen::capture_own_original_file_admission_data(&p).is_err());
+            #[cfg(feature = "own-o0-original-file-build")]
+            assert!(rable_codegen::prepare_own_original_file_build(&p).is_err());
+            eprintln!("original combined File model-data {report:?}");
+        }
+    }
+
+    #[cfg(feature = "own-o0-original-file-combined-build")]
+    #[test]
+    fn original_combined_file_build_normal_exact_private_outputs_no_launch() {
+        use rable_codegen::{OwnO0ByteOutputDirectory, prepare_own_original_combined_file_build};
+        use std::{fs, os::unix::fs::PermissionsExt};
+        let tmp = tempfile::tempdir().unwrap();
+        fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let root = OwnO0ByteOutputDirectory::open_private(tmp.path()).unwrap();
+        let sources = [
+            proof_source(&combined_text(b"x1", 4)),
+            proof_source(&combined_text(b"y2", 4)),
+        ];
+        let a = prepare_own_original_combined_file_build(&sources[0]).unwrap();
+        let b = prepare_own_original_combined_file_build(&sources[1]).unwrap();
+        assert!(a.publish(&sources[1], &root, "wrong").is_err());
+        assert!(a.publish(&sources[0], &root, "../wrong").is_err());
+        assert!(a.publish(&sources[0].clone(), &root, "wrong").is_err());
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 0);
+        a.publish(&sources[0], &root, "a").unwrap();
+        b.publish(&sources[1], &root, "b").unwrap();
+        let a_bytes = fs::read(tmp.path().join("a")).unwrap();
+        let b_bytes = fs::read(tmp.path().join("b")).unwrap();
+        assert_ne!(a_bytes, b_bytes);
+        for name in ["a", "b"] {
+            assert_eq!(
+                fs::metadata(tmp.path().join(name))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o7777,
+                0o500
+            );
+        }
+        assert!(b.publish(&sources[1], &root, "a").is_err());
+        assert_eq!(fs::read(tmp.path().join("a")).unwrap(), a_bytes);
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 2);
+        for proof in &sources {
+            assert!(rable_codegen::capture_own_original_file_admission_data(proof).is_err());
+            #[cfg(feature = "own-o0-original-file-build")]
+            assert!(rable_codegen::prepare_own_original_file_build(proof).is_err());
+        }
+        for source in [
+            raw_text(b"x", 4),
+            text(b"x", 4),
+            standalone_utf8_text(b"x", 4),
+            combined_text(b"x", 65),
+            combined_text(b"../x", 4),
+        ] {
+            let proof = proof_source(&source);
+            assert!(matches!(
+                prepare_own_original_combined_file_build(&proof),
+                Err(OwnO0Error::RouteRejected(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn original_combined_file_model_refuses_old_modes_capacity_and_duplicate_predicates_no_launch()
+    {
+        for source in [
+            raw_text(b"x", 4),
+            text(b"x", 4),
+            standalone_utf8_text(b"x", 4),
+            combined_text(b"x", 65),
+            combined_text(b"../x", 4),
+            combined_text(b"x", 4).replace("let valid_path: bool = file_path_valid(&name);", "let extra_valid: bool = file_path_valid(&name); let valid_path: bool = file_path_valid(&name);"),
+        ] {
+            let p = proof_source(&source);
+            assert!(matches!(capture_own_original_combined_file_model(&p), Err(OwnO0Error::RouteRejected(_))));
+        }
+    }
+}

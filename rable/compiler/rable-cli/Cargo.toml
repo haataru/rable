@@ -21,6 +21,7 @@ own-o0-typed-set-experimental = ["own-o0-experimental", "rable-codegen/own-o0-ty
 own-o0-original-byte-build-experimental = ["own-o0-experimental", "rable-codegen/own-o0-original-byte-build"]
 own-o0-nominal-build-experimental = ["own-o0-experimental", "rable-codegen/own-o0-nominal-build-output"]
 own-o0-nominal-mixed-build-experimental = ["own-o0-experimental", "rable-codegen/own-o0-nominal-mixed-build-output"]
+own-o0-original-file-build-experimental = ["own-o0-experimental", "rable-codegen/own-o0-original-file-build"]
 [dependencies]
 rable-syntax = { path = "../rable-syntax" }
 rable-mir = { path = "../rable-mir" }

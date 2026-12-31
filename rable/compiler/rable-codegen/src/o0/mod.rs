@@ -135,6 +135,8 @@ mod implicit_byte_owner_source_effects;
 mod implicit_byte_owner_threshold;
 #[cfg(any(test, feature = "own-o0-original-byte-model"))]
 pub(crate) mod implicit_byte_owner_threshold_link;
+#[cfg(feature = "own-o0-original-file-combined-model")]
+mod implicit_file_mode101_runtime_binding;
 #[cfg(any(test, feature = "own-o0-file-buffer-model"))]
 mod implicit_file_owner;
 #[cfg(any(test, feature = "own-o0-file-buffer-model"))]

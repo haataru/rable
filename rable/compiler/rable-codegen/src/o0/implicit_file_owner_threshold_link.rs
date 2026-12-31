@@ -258,3 +258,28 @@ pub use full_effects::{
     validate_experimental_own_raw_file_buffer_runtime,
     validate_experimental_own_utf8_file_buffer_runtime,
 };
+
+#[cfg(feature = "own-o0-original-file-build-admission")]
+pub use full_effects::{
+    OwnO0OriginalFileAdmissionData, OwnO0OriginalFileAdmissionReport, OwnO0OriginalFileMode,
+    capture_own_original_file_admission_data,
+};
+
+#[cfg(any(
+    feature = "own-o0-original-file-build",
+    feature = "own-o0-original-file-combined-build"
+))]
+pub(crate) use full_effects::FileBuildPayload;
+
+#[cfg(feature = "own-o0-original-file-combined-build")]
+pub use full_effects::{
+    OwnO0OriginalCombinedFileBuildArtifact, prepare_own_original_combined_file_build,
+};
+#[cfg(feature = "own-o0-original-file-build")]
+pub use full_effects::{OwnO0OriginalFileBuildArtifact, prepare_own_original_file_build};
+
+#[cfg(feature = "own-o0-original-file-combined-model")]
+pub use full_effects::{
+    OwnO0OriginalCombinedFileModelData, OwnO0OriginalCombinedFileModelReport,
+    capture_own_original_combined_file_model,
+};

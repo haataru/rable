@@ -1171,6 +1171,8 @@ fn main() -> ExitCode {
                 print!("{}", backend_cli::NOMINAL_BUILD_HELP);
                 #[cfg(feature = "own-o0-nominal-mixed-build-experimental")]
                 print!("{}", backend_cli::NOMINAL_MIXED_BUILD_HELP);
+                #[cfg(feature = "own-o0-original-file-build-experimental")]
+                print!("{}", backend_cli::ORIGINAL_FILE_BUILD_HELP);
             }
             #[cfg(not(feature = "legacy-cranelift"))]
             if text == HELP || text.starts_with("Usage: rable build FILE.rb ") {

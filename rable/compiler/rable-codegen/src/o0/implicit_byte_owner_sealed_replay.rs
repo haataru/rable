@@ -377,3 +377,12 @@ pub use nonexec_publication::OwnO0ByteOutputDirectory;
 
 #[cfg(feature = "own-o0-original-byte-build")]
 pub use nonexec_publication::{OwnO0OriginalByteBuildArtifact, prepare_own_original_byte_build};
+
+#[cfg(feature = "own-o0-original-file-nonexec-publication")]
+pub(crate) use nonexec_publication::publish_selected_file_data;
+
+#[cfg(any(
+    feature = "own-o0-original-file-build",
+    feature = "own-o0-original-file-combined-build"
+))]
+pub(crate) use nonexec_publication::publish_restricted_file_build;

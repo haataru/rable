@@ -60,6 +60,19 @@ own-o0-original-byte-publication-metadata = ["own-o0-original-byte-replay"]
 own-o0-original-byte-nonexec-publication = ["own-o0-original-byte-replay"]
 # Explicit restricted own Build authority, not native Run/Validate.
 own-o0-original-byte-build = ["own-o0-original-byte-nonexec-publication"]
+# Original FileBuffer (selected exact finite policy) data-only output.
+own-o0-original-file-nonexec-publication = ["own-o0-file-buffer-model", "own-o0-original-byte-nonexec-publication"]
+
+# Bounded original FileBuffer all-policy admission evidence only.
+own-o0-original-file-build-admission = ["own-o0-file-buffer-model"]
+
+# Explicit restricted own FileBuffer Build; no conversion from model data.
+own-o0-original-file-build = ["own-o0-original-file-build-admission", "own-o0-original-file-nonexec-publication"]
+
+# Distinct original closed PathValid+Utf8 FileBuffer model-data only.
+own-o0-original-file-combined-model = ["own-o0-original-file-build-admission"]
+# Explicit closed mode101 library Build; no Run/Validate or default route.
+own-o0-original-file-combined-build = ["own-o0-original-file-combined-model", "own-o0-original-file-nonexec-publication"]
 
 [dependencies]
 rable-mir = { path = "../rable-mir" }
