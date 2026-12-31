@@ -2284,6 +2284,76 @@ mod normal {
                 })
             }
 
+            /// A separate mode101 Build authority constructed only by fresh
+            /// source-first capture. No conversion from prior model evidence,
+            /// Run/Validate, raw byte/path getter or process-launch interface.
+            #[cfg(feature = "own-o0-original-file-combined-build")]
+            pub struct OwnO0OriginalCombinedFileBuildArtifact<'p> {
+                data: OwnO0OriginalCombinedFileModelData<'p>,
+            }
+
+            #[cfg(feature = "own-o0-original-file-combined-build")]
+            pub fn prepare_own_original_combined_file_build(
+                proof: &VerifiedFileBuffer,
+            ) -> Result<OwnO0OriginalCombinedFileBuildArtifact<'_>, OwnO0Error> {
+                Ok(OwnO0OriginalCombinedFileBuildArtifact {
+                    data: capture_own_original_combined_file_model(proof)?,
+                })
+            }
+
+            #[cfg(feature = "own-o0-original-file-combined-build")]
+            impl<'p> OwnO0OriginalCombinedFileBuildArtifact<'p> {
+                pub(super) fn replay_bound(
+                    &self,
+                    proof: &VerifiedFileBuffer,
+                    image: &[u8],
+                ) -> R<()> {
+                    if !std::ptr::eq(self.data.proof, proof)
+                        || !std::ptr::eq(self.data.image.as_ref(), image)
+                    {
+                        return Err(err(
+                            "restricted original combined File Build detached proof/image",
+                        ));
+                    }
+                    self.data.replay(proof).map_err(|why| why.to_string())?;
+                    Ok(())
+                }
+
+                fn payload<'a>(
+                    &'a self,
+                    proof: &'a VerifiedFileBuffer,
+                ) -> FileBuildPayload<'a, 'p> {
+                    FileBuildPayload {
+                        authority: FileBuildAuthority::Combined(self),
+                        proof,
+                        image: &self.data.image,
+                    }
+                }
+
+                /// Install the exact same captured image as one new leaf in
+                /// the checked private directory, mode0500, no clobber.
+                /// Full independent all-policy replay and exact inode readback
+                /// precede both staging and the permission transition.
+                pub fn publish(
+                    &self,
+                    proof: &VerifiedFileBuffer,
+                    root: &crate::OwnO0ByteOutputDirectory,
+                    leaf: &str,
+                ) -> R<()> {
+                    crate::o0::implicit_byte_owner_threshold_link::full_effects::original_model::runtime_binding::publish_restricted_file_build(
+                        self.payload(proof), root, leaf,
+                    )
+                }
+
+                #[cfg(test)]
+                pub(crate) fn test_payload<'a>(
+                    &'a self,
+                    proof: &'a VerifiedFileBuffer,
+                ) -> FileBuildPayload<'a, 'p> {
+                    self.payload(proof)
+                }
+            }
+
             #[cfg(test)]
             fn combined_fixture() -> String {
                 include_str!("../../../rable-mir/tests/fixtures/byte-buffer/file-read.rb").replace("\r\n","\n")
@@ -2298,6 +2368,59 @@ mod normal {
                     rable_mir::byte_buffer::lower_source_file(&rable_syntax::parse(text).unwrap())
                         .unwrap();
                 rable_logic::verify_byte_buffer_file(&f, &returns).unwrap()
+            }
+
+            #[cfg(feature = "own-o0-original-file-combined-build")]
+            #[test]
+            fn original_combined_file_build_authority_mutations_no_launch() {
+                use std::{fs, os::unix::fs::PermissionsExt};
+                let text = combined_fixture();
+                let proof = fixture_proof(&text);
+                let mut built = prepare_own_original_combined_file_build(&proof).unwrap();
+                let peer = fixture_proof(&text.replace("path, 97", "path, 98"));
+                let tmp = tempfile::tempdir().unwrap();
+                fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o700)).unwrap();
+                let root = crate::OwnO0ByteOutputDirectory::open_private(tmp.path()).unwrap();
+                assert!(built.publish(&peer, &root, "out").is_err());
+                assert!(built.publish(&proof.clone(), &root, "out").is_err());
+                let mut detached = built.test_payload(&proof);
+                let equal = detached.image.to_vec();
+                detached.image = &equal;
+                assert!(detached.replay().is_err());
+                #[cfg(feature = "own-o0-original-file-build")]
+                {
+                    let old_proof = Case::Base.proof().unwrap();
+                    let old = prepare_own_original_file_build(&old_proof).unwrap();
+                    let mut wrong = built.test_payload(&proof);
+                    wrong.authority = FileBuildAuthority::ExistingModes(&old);
+                    assert!(wrong.replay().is_err());
+                    let mut wrong = old.test_payload(&old_proof);
+                    wrong.authority = FileBuildAuthority::Combined(&built);
+                    assert!(wrong.replay().is_err());
+                }
+                built.data.manifest.policy_rows.swap(0, 1);
+                assert!(built.publish(&proof, &root, "out").is_err());
+                built.data.manifest.policy_rows.swap(0, 1);
+                built.data.image[0] ^= 1;
+                built.data.readback[0] ^= 1;
+                assert!(built.publish(&proof, &root, "out").is_err());
+                built.data.image[0] ^= 1;
+                built.data.readback[0] ^= 1;
+                assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 0);
+                assert!(
+                    prepare_own_original_combined_file_build(&Case::Base.proof().unwrap()).is_err()
+                );
+                assert!(
+                    prepare_own_original_combined_file_build(&fixture_proof(
+                        &text.replace("reserve(&mut bytes, 1)", "reserve(&mut bytes, 65)")
+                    ))
+                    .is_err()
+                );
+                built.publish(&proof, &root, "out").unwrap();
+                assert_eq!(
+                    fs::read(tmp.path().join("out")).unwrap().as_slice(),
+                    built.data.image.as_ref()
+                );
             }
 
             #[test]
@@ -2433,31 +2556,62 @@ mod normal {
             })
         }
 
+        #[cfg(feature = "own-o0-original-file-combined-build")]
+        pub use combined::{
+            OwnO0OriginalCombinedFileBuildArtifact, prepare_own_original_combined_file_build,
+        };
+
         // Private construction, no returned token or public byte getter.
         // This is the only typed input the shared anchored filesystem stage
         // can accept for the File executable path. The borrowed bytes must
         // be those of the exact newly captured Build image, independently
         // replayed before creation and again from the sealed image prelink.
-        #[cfg(feature = "own-o0-original-file-build")]
+        #[cfg(any(
+            feature = "own-o0-original-file-build",
+            feature = "own-o0-original-file-combined-build"
+        ))]
+        enum FileBuildAuthority<'a, 'p> {
+            #[cfg(feature = "own-o0-original-file-build")]
+            ExistingModes(&'a OwnO0OriginalFileBuildArtifact<'p>),
+            #[cfg(feature = "own-o0-original-file-combined-build")]
+            Combined(&'a OwnO0OriginalCombinedFileBuildArtifact<'p>),
+        }
+
+        #[cfg(any(
+            feature = "own-o0-original-file-build",
+            feature = "own-o0-original-file-combined-build"
+        ))]
         pub(crate) struct FileBuildPayload<'a, 'p> {
-            artifact: &'a OwnO0OriginalFileBuildArtifact<'p>,
+            authority: FileBuildAuthority<'a, 'p>,
             proof: &'a VerifiedFileBuffer,
             pub(crate) image: &'a [u8],
         }
 
-        #[cfg(feature = "own-o0-original-file-build")]
+        #[cfg(any(
+            feature = "own-o0-original-file-build",
+            feature = "own-o0-original-file-combined-build"
+        ))]
         impl FileBuildPayload<'_, '_> {
             pub(crate) fn replay(&self) -> R<()> {
-                if !std::ptr::eq(self.artifact.data.proof, self.proof)
-                    || !std::ptr::eq(self.image, self.artifact.data.image.as_ref())
-                {
-                    return Err(err("restricted original File Build detached proof/image"));
+                match self.authority {
+                    #[cfg(feature = "own-o0-original-file-build")]
+                    FileBuildAuthority::ExistingModes(artifact) => {
+                        if !std::ptr::eq(artifact.data.proof, self.proof)
+                            || !std::ptr::eq(self.image, artifact.data.image.as_ref())
+                        {
+                            return Err(err("restricted original File Build detached proof/image"));
+                        }
+                        artifact
+                            .data
+                            .replay(self.proof)
+                            .map_err(|why| why.to_string())?;
+                        Ok(())
+                    }
+                    #[cfg(feature = "own-o0-original-file-combined-build")]
+                    FileBuildAuthority::Combined(artifact) => {
+                        artifact.replay_bound(self.proof, self.image)
+                    }
                 }
-                self.artifact
-                    .data
-                    .replay(self.proof)
-                    .map_err(|why| why.to_string())?;
-                Ok(())
             }
         }
 
@@ -2465,7 +2619,7 @@ mod normal {
         impl<'p> OwnO0OriginalFileBuildArtifact<'p> {
             fn payload<'a>(&'a self, proof: &'a VerifiedFileBuffer) -> FileBuildPayload<'a, 'p> {
                 FileBuildPayload {
-                    artifact: self,
+                    authority: FileBuildAuthority::ExistingModes(self),
                     proof,
                     image: &self.data.image,
                 }
@@ -2575,8 +2729,15 @@ mod normal {
         }
     }
 
-    #[cfg(feature = "own-o0-original-file-build")]
+    #[cfg(any(
+        feature = "own-o0-original-file-build",
+        feature = "own-o0-original-file-combined-build"
+    ))]
     pub(crate) use build_admission::FileBuildPayload;
+    #[cfg(feature = "own-o0-original-file-combined-build")]
+    pub use build_admission::{
+        OwnO0OriginalCombinedFileBuildArtifact, prepare_own_original_combined_file_build,
+    };
     #[cfg(feature = "own-o0-original-file-combined-model")]
     pub use build_admission::{
         OwnO0OriginalCombinedFileModelData, OwnO0OriginalCombinedFileModelReport,

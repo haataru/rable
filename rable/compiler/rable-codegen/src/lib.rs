@@ -156,6 +156,14 @@ pub use o0::implicit_file_owner_threshold_link::{
     validate_experimental_own_utf8_file_buffer_runtime,
 };
 #[cfg(all(
+    feature = "own-o0-original-file-combined-build",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::implicit_file_owner_threshold_link::{
+    OwnO0OriginalCombinedFileBuildArtifact, prepare_own_original_combined_file_build,
+};
+#[cfg(all(
     feature = "own-o0-original-file-combined-model",
     target_os = "linux",
     target_arch = "x86_64"

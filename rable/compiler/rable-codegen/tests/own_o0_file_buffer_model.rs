@@ -1433,6 +1433,62 @@ mod combined_model {
         }
     }
 
+    #[cfg(feature = "own-o0-original-file-combined-build")]
+    #[test]
+    fn original_combined_file_build_normal_exact_private_outputs_no_launch() {
+        use rable_codegen::{OwnO0ByteOutputDirectory, prepare_own_original_combined_file_build};
+        use std::{fs, os::unix::fs::PermissionsExt};
+        let tmp = tempfile::tempdir().unwrap();
+        fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let root = OwnO0ByteOutputDirectory::open_private(tmp.path()).unwrap();
+        let sources = [
+            proof_source(&combined_text(b"x1", 4)),
+            proof_source(&combined_text(b"y2", 4)),
+        ];
+        let a = prepare_own_original_combined_file_build(&sources[0]).unwrap();
+        let b = prepare_own_original_combined_file_build(&sources[1]).unwrap();
+        assert!(a.publish(&sources[1], &root, "wrong").is_err());
+        assert!(a.publish(&sources[0], &root, "../wrong").is_err());
+        assert!(a.publish(&sources[0].clone(), &root, "wrong").is_err());
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 0);
+        a.publish(&sources[0], &root, "a").unwrap();
+        b.publish(&sources[1], &root, "b").unwrap();
+        let a_bytes = fs::read(tmp.path().join("a")).unwrap();
+        let b_bytes = fs::read(tmp.path().join("b")).unwrap();
+        assert_ne!(a_bytes, b_bytes);
+        for name in ["a", "b"] {
+            assert_eq!(
+                fs::metadata(tmp.path().join(name))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o7777,
+                0o500
+            );
+        }
+        assert!(b.publish(&sources[1], &root, "a").is_err());
+        assert_eq!(fs::read(tmp.path().join("a")).unwrap(), a_bytes);
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 2);
+        for proof in &sources {
+            assert!(rable_codegen::capture_own_original_file_admission_data(proof).is_err());
+            #[cfg(feature = "own-o0-original-file-build")]
+            assert!(rable_codegen::prepare_own_original_file_build(proof).is_err());
+        }
+        for source in [
+            raw_text(b"x", 4),
+            text(b"x", 4),
+            standalone_utf8_text(b"x", 4),
+            combined_text(b"x", 65),
+            combined_text(b"../x", 4),
+        ] {
+            let proof = proof_source(&source);
+            assert!(matches!(
+                prepare_own_original_combined_file_build(&proof),
+                Err(OwnO0Error::RouteRejected(_))
+            ));
+        }
+    }
+
     #[test]
     fn original_combined_file_model_refuses_old_modes_capacity_and_duplicate_predicates_no_launch()
     {

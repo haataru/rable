@@ -48,6 +48,8 @@ own-o0-original-file-build = ["own-o0-original-file-build-admission", "own-o0-or
 
 # Distinct original closed PathValid+Utf8 FileBuffer model-data only.
 own-o0-original-file-combined-model = ["own-o0-original-file-build-admission"]
+# Explicit closed mode101 library Build; no Run/Validate or default route.
+own-o0-original-file-combined-build = ["own-o0-original-file-combined-model", "own-o0-original-file-nonexec-publication"]
 
 [dependencies]
 rable-mir = { path = "../rable-mir" }

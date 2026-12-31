@@ -149,12 +149,14 @@ enum StagedMode {
     Data,
     #[cfg(any(
         feature = "own-o0-original-byte-build",
-        feature = "own-o0-original-file-build"
+        feature = "own-o0-original-file-build",
+        feature = "own-o0-original-file-combined-build"
     ))]
     BuildReadOnly,
     #[cfg(any(
         feature = "own-o0-original-byte-build",
-        feature = "own-o0-original-file-build"
+        feature = "own-o0-original-file-build",
+        feature = "own-o0-original-file-combined-build"
     ))]
     BuildExecutable,
 }
@@ -164,12 +166,14 @@ impl StagedMode {
             Self::Data => 0o600,
             #[cfg(any(
                 feature = "own-o0-original-byte-build",
-                feature = "own-o0-original-file-build"
+                feature = "own-o0-original-file-build",
+                feature = "own-o0-original-file-combined-build"
             ))]
             Self::BuildReadOnly => 0o400,
             #[cfg(any(
                 feature = "own-o0-original-byte-build",
-                feature = "own-o0-original-file-build"
+                feature = "own-o0-original-file-build",
+                feature = "own-o0-original-file-combined-build"
             ))]
             Self::BuildExecutable => 0o500,
         }
@@ -363,7 +367,10 @@ pub(crate) fn publish_selected_file_data(
 // Separate typed File Build consumer. No generic executable bytes/callback
 // seam: only the privately constructed original all-policy payload can
 // enter. Existing Byte and selected File data stages remain unchanged.
-#[cfg(feature = "own-o0-original-file-build")]
+#[cfg(any(
+    feature = "own-o0-original-file-build",
+    feature = "own-o0-original-file-combined-build"
+))]
 mod restricted_file_build {
     use super::*;
     use crate::o0::implicit_file_owner_threshold_link::FileBuildPayload;
@@ -429,6 +436,54 @@ mod restricted_file_build {
         stage.make_executable()?.install()
     }
 
+    #[cfg(feature = "own-o0-original-file-combined-build")]
+    #[test]
+    fn original_combined_file_build_same_bytes_wrong_inode_and_install_no_launch() {
+        let text = include_str!("../../../rable-mir/tests/fixtures/byte-buffer/file-read.rb").replace("\r\n","\n")
+            .replace("result == 7 }", "result == 7 || result == 8 }")
+            .replace("vec_drop(bytes);\n            if closed { return status; } else { return 7; }",
+                "let valid: bool = vec_utf8_valid(&bytes); let data: bool = status == 0; vec_drop(bytes); if closed { if data { if valid { return 0; } else { return 8; } } return status; } else { return 7; }");
+        let (f, returns) =
+            rable_mir::byte_buffer::lower_source_file(&rable_syntax::parse(&text).unwrap())
+                .unwrap();
+        let proof = rable_logic::verify_byte_buffer_file(&f, &returns).unwrap();
+        let built = crate::prepare_own_original_combined_file_build(&proof).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let root = OwnO0ByteOutputDirectory::open_private(tmp.path()).unwrap();
+        let stage = FileStage::prepare(built.test_payload(&proof), &root, "out").unwrap();
+        stage.seal_read_only().unwrap();
+        let path = stage.files.path();
+        let parked = path.with_file_name("parked");
+        fs::rename(&path, &parked).unwrap();
+        fs::write(&path, built.test_payload(&proof).image).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
+        assert_eq!(
+            fs::read(&path).unwrap().as_slice(),
+            built.test_payload(&proof).image
+        );
+        assert!(stage.make_executable().is_err());
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 0);
+
+        let stage = FileStage::prepare(built.test_payload(&proof), &root, "out").unwrap();
+        stage.seal_read_only().unwrap();
+        let stage = stage.make_executable().unwrap();
+        fs::write(tmp.path().join("out"), b"late").unwrap();
+        assert!(stage.install().is_err());
+        assert_eq!(fs::read(tmp.path().join("out")).unwrap(), b"late");
+        built.publish(&proof, &root, "exact").unwrap();
+        assert_eq!(
+            fs::read(tmp.path().join("exact")).unwrap().as_slice(),
+            built.test_payload(&proof).image
+        );
+        assert_eq!(
+            fs::metadata(tmp.path().join("exact")).unwrap().mode() & 0o7777,
+            0o500
+        );
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 2);
+    }
+
+    #[cfg(feature = "own-o0-original-file-build")]
     #[test]
     fn original_file_restricted_build_stage_transitions_and_mutations_no_launch() {
         use crate::o0::implicit_file_owner_threshold::Case as FileCase;
@@ -505,7 +560,10 @@ mod restricted_file_build {
     }
 }
 
-#[cfg(feature = "own-o0-original-file-build")]
+#[cfg(any(
+    feature = "own-o0-original-file-build",
+    feature = "own-o0-original-file-combined-build"
+))]
 pub(crate) use restricted_file_build::publish_restricted_file_build;
 impl OwnO0OriginalByteModelArtifact<'_> {
     /// Install exactly this retained, model-checked image as a new data file

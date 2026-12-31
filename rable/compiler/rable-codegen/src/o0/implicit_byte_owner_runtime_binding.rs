@@ -1701,5 +1701,8 @@ pub use sealed_replay::{OwnO0OriginalByteBuildArtifact, prepare_own_original_byt
 #[cfg(feature = "own-o0-original-file-nonexec-publication")]
 pub(crate) use sealed_replay::publish_selected_file_data;
 
-#[cfg(feature = "own-o0-original-file-build")]
+#[cfg(any(
+    feature = "own-o0-original-file-build",
+    feature = "own-o0-original-file-combined-build"
+))]
 pub(crate) use sealed_replay::publish_restricted_file_build;
