@@ -643,6 +643,9 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<CommandLine, S
                     None if matches!(backend, Backend::Own(OwnRoute::NominalBuild)) => {
                         return Err("nominal-build requires explicit -o OUTPUT".into());
                     }
+                    None if matches!(backend, Backend::Own(OwnRoute::NominalMixedBuild)) => {
+                        return Err("nominal-mixed-build requires explicit -o OUTPUT".into());
+                    }
                     None if input.extension().is_some_and(|s| s == "rb") => {
                         input.with_extension("")
                     }
@@ -1078,6 +1081,9 @@ fn dispatch(i: Invocation) -> Result<u8, String> {
                     }
                 }
                 Backend::Own(OwnRoute::NominalBuild) => backend_cli::build_nominal(&p, path, &out)?,
+                Backend::Own(OwnRoute::NominalMixedBuild) => {
+                    backend_cli::build_nominal_mixed(&p, path, &out)?
+                }
                 Backend::Own(route) => backend_cli::build(&p, route, &out)?,
             }
             Ok(0)
@@ -1161,6 +1167,8 @@ fn main() -> ExitCode {
                 print!("{}", backend_cli::TYPED_SET8_HELP);
                 #[cfg(feature = "own-o0-nominal-build-experimental")]
                 print!("{}", backend_cli::NOMINAL_BUILD_HELP);
+                #[cfg(feature = "own-o0-nominal-mixed-build-experimental")]
+                print!("{}", backend_cli::NOMINAL_MIXED_BUILD_HELP);
             }
             #[cfg(not(feature = "legacy-cranelift"))]
             if text == HELP || text.starts_with("Usage: rable build FILE.rb ") {
