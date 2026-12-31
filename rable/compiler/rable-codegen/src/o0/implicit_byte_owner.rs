@@ -2,17 +2,21 @@
 //! Unlike the typed Text Graph, source locals keep one opaque token or the
 //! live empty sentinel. Original checker and existing independent exhaustive
 //! reference retain authority. No ELF, host process, public or default route.
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-original-byte-model"))]
 use rable_logic::VerifiedByteBuffer;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-original-byte-model"))]
 use rable_mir::ownership::byte_buffer as ir;
-#[cfg(any(test, feature = "own-o0-file-buffer-model"))]
+#[cfg(any(
+    test,
+    feature = "own-o0-file-buffer-model",
+    feature = "own-o0-original-byte-model"
+))]
 use rable_mir::ownership::byte_buffer::BufferFunction;
 use rable_mir::ownership::byte_buffer::{Exit, LocalType, Op, Operand};
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-original-byte-model"))]
 use rable_semantics::byte_buffer_cfg::Exploration;
 use std::collections::BTreeSet;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-original-byte-model"))]
 use std::collections::VecDeque;
 type R<T> = Result<T, String>;
 const CAP: u64 = 1024 * 1024;
@@ -420,7 +424,7 @@ pub(super) fn exit_steps(exit: &Exit) -> R<Vec<Step>> {
         Exit::TryOpenReadonly { .. } => return Err(err("file exit not admitted")),
     })
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-original-byte-model"))]
 fn successors(exit: &Exit) -> R<[Option<usize>; 2]> {
     Ok(match *exit {
         Exit::Goto(n) => [Some(n), None],
@@ -438,7 +442,7 @@ fn successors(exit: &Exit) -> R<[Option<usize>; 2]> {
         Exit::TryOpenReadonly { .. } => return Err(err("file exit not admitted")),
     })
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-original-byte-model"))]
 fn order(f: &BufferFunction) -> R<Vec<usize>> {
     let mut incoming = vec![0usize; f.blocks.len()];
     for block in &f.blocks {
@@ -475,7 +479,11 @@ fn order(f: &BufferFunction) -> R<Vec<usize>> {
     Ok(out)
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[cfg(any(test, feature = "own-o0-file-buffer-model"))]
+#[cfg(any(
+    test,
+    feature = "own-o0-file-buffer-model",
+    feature = "own-o0-original-byte-model"
+))]
 pub(super) enum Origin<'p> {
     Op {
         block: usize,
@@ -488,7 +496,7 @@ pub(super) enum Origin<'p> {
     },
 }
 #[derive(Debug, Eq, PartialEq)]
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-original-byte-model"))]
 pub(super) struct Packet<'p> {
     pub(super) origin: Origin<'p>,
     pub(super) steps: Vec<Step>,
@@ -500,7 +508,11 @@ pub(super) struct Layout {
     pub(super) frame_bytes: usize,
 }
 impl Layout {
-    #[cfg(any(test, feature = "own-o0-file-buffer-model"))]
+    #[cfg(any(
+        test,
+        feature = "own-o0-file-buffer-model",
+        feature = "own-o0-original-byte-model"
+    ))]
     pub(super) fn new(f: &BufferFunction) -> Self {
         let len = f.locals.len();
         let slots = len + 3;
@@ -523,7 +535,7 @@ impl Layout {
     }
 }
 #[derive(Debug, Eq, PartialEq)]
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-original-byte-model"))]
 pub(super) struct RuntimeNeeds {
     pub(super) buffer: bool,
     pub(super) utf8: bool,
@@ -531,7 +543,7 @@ pub(super) struct RuntimeNeeds {
     pub(super) io: bool,
 }
 #[derive(Debug, Eq, PartialEq)]
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-original-byte-model"))]
 pub(super) struct Payload<'p> {
     pub(super) layout: Layout,
     pub(super) order: Vec<usize>,
@@ -557,7 +569,7 @@ pub(super) fn scan(steps: &[Step], imports: &mut BTreeSet<Runtime>) -> R<()> {
     }
     Ok(())
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-original-byte-model"))]
 fn payload(proof: &VerifiedByteBuffer) -> R<Payload<'_>> {
     let f = proof.function();
     if !f.params.is_empty()
@@ -621,13 +633,13 @@ fn payload(proof: &VerifiedByteBuffer) -> R<Payload<'_>> {
         needs,
     })
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-original-byte-model"))]
 pub(super) struct Plan<'p> {
     proof: &'p VerifiedByteBuffer,
     reference: Exploration,
     payload: Payload<'p>,
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-original-byte-model"))]
 impl<'p> Plan<'p> {
     pub(super) fn payload(&self) -> &Payload<'p> {
         &self.payload

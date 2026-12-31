@@ -1,7 +1,9 @@
 //! Fixed original full independent effect trace adapter, never a threshold
 //! approximation or host process. Actual decoder observation is compared to
 //! source replay and exact original per-op runtime words independently.
-use super::{Candidate, Case, FUEL, R, Retained, err};
+#[cfg(test)]
+use super::Case;
+use super::{Candidate, FUEL, R, Retained, err};
 use crate::o0::{
     asm::implicit_byte_owner::Emission,
     implicit_byte_owner::{Cell, Runtime as SourceRuntime, Scratch, Value as Slot},
@@ -658,6 +660,7 @@ fn decoded(e: &Emission, actual: &m::Observation) -> R<c::DecodedHistory> {
 }
 // Mutate observations only after they have been independently obtained from
 // the retained actual ELF. These checks do not modify or execute the image.
+#[cfg(test)]
 #[derive(Default)]
 struct Negatives {
     call_word: bool,
@@ -667,6 +670,7 @@ struct Negatives {
     owner: bool,
     missing: bool,
 }
+#[cfg(test)]
 impl Negatives {
     fn observe(
         &mut self,
@@ -843,3 +847,6 @@ fn actual_own_implicit_all_independent_source_effect_histories_without_launch() 
     assert!(complete > 500);
     negatives.finish();
 }
+
+#[path = "implicit_byte_owner_original_model.rs"]
+pub(crate) mod original_model;

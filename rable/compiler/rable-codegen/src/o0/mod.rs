@@ -127,14 +127,14 @@ mod implicit_bulk_stream_reloc;
     feature = "own-o0-file-buffer-model"
 ))]
 mod implicit_byte_owner;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-original-byte-model"))]
 mod implicit_byte_owner_reloc;
 #[cfg(test)]
 mod implicit_byte_owner_source_effects;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-original-byte-model"))]
 mod implicit_byte_owner_threshold;
-#[cfg(test)]
-mod implicit_byte_owner_threshold_link;
+#[cfg(any(test, feature = "own-o0-original-byte-model"))]
+pub(crate) mod implicit_byte_owner_threshold_link;
 #[cfg(any(test, feature = "own-o0-file-buffer-model"))]
 mod implicit_file_owner;
 #[cfg(any(test, feature = "own-o0-file-buffer-model"))]

@@ -153,6 +153,58 @@ fn publish(proof: &VerifiedByteBuffer, output: &Path) -> Result<(), String> {
     fs::hard_link(elf, output).map_err(|e| format!("cannot publish {}: {e}", output.display()))
 }
 
+#[cfg(all(
+    feature = "own-o0-original-byte-build-experimental",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+fn own_build(proof: &VerifiedByteBuffer, output: &Path) -> Result<u8, String> {
+    use rable_codegen::{
+        OwnO0ByteOutputDirectory, capture_own_original_byte_model, prepare_own_original_byte_build,
+    };
+    // Source/proof/reference admission happened at the unchanged original
+    // dispatcher. The exact model is the only own producer, never a fallback
+    // on legacy errors or a native Run/Validate operation.
+    // Preserve the leaf literally: Path::file_name alone would normalize
+    // a trailing slash or dot into an unintended regular-file destination.
+    let leaf = output
+        .as_os_str()
+        .to_str()
+        .and_then(|path| path.rsplit('/').next())
+        .filter(|leaf| !leaf.is_empty() && *leaf != "." && *leaf != "..")
+        .filter(|leaf| output.file_name().and_then(|name| name.to_str()) == Some(*leaf))
+        .ok_or("own O0 original-byte-buffer output requires a single destination leaf")?;
+    let parent = output
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    // Convert a relative parent into an absolute name but do not resolve
+    // symlinks or '..' into a different directory. The capability checks
+    // exact canonical resolution, owner/mode and held/named identity.
+    let parent = std::path::absolute(parent).map_err(|why| format!("output parent: {why}"))?;
+    let root = OwnO0ByteOutputDirectory::open_private(&parent)
+        .map_err(|why| format!("output parent: {why}"))?;
+    let artifact =
+        capture_own_original_byte_model(proof).map_err(|why| format!("codegen: {why}"))?;
+    let report = artifact
+        .replay(proof)
+        .map_err(|why| format!("codegen: {why}"))?;
+    let build = prepare_own_original_byte_build(&artifact, proof)
+        .map_err(|why| format!("codegen: {why}"))?;
+    build
+        .publish(proof, &root, leaf)
+        .map_err(|why| format!("codegen: {why}"))?;
+    println!(
+        "built {} with explicit own O0 route original-byte-buffer ({:?}; {} complete and {} missing model histories, {} deterministic policy rows; finite model-only publication, mode 0500, no native readiness or generated process)",
+        output.display(),
+        report.mode,
+        report.complete_histories,
+        report.missing_histories,
+        report.deterministic_policy_rows,
+    );
+    Ok(0)
+}
+
 #[cfg(feature = "legacy-cranelift")]
 fn exit_byte(value: Option<Operand>) -> Option<u8> {
     match value {
@@ -506,6 +558,19 @@ pub(super) fn dispatch(i: &Invocation) -> Option<Result<u8, String>> {
                     proof.observed_returns()
                 );
                 Ok(0)
+            }
+            #[cfg(all(
+                feature = "own-o0-original-byte-build-experimental",
+                target_os = "linux",
+                target_arch = "x86_64"
+            ))]
+            Action::Build(out)
+                if matches!(
+                    i.backend,
+                    super::Backend::Own(super::OwnRoute::OriginalByteBuffer)
+                ) =>
+            {
+                own_build(&proof, out)
             }
             #[cfg(feature = "legacy-cranelift")]
             Action::Build(out) => {
