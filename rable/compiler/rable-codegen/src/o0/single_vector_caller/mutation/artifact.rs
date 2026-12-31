@@ -228,83 +228,96 @@ impl Artifact<'_, '_> {
         profile: TypedMutationProfile,
         gate: &str,
     ) -> ModelResult<()> {
-        use crate::typed_mutation_compare::{CompareFailure, compare_case};
-        let k = plan.max_growth_responses();
-        let normal = vec![A::Available; k];
-        let actual = self
-            .report
-            .iter()
-            .find(|(s, _)| *s == normal)
-            .and_then(|(_, a)| a.as_ref().ok())
-            .ok_or_else(|| {
-                OwnO0Error::BindingRejected(err(&format!("{gate} normal observation absent")))
-            })?;
-        // All three original mutation Build modes require the generic negative
-        // controls as well as comparison of all full and shorter histories.
-        // Re-run them on this exact retained data, not a new caller or image.
-        let mut called = false;
-        let excessive = vec![A::Available; k + 1];
-        let outcome = compare_case(plan, &self.emitted.frame, &excessive, |_| {
-            called = true;
-            Err("unexpected native preflight callback".into())
-        });
-        if !matches!(outcome, Err(CompareFailure::OutsideSchedule)) || called {
-            return Err(OwnO0Error::ModelRejected(err(&format!(
-                "{gate} excessive schedule not rejected before decode"
-            ))));
-        }
-        if self
-            .observe_closed(proof, plan, profile, &excessive)
-            .err()
-            .as_deref()
-            != Some("mutation allocation schedule outside sealed bound")
-        {
-            return Err(OwnO0Error::ModelRejected(err(&format!(
-                "{gate} excess decoder boundary differs"
-            ))));
-        }
-        let mut changed = self.emitted.frame.clone();
-        changed.tag_bound ^= 1;
-        let outcome = compare_case(plan, &changed, &normal, |_| {
-            called = true;
-            Err("unexpected changed descriptor callback".into())
-        });
-        if !matches!(outcome, Err(CompareFailure::Descriptor(_))) || called {
-            return Err(OwnO0Error::ModelRejected(err(&format!(
-                "{gate} changed descriptor not rejected before decode"
-            ))));
-        }
-        let forged = |mut value: TypedMutationObservation, role: bool| -> ModelResult<()> {
-            if role {
-                value
-                    .events
-                    .first_mut()
-                    .ok_or_else(|| {
-                        OwnO0Error::BindingRejected(err(&format!(
-                            "{gate} no actual primitive observation"
-                        )))
-                    })?
-                    .site
-                    .ordinal ^= 1;
-            } else {
-                value.elf.exit_arg ^= 1;
-            }
-            if !matches!(
-                compare_case(plan, &self.emitted.frame, &normal, |_| Ok(value.clone())),
-                Err(CompareFailure::Mismatch(_))
-            ) {
-                return Err(OwnO0Error::ModelRejected(err(&format!(
-                    "{gate} fabricated observation not rejected"
-                ))));
-            }
-            Ok(())
-        };
-        forged(actual.clone(), false)?;
-        forged(actual.clone(), true)?;
+        original_negative_controls(plan, &self.emitted.frame, &self.report, gate, |s| {
+            self.observe_closed(proof, plan, profile, s)
+        })?;
         self.check_image(proof, plan, profile)
             .map_err(OwnO0Error::BindingRejected)?;
         Ok(())
     }
+}
+
+#[cfg(any(
+    feature = "own-o0-single-typed-sequence-native-preflight",
+    feature = "own-o0-single-mixed-build-data"
+))]
+fn original_negative_controls(
+    plan: &PreparedTypedMutationMachineLayout<'_>,
+    frame: &TypedMutationFixtureFrame,
+    report: &MutationEvidence,
+    gate: &str,
+    observe: impl FnOnce(&[A]) -> Result<TypedMutationObservation>,
+) -> ModelResult<()> {
+    use crate::typed_mutation_compare::{CompareFailure, compare_case};
+    let k = plan.max_growth_responses();
+    let normal = vec![A::Available; k];
+    let actual = report
+        .iter()
+        .find(|(s, _)| *s == normal)
+        .and_then(|(_, a)| a.as_ref().ok())
+        .ok_or_else(|| {
+            OwnO0Error::BindingRejected(err(&format!("{gate} normal observation absent")))
+        })?;
+    // All three original mutation Build modes require the generic negative
+    // controls as well as comparison of all full and shorter histories.
+    // Re-run them on this exact retained data, not a new caller or image.
+    let mut called = false;
+    let excessive = vec![A::Available; k + 1];
+    let outcome = compare_case(plan, frame, &excessive, |_| {
+        called = true;
+        Err("unexpected native preflight callback".into())
+    });
+    if !matches!(outcome, Err(CompareFailure::OutsideSchedule)) || called {
+        return Err(OwnO0Error::ModelRejected(err(&format!(
+            "{gate} excessive schedule not rejected before decode"
+        ))));
+    }
+    if observe(&excessive).err().as_deref()
+        != Some("mutation allocation schedule outside sealed bound")
+    {
+        return Err(OwnO0Error::ModelRejected(err(&format!(
+            "{gate} excess decoder boundary differs"
+        ))));
+    }
+    let mut changed = frame.clone();
+    changed.tag_bound ^= 1;
+    let outcome = compare_case(plan, &changed, &normal, |_| {
+        called = true;
+        Err("unexpected changed descriptor callback".into())
+    });
+    if !matches!(outcome, Err(CompareFailure::Descriptor(_))) || called {
+        return Err(OwnO0Error::ModelRejected(err(&format!(
+            "{gate} changed descriptor not rejected before decode"
+        ))));
+    }
+    let forged = |mut value: TypedMutationObservation, role: bool| -> ModelResult<()> {
+        if role {
+            value
+                .events
+                .first_mut()
+                .ok_or_else(|| {
+                    OwnO0Error::BindingRejected(err(&format!(
+                        "{gate} no actual primitive observation"
+                    )))
+                })?
+                .site
+                .ordinal ^= 1;
+        } else {
+            value.elf.exit_arg ^= 1;
+        }
+        if !matches!(
+            compare_case(plan, frame, &normal, |_| Ok(value.clone())),
+            Err(CompareFailure::Mismatch(_))
+        ) {
+            return Err(OwnO0Error::ModelRejected(err(&format!(
+                "{gate} fabricated observation not rejected"
+            ))));
+        }
+        Ok(())
+    };
+    forged(actual.clone(), false)?;
+    forged(actual.clone(), true)?;
+    Ok(())
 }
 
 #[cfg(feature = "own-o0-single-mixed-build-data")]
@@ -441,6 +454,11 @@ impl Artifact<'_, '_> {
         }
     }
 }
+
+#[cfg(feature = "own-o0-single-mixed-build")]
+mod mixed_build;
+#[cfg(feature = "own-o0-single-mixed-build")]
+pub(in crate::o0) use mixed_build::{StagePermit, build_mixed};
 
 #[cfg(test)]
 mod tests {

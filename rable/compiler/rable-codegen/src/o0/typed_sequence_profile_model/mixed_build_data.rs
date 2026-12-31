@@ -389,6 +389,32 @@ fn match_report(report: &OwnO0OriginalTypedSequenceModelReport<'_>, data: &Mixed
     Ok(())
 }
 
+/// Report for the separate explicit original Mixed Build. These values are
+/// model observations, not results from a physical process or allocation trace.
+#[cfg(feature = "own-o0-single-mixed-build")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct OwnO0SingleMixedBuildReport {
+    pub modeled_full_histories: usize,
+    pub modeled_short_complete: usize,
+    pub modeled_short_incomplete: usize,
+    pub max_growth_responses: usize,
+    pub modeled_normal_status: u8,
+    pub witnesses: OwnO0SingleMixedWitnessCounts,
+}
+#[cfg(feature = "own-o0-single-mixed-build")]
+impl MixedData {
+    pub(in crate::o0) fn build_report(&self) -> OwnO0SingleMixedBuildReport {
+        OwnO0SingleMixedBuildReport {
+            modeled_full_histories: self.counts.0,
+            modeled_short_complete: self.counts.1,
+            modeled_short_incomplete: self.counts.2,
+            max_growth_responses: self.growth,
+            modeled_normal_status: self.normal,
+            witnesses: self.witnesses,
+        }
+    }
+}
+
 /// Opaque evidence for the original model-only policy on exactly one scoped
 /// Mixed artifact. It is not a Build authority, executable or conversion of
 /// data captured to a file. Complete and shorter observations and witness

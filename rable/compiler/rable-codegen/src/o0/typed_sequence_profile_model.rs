@@ -432,6 +432,38 @@ pub(crate) use mixed_build_data::check_mixed_witness_projection;
 #[cfg(feature = "own-o0-single-mixed-build-data")]
 pub use mixed_build_data::{OwnO0SingleMixedBuildData, OwnO0SingleMixedWitnessCounts};
 
+#[cfg(feature = "own-o0-single-mixed-build")]
+pub use super::typed_vector_retained::mixed_build_stage::{
+    OwnO0SingleMixedBuildDirectory, OwnO0SingleMixedBuildError,
+};
+#[cfg(feature = "own-o0-single-mixed-build")]
+pub use mixed_build_data::OwnO0SingleMixedBuildReport;
+
+/// Separate explicit original SingleMixed model-only executable Build. It
+/// accepts only the authenticated proof and a held private destination, not
+/// closed artifact data, a preflight report, replacement ELF or native result.
+/// No other typed sequence profile or fallback is selected, and the generated
+/// ELF is never run by the compiler. This narrower destination policy is not
+/// part of the existing legacy or default CLI.
+#[cfg(feature = "own-o0-single-mixed-build")]
+pub fn build_experimental_own_single_mixed_model_elf(
+    proof: &VerifiedSequenceModule,
+    root: &OwnO0SingleMixedBuildDirectory,
+    leaf: &str,
+) -> Result<OwnO0SingleMixedBuildReport, OwnO0SingleMixedBuildError> {
+    use OwnO0SingleMixedBuildError::BindingRejected;
+    let destination = root.destination(leaf)?;
+    let route = classify_experimental_own_original_typed_sequence(proof)
+        .map_err(|why| BindingRejected(OwnO0Error::RouteRejected(why)))?;
+    if route != Route::SingleMixed {
+        return Err(BindingRejected(OwnO0Error::RouteRejected(
+            "original single Mixed model-only Build requires both stored operations in one frame"
+                .into(),
+        )));
+    }
+    super::single_vector_caller::mutation::build_mixed(proof, destination)
+}
+
 // Private scoped operations are constructed only by the two original
 // retained-image families. No raw image or capture closure crosses the
 // existing public callback artifact boundary.

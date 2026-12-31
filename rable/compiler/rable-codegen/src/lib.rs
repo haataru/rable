@@ -303,6 +303,16 @@ pub use o0::typed_sequence_profile_model::{
     OwnO0SingleMixedBuildData, OwnO0SingleMixedWitnessCounts,
 };
 
+#[cfg(all(
+    feature = "own-o0-single-mixed-build",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::typed_sequence_profile_model::{
+    OwnO0SingleMixedBuildDirectory, OwnO0SingleMixedBuildError, OwnO0SingleMixedBuildReport,
+    build_experimental_own_single_mixed_model_elf,
+};
+
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod path_pair_start_fixture;
 #[cfg(any(test, feature = "legacy-cranelift"))]

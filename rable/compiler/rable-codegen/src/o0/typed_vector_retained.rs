@@ -168,3 +168,6 @@ impl Retained {
         result
     }
 }
+
+#[cfg(feature = "own-o0-single-mixed-build")]
+pub(super) mod mixed_build_stage;

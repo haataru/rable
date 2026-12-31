@@ -50,6 +50,8 @@ type Result<T> = std::result::Result<T, String>;
 
 #[cfg(feature = "own-o0-typed-sequence-profile-model")]
 mod artifact;
+#[cfg(feature = "own-o0-single-mixed-build")]
+pub(in crate::o0) use artifact::{StagePermit, build_mixed};
 
 // Independent explicit source roles followed by the shared 64-byte operand,
 // cap and saved scratch, then separate length/start and 64-byte old payload.
@@ -813,12 +815,18 @@ pub(crate) struct LinkedMutation<'a, 'g> {
 }
 impl<'a, 'g> LinkedMutation<'a, 'g> {
     fn new(caller: &'a SingleMutationCaller<'_, 'g>) -> Result<Self> {
+        Self::new_with(caller, Retained::link)
+    }
+    fn new_with(
+        caller: &'a SingleMutationCaller<'_, 'g>,
+        link: impl FnOnce(&[u8], &[u8]) -> Result<Retained>,
+    ) -> Result<Self> {
         let plan = caller.plan();
         let emitted = emit(caller)?;
         let catalog = Catalog::new(plan, &emitted)?;
         let object = RelocObject::new(catalog.view(&emitted))?;
         let runtime = compile_mutation_runtime(plan.profile())?;
-        let held = Retained::link(object.bytes(), &runtime)?;
+        let held = link(object.bytes(), &runtime)?;
         let facts = bind(plan, &emitted, &runtime, &held.bytes)?;
         let this = Self {
             plan,

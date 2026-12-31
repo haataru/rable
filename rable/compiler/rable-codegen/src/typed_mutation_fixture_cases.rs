@@ -1010,3 +1010,50 @@ fn original_mixed_build_projection_independently_rejects_old_peer_fresh_and_chro
     })
     .unwrap();
 }
+
+#[cfg(feature = "own-o0-single-mixed-build")]
+#[test]
+fn original_single_mixed_build_nominal_full_short_and_peer_report_no_launch() {
+    use crate::{
+        OwnO0SingleMixedBuildDirectory, OwnO0SingleMixedWitnessCounts as C,
+        build_experimental_own_single_mixed_model_elf as build,
+    };
+    use std::{
+        fs,
+        os::unix::fs::{MetadataExt, PermissionsExt},
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let root = OwnO0SingleMixedBuildDirectory::open_private(&fs::canonicalize(tmp.path()).unwrap())
+        .unwrap();
+    let p = proof(MIXED_NOMINAL);
+    let report = build(&p, &root, "nominal").unwrap();
+    assert_eq!(
+        (
+            report.modeled_full_histories,
+            report.modeled_short_complete,
+            report.modeled_short_incomplete,
+            report.max_growth_responses,
+            report.modeled_normal_status
+        ),
+        (8, 3, 4, 3, 42)
+    );
+    assert_eq!(
+        report.witnesses,
+        C {
+            pop_some: 4,
+            pop_none: 11,
+            replace_some: 12,
+            replace_none: 4,
+            old_payload_bytes: 64,
+            unchanged_peer_snapshots: 31,
+            retired_owners: 22
+        }
+    );
+    let path = tmp.path().join("nominal");
+    let metadata = fs::symlink_metadata(&path).unwrap();
+    assert_eq!(metadata.mode() & 0o7777, 0o500);
+    assert_eq!(metadata.nlink(), 1);
+    assert_eq!(&fs::read(path).unwrap()[..4], b"\x7fELF");
+    assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
+}
