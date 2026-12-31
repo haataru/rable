@@ -256,10 +256,26 @@ mod stream_source_trace;
 mod stream_stack_watch_plan;
 #[cfg(any(test, feature = "own-o0-experimental"))]
 mod sum_copy;
+#[cfg(feature = "own-o0-nominal-mixed-unified-model")]
+pub use sum_copy::{
+    MixedNominalByValueRoute, OwnO0UnifiedMixedByValueModel, OwnO0UnifiedMixedByValueModelReport,
+    model_experimental_own_o0_unified_mixed_byvalue,
+};
 #[cfg(feature = "own-o0-nominal-copy-locals-model")]
 pub use sum_copy::{
     NominalCopyLocalAssignment, NominalCopyPacketProfile, OwnO0NominalCopyLocalModel,
     OwnO0NominalCopyLocalModelReport, model_experimental_own_o0_nominal_copy_locals,
+};
+#[cfg(feature = "own-o0-nominal-mixed-build-admission-model")]
+pub use sum_copy::{
+    OwnO0MixedBuildAdmissionModel, OwnO0MixedBuildAdmissionReport,
+    model_experimental_own_o0_mixed_build_admission,
+};
+#[cfg(feature = "own-o0-nominal-mixed-build-output")]
+pub use sum_copy::{OwnO0MixedBuildArtifact, prepare_experimental_own_o0_mixed_build};
+#[cfg(feature = "own-o0-nominal-mixed-byvalue-model")]
+pub use sum_copy::{
+    OwnO0MixedNominalByValueModel, model_experimental_own_o0_mixed_nominal_byvalue,
 };
 #[cfg(feature = "own-o0-nominal-build-output")]
 pub use sum_copy::{OwnO0NominalBuildArtifact, prepare_experimental_own_o0_nominal_build};

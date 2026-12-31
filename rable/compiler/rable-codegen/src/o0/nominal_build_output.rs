@@ -234,7 +234,7 @@ impl Staged<'_, '_, '_> {
         a: &OwnO0NominalBuildArtifact<'_, '_>,
         proof: &VerifiedProgram,
     ) -> PublicationResult<()> {
-        if !std::ptr::eq(self.artifact, &a.inner) || !std::ptr::eq(a.inner.held.proof, proof) {
+        if !self.artifact.matches_nominal(&a.inner) || !std::ptr::eq(a.inner.held.proof, proof) {
             return Err("nominal Build detached staged artifact/proof".into());
         }
         self.check()?;

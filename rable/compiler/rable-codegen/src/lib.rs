@@ -305,6 +305,15 @@ pub use o0::typed_vector_model::{
     validate_experimental_own_typed_vector_model,
 };
 #[cfg(all(
+    feature = "own-o0-nominal-mixed-unified-model",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::{
+    MixedNominalByValueRoute, OwnO0UnifiedMixedByValueModel, OwnO0UnifiedMixedByValueModelReport,
+    model_experimental_own_o0_unified_mixed_byvalue,
+};
+#[cfg(all(
     feature = "own-o0-nominal-copy-locals-model",
     target_os = "linux",
     target_arch = "x86_64"
@@ -313,6 +322,27 @@ pub use o0::{
     NominalCopyLocalAssignment, NominalCopyPacketProfile, OwnO0NominalCopyLocalModel,
     OwnO0NominalCopyLocalModelReport, model_experimental_own_o0_nominal_copy_locals,
 };
+#[cfg(all(
+    feature = "own-o0-nominal-mixed-build-admission-model",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::{
+    OwnO0MixedBuildAdmissionModel, OwnO0MixedBuildAdmissionReport,
+    model_experimental_own_o0_mixed_build_admission,
+};
+#[cfg(all(
+    feature = "own-o0-nominal-mixed-build-output",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::{OwnO0MixedBuildArtifact, prepare_experimental_own_o0_mixed_build};
+#[cfg(all(
+    feature = "own-o0-nominal-mixed-byvalue-model",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::{OwnO0MixedNominalByValueModel, model_experimental_own_o0_mixed_nominal_byvalue};
 #[cfg(all(
     feature = "own-o0-nominal-build-output",
     target_os = "linux",

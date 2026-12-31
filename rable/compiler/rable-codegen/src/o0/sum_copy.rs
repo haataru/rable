@@ -1606,10 +1606,26 @@ enum State{Idle,Ready,Done}
 #[path = "nominal_call_emit.rs"]
 pub(in crate::o0) mod nominal_call_emit;
 
+#[cfg(feature = "own-o0-nominal-mixed-unified-model")]
+pub use nominal_call_emit::{
+    MixedNominalByValueRoute, OwnO0UnifiedMixedByValueModel, OwnO0UnifiedMixedByValueModelReport,
+    model_experimental_own_o0_unified_mixed_byvalue,
+};
 #[cfg(feature = "own-o0-nominal-copy-locals-model")]
 pub use nominal_call_emit::{
     NominalCopyLocalAssignment, NominalCopyPacketProfile, OwnO0NominalCopyLocalModel,
     OwnO0NominalCopyLocalModelReport, model_experimental_own_o0_nominal_copy_locals,
+};
+#[cfg(feature = "own-o0-nominal-mixed-build-admission-model")]
+pub use nominal_call_emit::{
+    OwnO0MixedBuildAdmissionModel, OwnO0MixedBuildAdmissionReport,
+    model_experimental_own_o0_mixed_build_admission,
+};
+#[cfg(feature = "own-o0-nominal-mixed-build-output")]
+pub use nominal_call_emit::{OwnO0MixedBuildArtifact, prepare_experimental_own_o0_mixed_build};
+#[cfg(feature = "own-o0-nominal-mixed-byvalue-model")]
+pub use nominal_call_emit::{
+    OwnO0MixedNominalByValueModel, model_experimental_own_o0_mixed_nominal_byvalue,
 };
 #[cfg(feature = "own-o0-nominal-build-output")]
 pub use nominal_call_emit::{OwnO0NominalBuildArtifact, prepare_experimental_own_o0_nominal_build};

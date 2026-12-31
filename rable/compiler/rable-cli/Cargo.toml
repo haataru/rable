@@ -20,6 +20,7 @@ own-o0-scoped-profile-experimental = ["own-o0-experimental", "rable-codegen/own-
 own-o0-typed-set-experimental = ["own-o0-experimental", "rable-codegen/own-o0-typed-heap-set-model"]
 own-o0-original-byte-build-experimental = ["own-o0-experimental", "rable-codegen/own-o0-original-byte-build"]
 own-o0-nominal-build-experimental = ["own-o0-experimental", "rable-codegen/own-o0-nominal-build-output"]
+own-o0-nominal-mixed-build-experimental = ["own-o0-experimental", "rable-codegen/own-o0-nominal-mixed-build-output"]
 [dependencies]
 rable-syntax = { path = "../rable-syntax" }
 rable-mir = { path = "../rable-mir" }

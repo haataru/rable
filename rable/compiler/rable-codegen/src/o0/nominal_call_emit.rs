@@ -440,12 +440,18 @@ struct Transport<'a, 'p> {
         feature = "own-o0-nominal-call-wide-model"
     ))]
     wide: Option<crate::o0::asm::stack_copy::NominalStack32<'a, 'p>>,
+    #[cfg(any(
+        all(test, feature = "own-o0-nominal-mixed-stack32-private"),
+        feature = "own-o0-nominal-mixed-unified-model"
+    ))]
+    mixed_wide: Option<crate::o0::asm::stack_copy::MixedStack32<'a, 'p>>,
 }
 impl<'a, 'p> Transport<'a, 'p> {
     fn new(
         catalog: &'a NominalCatalog<'p>,
         proof: &VerifiedProgram,
         mode: PacketMode,
+        _boundary: CopyBoundary,
     ) -> Result<Self, String> {
         catalog.check(proof)?;
         #[cfg(any(
@@ -454,26 +460,89 @@ impl<'a, 'p> Transport<'a, 'p> {
             feature = "own-o0-nominal-register-model"
         ))]
         if mode == PacketMode::Register {
-            check_register_source(catalog, proof)?;
+            let _direct_register = {
+                #[cfg(any(
+                    all(test, feature = "own-o0-nominal-mixed-register-private"),
+                    feature = "own-o0-nominal-mixed-unified-model"
+                ))]
+                {
+                    _boundary != CopyBoundary::MixedByValueRegister
+                }
+                #[cfg(not(any(
+                    all(test, feature = "own-o0-nominal-mixed-register-private"),
+                    feature = "own-o0-nominal-mixed-unified-model"
+                )))]
+                {
+                    true
+                }
+            };
+            if _direct_register {
+                check_register_source(catalog, proof)?;
+            } else {
+                #[cfg(any(
+                    all(test, feature = "own-o0-nominal-mixed-register-private"),
+                    feature = "own-o0-nominal-mixed-unified-model"
+                ))]
+                mixed_byvalue::validate_register(catalog, proof)?;
+            }
         }
+        #[cfg(any(
+            all(test, feature = "own-o0-nominal-mixed-stack32-private"),
+            feature = "own-o0-nominal-mixed-unified-model"
+        ))]
+        let mixed_wide = if _boundary == CopyBoundary::MixedByValueWide {
+            if mode != PacketMode::Wide {
+                return Err(err("mixed Stack32 transport mode differs"));
+            }
+            Some(crate::o0::asm::stack_copy::MixedStack32::new(
+                catalog, proof,
+            )?)
+        } else {
+            None
+        };
+        let _direct_wide = {
+            #[cfg(any(
+                all(test, feature = "own-o0-nominal-mixed-stack32-private"),
+                feature = "own-o0-nominal-mixed-unified-model"
+            ))]
+            {
+                mixed_wide.is_none()
+            }
+            #[cfg(not(any(
+                all(test, feature = "own-o0-nominal-mixed-stack32-private"),
+                feature = "own-o0-nominal-mixed-unified-model"
+            )))]
+            {
+                true
+            }
+        };
         Ok(Self {
             catalog,
             mode,
             #[cfg(any(
+                all(test, feature = "own-o0-nominal-mixed-stack32-private"),
+                feature = "own-o0-nominal-mixed-unified-model"
+            ))]
+            mixed_wide,
+            #[cfg(any(
                 all(test, feature = "own-o0-nominal-call-wide-private"),
                 feature = "own-o0-nominal-call-wide-model"
             ))]
-            wide: match mode {
-                #[cfg(any(
-                    all(test, feature = "own-o0-nominal-register-private"),
-                    feature = "own-o0-nominal-copy-locals-model",
-                    feature = "own-o0-nominal-register-model"
-                ))]
-                PacketMode::Register => None,
-                PacketMode::Narrow => None,
-                PacketMode::Wide => Some(crate::o0::asm::stack_copy::NominalStack32::new(
-                    catalog, proof,
-                )?),
+            wide: if _direct_wide {
+                match mode {
+                    #[cfg(any(
+                        all(test, feature = "own-o0-nominal-register-private"),
+                        feature = "own-o0-nominal-copy-locals-model",
+                        feature = "own-o0-nominal-register-model"
+                    ))]
+                    PacketMode::Register => None,
+                    PacketMode::Narrow => None,
+                    PacketMode::Wide => Some(crate::o0::asm::stack_copy::NominalStack32::new(
+                        catalog, proof,
+                    )?),
+                }
+            } else {
+                None
             },
         })
     }
@@ -493,6 +562,13 @@ impl<'a, 'p> Transport<'a, 'p> {
             return Err(err("nominal register cannot spill stack formal"));
         }
         let f = self.catalog.frame(id);
+        #[cfg(any(
+            all(test, feature = "own-o0-nominal-mixed-stack32-private"),
+            feature = "own-o0-nominal-mixed-unified-model"
+        ))]
+        if let Some(wide) = &self.mixed_wide {
+            return wide.spill(a, id, f, n);
+        }
         #[cfg(any(
             all(test, feature = "own-o0-nominal-call-wide-private"),
             feature = "own-o0-nominal-call-wide-model"
@@ -533,6 +609,14 @@ impl<'a, 'p> Transport<'a, 'p> {
             || !std::ptr::eq(actual, site)
         {
             return Err(err("nominal transport detached original frame/site"));
+        }
+        #[cfg(any(
+            all(test, feature = "own-o0-nominal-mixed-stack32-private"),
+            feature = "own-o0-nominal-mixed-unified-model"
+        ))]
+        if let Some(wide) = &self.mixed_wide {
+            wide.install(a, caller, callee, site, ordinal, n)?;
+            return Ok(());
         }
         #[cfg(any(
             all(test, feature = "own-o0-nominal-call-wide-private"),
@@ -936,8 +1020,28 @@ fn kind(k: WordKind) -> O0WordKind {
         } => O0WordKind::I64,
     }
 }
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum CopyBoundary {
+    LocalsOnly,
+    #[cfg(any(
+        all(test, feature = "own-o0-nominal-mixed-byvalue-private"),
+        feature = "own-o0-nominal-mixed-byvalue-model"
+    ))]
+    MixedByValue,
+    #[cfg(any(
+        all(test, feature = "own-o0-nominal-mixed-register-private"),
+        feature = "own-o0-nominal-mixed-unified-model"
+    ))]
+    MixedByValueRegister,
+    #[cfg(any(
+        all(test, feature = "own-o0-nominal-mixed-stack32-private"),
+        feature = "own-o0-nominal-mixed-unified-model"
+    ))]
+    MixedByValueWide,
+}
 struct Candidate<'p> {
     proof: &'p VerifiedProgram,
+    copy_boundary: CopyBoundary,
     mode: PacketMode,
     local_mode: LocalMode,
     catalog: NominalCatalog<'p>,
@@ -960,6 +1064,53 @@ impl<'p> Candidate<'p> {
         mode: PacketMode,
         local_mode: LocalMode,
     ) -> Result<Self, String> {
+        Self::new_modes_with_boundary(proof, mode, local_mode, CopyBoundary::LocalsOnly)
+    }
+    fn new_modes_with_boundary(
+        proof: &'p VerifiedProgram,
+        mode: PacketMode,
+        local_mode: LocalMode,
+        copy_boundary: CopyBoundary,
+    ) -> Result<Self, String> {
+        match copy_boundary {
+            CopyBoundary::LocalsOnly => {}
+            #[cfg(any(
+                all(test, feature = "own-o0-nominal-mixed-byvalue-private"),
+                feature = "own-o0-nominal-mixed-byvalue-model"
+            ))]
+            CopyBoundary::MixedByValue => {
+                if mode != PacketMode::Narrow {
+                    return Err(err("mixed by-value boundary requires original Stack13"));
+                }
+                if local_mode != LocalMode::CopyLocals {
+                    return Err(err(
+                        "mixed by-value boundary requires exact Copy-local shape",
+                    ));
+                }
+            }
+            #[cfg(any(
+                all(test, feature = "own-o0-nominal-mixed-register-private"),
+                feature = "own-o0-nominal-mixed-unified-model"
+            ))]
+            CopyBoundary::MixedByValueRegister => {
+                if mode != PacketMode::Register || local_mode != LocalMode::CopyLocals {
+                    return Err(err(
+                        "mixed by-value boundary requires original Register6 Copy-local shape",
+                    ));
+                }
+            }
+            #[cfg(any(
+                all(test, feature = "own-o0-nominal-mixed-stack32-private"),
+                feature = "own-o0-nominal-mixed-unified-model"
+            ))]
+            CopyBoundary::MixedByValueWide => {
+                if mode != PacketMode::Wide || local_mode != LocalMode::CopyLocals {
+                    return Err(err(
+                        "mixed by-value boundary requires original Stack32 Copy-local shape",
+                    ));
+                }
+            }
+        }
         let bodies = proof
             .program()
             .functions
@@ -975,13 +1126,13 @@ impl<'p> Candidate<'p> {
             })
             .collect::<Result<Vec<_>, _>>()?;
         let catalog = NominalCatalog::new_with_scratch(proof, &scratch)?;
-        let transport = Transport::new(&catalog, proof, mode)?;
+        let transport = Transport::new(&catalog, proof, mode, copy_boundary)?;
         #[cfg(any(
             all(test, feature = "own-o0-nominal-copy-locals-private"),
             feature = "own-o0-nominal-copy-locals-model"
         ))]
         if local_mode == LocalMode::CopyLocals {
-            check_copy_local_source(&catalog, proof)?;
+            check_copy_local_source(&catalog, proof, copy_boundary)?;
         }
         let frames = (0..bodies.len())
             .map(|id| emit_body(id, &bodies[id], &transport))
@@ -996,6 +1147,7 @@ impl<'p> Candidate<'p> {
         let image = image(&text)?;
         Ok(Self {
             proof,
+            copy_boundary,
             mode,
             local_mode,
             catalog,
@@ -1007,16 +1159,26 @@ impl<'p> Candidate<'p> {
         })
     }
     fn geometry(&self, proof: &VerifiedProgram) -> Result<OrdinaryCopyPlan, String> {
-        if !std::ptr::eq(proof, self.proof) || image(&self.text)? != self.image {
+        self.geometry_with_boundary(proof, CopyBoundary::LocalsOnly)
+    }
+    fn geometry_with_boundary(
+        &self,
+        proof: &VerifiedProgram,
+        copy_boundary: CopyBoundary,
+    ) -> Result<OrdinaryCopyPlan, String> {
+        if self.copy_boundary != copy_boundary
+            || !std::ptr::eq(proof, self.proof)
+            || image(&self.text)? != self.image
+        {
             return Err(err("nominal detached proof/image"));
         }
-        let _transport = Transport::new(&self.catalog, proof, self.mode)?;
+        let _transport = Transport::new(&self.catalog, proof, self.mode, copy_boundary)?;
         #[cfg(any(
             all(test, feature = "own-o0-nominal-copy-locals-private"),
             feature = "own-o0-nominal-copy-locals-model"
         ))]
         if self.local_mode == LocalMode::CopyLocals {
-            check_copy_local_source(&self.catalog, proof)?;
+            check_copy_local_source(&self.catalog, proof, copy_boundary)?;
         }
         let mut frames = vec![];
         let mut sites = vec![];
@@ -1096,13 +1258,36 @@ impl<'p> Candidate<'p> {
 fn check_copy_local_source(
     catalog: &NominalCatalog<'_>,
     proof: &VerifiedProgram,
+    copy_boundary: CopyBoundary,
 ) -> Result<(), String> {
     catalog.check(proof)?;
+    #[cfg(any(
+        all(test, feature = "own-o0-nominal-mixed-byvalue-private"),
+        feature = "own-o0-nominal-mixed-byvalue-model"
+    ))]
+    if copy_boundary == CopyBoundary::MixedByValue {
+        mixed_byvalue::validate(catalog, proof)?;
+    }
+    #[cfg(any(
+        all(test, feature = "own-o0-nominal-mixed-register-private"),
+        feature = "own-o0-nominal-mixed-unified-model"
+    ))]
+    if copy_boundary == CopyBoundary::MixedByValueRegister {
+        mixed_byvalue::validate_register(catalog, proof)?;
+    }
+    #[cfg(any(
+        all(test, feature = "own-o0-nominal-mixed-stack32-private"),
+        feature = "own-o0-nominal-mixed-unified-model"
+    ))]
+    if copy_boundary == CopyBoundary::MixedByValueWide {
+        mixed_byvalue::validate_wide(catalog, proof)?;
+    }
     for (id, f) in proof.program().functions.iter().enumerate() {
         let frame = catalog.frame(id);
         if !std::ptr::eq(frame.source(), f)
-            || is_copy_aggregate(&f.ret)
-            || f.params.iter().any(|&p| is_copy_aggregate(&f.locals[p].ty))
+            || (copy_boundary == CopyBoundary::LocalsOnly
+                && (is_copy_aggregate(&f.ret)
+                    || f.params.iter().any(|&p| is_copy_aggregate(&f.locals[p].ty))))
         {
             return Err(err("nominal Copy-local route excludes aggregate call ABI"));
         }
@@ -1144,6 +1329,28 @@ fn check_copy_local_source(
     }
     Ok(())
 }
+
+#[cfg(any(
+    all(test, feature = "own-o0-nominal-mixed-byvalue-private"),
+    feature = "own-o0-nominal-mixed-byvalue-model"
+))]
+pub(in crate::o0) mod mixed_byvalue {
+    include!("nominal_mixed_byvalue.rs");
+}
+#[cfg(feature = "own-o0-nominal-mixed-unified-model")]
+pub use mixed_byvalue::{
+    MixedNominalByValueRoute, OwnO0UnifiedMixedByValueModel, OwnO0UnifiedMixedByValueModelReport,
+    model_experimental_own_o0_unified_mixed_byvalue,
+};
+#[cfg(feature = "own-o0-nominal-mixed-build-admission-model")]
+pub use mixed_byvalue::{
+    OwnO0MixedBuildAdmissionModel, OwnO0MixedBuildAdmissionReport,
+    model_experimental_own_o0_mixed_build_admission,
+};
+#[cfg(feature = "own-o0-nominal-mixed-byvalue-model")]
+pub use mixed_byvalue::{
+    OwnO0MixedNominalByValueModel, model_experimental_own_o0_mixed_nominal_byvalue,
+};
 
 fn bits(mode: LocalMode, ty: &Ty, v: &Value) -> Result<Vec<u64>, String> {
     let shape = mode.shape(ty)?;
@@ -2402,6 +2609,10 @@ mod combined_model {
             mod nonexec_publication {
                 include!("nominal_nonexecuting.rs");
             }
+            #[cfg(feature = "own-o0-nominal-mixed-build-output")]
+            pub use nonexec_publication::{
+                OwnO0MixedBuildArtifact, prepare_experimental_own_o0_mixed_build,
+            };
             #[cfg(feature = "own-o0-nominal-build-output")]
             pub use nonexec_publication::{
                 OwnO0NominalBuildArtifact, prepare_experimental_own_o0_nominal_build,
@@ -3139,6 +3350,8 @@ mod combined_model {
             }
         }
 
+        #[cfg(feature = "own-o0-nominal-mixed-build-output")]
+        pub use held::{OwnO0MixedBuildArtifact, prepare_experimental_own_o0_mixed_build};
         #[cfg(feature = "own-o0-nominal-build-output")]
         pub use held::{OwnO0NominalBuildArtifact, prepare_experimental_own_o0_nominal_build};
         #[cfg(feature = "own-o0-nominal-nonexec-publication")]
@@ -3196,6 +3409,8 @@ mod combined_model {
         }
     }
 
+    #[cfg(feature = "own-o0-nominal-mixed-build-output")]
+    pub use unified::{OwnO0MixedBuildArtifact, prepare_experimental_own_o0_mixed_build};
     #[cfg(feature = "own-o0-nominal-build-output")]
     pub use unified::{OwnO0NominalBuildArtifact, prepare_experimental_own_o0_nominal_build};
     #[cfg(feature = "own-o0-nominal-nonexec-publication")]
@@ -3276,6 +3491,8 @@ pub use combined_model::{
     OwnO0NominalCopyLocalModelReport, model_experimental_own_o0_nominal_copy_locals,
 };
 
+#[cfg(feature = "own-o0-nominal-mixed-build-output")]
+pub use combined_model::{OwnO0MixedBuildArtifact, prepare_experimental_own_o0_mixed_build};
 #[cfg(feature = "own-o0-nominal-build-output")]
 pub use combined_model::{OwnO0NominalBuildArtifact, prepare_experimental_own_o0_nominal_build};
 #[cfg(feature = "own-o0-nominal-nonexec-publication")]

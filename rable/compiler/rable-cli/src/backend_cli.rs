@@ -20,6 +20,7 @@ pub(super) enum OwnRoute {
     DynamicCopy,
     NominalSumCopy,
     NominalBuild,
+    NominalMixedBuild,
     FixedSharedArray,
     TypedMutation,
     ByteResource,
@@ -41,6 +42,7 @@ impl OwnRoute {
             Some("dynamic-copy") => Ok(Self::DynamicCopy),
             Some("nominal-sum-copy") => Ok(Self::NominalSumCopy),
             Some("nominal-build") => Ok(Self::NominalBuild),
+            Some("nominal-mixed-build") => Ok(Self::NominalMixedBuild),
             Some("fixed-shared-array") => Ok(Self::FixedSharedArray),
             Some("typed-mutation") => Ok(Self::TypedMutation),
             Some("byte-resource") => Ok(Self::ByteResource),
@@ -65,6 +67,7 @@ impl OwnRoute {
             Self::DynamicCopy => "dynamic-copy",
             Self::NominalSumCopy => "nominal-sum-copy",
             Self::NominalBuild => "nominal-build",
+            Self::NominalMixedBuild => "nominal-mixed-build",
             Self::FixedSharedArray => "fixed-shared-array",
             Self::TypedMutation => "typed-mutation",
             Self::ByteResource => "byte-resource",
@@ -92,6 +95,7 @@ impl OwnRoute {
             Self::DynamicCopy => Route::DynamicCopy,
             Self::NominalSumCopy => Route::NominalSumCopy,
             Self::NominalBuild => return Err("own O0 nominal-build requires its original source-bound Build authority; no backend fallback".into()),
+            Self::NominalMixedBuild => return Err("own O0 nominal-mixed-build requires its original mixed source-bound Build authority; no backend fallback".into()),
             Self::FixedSharedArray => Route::FixedSharedArray,
             Self::TypedMutation => return Err(
                 "own O0 typed-mutation requires its original sequence proof; no backend fallback"
@@ -137,6 +141,15 @@ pub(super) fn require_legacy_native(command: &str) -> Result<(), String> {
 
 impl Backend {
     pub(super) fn check_available(self) -> Result<(), String> {
+        if matches!(self, Self::Own(OwnRoute::NominalMixedBuild))
+            && !cfg!(all(
+                feature = "own-o0-nominal-mixed-build-experimental",
+                target_os = "linux",
+                target_arch = "x86_64"
+            ))
+        {
+            return Err("own O0 route nominal-mixed-build unavailable: use a Linux x86-64 CLI with the own-o0-nominal-mixed-build-experimental feature".into());
+        }
         if matches!(self, Self::Own(OwnRoute::NominalBuild))
             && !cfg!(all(
                 feature = "own-o0-nominal-build-experimental",
@@ -373,35 +386,9 @@ pub(super) fn build_nominal(
     input: &Path,
     output: &Path,
 ) -> Result<(), String> {
-    use rable_codegen::{OwnO0NominalOutputDirectory, prepare_experimental_own_o0_nominal_build};
-    use std::{fs, os::unix::ffi::OsStrExt};
+    use rable_codegen::prepare_experimental_own_o0_nominal_build;
     super::check_entry(p)?;
-    fn name(path: &Path) -> Result<&str, String> {
-        if path.as_os_str().as_bytes().ends_with(b"/") {
-            return Err("nominal-build requires a file leaf, not a trailing slash".into());
-        }
-        path.file_name()
-            .and_then(OsStr::to_str)
-            .ok_or_else(|| "nominal-build requires a UTF-8 file leaf".into())
-    }
-    fn parent(path: &Path) -> Result<std::path::PathBuf, String> {
-        let parent = path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        fs::canonicalize(parent).map_err(|e| format!("nominal-build existing directory: {e}"))
-    }
-    let source_leaf = name(input)?;
-    let output_leaf = name(output)?;
-    if source_leaf == output_leaf {
-        return Err("nominal-build source and output must be distinct leaves".into());
-    }
-    let root = parent(input)?;
-    if parent(output)? != root {
-        return Err("nominal-build requires source and output leaves in the same canonical private directory".into());
-    }
-    let directory =
-        OwnO0NominalOutputDirectory::open_private(&root).map_err(|e| format!("codegen: {e}"))?;
+    let (directory, source_leaf, output_leaf) = nominal_directory(input, output, "nominal-build")?;
     let artifact = prepare_experimental_own_o0_nominal_build(p, &directory, source_leaf)
         .map_err(|e| format!("codegen: {e}"))?;
     let report = artifact.report();
@@ -439,4 +426,104 @@ pub(super) fn build_nominal(
 pub(super) const NOMINAL_BUILD_HELP: &str = "
 Restricted nominal Build: rable build FILE.rb --backend own-o0 --o0-route nominal-build -o OUTPUT
 Single source and output leaves in one existing canonical private 0700 directory; six verified nominal pure/Copy-local register/stack routes, integer/Bool entry only, mode 0500. Build only; no generated process, fallback, run or validate.
+";
+
+#[cfg(all(
+    any(
+        feature = "own-o0-nominal-build-experimental",
+        feature = "own-o0-nominal-mixed-build-experimental"
+    ),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+fn nominal_directory<'a>(
+    input: &'a Path,
+    output: &'a Path,
+    route: &'static str,
+) -> Result<(rable_codegen::OwnO0NominalOutputDirectory, &'a str, &'a str), String> {
+    use std::{fs, os::unix::ffi::OsStrExt};
+    fn name<'a>(path: &'a Path, route: &'static str) -> Result<&'a str, String> {
+        if path.as_os_str().as_bytes().ends_with(b"/") {
+            return Err(format!(
+                "{route} requires a file leaf, not a trailing slash"
+            ));
+        }
+        path.file_name()
+            .and_then(OsStr::to_str)
+            .ok_or_else(|| format!("{route} requires a UTF-8 file leaf"))
+    }
+    fn parent(path: &Path, route: &'static str) -> Result<std::path::PathBuf, String> {
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        fs::canonicalize(parent).map_err(|e| format!("{route} existing directory: {e}"))
+    }
+    let source_leaf = name(input, route)?;
+    let output_leaf = name(output, route)?;
+    if source_leaf == output_leaf {
+        return Err(format!("{route} source and output must be distinct leaves"));
+    }
+    let root = parent(input, route)?;
+    if parent(output, route)? != root {
+        return Err(format!(
+            "{route} requires source and output leaves in the same canonical private directory"
+        ));
+    }
+    let directory = rable_codegen::OwnO0NominalOutputDirectory::open_private(&root)
+        .map_err(|e| format!("codegen: {e}"))?;
+    Ok((directory, source_leaf, output_leaf))
+}
+
+#[cfg(all(
+    feature = "own-o0-nominal-mixed-build-experimental",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub(super) fn build_nominal_mixed(
+    p: &VerifiedProgram,
+    input: &Path,
+    output: &Path,
+) -> Result<(), String> {
+    super::check_entry(p)?;
+    let (directory, source_leaf, output_leaf) =
+        nominal_directory(input, output, "nominal-mixed-build")?;
+    let artifact =
+        rable_codegen::prepare_experimental_own_o0_mixed_build(p, &directory, source_leaf)
+            .map_err(|why| format!("codegen: {why}"))?;
+    let report = artifact.report();
+    let [full] = report.matched.matched.result.words.as_slice() else {
+        return Err("nominal-mixed-build sealed scalar result differs".into());
+    };
+    artifact
+        .publish_build(p, output_leaf)
+        .map_err(|why| format!("codegen: {why}"))?;
+    println!(
+        "built {} with explicit own O0 route nominal-mixed-build ({:?}, independent model, full return {full:#018x}; mode 0500; no generated process)",
+        output.display(),
+        report.matched.route
+    );
+    Ok(())
+}
+#[cfg(not(all(
+    feature = "own-o0-nominal-mixed-build-experimental",
+    target_os = "linux",
+    target_arch = "x86_64"
+)))]
+pub(super) fn build_nominal_mixed(
+    _p: &VerifiedProgram,
+    _input: &Path,
+    _output: &Path,
+) -> Result<(), String> {
+    Backend::Own(OwnRoute::NominalMixedBuild).check_available()?;
+    Err("own O0 nominal-mixed-build unavailable".into())
+}
+#[cfg(all(
+    feature = "own-o0-nominal-mixed-build-experimental",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub(super) const NOMINAL_MIXED_BUILD_HELP: &str = "
+Restricted mixed nominal Build: rable build FILE.rb --backend own-o0 --o0-route nominal-mixed-build -o OUTPUT
+Single source and output leaves in one existing canonical private 0700 directory; admitted mixed nominal/Copy register/stack routes, integer/Bool entry only, mode 0500. Build only; no generated process, fallback, run or validate.
 ";
