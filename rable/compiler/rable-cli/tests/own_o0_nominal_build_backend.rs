@@ -327,6 +327,29 @@ enum M {{Empty,Signed(i16),Flag(bool)}}
         fs::write(dir.path().join("project.rb"), format!("mod helper;\n{src}")).unwrap();
         let verify = cli(dir.path(), &["verify", "project.rb"]);
         assert!(verify.status.success(), "{}", stderr(&verify));
+        rejected(
+            &own(dir.path(), "project.rb", "out"),
+            "original graph disconnected",
+        );
+        // A live module helper survives the earlier original graph admission;
+        // it must still be rejected by the direct single-source seal.
+        fs::write(
+            dir.path().join("helper.rb"),
+            "#[verified] #[total] pub fn extra()->i16 ensures{result==-12345}{return -12345;}",
+        )
+        .unwrap();
+        let connected = src.replace(
+            "let pair:Pair=new Pair{x:-12345",
+            "let signed:i16=extra();let pair:Pair=new Pair{x:signed",
+        );
+        assert_ne!(connected, src);
+        fs::write(
+            dir.path().join("project.rb"),
+            format!("mod helper; use crate::helper::extra;\n{connected}"),
+        )
+        .unwrap();
+        let verify = cli(dir.path(), &["verify", "project.rb"]);
+        assert!(verify.status.success(), "{}", stderr(&verify));
         let output = own(dir.path(), "project.rb", "out");
         assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
         assert!(
