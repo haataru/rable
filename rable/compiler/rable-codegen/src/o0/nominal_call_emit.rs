@@ -2836,7 +2836,7 @@ mod combined_model {
                             });
                         assert!(reached.get(), "prelink hook not reached: case {case}");
                         let expected = match case {
-                            0 => "fixture file bytes differs",
+                            0 => "fixture file bytes differ",
                             7 => "fixture directory identity or mode differs",
                             _ => "fixture file identity, extent or mode differs",
                         };
