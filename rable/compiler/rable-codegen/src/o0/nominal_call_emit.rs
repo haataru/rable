@@ -936,8 +936,15 @@ fn kind(k: WordKind) -> O0WordKind {
         } => O0WordKind::I64,
     }
 }
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum CopyBoundary {
+    LocalsOnly,
+    #[cfg(all(test, feature = "own-o0-nominal-mixed-byvalue-private"))]
+    MixedByValue,
+}
 struct Candidate<'p> {
     proof: &'p VerifiedProgram,
+    copy_boundary: CopyBoundary,
     mode: PacketMode,
     local_mode: LocalMode,
     catalog: NominalCatalog<'p>,
@@ -960,6 +967,23 @@ impl<'p> Candidate<'p> {
         mode: PacketMode,
         local_mode: LocalMode,
     ) -> Result<Self, String> {
+        Self::new_modes_with_boundary(proof, mode, local_mode, CopyBoundary::LocalsOnly)
+    }
+    fn new_modes_with_boundary(
+        proof: &'p VerifiedProgram,
+        mode: PacketMode,
+        local_mode: LocalMode,
+        copy_boundary: CopyBoundary,
+    ) -> Result<Self, String> {
+        if copy_boundary != CopyBoundary::LocalsOnly && mode != PacketMode::Narrow {
+            return Err(err("mixed by-value boundary requires original Stack13"));
+        }
+        #[cfg(all(test, feature = "own-o0-nominal-mixed-byvalue-private"))]
+        if copy_boundary == CopyBoundary::MixedByValue && local_mode != LocalMode::CopyLocals {
+            return Err(err(
+                "mixed by-value boundary requires exact Copy-local shape",
+            ));
+        }
         let bodies = proof
             .program()
             .functions
@@ -981,7 +1005,7 @@ impl<'p> Candidate<'p> {
             feature = "own-o0-nominal-copy-locals-model"
         ))]
         if local_mode == LocalMode::CopyLocals {
-            check_copy_local_source(&catalog, proof)?;
+            check_copy_local_source(&catalog, proof, copy_boundary)?;
         }
         let frames = (0..bodies.len())
             .map(|id| emit_body(id, &bodies[id], &transport))
@@ -996,6 +1020,7 @@ impl<'p> Candidate<'p> {
         let image = image(&text)?;
         Ok(Self {
             proof,
+            copy_boundary,
             mode,
             local_mode,
             catalog,
@@ -1007,7 +1032,17 @@ impl<'p> Candidate<'p> {
         })
     }
     fn geometry(&self, proof: &VerifiedProgram) -> Result<OrdinaryCopyPlan, String> {
-        if !std::ptr::eq(proof, self.proof) || image(&self.text)? != self.image {
+        self.geometry_with_boundary(proof, CopyBoundary::LocalsOnly)
+    }
+    fn geometry_with_boundary(
+        &self,
+        proof: &VerifiedProgram,
+        copy_boundary: CopyBoundary,
+    ) -> Result<OrdinaryCopyPlan, String> {
+        if self.copy_boundary != copy_boundary
+            || !std::ptr::eq(proof, self.proof)
+            || image(&self.text)? != self.image
+        {
             return Err(err("nominal detached proof/image"));
         }
         let _transport = Transport::new(&self.catalog, proof, self.mode)?;
@@ -1016,7 +1051,7 @@ impl<'p> Candidate<'p> {
             feature = "own-o0-nominal-copy-locals-model"
         ))]
         if self.local_mode == LocalMode::CopyLocals {
-            check_copy_local_source(&self.catalog, proof)?;
+            check_copy_local_source(&self.catalog, proof, copy_boundary)?;
         }
         let mut frames = vec![];
         let mut sites = vec![];
@@ -1096,13 +1131,19 @@ impl<'p> Candidate<'p> {
 fn check_copy_local_source(
     catalog: &NominalCatalog<'_>,
     proof: &VerifiedProgram,
+    copy_boundary: CopyBoundary,
 ) -> Result<(), String> {
     catalog.check(proof)?;
+    #[cfg(all(test, feature = "own-o0-nominal-mixed-byvalue-private"))]
+    if copy_boundary == CopyBoundary::MixedByValue {
+        mixed_byvalue::validate(catalog, proof)?;
+    }
     for (id, f) in proof.program().functions.iter().enumerate() {
         let frame = catalog.frame(id);
         if !std::ptr::eq(frame.source(), f)
-            || is_copy_aggregate(&f.ret)
-            || f.params.iter().any(|&p| is_copy_aggregate(&f.locals[p].ty))
+            || (copy_boundary == CopyBoundary::LocalsOnly
+                && (is_copy_aggregate(&f.ret)
+                    || f.params.iter().any(|&p| is_copy_aggregate(&f.locals[p].ty))))
         {
             return Err(err("nominal Copy-local route excludes aggregate call ABI"));
         }
@@ -1143,6 +1184,11 @@ fn check_copy_local_source(
         ));
     }
     Ok(())
+}
+
+#[cfg(all(test, feature = "own-o0-nominal-mixed-byvalue-private"))]
+mod mixed_byvalue {
+    include!("nominal_mixed_byvalue.rs");
 }
 
 fn bits(mode: LocalMode, ty: &Ty, v: &Value) -> Result<Vec<u64>, String> {
