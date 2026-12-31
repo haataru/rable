@@ -257,6 +257,11 @@ pub use sum_copy::{
 pub use sum_copy::{
     OwnO0NominalCallModel, OwnO0NominalCallModelReport, model_experimental_own_o0_nominal_call,
 };
+#[cfg(feature = "own-o0-nominal-nonexec-publication")]
+pub use sum_copy::{
+    OwnO0NominalNonexecutingArtifact, OwnO0NominalOutputDirectory,
+    prepare_experimental_own_o0_nominal_nonexecuting,
+};
 #[cfg(feature = "own-o0-nominal-register-model")]
 pub use sum_copy::{
     OwnO0RegisterNominalCallModel, model_experimental_own_o0_register_nominal_call,

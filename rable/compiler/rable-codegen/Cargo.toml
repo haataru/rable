@@ -21,6 +21,7 @@ own-o0-nominal-unified-model = ["own-o0-nominal-register-model", "own-o0-nominal
 own-o0-nominal-unified-held-private = ["own-o0-nominal-unified-model"]
 own-o0-nominal-unified-held-model = ["own-o0-nominal-unified-model"]
 own-o0-nominal-publication-metadata = ["own-o0-nominal-unified-held-model"]
+own-o0-nominal-nonexec-publication = ["own-o0-nominal-unified-held-model", "dep:rable-syntax"]
 own-o0-effects-experimental = ["own-o0-experimental"]
 own-o0-line-model = ["own-o0-effects-experimental"]
 own-o0-line-report-model = ["own-o0-line-model"]

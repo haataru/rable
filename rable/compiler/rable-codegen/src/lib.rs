@@ -294,6 +294,15 @@ pub use o0::{
     OwnO0NominalCallModel, OwnO0NominalCallModelReport, model_experimental_own_o0_nominal_call,
 };
 #[cfg(all(
+    feature = "own-o0-nominal-nonexec-publication",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::{
+    OwnO0NominalNonexecutingArtifact, OwnO0NominalOutputDirectory,
+    prepare_experimental_own_o0_nominal_nonexecuting,
+};
+#[cfg(all(
     feature = "own-o0-nominal-register-model",
     target_os = "linux",
     target_arch = "x86_64"

@@ -1615,6 +1615,11 @@ pub use nominal_call_emit::{
 pub use nominal_call_emit::{
     OwnO0NominalCallModel, OwnO0NominalCallModelReport, model_experimental_own_o0_nominal_call,
 };
+#[cfg(feature = "own-o0-nominal-nonexec-publication")]
+pub use nominal_call_emit::{
+    OwnO0NominalNonexecutingArtifact, OwnO0NominalOutputDirectory,
+    prepare_experimental_own_o0_nominal_nonexecuting,
+};
 #[cfg(feature = "own-o0-nominal-register-model")]
 pub use nominal_call_emit::{
     OwnO0RegisterNominalCallModel, model_experimental_own_o0_register_nominal_call,

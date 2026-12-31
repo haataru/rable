@@ -2398,6 +2398,16 @@ mod combined_model {
                 }
             }
 
+            #[cfg(feature = "own-o0-nominal-nonexec-publication")]
+            mod nonexec_publication {
+                include!("nominal_nonexecuting.rs");
+            }
+            #[cfg(feature = "own-o0-nominal-nonexec-publication")]
+            pub use nonexec_publication::{
+                OwnO0NominalNonexecutingArtifact, OwnO0NominalOutputDirectory,
+                prepare_experimental_own_o0_nominal_nonexecuting,
+            };
+
             // The original ordinary Build checks entry and emits an executable
             // (rable-cli/main.rs, check_entry/build). Native run is separate.
             // This test-only gate is deliberately NOT that Build contract:
@@ -3125,6 +3135,11 @@ mod combined_model {
             }
         }
 
+        #[cfg(feature = "own-o0-nominal-nonexec-publication")]
+        pub use held::{
+            OwnO0NominalNonexecutingArtifact, OwnO0NominalOutputDirectory,
+            prepare_experimental_own_o0_nominal_nonexecuting,
+        };
         #[cfg(feature = "own-o0-nominal-unified-held-model")]
         pub use held::{
             OwnO0UnifiedNominalHeldModel, model_experimental_own_o0_unified_nominal_held,
@@ -3175,6 +3190,11 @@ mod combined_model {
         }
     }
 
+    #[cfg(feature = "own-o0-nominal-nonexec-publication")]
+    pub use unified::{
+        OwnO0NominalNonexecutingArtifact, OwnO0NominalOutputDirectory,
+        prepare_experimental_own_o0_nominal_nonexecuting,
+    };
     #[cfg(feature = "own-o0-nominal-unified-held-model")]
     pub use unified::{
         OwnO0UnifiedNominalHeldModel, model_experimental_own_o0_unified_nominal_held,
@@ -3248,6 +3268,11 @@ pub use combined_model::{
     OwnO0NominalCopyLocalModelReport, model_experimental_own_o0_nominal_copy_locals,
 };
 
+#[cfg(feature = "own-o0-nominal-nonexec-publication")]
+pub use combined_model::{
+    OwnO0NominalNonexecutingArtifact, OwnO0NominalOutputDirectory,
+    prepare_experimental_own_o0_nominal_nonexecuting,
+};
 #[cfg(feature = "own-o0-nominal-unified-held-model")]
 pub use combined_model::{
     OwnO0UnifiedNominalHeldModel, model_experimental_own_o0_unified_nominal_held,
