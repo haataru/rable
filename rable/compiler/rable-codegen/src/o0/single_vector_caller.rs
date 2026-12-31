@@ -770,6 +770,12 @@ pub(crate) fn emit<'a, 'g>(
     Ok(caller)
 }
 
+#[cfg(any(
+    feature = "own-o0-single-mutation-held-preflight",
+    feature = "own-o0-single-ordinary-held-preflight"
+))]
+mod held_descriptors;
+
 // Linked observation is a separate private, feature-gated model prerequisite.
 #[cfg(feature = "own-o0-typed-vector-model")]
 pub(crate) mod linked;

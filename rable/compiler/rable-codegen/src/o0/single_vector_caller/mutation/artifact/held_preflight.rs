@@ -4,6 +4,7 @@ use super::{
     LinkedMutation, MutationEvidence, OwnO0Error, TypedMutationProfile, VerifiedSequenceModule,
     original_negative_controls, replay,
 };
+use crate::o0::single_vector_caller::held_descriptors::Descriptors;
 use crate::{
     OwnO0OriginalTypedSequenceRoute as Route, classify_experimental_own_original_typed_sequence,
     o0::{
@@ -12,156 +13,18 @@ use crate::{
     },
 };
 use rable_semantics::ResourceFixtureAllocation as A;
+use std::time::Duration;
+#[cfg(test)]
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, OpenOptions},
     io::{Seek, SeekFrom, Write},
-    os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt},
-    time::Duration,
+    os::unix::fs::{FileExt, OpenOptionsExt},
 };
 
 type R<T> = Result<T, OwnO0Error>;
 const INPUT: &[u8] = b"unused typed mutation input";
-const NAMES: [&str; 3] = ["stdin", "stdout", "stderr"];
 fn rejected(why: impl std::fmt::Display) -> OwnO0Error {
     OwnO0Error::BindingRejected(format!("single mutation held preflight: {why}"))
-}
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct Identity {
-    dev: u64,
-    ino: u64,
-    uid: u32,
-}
-impl Identity {
-    fn of(meta: &fs::Metadata) -> Self {
-        Self {
-            dev: meta.dev(),
-            ino: meta.ino(),
-            uid: meta.uid(),
-        }
-    }
-}
-
-// Initial descriptor fixture only. Retain the real directory and three real
-// descriptors. No descriptor or path can escape through the public callback.
-struct Descriptors {
-    directory: tempfile::TempDir,
-    dir: File,
-    dir_identity: Identity,
-    files: [File; 3],
-    identities: [Identity; 3],
-}
-impl Descriptors {
-    fn new(candidate: &LinkedMutation<'_, '_>) -> R<Self> {
-        let directory = candidate
-            .held
-            .initial_mutation_descriptor_dir()
-            .map_err(rejected)?;
-        let dir = File::open(directory.path()).map_err(rejected)?;
-        let dir_identity = Identity::of(&dir.metadata().map_err(rejected)?);
-        let mut files = Vec::new();
-        let mut identities = Vec::new();
-        for (i, name) in NAMES.iter().enumerate() {
-            let mut file = OpenOptions::new()
-                .create_new(true)
-                .read(true)
-                .write(true)
-                .mode(0o600)
-                .open(directory.path().join(name))
-                .map_err(rejected)?;
-            if i == 0 {
-                file.write_all(INPUT).map_err(rejected)?;
-            }
-            file.seek(SeekFrom::Start(0)).map_err(rejected)?;
-            identities.push(Identity::of(&file.metadata().map_err(rejected)?));
-            files.push(file);
-        }
-        let this = Self {
-            directory,
-            dir,
-            dir_identity,
-            files: files
-                .try_into()
-                .map_err(|_| rejected("descriptor count differs"))?,
-            identities: identities
-                .try_into()
-                .map_err(|_| rejected("descriptor identity count differs"))?,
-        };
-        this.check()?;
-        Ok(this)
-    }
-    fn check(&self) -> R<()> {
-        let held = self.dir.metadata().map_err(rejected)?;
-        let named = fs::symlink_metadata(self.directory.path()).map_err(rejected)?;
-        if !held.is_dir()
-            || !named.is_dir()
-            || Identity::of(&held) != self.dir_identity
-            || Identity::of(&named) != self.dir_identity
-            || held.mode() & 0o7777 != 0o700
-            || named.mode() & 0o7777 != 0o700
-        {
-            return Err(rejected(
-                "descriptor private directory identity or mode differs",
-            ));
-        }
-        let names = fs::read_dir(self.directory.path())
-            .map_err(rejected)?
-            .map(|r| r.map(|e| e.file_name()))
-            .collect::<Result<std::collections::BTreeSet<_>, _>>()
-            .map_err(rejected)?;
-        if names
-            != NAMES
-                .iter()
-                .copied()
-                .map(std::ffi::OsString::from)
-                .collect()
-            || self.identities.iter().enumerate().any(|(i, id)| {
-                id.dev != self.dir_identity.dev
-                    || id.uid != self.dir_identity.uid
-                    || self.identities[..i].contains(id)
-            })
-        {
-            return Err(rejected(
-                "descriptor inventory or distinct owner/inode differs",
-            ));
-        }
-        for (i, name) in NAMES.iter().enumerate() {
-            let file = &self.files[i];
-            let held = file.metadata().map_err(rejected)?;
-            let named = fs::symlink_metadata(self.directory.path().join(name)).map_err(rejected)?;
-            let expected = if i == 0 { INPUT } else { &[] };
-            for meta in [&held, &named] {
-                if !meta.is_file()
-                    || Identity::of(meta) != self.identities[i]
-                    || meta.nlink() != 1
-                    || meta.mode() & 0o7777 != 0o600
-                    || meta.len() != expected.len() as u64
-                {
-                    return Err(rejected(
-                        "descriptor file identity, mode, link or length differs",
-                    ));
-                }
-            }
-            let mut data = vec![0; expected.len()];
-            file.read_exact_at(&mut data, 0).map_err(rejected)?;
-            let mut handle = file;
-            if data != expected || handle.stream_position().map_err(rejected)? != 0 {
-                return Err(rejected("descriptor contents or initial offset differs"));
-            }
-        }
-        Ok(())
-    }
-    fn finish(self) -> R<()> {
-        self.check()?;
-        let Self {
-            directory,
-            dir,
-            files,
-            ..
-        } = self;
-        drop(files);
-        drop(dir);
-        directory.close().map_err(rejected)
-    }
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct Summary {
@@ -318,7 +181,14 @@ pub fn with_experimental_own_single_mutation_held_preflight<'p, T>(
     with_selected_caller(proof, profile, |caller| {
         let candidate = LinkedMutation::new(caller)?;
         let result = (|| -> R<T> {
-            let descriptors = Descriptors::new(&candidate)?;
+            let descriptors = Descriptors::new(
+                candidate
+                    .held
+                    .initial_mutation_descriptor_dir()
+                    .map_err(rejected)?,
+                INPUT,
+                "single mutation held preflight",
+            )?;
             let evidence = capture(&candidate, &descriptors, proof, profile)?;
             let recheck = || {
                 if capture(&candidate, &descriptors, proof, profile)? != evidence {
@@ -370,7 +240,12 @@ mod tests {
         let detached = proof(POP);
         with_selected_caller(&p, TypedMutationProfile::Pop, |caller| {
             let candidate = LinkedMutation::new(caller)?;
-            let fixture = Descriptors::new(&candidate).unwrap();
+            let fixture = Descriptors::new(
+                candidate.held.initial_mutation_descriptor_dir().unwrap(),
+                INPUT,
+                "single mutation held preflight",
+            )
+            .unwrap();
             let evidence = capture(&candidate, &fixture, &p, TypedMutationProfile::Pop).unwrap();
             assert!(capture(&candidate, &fixture, &detached, TypedMutationProfile::Pop).is_err());
             assert!(capture(&candidate, &fixture, &p, TypedMutationProfile::Replace).is_err());
@@ -424,7 +299,12 @@ mod tests {
         let collect = |p: &VerifiedSequenceModule| {
             with_selected_caller(p, TypedMutationProfile::Replace, |caller| {
                 let candidate = LinkedMutation::new(caller)?;
-                let fixture = Descriptors::new(&candidate).unwrap();
+                let fixture = Descriptors::new(
+                    candidate.held.initial_mutation_descriptor_dir().unwrap(),
+                    INPUT,
+                    "single mutation held preflight",
+                )
+                .unwrap();
                 let evidence =
                     capture(&candidate, &fixture, p, TypedMutationProfile::Replace).unwrap();
                 fixture.finish().unwrap();

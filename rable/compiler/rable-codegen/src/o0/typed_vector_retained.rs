@@ -71,7 +71,10 @@ impl Retained {
         this.check()?;
         Ok(this)
     }
-    #[cfg(feature = "own-o0-single-mutation-held-preflight")]
+    #[cfg(any(
+        feature = "own-o0-single-mutation-held-preflight",
+        feature = "own-o0-single-ordinary-held-preflight"
+    ))]
     pub(super) fn initial_mutation_descriptor_dir(&self) -> R<tempfile::TempDir> {
         self.check()?;
         let dir = tempfile::Builder::new()

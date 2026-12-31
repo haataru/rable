@@ -26,6 +26,8 @@ type Elf<'a> = ElfFile64<'a, object_reader::Endianness>;
 
 #[cfg(feature = "own-o0-typed-sequence-profile-model")]
 mod artifact;
+#[cfg(feature = "own-o0-single-ordinary-held-preflight")]
+pub mod held_preflight;
 
 fn primitive(p: P) -> RuntimeImport {
     match p {

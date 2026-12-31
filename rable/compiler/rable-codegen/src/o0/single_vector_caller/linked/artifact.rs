@@ -16,12 +16,12 @@ type ModelResult<T> = Result<T, OwnO0Error>;
 pub(in crate::o0) type Rows = Vec<(Vec<A>, Option<(u8, usize)>)>;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-struct Evidence {
-    rows: Rows,
-    observations: Vec<(Vec<A>, R<TypedGraphFixtureObservation>)>,
+pub(super) struct Evidence {
+    pub(super) rows: Rows,
+    pub(super) observations: Vec<(Vec<A>, R<TypedGraphFixtureObservation>)>,
 }
 
-fn collect(
+pub(super) fn collect(
     plan: &PreparedTypedMachineLayout<'_>,
     frame: &TypedGraphFixtureFrame,
     mut observe: impl FnMut(&[A]) -> R<TypedGraphFixtureObservation>,

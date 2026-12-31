@@ -308,6 +308,15 @@ pub use o0::single_vector_caller::mutation::{
 };
 
 #[cfg(all(
+    feature = "own-o0-single-ordinary-held-preflight",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::single_vector_caller::linked::held_preflight::{
+    OwnO0SingleOrdinaryHeldPreflightData, with_experimental_own_single_ordinary_held_preflight,
+};
+
+#[cfg(all(
     feature = "own-o0-single-mixed-build-data",
     target_os = "linux",
     target_arch = "x86_64"
