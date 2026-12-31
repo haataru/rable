@@ -310,14 +310,14 @@ pub fn validate_experimental_own_original_typed_sequence_model(
     }
 }
 
-/// Opaque, nonpublishable snapshot of one original single-frame model.
+/// Opaque, model-only snapshot of one original single-frame model.
 /// The exact original prepared plan and closed image are retained only for
 /// the callback's lifetime. There is no raw byte, path, executable capability
-/// or conversion accessor. Only its finite-model summary can be examined.
+/// or conversion accessor. Data capture requires a separate explicit feature.
 #[cfg(feature = "own-o0-single-typed-sequence-artifact")]
 pub struct OwnO0OriginalSingleTypedSequenceModelArtifact<'p, 'a> {
     report: OwnO0OriginalTypedSequenceModelReport<'p>,
-    replay: &'a dyn Fn() -> Result<(), OwnO0Error>,
+    access: ClosedModelAccess<'a>,
 }
 #[cfg(feature = "own-o0-single-typed-sequence-artifact")]
 impl<'p> OwnO0OriginalSingleTypedSequenceModelArtifact<'p, '_> {
@@ -334,7 +334,7 @@ impl<'p> OwnO0OriginalSingleTypedSequenceModelArtifact<'p, '_> {
         route: Route,
     ) -> Result<(), OwnO0Error> {
         self.report.check_proof_identity(proof, route)?;
-        (self.replay)()
+        (self.access.replay)()
     }
 }
 
@@ -385,9 +385,9 @@ pub fn with_experimental_own_original_single_typed_sequence_model_artifact<'p, T
             let k = plan.max_growth_responses();
             Linked::new(proof, &plan)
                 .map_err(OwnO0Error::BindingRejected)?
-                .with_closed_model(|rows, replay| {
+                .with_closed_model(|rows, access| {
                     let report = summarize_single_ordinary(proof, k, rows)?;
-                    f(&OwnO0OriginalSingleTypedSequenceModelArtifact { report, replay })
+                    f(&OwnO0OriginalSingleTypedSequenceModelArtifact { report, access })
                 })
         }
         Route::SinglePop | Route::SingleReplace | Route::SingleMixed => {
@@ -397,13 +397,35 @@ pub fn with_experimental_own_original_single_typed_sequence_model_artifact<'p, T
                 Route::SingleMixed => TypedMutationProfile::Mixed,
                 _ => unreachable!(),
             };
-            with_model_artifact(proof, selected, |rows, replay| {
+            with_model_artifact(proof, selected, |rows, access| {
                 let report = summarize_single_mutation(proof, route, &rows)?;
-                f(&OwnO0OriginalSingleTypedSequenceModelArtifact { report, replay })
+                f(&OwnO0OriginalSingleTypedSequenceModelArtifact { report, access })
             })
         }
         Route::ComposedOrdinary | Route::ComposedMixed => Err(OwnO0Error::RouteRejected(
             "original scoped artifact requires exactly one stored function".into(),
         )),
     }
+}
+
+#[cfg(feature = "own-o0-single-typed-sequence-nonexec")]
+pub(super) mod nonexec;
+#[cfg(feature = "own-o0-single-typed-sequence-nonexec")]
+pub use nonexec::{OwnO0SingleTypedSequenceCaptureError, OwnO0SingleTypedSequenceOutputDirectory};
+
+#[cfg(feature = "own-o0-single-typed-sequence-nonexec")]
+type Capture<'a> = dyn Fn(
+        &OwnO0SingleTypedSequenceOutputDirectory,
+        &str,
+    ) -> Result<(), OwnO0SingleTypedSequenceCaptureError>
+    + 'a;
+
+// Private scoped operations are constructed only by the two original
+// retained-image families. No raw image or capture closure crosses the
+// existing public callback artifact boundary.
+#[cfg(feature = "own-o0-single-typed-sequence-artifact")]
+pub(super) struct ClosedModelAccess<'a> {
+    pub(super) replay: &'a dyn Fn() -> Result<(), OwnO0Error>,
+    #[cfg(feature = "own-o0-single-typed-sequence-nonexec")]
+    pub(super) capture: &'a Capture<'a>,
 }

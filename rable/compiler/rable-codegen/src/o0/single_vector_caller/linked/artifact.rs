@@ -203,13 +203,27 @@ impl<'a, 'g> Linked<'a, 'g> {
     #[cfg(feature = "own-o0-single-typed-sequence-artifact")]
     pub(in crate::o0) fn with_closed_model<T>(
         self,
-        f: impl FnOnce(&Rows, &dyn Fn() -> ModelResult<()>) -> ModelResult<T>,
+        f: impl FnOnce(
+            &Rows,
+            crate::o0::typed_sequence_profile_model::ClosedModelAccess<'_>,
+        ) -> ModelResult<T>,
     ) -> ModelResult<T> {
         let artifact = self.into_artifact()?;
         let plan = artifact.caller.plan;
         let proof = plan.graph().prepared().verified_module();
         let replay = || artifact.check_replay(proof, plan);
-        f(&artifact.report.rows, &replay)
+        #[cfg(feature = "own-o0-single-typed-sequence-nonexec")]
+        let capture=|root:&crate::o0::typed_sequence_profile_model::OwnO0SingleTypedSequenceOutputDirectory,leaf:&str|{
+            crate::o0::typed_sequence_profile_model::nonexec::capture(&artifact.bytes,root,leaf,&replay)
+        };
+        f(
+            &artifact.report.rows,
+            crate::o0::typed_sequence_profile_model::ClosedModelAccess {
+                replay: &replay,
+                #[cfg(feature = "own-o0-single-typed-sequence-nonexec")]
+                capture: &capture,
+            },
+        )
     }
 
     // The existing opt-in summary obtains rows only, after the complete
@@ -421,5 +435,18 @@ mod tests {
         a.bytes = bytes;
         a.readback = readback;
         check(&a, &p, Route::SingleOrdinary).unwrap();
+    }
+    #[cfg(feature = "own-o0-single-typed-sequence-nonexec")]
+    #[test]
+    fn original_ordinary_nonexec_actual_stage_controls_no_launch() {
+        let p = proof(SCALAR);
+        let layout = prepare_native_sequence_layout(&p).unwrap();
+        let graph = lower_byte_sequence_graph(&layout).unwrap();
+        let plan = prepare_typed_machine_layout(&graph).unwrap();
+        let a = Linked::new(&p, &plan).unwrap().into_artifact().unwrap();
+        crate::o0::typed_sequence_profile_model::nonexec::exercise_stage_controls(
+            &a.bytes,
+            &|| a.check_replay(&p, &plan),
+        );
     }
 }

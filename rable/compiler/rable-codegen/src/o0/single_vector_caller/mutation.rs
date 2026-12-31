@@ -1011,7 +1011,7 @@ pub(in crate::o0) fn with_model_artifact<T>(
     selected: Profile,
     f: impl FnOnce(
         MutationRows,
-        &dyn Fn() -> std::result::Result<(), OwnO0Error>,
+        crate::o0::typed_sequence_profile_model::ClosedModelAccess<'_>,
     ) -> std::result::Result<T, OwnO0Error>,
 ) -> std::result::Result<T, OwnO0Error> {
     with_selected_caller(proof, selected, |caller| {

@@ -224,7 +224,10 @@ impl<'a, 'g> LinkedMutation<'a, 'g> {
     #[cfg(feature = "own-o0-single-typed-sequence-artifact")]
     pub(super) fn with_closed_model<T>(
         self,
-        f: impl FnOnce(MutationRows, &dyn Fn() -> ModelResult<()>) -> ModelResult<T>,
+        f: impl FnOnce(
+            MutationRows,
+            crate::o0::typed_sequence_profile_model::ClosedModelAccess<'_>,
+        ) -> ModelResult<T>,
     ) -> ModelResult<T> {
         let artifact = self.into_artifact()?;
         let plan = artifact.plan;
@@ -232,7 +235,18 @@ impl<'a, 'g> LinkedMutation<'a, 'g> {
         let profile = artifact.profile;
         let replay = || artifact.check_replay(proof, plan, profile);
         let rows = artifact.summary_rows();
-        f(rows, &replay)
+        #[cfg(feature = "own-o0-single-typed-sequence-nonexec")]
+        let capture=|root:&crate::o0::typed_sequence_profile_model::OwnO0SingleTypedSequenceOutputDirectory,leaf:&str|{
+            crate::o0::typed_sequence_profile_model::nonexec::capture(&artifact.bytes,root,leaf,&replay)
+        };
+        f(
+            rows,
+            crate::o0::typed_sequence_profile_model::ClosedModelAccess {
+                replay: &replay,
+                #[cfg(feature = "own-o0-single-typed-sequence-nonexec")]
+                capture: &capture,
+            },
+        )
     }
 
     // Only summary data, after closed byte/model replay. No artifact accessor.
@@ -487,6 +501,24 @@ mod tests {
                     })?;
                 }
                 a.check_replay(&p, plan, profile).unwrap();
+                Ok(())
+            })
+            .unwrap();
+        }
+    }
+    #[cfg(feature = "own-o0-single-typed-sequence-nonexec")]
+    #[test]
+    fn original_mutation_nonexec_actual_stage_controls_no_launch() {
+        use TypedMutationProfile as P;
+        for (src, profile) in [(POP, P::Pop), (REPLACE, P::Replace), (MIXED, P::Mixed)] {
+            let p = proof(src);
+            with_selected_caller(&p, profile, |caller| {
+                let plan = caller.plan();
+                let a = LinkedMutation::new(caller)?.into_artifact().unwrap();
+                crate::o0::typed_sequence_profile_model::nonexec::exercise_stage_controls(
+                    &a.bytes,
+                    &|| a.check_replay(&p, plan, profile),
+                );
                 Ok(())
             })
             .unwrap();
