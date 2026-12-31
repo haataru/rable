@@ -142,6 +142,28 @@ impl OwnO0ByteOutputDirectory {
     }
 }
 
+// Only the data route exists without the separately opted-in Build feature.
+// Permission transitions are private, never supplied by a caller.
+#[derive(Clone, Copy)]
+enum StagedMode {
+    Data,
+    #[cfg(feature = "own-o0-original-byte-build")]
+    BuildReadOnly,
+    #[cfg(feature = "own-o0-original-byte-build")]
+    BuildExecutable,
+}
+impl StagedMode {
+    fn permissions(self) -> u32 {
+        match self {
+            Self::Data => 0o600,
+            #[cfg(feature = "own-o0-original-byte-build")]
+            Self::BuildReadOnly => 0o400,
+            #[cfg(feature = "own-o0-original-byte-build")]
+            Self::BuildExecutable => 0o500,
+        }
+    }
+}
+
 struct Staged<'a, 'p> {
     artifact: &'a Artifact<'p>,
     root: &'a OwnO0ByteOutputDirectory,
@@ -208,7 +230,11 @@ impl<'a, 'p> Staged<'a, 'p> {
     fn path(&self) -> PathBuf {
         fd_path(&self.directory).join("program")
     }
-    fn check_identity(&self) -> R<()> {
+    fn check_identity(&self, mode: StagedMode) -> R<()> {
+        let expected = Id {
+            mode: (self.image_id.mode & !0o7777) | mode.permissions(),
+            ..self.image_id
+        };
         self.root.check()?;
         let directory = self.directory.metadata().map_err(io_error)?;
         let named_dir = fs::symlink_metadata(self.temporary.path()).map_err(io_error)?;
@@ -225,8 +251,8 @@ impl<'a, 'p> Staged<'a, 'p> {
             || self.destination.parent() != Some(self.root.anchor().as_path())
             || !held.is_file()
             || !named.is_file()
-            || Id::of(&held) != self.image_id
-            || Id::of(&named) != self.image_id
+            || Id::of(&held) != expected
+            || Id::of(&named) != expected
             || self.image_id.uid != self.directory_id.uid
             || self.image_id.dev != self.directory_id.dev
             || self.image_id.mode & 0o7777 != 0o600
@@ -247,14 +273,17 @@ impl<'a, 'p> Staged<'a, 'p> {
         Ok(())
     }
     fn check(&self) -> R<()> {
+        self.check_mode(StagedMode::Data)
+    }
+    fn check_mode(&self, mode: StagedMode) -> R<()> {
         self.artifact.seals()?;
-        self.check_identity()?;
+        self.check_identity(mode)?;
         let mut bytes = vec![0; self.artifact.image.len()];
         self.file.read_exact_at(&mut bytes, 0).map_err(io_error)?;
         if bytes != self.artifact.image {
             return Err(err("nonexecuting original byte staged readback differs"));
         }
-        self.check_identity()
+        self.check_identity(mode)
     }
     fn install(self, artifact: &Artifact<'_>, proof: &VerifiedByteBuffer) -> R<()> {
         if !std::ptr::eq(self.artifact, artifact) || !std::ptr::eq(artifact.proof, proof) {
@@ -352,3 +381,9 @@ fn original_byte_normal_nonexec_private_stage_and_parent_substitution_no_launch(
     assert!(!swapped.join("different").exists());
     assert!(root.check().is_err());
 }
+
+#[cfg(feature = "own-o0-original-byte-build")]
+#[path = "implicit_byte_owner_restricted_build.rs"]
+mod restricted_build;
+#[cfg(feature = "own-o0-original-byte-build")]
+pub use restricted_build::{OwnO0OriginalByteBuildArtifact, prepare_own_original_byte_build};

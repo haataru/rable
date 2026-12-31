@@ -124,6 +124,14 @@ mod own_original_byte_report;
 ))]
 pub use o0::implicit_byte_owner_threshold_link::full_effects::original_model::runtime_binding::OwnO0ByteOutputDirectory;
 #[cfg(all(
+    feature = "own-o0-original-byte-build",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::implicit_byte_owner_threshold_link::full_effects::original_model::runtime_binding::{
+    OwnO0OriginalByteBuildArtifact, prepare_own_original_byte_build,
+};
+#[cfg(all(
     feature = "own-o0-original-byte-replay",
     target_os = "linux",
     target_arch = "x86_64"

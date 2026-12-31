@@ -35,6 +35,8 @@ own-o0-original-byte-replay = ["own-o0-original-byte-model"]
 own-o0-original-byte-publication-metadata = ["own-o0-original-byte-replay"]
 # Narrow checked nonexecuting data-file installation, not executable authority.
 own-o0-original-byte-nonexec-publication = ["own-o0-original-byte-replay"]
+# Explicit restricted own Build authority, not native Run/Validate.
+own-o0-original-byte-build = ["own-o0-original-byte-nonexec-publication"]
 
 [dependencies]
 rable-mir = { path = "../rable-mir" }
@@ -198,3 +200,7 @@ required-features = ["own-o0-original-byte-replay"]
 [[test]]
 name = "own_o0_original_byte_nonexec_publication"
 required-features = ["own-o0-original-byte-nonexec-publication"]
+
+[[test]]
+name = "own_o0_original_byte_build"
+required-features = ["own-o0-original-byte-build"]

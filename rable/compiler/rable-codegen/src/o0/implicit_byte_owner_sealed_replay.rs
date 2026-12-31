@@ -374,3 +374,6 @@ mod publication_metadata;
 mod nonexec_publication;
 #[cfg(feature = "own-o0-original-byte-nonexec-publication")]
 pub use nonexec_publication::OwnO0ByteOutputDirectory;
+
+#[cfg(feature = "own-o0-original-byte-build")]
+pub use nonexec_publication::{OwnO0OriginalByteBuildArtifact, prepare_own_original_byte_build};

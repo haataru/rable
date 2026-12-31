@@ -1694,3 +1694,6 @@ pub use sealed_replay::{OwnO0OriginalByteModelArtifact, capture_own_original_byt
 
 #[cfg(feature = "own-o0-original-byte-nonexec-publication")]
 pub use sealed_replay::OwnO0ByteOutputDirectory;
+
+#[cfg(feature = "own-o0-original-byte-build")]
+pub use sealed_replay::{OwnO0OriginalByteBuildArtifact, prepare_own_original_byte_build};
