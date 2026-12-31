@@ -440,12 +440,15 @@ struct Transport<'a, 'p> {
         feature = "own-o0-nominal-call-wide-model"
     ))]
     wide: Option<crate::o0::asm::stack_copy::NominalStack32<'a, 'p>>,
+    #[cfg(all(test, feature = "own-o0-nominal-mixed-stack32-private"))]
+    mixed_wide: Option<crate::o0::asm::stack_copy::MixedStack32<'a, 'p>>,
 }
 impl<'a, 'p> Transport<'a, 'p> {
     fn new(
         catalog: &'a NominalCatalog<'p>,
         proof: &VerifiedProgram,
         mode: PacketMode,
+        _boundary: CopyBoundary,
     ) -> Result<Self, String> {
         catalog.check(proof)?;
         #[cfg(any(
@@ -456,24 +459,51 @@ impl<'a, 'p> Transport<'a, 'p> {
         if mode == PacketMode::Register {
             check_register_source(catalog, proof)?;
         }
+        #[cfg(all(test, feature = "own-o0-nominal-mixed-stack32-private"))]
+        let mixed_wide = if _boundary == CopyBoundary::MixedByValueWide {
+            if mode != PacketMode::Wide {
+                return Err(err("mixed Stack32 transport mode differs"));
+            }
+            Some(crate::o0::asm::stack_copy::MixedStack32::new(
+                catalog, proof,
+            )?)
+        } else {
+            None
+        };
+        let _direct_wide = {
+            #[cfg(all(test, feature = "own-o0-nominal-mixed-stack32-private"))]
+            {
+                mixed_wide.is_none()
+            }
+            #[cfg(not(all(test, feature = "own-o0-nominal-mixed-stack32-private")))]
+            {
+                true
+            }
+        };
         Ok(Self {
             catalog,
             mode,
+            #[cfg(all(test, feature = "own-o0-nominal-mixed-stack32-private"))]
+            mixed_wide,
             #[cfg(any(
                 all(test, feature = "own-o0-nominal-call-wide-private"),
                 feature = "own-o0-nominal-call-wide-model"
             ))]
-            wide: match mode {
-                #[cfg(any(
-                    all(test, feature = "own-o0-nominal-register-private"),
-                    feature = "own-o0-nominal-copy-locals-model",
-                    feature = "own-o0-nominal-register-model"
-                ))]
-                PacketMode::Register => None,
-                PacketMode::Narrow => None,
-                PacketMode::Wide => Some(crate::o0::asm::stack_copy::NominalStack32::new(
-                    catalog, proof,
-                )?),
+            wide: if _direct_wide {
+                match mode {
+                    #[cfg(any(
+                        all(test, feature = "own-o0-nominal-register-private"),
+                        feature = "own-o0-nominal-copy-locals-model",
+                        feature = "own-o0-nominal-register-model"
+                    ))]
+                    PacketMode::Register => None,
+                    PacketMode::Narrow => None,
+                    PacketMode::Wide => Some(crate::o0::asm::stack_copy::NominalStack32::new(
+                        catalog, proof,
+                    )?),
+                }
+            } else {
+                None
             },
         })
     }
@@ -493,6 +523,10 @@ impl<'a, 'p> Transport<'a, 'p> {
             return Err(err("nominal register cannot spill stack formal"));
         }
         let f = self.catalog.frame(id);
+        #[cfg(all(test, feature = "own-o0-nominal-mixed-stack32-private"))]
+        if let Some(wide) = &self.mixed_wide {
+            return wide.spill(a, id, f, n);
+        }
         #[cfg(any(
             all(test, feature = "own-o0-nominal-call-wide-private"),
             feature = "own-o0-nominal-call-wide-model"
@@ -533,6 +567,11 @@ impl<'a, 'p> Transport<'a, 'p> {
             || !std::ptr::eq(actual, site)
         {
             return Err(err("nominal transport detached original frame/site"));
+        }
+        #[cfg(all(test, feature = "own-o0-nominal-mixed-stack32-private"))]
+        if let Some(wide) = &self.mixed_wide {
+            wide.install(a, caller, callee, site, ordinal, n)?;
+            return Ok(());
         }
         #[cfg(any(
             all(test, feature = "own-o0-nominal-call-wide-private"),
@@ -944,6 +983,8 @@ enum CopyBoundary {
         feature = "own-o0-nominal-mixed-byvalue-model"
     ))]
     MixedByValue,
+    #[cfg(all(test, feature = "own-o0-nominal-mixed-stack32-private"))]
+    MixedByValueWide,
 }
 struct Candidate<'p> {
     proof: &'p VerifiedProgram,
@@ -978,17 +1019,30 @@ impl<'p> Candidate<'p> {
         local_mode: LocalMode,
         copy_boundary: CopyBoundary,
     ) -> Result<Self, String> {
-        if copy_boundary != CopyBoundary::LocalsOnly && mode != PacketMode::Narrow {
-            return Err(err("mixed by-value boundary requires original Stack13"));
-        }
-        #[cfg(any(
-            all(test, feature = "own-o0-nominal-mixed-byvalue-private"),
-            feature = "own-o0-nominal-mixed-byvalue-model"
-        ))]
-        if copy_boundary == CopyBoundary::MixedByValue && local_mode != LocalMode::CopyLocals {
-            return Err(err(
-                "mixed by-value boundary requires exact Copy-local shape",
-            ));
+        match copy_boundary {
+            CopyBoundary::LocalsOnly => {}
+            #[cfg(any(
+                all(test, feature = "own-o0-nominal-mixed-byvalue-private"),
+                feature = "own-o0-nominal-mixed-byvalue-model"
+            ))]
+            CopyBoundary::MixedByValue => {
+                if mode != PacketMode::Narrow {
+                    return Err(err("mixed by-value boundary requires original Stack13"));
+                }
+                if local_mode != LocalMode::CopyLocals {
+                    return Err(err(
+                        "mixed by-value boundary requires exact Copy-local shape",
+                    ));
+                }
+            }
+            #[cfg(all(test, feature = "own-o0-nominal-mixed-stack32-private"))]
+            CopyBoundary::MixedByValueWide => {
+                if mode != PacketMode::Wide || local_mode != LocalMode::CopyLocals {
+                    return Err(err(
+                        "mixed by-value boundary requires original Stack32 Copy-local shape",
+                    ));
+                }
+            }
         }
         let bodies = proof
             .program()
@@ -1005,7 +1059,7 @@ impl<'p> Candidate<'p> {
             })
             .collect::<Result<Vec<_>, _>>()?;
         let catalog = NominalCatalog::new_with_scratch(proof, &scratch)?;
-        let transport = Transport::new(&catalog, proof, mode)?;
+        let transport = Transport::new(&catalog, proof, mode, copy_boundary)?;
         #[cfg(any(
             all(test, feature = "own-o0-nominal-copy-locals-private"),
             feature = "own-o0-nominal-copy-locals-model"
@@ -1051,7 +1105,7 @@ impl<'p> Candidate<'p> {
         {
             return Err(err("nominal detached proof/image"));
         }
-        let _transport = Transport::new(&self.catalog, proof, self.mode)?;
+        let _transport = Transport::new(&self.catalog, proof, self.mode, copy_boundary)?;
         #[cfg(any(
             all(test, feature = "own-o0-nominal-copy-locals-private"),
             feature = "own-o0-nominal-copy-locals-model"
@@ -1147,6 +1201,10 @@ fn check_copy_local_source(
     if copy_boundary == CopyBoundary::MixedByValue {
         mixed_byvalue::validate(catalog, proof)?;
     }
+    #[cfg(all(test, feature = "own-o0-nominal-mixed-stack32-private"))]
+    if copy_boundary == CopyBoundary::MixedByValueWide {
+        mixed_byvalue::validate_wide(catalog, proof)?;
+    }
     for (id, f) in proof.program().functions.iter().enumerate() {
         let frame = catalog.frame(id);
         if !std::ptr::eq(frame.source(), f)
@@ -1199,7 +1257,7 @@ fn check_copy_local_source(
     all(test, feature = "own-o0-nominal-mixed-byvalue-private"),
     feature = "own-o0-nominal-mixed-byvalue-model"
 ))]
-mod mixed_byvalue {
+pub(in crate::o0) mod mixed_byvalue {
     include!("nominal_mixed_byvalue.rs");
 }
 #[cfg(feature = "own-o0-nominal-mixed-byvalue-model")]

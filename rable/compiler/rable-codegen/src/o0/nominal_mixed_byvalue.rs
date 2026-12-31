@@ -5,7 +5,29 @@
 use super::*;
 use crate::o0::ordinary_nominal_source_model::model_experimental_own_o0_nominal_call_source;
 
-fn signature(f: &Function) -> Result<usize, String> {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum MixedProfile {
+    Stack13,
+    #[cfg(all(test, feature = "own-o0-nominal-mixed-stack32-private"))]
+    Stack32,
+}
+impl MixedProfile {
+    fn cap(self) -> usize {
+        match self {
+            Self::Stack13 => 13,
+            #[cfg(all(test, feature = "own-o0-nominal-mixed-stack32-private"))]
+            Self::Stack32 => 32,
+        }
+    }
+    fn floor(self) -> usize {
+        match self {
+            Self::Stack13 => 7,
+            #[cfg(all(test, feature = "own-o0-nominal-mixed-stack32-private"))]
+            Self::Stack32 => 14,
+        }
+    }
+}
+fn signature(f: &Function, profile: MixedProfile) -> Result<usize, String> {
     let width = |t: &Ty| -> Result<usize, String> {
         if matches!(t,Ty::Array(elem,n) if WordKind::from_ty(elem).is_ok() && *n>16) {
             return Err(err("mixed by-value scalar array outside original ABI"));
@@ -28,8 +50,14 @@ fn signature(f: &Function) -> Result<usize, String> {
         }
         total = total
             .checked_add(width(&local.ty)?)
-            .filter(|n| *n <= 13)
-            .ok_or_else(|| err("mixed by-value original Stack13 width exceeded"))?;
+            .filter(|n| *n <= profile.cap())
+            .ok_or_else(|| {
+                err(match profile {
+                    MixedProfile::Stack13 => "mixed by-value original Stack13 width exceeded",
+                    #[cfg(all(test, feature = "own-o0-nominal-mixed-stack32-private"))]
+                    MixedProfile::Stack32 => "mixed by-value original Stack32 width exceeded",
+                })
+            })?;
     }
     #[cfg(test)]
     if total != crate::signature_words(f)? {
@@ -250,10 +278,18 @@ fn source_policy(proof: &VerifiedProgram) -> Result<(), String> {
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct Selected {
+    profile: MixedProfile,
     widths: Vec<usize>,
     live: Vec<(usize, usize, usize, usize, usize)>,
 }
 fn select(proof: &VerifiedProgram) -> Result<Selected, String> {
+    select_in(proof, MixedProfile::Stack13)
+}
+#[cfg(all(test, feature = "own-o0-nominal-mixed-stack32-private"))]
+fn select_wide(proof: &VerifiedProgram) -> Result<Selected, String> {
+    select_in(proof, MixedProfile::Stack32)
+}
+fn select_in(proof: &VerifiedProgram, profile: MixedProfile) -> Result<Selected, String> {
     source_policy(proof)?;
     // Independent legacy cross-check is test evidence, never runtime routing.
     #[cfg(test)]
@@ -262,7 +298,7 @@ fn select(proof: &VerifiedProgram) -> Result<Selected, String> {
         .program()
         .functions
         .iter()
-        .map(signature)
+        .map(|f| signature(f, profile))
         .collect::<Result<Vec<_>, _>>()?;
     for f in &proof.program().functions {
         for local in &f.locals {
@@ -289,18 +325,32 @@ fn select(proof: &VerifiedProgram) -> Result<Selected, String> {
             .iter()
             .any(|a| matches!(a.ty, Ty::Enum { .. } | Ty::Sum { .. }));
         let copy = call.arguments.iter().any(|a| is_copy_aggregate(&a.ty));
-        if nominal && copy && is_copy_aggregate(&call.result.ty) && (7..=13).contains(&words) {
+        if nominal
+            && copy
+            && is_copy_aggregate(&call.result.ty)
+            && (profile.floor()..=profile.cap()).contains(&words)
+        {
             // Exact executed original call site and width; not a dead larger
             // declaration or a different scalar-only wide packet.
             live.push((call.caller, call.callee, call.block, call.statement, words));
         }
     }
     if live.is_empty() || live.iter().map(|s| s.4).max() != widths.iter().copied().max() {
-        return Err(err(
-            "mixed by-value requires live mixed aggregate-return Stack13 call",
-        ));
+        return Err(err(match profile {
+            MixedProfile::Stack13 => {
+                "mixed by-value requires live mixed aggregate-return Stack13 call"
+            }
+            #[cfg(all(test, feature = "own-o0-nominal-mixed-stack32-private"))]
+            MixedProfile::Stack32 => {
+                "mixed by-value requires live mixed aggregate-return Stack32 call"
+            }
+        }));
     }
-    Ok(Selected { widths, live })
+    Ok(Selected {
+        profile,
+        widths,
+        live,
+    })
 }
 // Check the selected source's exact physical ingress, all stored call packets,
 // and independent mixed facts before emitting any body and on retained replay.
@@ -308,7 +358,20 @@ pub(super) fn validate(
     catalog: &NominalCatalog<'_>,
     proof: &VerifiedProgram,
 ) -> Result<(), String> {
-    let selected = select(proof)?;
+    validate_selection(catalog, proof, select(proof)?)
+}
+#[cfg(all(test, feature = "own-o0-nominal-mixed-stack32-private"))]
+pub(in crate::o0) fn validate_wide(
+    catalog: &NominalCatalog<'_>,
+    proof: &VerifiedProgram,
+) -> Result<(), String> {
+    validate_selection(catalog, proof, select_wide(proof)?)
+}
+fn validate_selection(
+    catalog: &NominalCatalog<'_>,
+    proof: &VerifiedProgram,
+    selected: Selected,
+) -> Result<(), String> {
     catalog.check(proof)?;
     for (i, f) in proof.program().functions.iter().enumerate() {
         let frame = catalog.frame(i);
@@ -739,4 +802,238 @@ fn exact_independent_mixed_policy_rejects_nested_value_eq_before_legacy_referenc
             .contains("owned value equality is proof-only")
     );
     assert!(crate::graph(p.program()).is_err());
+}
+
+#[cfg(all(test, feature = "own-o0-nominal-mixed-stack32-private"))]
+mod wide_tests {
+    use super::*;
+    // Independent private wide envelope; held candidate cannot be consumed
+    // by the old narrow opaque API, old direct/Copy-local ABI, or any public
+    // artifact authority. No reemit/link in observation.
+    struct HeldWide<'p> {
+        candidate: Candidate<'p>,
+        selection: Selected,
+        seal: Vec<u8>,
+    }
+    impl<'p> HeldWide<'p> {
+        fn capture(proof: &'p VerifiedProgram) -> Result<Self, String> {
+            let selection = select_wide(proof)?;
+            let candidate = Candidate::new_modes_with_boundary(
+                proof,
+                PacketMode::Wide,
+                LocalMode::CopyLocals,
+                CopyBoundary::MixedByValueWide,
+            )?;
+            let seal = candidate.image.clone();
+            let held = Self {
+                candidate,
+                selection,
+                seal,
+            };
+            held.observe(proof)?;
+            Ok(held)
+        }
+        fn observe(
+            &self,
+            proof: &VerifiedProgram,
+        ) -> Result<rable_semantics::OrdinaryStackCopyObservation, String> {
+            if self.candidate.image != self.seal || select_wide(proof)? != self.selection {
+                return Err(err("mixed Stack32 retained image/selection differs"));
+            }
+            let mut plan = self
+                .candidate
+                .geometry_with_boundary(proof, CopyBoundary::MixedByValueWide)?;
+            let (full, expected, traffic) = required(&self.candidate, &mut plan)?;
+            compare(&self.seal, &plan, full, &expected, &traffic)
+        }
+    }
+
+    fn source(width: usize, array: bool, peer: i16) -> String {
+        let formals = (0..width - 6)
+            .map(|i| format!(",w{i}:u64"))
+            .collect::<String>();
+        let args = (0..width - 6)
+            .map(|i| format!(",{}", 22 + i))
+            .collect::<String>();
+        let (decl, ty, val, contract, project) = if array {
+            (
+                "",
+                "[i16;2]",
+                format!("[-1234,{peer}]"),
+                "result[0]==old(p)[0] && result[1]==old(p)[1]",
+                "q[0]",
+            )
+        } else {
+            (
+                "struct WidePair{a:i16,b:i16}",
+                "WidePair",
+                format!("new WidePair{{a:-1234,b:{peer}}}"),
+                "result.a==old(p).a && result.b==old(p).b",
+                "q.a",
+            )
+        };
+        format!(
+            r#"
+enum Choice {{Missing,Value(i16),Present(bool)}}
+{decl}
+#[verified] #[total] fn transport(v:Choice{formals},p:{ty})->{ty} ensures{{{contract}}}{{return p;}}
+#[verified] #[total] fn main()->i16 ensures{{result==-1234}}{{
+ let v:Choice=Choice::Present(true);let p:{ty}={val};let q:{ty}=transport(v{args},p);return {project};
+}}
+"#
+        )
+    }
+    #[test]
+    fn exact_original_mixed_stack32_four_record_array_boundaries_and_full_cpu() {
+        for (width, array) in [(14, false), (14, true), (32, false), (32, true)] {
+            let src = source(width, array, 57);
+            let p = proof(&src);
+            let c = HeldWide::capture(&p).unwrap();
+            let obs = c.observe(&p).unwrap();
+            let call = &c.candidate.catalog.source_model().calls()[0];
+            let full = (-1234i64) as u64;
+            assert_eq!(call.arguments[0].words, [2, 0, 1]);
+            assert_eq!(call.arguments.last().unwrap().words, [full, 57]);
+            assert_eq!(call.result.words, [full, 57]);
+            assert_eq!(call.result.ty, call.arguments.last().unwrap().ty);
+            assert!(is_copy_aggregate(&call.result.ty));
+            assert_eq!(obs.ordinary.elf.exit_arg, full);
+            assert_eq!(obs.stack_words.len(), 2 * (width - 6));
+            assert_eq!(
+                obs.ordinary
+                    .events
+                    .iter()
+                    .filter(|e| matches!(e, Actual::HiddenStore { .. }))
+                    .count(),
+                2
+            );
+            assert!(
+                obs.ordinary
+                    .events
+                    .iter()
+                    .any(|e| matches!(e,Actual::Destination{words,..} if words==&[full,57]))
+            );
+            assert_eq!(c.selection.profile, MixedProfile::Stack32);
+            assert_eq!(c.selection.live[0].4, width);
+            assert_eq!(c.selection.widths.iter().copied().max(), Some(width));
+            // Test-only original backend/source admission: actual ET_REL
+            // independently accepted; no generated output is executed.
+            let graph = crate::graph(p.program()).unwrap();
+            let old = crate::object_for_graph(
+                p.program(),
+                graph,
+                crate::NativeTarget::Linux,
+                |name, id| p.check_proved(name, id),
+                |name, b| p.block_unreachable(name, b),
+            )
+            .unwrap();
+            assert_eq!(&old[..4], b"\x7fELF");
+            assert!(c.observe(&proof(&src)).is_err());
+            assert!(c.candidate.geometry(&p).is_err());
+            assert!(
+                c.candidate
+                    .geometry_with_boundary(&p, CopyBoundary::MixedByValue)
+                    .is_err()
+            );
+            assert!(Mixed::capture(&p).is_err());
+            assert!(Candidate::new_modes(&p, PacketMode::Wide, LocalMode::CopyLocals).is_err());
+            let alt = proof(&source(width, array, 58));
+            let other = HeldWide::capture(&alt).unwrap();
+            assert_eq!(other.observe(&alt).unwrap().ordinary.elf.exit_arg, full);
+            assert_ne!(
+                other.candidate.catalog.source_model().calls(),
+                c.candidate.catalog.source_model().calls()
+            );
+            assert!(c.observe(&alt).is_err());
+        }
+    }
+
+    #[test]
+    fn exact_original_mixed_stack32_same_result_peer_offset_and_unsupported_shapes() {
+        for (width, array) in [(14, false), (32, true)] {
+            let p = proof(&source(width, array, 57));
+            let mut h = HeldWide::capture(&p).unwrap();
+            let c = &mut h.candidate;
+            let mut plan = c
+                .geometry_with_boundary(&p, CopyBoundary::MixedByValueWide)
+                .unwrap();
+            let (full, expected, traffic) = required(c, &mut plan).unwrap();
+            compare(&c.image, &plan, full, &expected, &traffic).unwrap();
+            let site = c
+                .catalog
+                .sites()
+                .iter()
+                .find(|s| s.wire_words == width)
+                .unwrap();
+            let call = &c.frames[site.caller].calls[&(site.block, site.statement)];
+            let range = c
+                .ranges
+                .iter()
+                .find(|r| r.function.index() == site.caller)
+                .unwrap();
+            let f = c.catalog.frame(site.caller);
+            let ordinal = width - 1;
+            let at = range.start + call.opcode - 42 - 14;
+            let mut raw = c.text.bytes.clone();
+            assert_eq!(&raw[at..at + 3], &[0x48, 0x8b, 0x85]);
+            assert_eq!(
+                &raw[at + 3..at + 7],
+                &f.staging(ordinal).unwrap().displacement().to_le_bytes()
+            );
+            raw[at + 3..at + 7]
+                .copy_from_slice(&f.staging(ordinal - 1).unwrap().displacement().to_le_bytes());
+            c.text = Text::new(raw, 0).unwrap();
+            c.image = image(&c.text).unwrap();
+            h.seal = c.image.clone();
+            assert_eq!(
+                rable_semantics::model_linux_elf(&h.seal, FUEL)
+                    .unwrap()
+                    .exit_arg,
+                full
+            );
+            assert!(
+                c.geometry_with_boundary(&p, CopyBoundary::MixedByValueWide)
+                    .is_ok()
+            );
+            assert!(compare(&h.seal, &plan, full, &expected, &traffic).is_err());
+            assert!(h.observe(&p).is_err());
+        }
+        let record = source(14, false, 57);
+        let array = source(32, true, 57);
+        for src in [
+            source(6,false,57),
+            source(13,true,57),
+            record.replace("let v:Choice=","let empty:[i16;0]=[];let v:Choice="),
+            record.replace("let p:WidePair=new WidePair{a:-1234,b:57};", "let mut p:WidePair=new WidePair{a:-1234,b:57};p.b=58;"),
+            array.replace("return q[0];","let i:u64=0;return q[i];"),
+            array.replace("#[verified] #[total] fn main()", "#[verified] #[total] fn read(a:&[i16;2])->i16 ensures{result==old(*a)[0]}{return (*a)[0];} #[verified] #[total] fn main()").replace("return q[0];","return read(&q);"),
+            record.replace("result.a==old(p).a && result.b==old(p).b","result==old(p)"),
+        ] {
+            let p=proof(&src);
+            assert!(HeldWide::capture(&p).is_err(),"{src}");
+        }
+        let too_large = source(33, true, 57);
+        let diagnostics = rable_mir::lower(&rable_syntax::parse(&too_large).unwrap()).unwrap_err();
+        assert!(
+            diagnostics
+                .iter()
+                .any(|d| d.message.contains("exceeds 32 flattened ABI words"))
+        );
+        // Narrow route is still independently usable, and wide is not
+        // selected by an unexecuted wide declaration.
+        let narrow = source(13, false, 57);
+        let p = proof(&narrow);
+        assert!(Mixed::capture(&p).is_ok());
+        let formals = (0..26).map(|i| format!(",w{i}:u64")).collect::<String>();
+        let unused = format!(
+            "#[verified] #[total] fn unused(v:Choice{formals},p:WidePair)->WidePair ensures{{result.a==old(p).a && result.b==old(p).b}}{{return p;}} #[verified] #[total] fn main()"
+        );
+        let dead = narrow.replace("#[verified] #[total] fn main()", &unused);
+        let p = proof(&dead);
+        assert!(
+            select_wide(&p)
+                .unwrap_err()
+                .contains("requires live mixed aggregate-return")
+        );
+    }
 }

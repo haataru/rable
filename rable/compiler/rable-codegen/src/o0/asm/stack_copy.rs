@@ -546,3 +546,78 @@ impl<'a, 'p> NominalStack32<'a, 'p> {
         a.install_copy_stack_word_limit(c, d, original, ordinal, Self::CAP)
     }
 }
+
+/// Separate test-only mixed nominal + fixed Copy argument/hidden-result ABI.
+/// A validated live 14--32-word original mixed graph is required before any
+/// positive stack offset is available. The old direct-nominal and normal
+/// Stack13 capabilities are not widened and cannot construct this type.
+#[cfg(all(test, feature = "own-o0-nominal-mixed-stack32-private"))]
+pub(in crate::o0) struct MixedStack32<'a, 'p> {
+    catalog: &'a crate::o0::copy_call_abi::nominal_abi_catalog::NominalCatalog<'p>,
+}
+#[cfg(all(test, feature = "own-o0-nominal-mixed-stack32-private"))]
+impl<'a, 'p> MixedStack32<'a, 'p> {
+    const CAP: usize = 32;
+    pub(in crate::o0) fn new(
+        catalog: &'a crate::o0::copy_call_abi::nominal_abi_catalog::NominalCatalog<'p>,
+        proof: &rable_logic::VerifiedProgram,
+    ) -> R<Self> {
+        crate::o0::sum_copy::nominal_call_emit::mixed_byvalue::validate_wide(catalog, proof)?;
+        Ok(Self { catalog })
+    }
+    pub(in crate::o0) fn spill(
+        &self,
+        a: &mut Assembler,
+        id: usize,
+        frame: &CopyCallFrame<'p>,
+        ordinal: usize,
+    ) -> R<StackIngressCapture> {
+        let original = self.catalog.frame(id);
+        if !std::ptr::eq(original, frame) {
+            return Err(err("mixed Stack32 detached ingress frame"));
+        }
+        let ingress = Ingress::from_frame(original)?;
+        let lane = ingress.lane(ordinal)?;
+        a.spill_stack_formal_limit(original, lane.formal, lane.projection, ordinal, Self::CAP)
+    }
+    pub(in crate::o0) fn install(
+        &self,
+        a: &mut Assembler,
+        frame: &CopyCallFrame<'p>,
+        callee: &CopyCallFrame<'p>,
+        site: &CallSite<'p>,
+        index: usize,
+        ordinal: usize,
+    ) -> R<StackInstallCapture> {
+        let original = self
+            .catalog
+            .sites()
+            .get(index)
+            .ok_or_else(|| err("mixed Stack32 exact install site"))?;
+        let c = self.catalog.frame(original.caller);
+        let d = self.catalog.frame(original.callee);
+        if !std::ptr::eq(original, site) || !std::ptr::eq(c, frame) || !std::ptr::eq(d, callee) {
+            return Err(err("mixed Stack32 detached install source/frame"));
+        }
+        // The sealed constructor checked every original stored packet.
+        // Reconstruct that exact source and its physical lane here too.
+        let packet = Packet::from_site(c, d, original)?;
+        let source = &c.source().blocks[site.block].statements[site.statement];
+        if !std::ptr::eq(packet.source, source)
+            || packet.wire_words > Self::CAP
+            || !packet
+                .register_install
+                .iter()
+                .copied()
+                .eq(0..packet.wire_words.min(6))
+            || !packet
+                .stack_install
+                .iter()
+                .copied()
+                .eq(6..packet.wire_words)
+        {
+            return Err(err("mixed Stack32 original outgoing packet differs"));
+        }
+        a.install_copy_stack_word_limit(c, d, original, ordinal, Self::CAP)
+    }
+}
