@@ -22,6 +22,70 @@ fn build_help_describes_the_output_without_opening_any_input() {
     let expected = format!(
         "{expected}\nExperimental ordinary build: rable build FILE.rb --backend own-o0 --o0-route ROUTE [-o OUTPUT]\nRoutes: closed-scalar, closed-width, closed-scalar-direct, wide-direct, ranked-scalar-loop, fixed-copy, dynamic-copy, nominal-sum-copy, fixed-shared-array. Explicit selection only; no profiles, retry, fallback, run or validate.\n"
     );
+    #[cfg(all(
+        feature = "own-o0-typed-mutation-experimental",
+        target_os = "linux",
+        target_arch = "x86_64"
+    ))]
+    let expected = format!(
+        "{expected}\nWith own-o0-typed-mutation-experimental: typed-mutation (bounded composed mixed typed Vec Pop/Replace, model-only, no execution or fallback).\n"
+    );
+    #[cfg(all(
+        feature = "own-o0-typed-sequence-profile-experimental",
+        target_os = "linux",
+        target_arch = "x86_64"
+    ))]
+    let expected = format!(
+        "{expected}\nOriginal typed-sequence profile: rable build FILE.rb --backend own-o0 --profile typed-sequence -o OUTPUT (only original one-frame mixed Pop/Replace, model-only mode 0500 in an existing owned private 0700 directory; no --o0-route, generated process, native readiness or fallback).\n"
+    );
+    #[cfg(all(
+        feature = "own-o0-resource-experimental",
+        target_os = "linux",
+        target_arch = "x86_64"
+    ))]
+    let expected = format!(
+        "{expected}\nWith own-o0-resource-experimental: byte-resource (bounded closed Vec<u8> resource graph, finite model-only publication; own output mode 0755 subject to umask, not legacy mode parity; no native readiness, execution or fallback).\nOriginal resource profile: rable build FILE.rb --backend own-o0 --profile resource -o OUTPUT (same bounded resource proof and model-only report, exact mode 0500; no --o0-route, no fallback).\n"
+    );
+    #[cfg(all(
+        feature = "own-o0-typed-map-experimental",
+        target_os = "linux",
+        target_arch = "x86_64"
+    ))]
+    let expected = format!(
+        "{expected}\nWith own-o0-typed-map-experimental: typed-map8 (source-classified typed bool/u8/i16/u64 Copy keys/values, capacities 0/2/4/8 and bounded status/byte return; finite model-only publication, own output mode 0755 subject to umask, not legacy mode parity; no native readiness, execution or fallback).\n"
+    );
+    #[cfg(all(
+        feature = "own-o0-heap-map-profile-experimental",
+        target_os = "linux",
+        target_arch = "x86_64"
+    ))]
+    let expected = format!(
+        "{expected}\nOriginal heap-map profile: rable build FILE.rb --backend own-o0 --profile heap-map -o OUTPUT (same classified typed Map8 or bounded legacy 8/16/64/256/sparse4096, exact model-only report and mode 0500; no --o0-route, no fallback).\n"
+    );
+    #[cfg(all(
+        feature = "own-o0-typed-text-experimental",
+        target_os = "linux",
+        target_arch = "x86_64"
+    ))]
+    let expected = format!(
+        "{expected}\nWith own-o0-typed-text-experimental: typed-text (bounded String conversion/move/UTF8, not Append or full legacy text parity; finite model-only publication, own output mode 0755 subject to umask; no native readiness, execution or fallback).\n"
+    );
+    #[cfg(all(
+        feature = "own-o0-text-profile-experimental",
+        target_os = "linux",
+        target_arch = "x86_64"
+    ))]
+    let expected = format!(
+        "{expected}\nOriginal text profile: rable build FILE.rb --backend own-o0 --profile text -o OUTPUT (bounded conversion or Append, exact model-only report and mode 0500; no --o0-route, no fallback).\n"
+    );
+    #[cfg(all(
+        feature = "own-o0-typed-set-experimental",
+        target_os = "linux",
+        target_arch = "x86_64"
+    ))]
+    let expected = format!(
+        "{expected}\nWith own-o0-typed-set-experimental: typed-set8 (original distinct Set proof, bool/u8/i16/u64 Copy keys, capacities 0/2/4/8 and bounded status/byte return; duplicate insertion is read-only; finite model-only publication, own output mode 0755 subject to umask, not legacy mode parity; no native readiness, execution or fallback).\nOriginal heap-set profile: rable build FILE.rb --backend own-o0 --profile heap-set -o OUTPUT (same distinct Set proof and model-only report, exact mode 0500; no --o0-route, no fallback).\n"
+    );
     // A native-disabled CLI advertises that boundary explicitly. Keep the
     // exact help bytes in both feature configurations, rather than dropping
     // the notice or allowing arbitrary extra text.

@@ -9,7 +9,9 @@ use super::{
     },
     typed_vector_model::{OwnO0TypedVectorOutcome, compile_experimental_own_typed_vector_linked},
 };
-use crate::{composed_mutation_profile, typed_mutation_profile};
+use crate::typed_sequence_profile_classifier::{
+    OwnO0OriginalTypedSequenceRoute as Route, classify_experimental_own_original_typed_sequence,
+};
 use rable_logic::{
     TypedMutationProfile, VerifiedSequenceModule, lower_byte_sequence_graph,
     prepare_composed_byte_graph, prepare_composed_mutation_graph,
@@ -18,46 +20,6 @@ use rable_logic::{
 };
 use rable_semantics::ResourceFixtureAllocation as A;
 use std::collections::BTreeSet;
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum OwnO0OriginalTypedSequenceRoute {
-    SingleOrdinary,
-    SinglePop,
-    SingleReplace,
-    SingleMixed,
-    ComposedOrdinary,
-    ComposedMixed,
-}
-
-type Route = OwnO0OriginalTypedSequenceRoute;
-
-/// Select exactly one original route from the authenticated stored module.
-/// Selection alone is not admission; one-kind composed mutation keeps the
-/// original rejection before any graph, object or runtime preparation.
-pub fn classify_experimental_own_original_typed_sequence(
-    proof: &VerifiedSequenceModule,
-) -> Result<Route, String> {
-    match proof.module().functions.len() {
-        1 => Ok(
-            match typed_mutation_profile::typed_mutation_profile(proof)? {
-                None => Route::SingleOrdinary,
-                Some(TypedMutationProfile::Pop) => Route::SinglePop,
-                Some(TypedMutationProfile::Replace) => Route::SingleReplace,
-                Some(TypedMutationProfile::Mixed) => Route::SingleMixed,
-            },
-        ),
-        2.. => {
-            if composed_mutation_profile::composed_mixed_mutation_profile(proof)? {
-                Ok(Route::ComposedMixed)
-            } else {
-                Ok(Route::ComposedOrdinary)
-            }
-        }
-        // The original non-single dispatch falls into ordinary layout
-        // preparation; do not claim a composed route or admit a zero frame.
-        _ => Err("typed-sequence source requires a stored function".into()),
-    }
-}
 
 /// Nonpublishable finite-model summary. At construction, the selected
 /// original plan and its real retained linked image have
