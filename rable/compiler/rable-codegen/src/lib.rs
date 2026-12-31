@@ -299,6 +299,15 @@ pub use o0::typed_sequence_profile_model::{
 pub use o0::typed_sequence_profile_model::OwnO0SingleTypedSequenceNativePreflightData;
 
 #[cfg(all(
+    feature = "own-o0-single-mutation-held-preflight",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::single_vector_caller::mutation::{
+    OwnO0SingleMutationHeldPreflightData, with_experimental_own_single_mutation_held_preflight,
+};
+
+#[cfg(all(
     feature = "own-o0-single-mixed-build-data",
     target_os = "linux",
     target_arch = "x86_64"

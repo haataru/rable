@@ -50,6 +50,10 @@ type Result<T> = std::result::Result<T, String>;
 
 #[cfg(feature = "own-o0-typed-sequence-profile-model")]
 mod artifact;
+#[cfg(feature = "own-o0-single-mutation-held-preflight")]
+pub use artifact::{
+    OwnO0SingleMutationHeldPreflightData, with_experimental_own_single_mutation_held_preflight,
+};
 #[cfg(feature = "own-o0-single-mixed-build")]
 pub(in crate::o0) use artifact::{StagePermit, build_mixed};
 

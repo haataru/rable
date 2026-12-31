@@ -71,6 +71,16 @@ impl Retained {
         this.check()?;
         Ok(this)
     }
+    #[cfg(feature = "own-o0-single-mutation-held-preflight")]
+    pub(super) fn initial_mutation_descriptor_dir(&self) -> R<tempfile::TempDir> {
+        self.check()?;
+        let dir = tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir_in(self.directory.path())
+            .map_err(|why| why.to_string())?;
+        self.check()?;
+        Ok(dir)
+    }
     pub(super) fn check(&self) -> R<()> {
         self.readback().map(|_| ())
     }

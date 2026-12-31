@@ -460,6 +460,13 @@ mod mixed_build;
 #[cfg(feature = "own-o0-single-mixed-build")]
 pub(in crate::o0) use mixed_build::{StagePermit, build_mixed};
 
+#[cfg(feature = "own-o0-single-mutation-held-preflight")]
+mod held_preflight;
+#[cfg(feature = "own-o0-single-mutation-held-preflight")]
+pub use held_preflight::{
+    OwnO0SingleMutationHeldPreflightData, with_experimental_own_single_mutation_held_preflight,
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;

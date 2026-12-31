@@ -1057,3 +1057,24 @@ fn original_single_mixed_build_nominal_full_short_and_peer_report_no_launch() {
     assert_eq!(&fs::read(path).unwrap()[..4], b"\x7fELF");
     assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
 }
+
+#[cfg(feature = "own-o0-single-mutation-held-preflight")]
+#[test]
+fn original_one_kind_same_held_preflight_maximal_histories_no_launch() {
+    use crate::{
+        OwnO0OriginalTypedSequenceRoute as R,
+        with_experimental_own_single_mutation_held_preflight as check,
+    };
+    for (source, route, status) in [(POP, R::SinglePop, 73), (REPLACE, R::SingleReplace, 42)] {
+        let p = proof(source);
+        check(&p, |data| {
+            assert_eq!(data.route(), route);
+            assert_eq!(data.history_counts(), (8, 3, 4));
+            assert_eq!(data.expected_normal_exit(), status);
+            assert_eq!(data.modeled_allocation_consumption(), (3, 0));
+            data.check_binding(&p, route)?;
+            Ok(())
+        })
+        .unwrap();
+    }
+}
