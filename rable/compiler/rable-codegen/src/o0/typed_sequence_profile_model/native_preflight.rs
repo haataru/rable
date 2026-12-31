@@ -209,9 +209,7 @@ mod tests {
             (vec![], Err("missing response".into())),
         ];
         type ProjectionRow = (Vec<A>, Result<(ElfObservation, usize, usize), String>);
-        let check = |rows: &[ProjectionRow]| {
-            normal_data(1, 123, rows, |a| (&a.0, a.1, a.2))
-        };
+        let check = |rows: &[ProjectionRow]| normal_data(1, 123, rows, |a| (&a.0, a.1, a.2));
         assert_eq!(check(&rows).unwrap().elf.exit, 73);
         let mut bad = rows.clone();
         bad[0].0 = bad[1].0.clone();
