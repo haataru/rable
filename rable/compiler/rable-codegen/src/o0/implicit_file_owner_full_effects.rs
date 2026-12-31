@@ -1633,6 +1633,7 @@ mod normal {
             }
         }
 
+        #[derive(Debug, Eq, PartialEq)]
         struct Prepared {
             histories: Vec<History>,
             basenames: Vec<Option<Vec<u8>>>,
@@ -1787,7 +1788,7 @@ mod normal {
             rows
         }
 
-        fn threshold_source(h: &History, d: &Decoded, t: Threshold) -> bool {
+        fn threshold_source(h: &History, open: Option<FileOpenPolicy>, t: Threshold) -> bool {
             if !matches!(h.completion, Completion::Returned(_)) {
                 return false;
             }
@@ -1802,7 +1803,7 @@ mod normal {
             }) {
                 return false;
             }
-            let r = replies(h, None, d.open);
+            let r = replies(h, None, open);
             r.open.is_none_or(|o| o == t.open)
                 && r.read.is_none_or(|r| Some(r) == t.read)
                 && r.close.is_none_or(|c| c == t.close)
@@ -1921,7 +1922,7 @@ mod normal {
             for t in thresholds(p) {
                 let mut expected = rows
                     .iter()
-                    .filter(|d| threshold_source(&p.histories[d.index], d, t));
+                    .filter(|d| threshold_source(&p.histories[d.index], d.open, t));
                 let d = expected
                     .next()
                     .ok_or_else(|| err("deterministic File threshold source absent"))?;
@@ -2094,6 +2095,80 @@ mod normal {
                     deterministic_threshold_rows: c.deterministic_threshold_rows,
                 }
             }
+            // Exact source-only admission precedes any Plan/caller producer,
+            // runtime or linker. The bounded reference checks, independent
+            // source histories and deterministic threshold relation are
+            // retained, not merely their counts or final return values.
+            #[derive(Debug, Eq, PartialEq)]
+            struct Manifest {
+                prepared: Prepared,
+                rows: Vec<(usize, Option<FileOpenPolicy>)>,
+                policy_rows: Vec<(Threshold, usize)>,
+            }
+
+            impl Manifest {
+                fn original(proof: &VerifiedFileBuffer) -> R<Self> {
+                    if !combined_utf8_file_graph(proof) {
+                        return Err(err(
+                            "explicit combined original File requires one PathValid+Utf8Valid",
+                        ));
+                    }
+                    let prepared = Prepared::original(proof)?;
+                    let mut rows = vec![];
+                    let mut complete = 0;
+                    for (index, history) in prepared.histories.iter().enumerate() {
+                        if matches!(history.completion, Completion::Returned(_)) {
+                            complete += 1;
+                        }
+                        rows.extend(choices(history).into_iter().map(|open| (index, open)));
+                    }
+                    if complete != proof.normal_paths() {
+                        return Err(err("combined original File source history count differs"));
+                    }
+                    let mut policy_rows = vec![];
+                    for policy in thresholds(&prepared) {
+                        let mut matches = rows.iter().filter(|(index, open)| {
+                            threshold_source(&prepared.histories[*index], *open, policy)
+                        });
+                        let &(index, _) = matches.next().ok_or_else(|| {
+                            err("combined original File threshold source absent before emission")
+                        })?;
+                        if matches.next().is_some() {
+                            return Err(err(
+                                "combined original File threshold source ambiguous before emission",
+                            ));
+                        }
+                        policy_rows.push((policy, index));
+                    }
+                    Ok(Self {
+                        prepared,
+                        rows,
+                        policy_rows,
+                    })
+                }
+
+                fn check_evidence(
+                    &self,
+                    evidence: &Evidence<OwnO0OriginalCombinedFileModelReport>,
+                ) -> R<()> {
+                    if !self
+                        .rows
+                        .iter()
+                        .copied()
+                        .eq(evidence.rows.iter().map(|r| (r.index, r.open)))
+                        || !self.policy_rows.iter().copied().eq(evidence
+                            .thresholds
+                            .iter()
+                            .map(|r| (r.policy, r.source_index)))
+                    {
+                        return Err(err(
+                            "combined original File ordered source manifest differs",
+                        ));
+                    }
+                    Ok(())
+                }
+            }
+
             fn require_mode(proof: &VerifiedFileBuffer, candidate: &Candidate<'_>) -> R<()> {
                 let config = candidate.config();
                 if !combined_utf8_file_graph(proof)
@@ -2117,6 +2192,7 @@ mod normal {
                 runtime_seal: Box<[u8]>,
                 image: Box<[u8]>,
                 readback: Box<[u8]>,
+                manifest: Manifest,
                 evidence: Evidence<OwnO0OriginalCombinedFileModelReport>,
             }
             impl OwnO0OriginalCombinedFileModelData<'_> {
@@ -2132,19 +2208,24 @@ mod normal {
                         {
                             return Err(err("detached original combined File data"));
                         }
+                        let manifest = Manifest::original(proof)?;
+                        if manifest != self.manifest {
+                            return Err(err("detached combined original File source manifest"));
+                        }
+                        manifest.check_evidence(&self.evidence)?;
                         self.candidate.check(proof)?;
                         require_mode(proof, &self.candidate)?;
-                        let p = Prepared::original(proof)?;
                         bind_mode101_file_runtime(&self.candidate, &self.runtime, &self.image)?;
                         let actual = replay_evidence_with(
                             proof,
                             &self.candidate,
-                            &p,
+                            &manifest.prepared,
                             &self.image,
                             Utf8CallScope::Combined,
                             report,
                             || Ok(()),
                         )?;
+                        manifest.check_evidence(&actual)?;
                         if actual != self.evidence {
                             return Err(err("combined original File all-policy evidence differs"));
                         }
@@ -2157,7 +2238,7 @@ mod normal {
             pub fn capture_own_original_combined_file_model(
                 proof: &VerifiedFileBuffer,
             ) -> Result<OwnO0OriginalCombinedFileModelData<'_>, OwnO0Error> {
-                let p = Prepared::original(proof).map_err(OwnO0Error::RouteRejected)?;
+                let manifest = Manifest::original(proof).map_err(OwnO0Error::RouteRejected)?;
                 let candidate = Candidate::build(proof).map_err(OwnO0Error::RouteRejected)?;
                 require_mode(proof, &candidate).map_err(OwnO0Error::RouteRejected)?;
                 let runtime =
@@ -2171,12 +2252,13 @@ mod normal {
                     let evidence = replay_evidence_with(
                         proof,
                         &candidate,
-                        &p,
+                        &manifest.prepared,
                         &held.bytes,
                         Utf8CallScope::Combined,
                         report,
                         || held.check(),
                     )?;
+                    manifest.check_evidence(&evidence)?;
                     bind_mode101_file_runtime(&candidate, &runtime, &held.bytes)?;
                     candidate.check(proof)?;
                     held.check()?;
@@ -2197,20 +2279,49 @@ mod normal {
                     runtime,
                     image,
                     readback,
+                    manifest,
                     evidence,
                 })
             }
 
-            #[test]
-            fn original_combined_file_model_exact_full_and_corrupted_same_image_no_launch() {
-                let text = include_str!("../../../rable-mir/tests/fixtures/byte-buffer/file-read.rb").replace("\r\n","\n")
+            #[cfg(test)]
+            fn combined_fixture() -> String {
+                include_str!("../../../rable-mir/tests/fixtures/byte-buffer/file-read.rb").replace("\r\n","\n")
                     .replace("result == 7 }", "result == 7 || result == 8 }")
                     .replace("vec_drop(bytes);\n            if closed { return status; } else { return 7; }",
-                        "let valid: bool = vec_utf8_valid(&bytes); let data: bool = status == 0; vec_drop(bytes); if closed { if data { if valid { return 0; } else { return 8; } } return status; } else { return 7; }");
+                        "let valid: bool = vec_utf8_valid(&bytes); let data: bool = status == 0; vec_drop(bytes); if closed { if data { if valid { return 0; } else { return 8; } } return status; } else { return 7; }")
+            }
+
+            #[cfg(test)]
+            fn fixture_proof(text: &str) -> VerifiedFileBuffer {
                 let (f, returns) =
-                    rable_mir::byte_buffer::lower_source_file(&rable_syntax::parse(&text).unwrap())
+                    rable_mir::byte_buffer::lower_source_file(&rable_syntax::parse(text).unwrap())
                         .unwrap();
-                let proof = rable_logic::verify_byte_buffer_file(&f, &returns).unwrap();
+                rable_logic::verify_byte_buffer_file(&f, &returns).unwrap()
+            }
+
+            #[test]
+            fn original_combined_file_source_manifest_admission_no_launch() {
+                let text = combined_fixture();
+                let proof = fixture_proof(&text);
+                let manifest = Manifest::original(&proof).unwrap();
+                assert_eq!(manifest, Manifest::original(&proof).unwrap());
+                let peer = fixture_proof(&text.replace("path, 97", "path, 98"));
+                let peer_manifest = Manifest::original(&peer).unwrap();
+                assert_eq!(manifest.rows, peer_manifest.rows);
+                assert_eq!(manifest.policy_rows, peer_manifest.policy_rows);
+                assert_ne!(manifest, peer_manifest);
+                let oversized = fixture_proof(
+                    &text.replace("reserve(&mut bytes, 1)", "reserve(&mut bytes, 65)"),
+                );
+                assert!(Manifest::original(&oversized).is_err());
+                assert!(Manifest::original(&Case::Base.proof().unwrap()).is_err());
+            }
+
+            #[test]
+            fn original_combined_file_model_exact_full_and_corrupted_same_image_no_launch() {
+                let text = combined_fixture();
+                let proof = fixture_proof(&text);
                 let mut a = capture_own_original_combined_file_model(&proof).unwrap();
                 let expected = a.replay(&proof).unwrap();
                 assert_eq!(expected.complete_source_histories, proof.normal_paths());
@@ -2240,6 +2351,35 @@ mod normal {
                     &a.runtime,
                     &a.image,
                 );
+                // Matched row counts and a matching report never authorize a
+                // reordered or substituted source/threshold history.
+                a.manifest.rows.swap(0, 1);
+                assert!(a.replay(&proof).is_err());
+                a.manifest.rows.swap(0, 1);
+                a.manifest.policy_rows.swap(0, 1);
+                assert!(a.replay(&proof).is_err());
+                a.manifest.policy_rows.swap(0, 1);
+                let peer = fixture_proof(&text.replace("path, 97", "path, 98"));
+                let original =
+                    std::mem::replace(&mut a.manifest, Manifest::original(&peer).unwrap());
+                assert!(a.replay(&proof).is_err());
+                a.manifest = original;
+                a.evidence.rows.swap(0, 1);
+                assert!(a.replay(&proof).is_err());
+                a.evidence.rows.swap(0, 1);
+                let row = a.evidence.rows.remove(0);
+                assert!(a.replay(&proof).is_err());
+                a.evidence.rows.insert(0, row);
+                let previous_index = a.evidence.rows[1].index;
+                let previous_open = a.evidence.rows[1].open;
+                a.evidence.rows[1].index = a.evidence.rows[0].index;
+                a.evidence.rows[1].open = a.evidence.rows[0].open;
+                assert!(a.replay(&proof).is_err());
+                a.evidence.rows[1].index = previous_index;
+                a.evidence.rows[1].open = previous_open;
+                a.evidence.thresholds.swap(0, 1);
+                assert!(a.replay(&proof).is_err());
+                a.evidence.thresholds.swap(0, 1);
                 // Independent runtime/source/caller checks even on paired seals.
                 a.image[0] ^= 1;
                 a.readback[0] ^= 1;
