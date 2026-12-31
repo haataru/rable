@@ -2197,7 +2197,10 @@ mod combined_model {
             Ok(OwnO0UnifiedNominalCallModel { candidate, report })
         }
 
-        #[cfg(all(test, feature = "own-o0-nominal-unified-held-private"))]
+        #[cfg(any(
+            all(test, feature = "own-o0-nominal-unified-held-private"),
+            feature = "own-o0-nominal-unified-held-model"
+        ))]
         mod held {
             use super::*;
 
@@ -2364,12 +2367,15 @@ mod combined_model {
                 evidence: Evidence,
             }
             impl<'p> Held<'p> {
-                fn capture(proof: &'p VerifiedProgram) -> Result<Self, String> {
-                    let (local_mode, selection) = classify(proof)?;
+                fn capture(proof: &'p VerifiedProgram) -> Result<Self, OwnO0Error> {
+                    let (local_mode, selection) =
+                        classify(proof).map_err(OwnO0Error::RouteRejected)?;
                     let candidate =
-                        Candidate::new_modes(proof, selection.profile.mode(), local_mode)?;
+                        Candidate::new_modes(proof, selection.profile.mode(), local_mode)
+                            .map_err(OwnO0Error::RouteRejected)?;
                     let sealed_image = candidate.image.clone();
-                    let evidence = evaluate(&candidate, proof, &sealed_image)?;
+                    let evidence = evaluate(&candidate, proof, &sealed_image)
+                        .map_err(OwnO0Error::ModelRejected)?;
                     Ok(Self {
                         proof,
                         candidate,
@@ -2392,6 +2398,47 @@ mod combined_model {
                 }
             }
 
+            /// A sealed, model-only nominal call observation over one retained image.
+            /// Replay uses the original proof and independent source/CPU evidence;
+            /// it never emits another candidate. The report is the only public data.
+            ///
+            /// ```compile_fail
+            /// use rable_codegen::{OwnO0UnifiedNominalHeldModel, OwnO0Route, publish_experimental_own_o0};
+            /// fn cannot_publish(model: &OwnO0UnifiedNominalHeldModel<'_>, proof: &rable_logic::VerifiedProgram) {
+            ///     let _ = publish_experimental_own_o0(model, proof, OwnO0Route::NominalSumCopy, std::path::Path::new(""));
+            /// }
+            /// ```
+            #[cfg(feature = "own-o0-nominal-unified-held-model")]
+            pub struct OwnO0UnifiedNominalHeldModel<'p> {
+                held: Held<'p>,
+            }
+            #[cfg(feature = "own-o0-nominal-unified-held-model")]
+            impl std::fmt::Debug for OwnO0UnifiedNominalHeldModel<'_> {
+                fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    out.debug_struct("OwnO0UnifiedNominalHeldModel")
+                        .field("report", self.report())
+                        .finish_non_exhaustive()
+                }
+            }
+            #[cfg(feature = "own-o0-nominal-unified-held-model")]
+            impl OwnO0UnifiedNominalHeldModel<'_> {
+                pub fn report(&self) -> &OwnO0UnifiedNominalCallModelReport {
+                    &self.held.evidence.report
+                }
+                pub fn check_binding(&self, proof: &VerifiedProgram) -> Result<(), OwnO0Error> {
+                    self.held.replay(proof).map_err(OwnO0Error::BindingRejected)
+                }
+            }
+            #[cfg(feature = "own-o0-nominal-unified-held-model")]
+            pub fn model_experimental_own_o0_unified_nominal_held(
+                proof: &VerifiedProgram,
+            ) -> Result<OwnO0UnifiedNominalHeldModel<'_>, OwnO0Error> {
+                Ok(OwnO0UnifiedNominalHeldModel {
+                    held: Held::capture(proof)?,
+                })
+            }
+
+            #[cfg(feature = "own-o0-nominal-unified-held-private")]
             #[test]
             fn exact_original_unified_six_profiles_capture_and_replay_held_cpu_source_and_geometry()
             {
@@ -2456,6 +2503,7 @@ mod combined_model {
                 }
             }
 
+            #[cfg(feature = "own-o0-nominal-unified-held-private")]
             #[test]
             fn exact_unified_held_replay_rejects_byte_source_geometry_report_and_cpu_history_changes()
              {
@@ -2527,6 +2575,7 @@ mod combined_model {
                 h.replay(&p).unwrap();
             }
 
+            #[cfg(feature = "own-o0-nominal-unified-held-private")]
             #[test]
             fn exact_unified_held_paired_register_and_peer_machine_mutations_same_full_result_reject()
              {
@@ -2624,6 +2673,11 @@ mod combined_model {
             }
         }
 
+        #[cfg(feature = "own-o0-nominal-unified-held-model")]
+        pub use held::{
+            OwnO0UnifiedNominalHeldModel, model_experimental_own_o0_unified_nominal_held,
+        };
+
         #[cfg(test)]
         #[test]
         fn exact_unified_nominal_model_rejects_changed_route_and_same_result_paired_register_image()
@@ -2668,6 +2722,11 @@ mod combined_model {
             assert!(m.check_binding(&p).is_err());
         }
     }
+
+    #[cfg(feature = "own-o0-nominal-unified-held-model")]
+    pub use unified::{
+        OwnO0UnifiedNominalHeldModel, model_experimental_own_o0_unified_nominal_held,
+    };
 
     #[cfg(feature = "own-o0-nominal-unified-model")]
     pub use unified::{
@@ -2735,6 +2794,11 @@ mod combined_model {
 pub use combined_model::{
     NominalCopyLocalAssignment, NominalCopyPacketProfile, OwnO0NominalCopyLocalModel,
     OwnO0NominalCopyLocalModelReport, model_experimental_own_o0_nominal_copy_locals,
+};
+
+#[cfg(feature = "own-o0-nominal-unified-held-model")]
+pub use combined_model::{
+    OwnO0UnifiedNominalHeldModel, model_experimental_own_o0_unified_nominal_held,
 };
 
 #[cfg(feature = "own-o0-nominal-unified-model")]

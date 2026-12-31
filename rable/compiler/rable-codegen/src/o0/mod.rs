@@ -266,6 +266,8 @@ pub use sum_copy::{
     OwnO0UnifiedNominalCallModel, OwnO0UnifiedNominalCallModelReport, UnifiedNominalModelRoute,
     model_experimental_own_o0_unified_nominal_call,
 };
+#[cfg(feature = "own-o0-nominal-unified-held-model")]
+pub use sum_copy::{OwnO0UnifiedNominalHeldModel, model_experimental_own_o0_unified_nominal_held};
 #[cfg(feature = "own-o0-nominal-call-wide-model")]
 pub use sum_copy::{
     OwnO0WideNominalCallModel, OwnO0WideNominalCallModelReport,
