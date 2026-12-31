@@ -208,7 +208,8 @@ mod tests {
             (vec![A::Available], Ok((valid, 1, 0))),
             (vec![], Err("missing response".into())),
         ];
-        let check = |rows: &[(Vec<A>, Result<(ElfObservation, usize, usize), String>)]| {
+        type ProjectionRow = (Vec<A>, Result<(ElfObservation, usize, usize), String>);
+        let check = |rows: &[ProjectionRow]| {
             normal_data(1, 123, rows, |a| (&a.0, a.1, a.2))
         };
         assert_eq!(check(&rows).unwrap().elf.exit, 73);
