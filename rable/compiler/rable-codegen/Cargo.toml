@@ -33,6 +33,8 @@ own-o0-original-byte-model = ["own-o0-scalar-stream-model", "own-o0-typed-append
 own-o0-original-byte-replay = ["own-o0-original-byte-model"]
 # Private fixture-only non-executing Build publication metadata rehearsal.
 own-o0-original-byte-publication-metadata = ["own-o0-original-byte-replay"]
+# Narrow checked nonexecuting data-file installation, not executable authority.
+own-o0-original-byte-nonexec-publication = ["own-o0-original-byte-replay"]
 
 [dependencies]
 rable-mir = { path = "../rable-mir" }
@@ -192,3 +194,7 @@ required-features = ["own-o0-original-byte-model"]
 [[test]]
 name = "own_o0_original_byte_replay"
 required-features = ["own-o0-original-byte-replay"]
+
+[[test]]
+name = "own_o0_original_byte_nonexec_publication"
+required-features = ["own-o0-original-byte-nonexec-publication"]

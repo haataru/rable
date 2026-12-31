@@ -193,7 +193,8 @@ impl<'p> Artifact<'p> {
 }
 
 /// Opaque original ByteBuffer model replay handle. The retained original
-/// compiler-generated data is private and nonpublishable; this type has
+/// compiler-generated data is private; absent the separate nonexecuting
+/// publication opt-in, this type is nonpublishable. It has
 /// deliberately no bytes, path, executable, conversion, Clone or Debug API.
 /// The original verified proof remains borrowed for the handle's lifetime.
 #[cfg(feature = "own-o0-original-byte-replay")]
@@ -367,3 +368,9 @@ fn original_byte_sealed_replay_rejects_detached_proof_report_equal_result_image_
 #[cfg(all(test, feature = "own-o0-original-byte-publication-metadata"))]
 #[path = "implicit_byte_owner_publication_metadata.rs"]
 mod publication_metadata;
+
+#[cfg(feature = "own-o0-original-byte-nonexec-publication")]
+#[path = "implicit_byte_owner_nonexec_publication.rs"]
+mod nonexec_publication;
+#[cfg(feature = "own-o0-original-byte-nonexec-publication")]
+pub use nonexec_publication::OwnO0ByteOutputDirectory;

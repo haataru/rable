@@ -118,6 +118,12 @@ pub use o0::experimental_scoped::{
 ))]
 mod own_original_byte_report;
 #[cfg(all(
+    feature = "own-o0-original-byte-nonexec-publication",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::implicit_byte_owner_threshold_link::full_effects::original_model::runtime_binding::OwnO0ByteOutputDirectory;
+#[cfg(all(
     feature = "own-o0-original-byte-replay",
     target_os = "linux",
     target_arch = "x86_64"

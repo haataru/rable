@@ -1,0 +1,354 @@
+use super::*;
+use std::{
+    fs::{self, File, OpenOptions},
+    io::Write,
+    os::{
+        fd::AsRawFd,
+        unix::fs::{FileExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+    },
+    path::{Component, Path, PathBuf},
+};
+
+const DIRECTORY_NOFOLLOW: i32 = 0o200000 | 0o400000;
+const NOFOLLOW: i32 = 0o400000;
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+struct Id {
+    dev: u64,
+    ino: u64,
+    uid: u32,
+    mode: u32,
+    links: u64,
+    len: u64,
+}
+impl Id {
+    fn of(m: &fs::Metadata) -> Self {
+        Self {
+            dev: m.dev(),
+            ino: m.ino(),
+            uid: m.uid(),
+            mode: m.mode(),
+            links: m.nlink(),
+            len: m.len(),
+        }
+    }
+    fn directory_matches(self, other: Self) -> bool {
+        (self.dev, self.ino, self.uid, self.mode) == (other.dev, other.ino, other.uid, other.mode)
+    }
+}
+fn io_error(e: std::io::Error) -> String {
+    err(&format!("nonexecuting original byte output: {e}"))
+}
+
+// Restrict the capability to a directory owned by the actual effective
+// and filesystem user. Linux's kernel-generated uid record is used here
+// rather than trusting an environment variable or the directory owner alone.
+fn checked_uid() -> R<u32> {
+    let status = fs::read_to_string("/proc/self/status").map_err(io_error)?;
+    let raw = status
+        .lines()
+        .find_map(|line| line.strip_prefix("Uid:"))
+        .ok_or_else(|| err("nonexecuting output uid record absent"))?;
+    let ids = raw
+        .split_whitespace()
+        .map(str::parse::<u32>)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| err("nonexecuting output uid record malformed"))?;
+    match ids.as_slice() {
+        [_, effective, _, filesystem] if effective == filesystem => Ok(*effective),
+        _ => Err(err(
+            "nonexecuting output effective/filesystem owner differs",
+        )),
+    }
+}
+
+fn fd_path(file: &File) -> PathBuf {
+    PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()))
+}
+
+/// A narrowly scoped Linux output directory capability. Opens only an
+/// existing, canonical absolute directory, owned by this process's
+/// effective/filesystem uid with exact private mode 0700. All writes are
+/// restricted to a caller-selected single new leaf under the held directory.
+///
+/// The capability addresses the held directory inode, not an arbitrary
+/// pathname. Its current named identity is checked before staging and
+/// installation. It is not a defense against a concurrent actor with the
+/// same uid, a privileged actor, or hostile mounts; if an ancestor is
+/// renamed concurrently after the final check, operations remain anchored
+/// to the held directory, not a replacement directory at the old name.
+pub struct OwnO0ByteOutputDirectory {
+    named: PathBuf,
+    held: File,
+    id: Id,
+}
+impl OwnO0ByteOutputDirectory {
+    pub fn open_private(path: &Path) -> R<Self> {
+        if !path.is_absolute() || fs::canonicalize(path).map_err(io_error)? != path {
+            return Err(err(
+                "nonexecuting output requires canonical absolute directory",
+            ));
+        }
+        let held = OpenOptions::new()
+            .read(true)
+            .custom_flags(DIRECTORY_NOFOLLOW)
+            .open(path)
+            .map_err(io_error)?;
+        let result = Self {
+            named: path.to_owned(),
+            id: Id::of(&held.metadata().map_err(io_error)?),
+            held,
+        };
+        result.check()?;
+        Ok(result)
+    }
+    fn anchor(&self) -> PathBuf {
+        fd_path(&self.held)
+    }
+    fn check(&self) -> R<()> {
+        let held = self.held.metadata().map_err(io_error)?;
+        let named = fs::symlink_metadata(&self.named).map_err(io_error)?;
+        let anchor = fs::metadata(self.anchor()).map_err(io_error)?;
+        if !held.is_dir()
+            || !named.is_dir()
+            || !anchor.is_dir()
+            || !self.id.directory_matches(Id::of(&held))
+            || !self.id.directory_matches(Id::of(&named))
+            || !self.id.directory_matches(Id::of(&anchor))
+            || self.id.uid != checked_uid()?
+            || self.id.mode & 0o7777 != 0o700
+            || fs::canonicalize(&self.named).map_err(io_error)? != self.named
+        {
+            return Err(err(
+                "nonexecuting output private directory identity/owner/mode differs",
+            ));
+        }
+        Ok(())
+    }
+    fn leaf(&self, leaf: &str) -> R<PathBuf> {
+        self.check()?;
+        let mut components = Path::new(leaf).components();
+        if !matches!(
+            (components.next(), components.next()),
+            (Some(Component::Normal(_)), None)
+        ) || leaf.contains('/')
+            || leaf.contains('\0')
+        {
+            return Err(err(
+                "nonexecuting output requires a single destination leaf",
+            ));
+        }
+        Ok(self.anchor().join(leaf))
+    }
+}
+
+struct Staged<'a, 'p> {
+    artifact: &'a Artifact<'p>,
+    root: &'a OwnO0ByteOutputDirectory,
+    destination: PathBuf,
+    temporary: tempfile::TempDir,
+    directory: File,
+    directory_id: Id,
+    file: File,
+    image_id: Id,
+}
+
+impl<'a, 'p> Staged<'a, 'p> {
+    fn prepare(
+        artifact: &'a Artifact<'p>,
+        proof: &VerifiedByteBuffer,
+        root: &'a OwnO0ByteOutputDirectory,
+        leaf: &str,
+    ) -> R<Self> {
+        // Original exact finite admitted proof, support/loader/caller and
+        // source/CPU/policy replay before any output stage is created.
+        artifact.replay(proof)?;
+        let destination = root.leaf(leaf)?;
+        let temporary = tempfile::Builder::new()
+            .prefix(".rable-byte-nonexec-")
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir_in(root.anchor())
+            .map_err(io_error)?;
+        fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700))
+            .map_err(io_error)?;
+        let directory = OpenOptions::new()
+            .read(true)
+            .custom_flags(DIRECTORY_NOFOLLOW)
+            .open(temporary.path())
+            .map_err(io_error)?;
+        let path = fd_path(&directory).join("program");
+        let mut file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(NOFOLLOW)
+            .open(&path)
+            .map_err(io_error)?;
+        file.write_all(&artifact.image)
+            .and_then(|_| file.flush())
+            .map_err(io_error)?;
+        file.set_permissions(fs::Permissions::from_mode(0o600))
+            .map_err(io_error)?;
+        let directory_id = Id::of(&directory.metadata().map_err(io_error)?);
+        let image_id = Id::of(&file.metadata().map_err(io_error)?);
+        let staged = Self {
+            artifact,
+            root,
+            destination,
+            temporary,
+            directory,
+            directory_id,
+            file,
+            image_id,
+        };
+        staged.check()?;
+        Ok(staged)
+    }
+    fn path(&self) -> PathBuf {
+        fd_path(&self.directory).join("program")
+    }
+    fn check_identity(&self) -> R<()> {
+        self.root.check()?;
+        let directory = self.directory.metadata().map_err(io_error)?;
+        let named_dir = fs::symlink_metadata(self.temporary.path()).map_err(io_error)?;
+        let held = self.file.metadata().map_err(io_error)?;
+        let named = fs::symlink_metadata(self.path()).map_err(io_error)?;
+        if !directory.is_dir()
+            || !named_dir.is_dir()
+            || Id::of(&directory) != self.directory_id
+            || Id::of(&named_dir) != self.directory_id
+            || self.directory_id.mode & 0o7777 != 0o700
+            || self.directory_id.uid != self.root.id.uid
+            || self.directory_id.dev != self.root.id.dev
+            || self.temporary.path().parent() != Some(self.root.anchor().as_path())
+            || self.destination.parent() != Some(self.root.anchor().as_path())
+            || !held.is_file()
+            || !named.is_file()
+            || Id::of(&held) != self.image_id
+            || Id::of(&named) != self.image_id
+            || self.image_id.uid != self.directory_id.uid
+            || self.image_id.dev != self.directory_id.dev
+            || self.image_id.mode & 0o7777 != 0o600
+            || self.image_id.links != 1
+            || self.image_id.len != self.artifact.image.len() as u64
+        {
+            return Err(err(
+                "nonexecuting original byte staged identity/extent/mode differs",
+            ));
+        }
+        let inventory = fs::read_dir(fd_path(&self.directory))
+            .map_err(io_error)?
+            .map(|e| e.map(|e| e.file_name()).map_err(io_error))
+            .collect::<R<BTreeSet<_>>>()?;
+        if inventory != [std::ffi::OsString::from("program")].into() {
+            return Err(err("nonexecuting original byte stage inventory differs"));
+        }
+        Ok(())
+    }
+    fn check(&self) -> R<()> {
+        self.artifact.seals()?;
+        self.check_identity()?;
+        let mut bytes = vec![0; self.artifact.image.len()];
+        self.file.read_exact_at(&mut bytes, 0).map_err(io_error)?;
+        if bytes != self.artifact.image {
+            return Err(err("nonexecuting original byte staged readback differs"));
+        }
+        self.check_identity()
+    }
+    fn install(self, artifact: &Artifact<'_>, proof: &VerifiedByteBuffer) -> R<()> {
+        if !std::ptr::eq(self.artifact, artifact) || !std::ptr::eq(artifact.proof, proof) {
+            return Err(err("nonexecuting output detached artifact/proof"));
+        }
+        self.check()?;
+        artifact.replay(proof)?;
+        self.check()?;
+        fs::hard_link(self.path(), &self.destination)
+            .map_err(|e| err(&format!("nonexecuting original byte cannot publish: {e}")))?;
+        // Atomic no-clobber installation is the final fallible operation.
+        // Dropping the private same-parent stage removes its own name.
+        Ok(())
+    }
+}
+impl OwnO0OriginalByteModelArtifact<'_> {
+    /// Install exactly this retained, model-checked image as a new data file
+    /// with mode 0600. Replays source and machine model twice without machine
+    /// emission, linking, runtime compilation or generated execution. Only
+    /// the held private directory and the single new leaf are accepted.
+    /// No executable authority, raw bytes or publication path is returned;
+    /// existing files, directories and symlinks are never replaced.
+    pub fn publish_nonexecuting(
+        &self,
+        proof: &VerifiedByteBuffer,
+        root: &OwnO0ByteOutputDirectory,
+        leaf: &str,
+    ) -> R<()> {
+        Staged::prepare(&self.inner, proof, root, leaf)?.install(&self.inner, proof)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn original_byte_normal_nonexec_private_stage_and_parent_substitution_no_launch() {
+    let p = source_proof(&Case::OwningResult.source());
+    let other = source_proof(&Case::OwningResult.source().replace("255", "254"));
+    let a = Artifact::stage(&p).unwrap();
+    let b = Artifact::stage(&other).unwrap();
+    let outer = tempfile::tempdir().unwrap();
+    let dir = outer.path().join("private");
+    let swapped = outer.path().join("swapped");
+    fs::create_dir(&dir).unwrap();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    let root = OwnO0ByteOutputDirectory::open_private(&dir).unwrap();
+    let stage = Staged::prepare(&a, &p, &root, "exact").unwrap();
+    let expected = stage.image_id;
+    stage.install(&a, &p).unwrap();
+    let installed = dir.join("exact");
+    assert!(Id::of(&fs::symlink_metadata(&installed).unwrap()) == expected);
+    assert_eq!(fs::read(&installed).unwrap(), a.image);
+    fs::remove_file(&installed).unwrap();
+    let stage = Staged::prepare(&a, &p, &root, "out").unwrap();
+    assert!(stage.install(&b, &other).unwrap_err().contains("detached"));
+    let stage = Staged::prepare(&a, &p, &root, "out").unwrap();
+    stage.file.write_at(&[a.image[0] ^ 1], 0).unwrap();
+    assert!(
+        stage
+            .install(&a, &p)
+            .unwrap_err()
+            .contains("readback differs")
+    );
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+    let stage = Staged::prepare(&a, &p, &root, "out").unwrap();
+    stage
+        .file
+        .set_permissions(fs::Permissions::from_mode(0o400))
+        .unwrap();
+    assert!(stage.install(&a, &p).is_err());
+    let stage = Staged::prepare(&a, &p, &root, "out").unwrap();
+    fs::hard_link(stage.path(), fd_path(&stage.directory).join("alias")).unwrap();
+    assert!(stage.install(&a, &p).is_err());
+    let stage = Staged::prepare(&a, &p, &root, "out").unwrap();
+    fs::rename(stage.path(), fd_path(&stage.directory).join("old")).unwrap();
+    fs::write(stage.path(), &a.image).unwrap();
+    fs::set_permissions(stage.path(), fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(stage.install(&a, &p).is_err());
+    let stage = Staged::prepare(&a, &p, &root, "out").unwrap();
+    fs::write(dir.join("out"), b"late").unwrap();
+    assert!(
+        stage
+            .install(&a, &p)
+            .unwrap_err()
+            .contains("cannot publish")
+    );
+    assert_eq!(fs::read(dir.join("out")).unwrap(), b"late");
+    let stage = Staged::prepare(&a, &p, &root, "different").unwrap();
+    fs::rename(&dir, &swapped).unwrap();
+    fs::create_dir(&dir).unwrap();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(stage.install(&a, &p).is_err());
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+    assert_eq!(fs::read_dir(&swapped).unwrap().count(), 1);
+    assert_eq!(fs::read(swapped.join("out")).unwrap(), b"late");
+    assert!(!swapped.join("different").exists());
+    assert!(root.check().is_err());
+}
