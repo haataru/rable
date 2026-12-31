@@ -357,7 +357,7 @@ impl<'a, 'p, 'd> Staged<'a, 'p, 'd> {
     fn path(&self) -> PathBuf {
         fd_path(&self.directory).join("image")
     }
-    fn identity(&self) -> PublicationResult<()> {
+    fn identity_mode(&self, mode: u32) -> PublicationResult<()> {
         let root = self.artifact.root;
         root.check()?;
         let dir = self.directory.metadata().map_err(io)?;
@@ -377,7 +377,7 @@ impl<'a, 'p, 'd> Staged<'a, 'p, 'd> {
         exact_identity(&self.file, &self.path(), self.image_id)?;
         if self.image_id.uid != self.directory_id.uid
             || self.image_id.dev != self.directory_id.dev
-            || self.image_id.mode & 0o7777 != 0o600
+            || self.image_id.mode & 0o7777 != mode
             || self.image_id.len != self.artifact.held.sealed_image.len() as u64
         {
             return Err("nominal publication staged image metadata differs".into());
@@ -391,12 +391,15 @@ impl<'a, 'p, 'd> Staged<'a, 'p, 'd> {
         }
         Ok(())
     }
-    fn check(&self) -> PublicationResult<()> {
-        self.identity()?;
+    fn check_mode(&self, mode: u32) -> PublicationResult<()> {
+        self.identity_mode(mode)?;
         if read_exact(&self.file, self.image_id.len)? != self.artifact.held.sealed_image {
             return Err("nominal publication staged readback differs".into());
         }
-        self.identity()
+        self.identity_mode(mode)
+    }
+    fn check(&self) -> PublicationResult<()> {
+        self.check_mode(0o600)
     }
     fn install(
         self,
@@ -416,6 +419,13 @@ impl<'a, 'p, 'd> Staged<'a, 'p, 'd> {
         Ok(())
     }
 }
+
+#[cfg(feature = "own-o0-nominal-build-output")]
+mod build_output {
+    include!("nominal_build_output.rs");
+}
+#[cfg(feature = "own-o0-nominal-build-output")]
+pub use build_output::{OwnO0NominalBuildArtifact, prepare_experimental_own_o0_nominal_build};
 
 #[cfg(test)]
 #[test]
