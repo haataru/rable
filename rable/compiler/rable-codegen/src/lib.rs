@@ -305,14 +305,6 @@ pub use o0::typed_vector_model::{
     validate_experimental_own_typed_vector_model,
 };
 #[cfg(all(
-    feature = "own-o0-original-byte-model",
-    target_os = "linux",
-    target_arch = "x86_64"
-))]
-pub use own_original_byte_report::{
-    OwnO0OriginalByteModelMode, OwnO0OriginalByteModelReport, model_own_original_byte_buffer,
-};
-#[cfg(all(
     feature = "own-o0-nominal-copy-locals-model",
     target_os = "linux",
     target_arch = "x86_64"
@@ -373,6 +365,14 @@ pub use o0::{OwnO0UnifiedNominalHeldModel, model_experimental_own_o0_unified_nom
 pub use o0::{
     OwnO0WideNominalCallModel, OwnO0WideNominalCallModelReport,
     model_experimental_own_o0_wide_nominal_call,
+};
+#[cfg(all(
+    feature = "own-o0-original-byte-model",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use own_original_byte_report::{
+    OwnO0OriginalByteModelMode, OwnO0OriginalByteModelReport, model_own_original_byte_buffer,
 };
 
 #[cfg(all(
