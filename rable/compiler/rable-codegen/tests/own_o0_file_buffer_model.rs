@@ -1398,3 +1398,54 @@ mod restricted_all_policy_build {
         }
     }
 }
+
+#[cfg(feature = "own-o0-original-file-combined-model")]
+mod combined_model {
+    use super::*;
+    use rable_codegen::capture_own_original_combined_file_model;
+    fn combined_text(path: &[u8], capacity: u64) -> String {
+        standalone_utf8_text(path, capacity).replace(
+            "let opened: Result<File,u8>",
+            "let valid_path: bool = file_path_valid(&name); let not_valid: bool = valid_path == false; if not_valid { vec_drop(name); return 6; } let opened: Result<File,u8>",
+        )
+    }
+
+    #[test]
+    fn original_combined_file_model_normal_scope_and_replay_no_launch() {
+        for name in [b"j1".as_slice(), b"k2".as_slice()] {
+            let p = proof_source(&combined_text(name, 4));
+            let a = capture_own_original_combined_file_model(&p).unwrap();
+            let report = a.replay(&p).unwrap();
+            assert_eq!(report.complete_source_histories, p.normal_paths());
+            assert!(report.missing_source_histories > 0);
+            assert!(report.denied_stage_rows > 1);
+            assert_eq!(
+                report.deterministic_threshold_rows,
+                2 * (OpenFailure::ALL.len() + 516)
+            );
+            assert!(a.replay(&p.clone()).is_err());
+            let different = proof_source(&combined_text(b"x3", 4));
+            assert!(a.replay(&different).is_err());
+            assert!(rable_codegen::capture_own_original_file_admission_data(&p).is_err());
+            #[cfg(feature = "own-o0-original-file-build")]
+            assert!(rable_codegen::prepare_own_original_file_build(&p).is_err());
+            eprintln!("original combined File model-data {report:?}");
+        }
+    }
+
+    #[test]
+    fn original_combined_file_model_refuses_old_modes_capacity_and_duplicate_predicates_no_launch()
+    {
+        for source in [
+            raw_text(b"x", 4),
+            text(b"x", 4),
+            standalone_utf8_text(b"x", 4),
+            combined_text(b"x", 65),
+            combined_text(b"../x", 4),
+            combined_text(b"x", 4).replace("let valid_path: bool = file_path_valid(&name);", "let extra_valid: bool = file_path_valid(&name); let valid_path: bool = file_path_valid(&name);"),
+        ] {
+            let p = proof_source(&source);
+            assert!(matches!(capture_own_original_combined_file_model(&p), Err(OwnO0Error::RouteRejected(_))));
+        }
+    }
+}

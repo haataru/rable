@@ -245,6 +245,56 @@ fn single_utf8_file_graph(proof: &VerifiedFileBuffer) -> bool {
     count == 1
 }
 
+// Different complete caller-graph envelope for the combined original
+// mode101. Exactly one distinct application path predicate and one
+// standalone UTF-8 test; no append, conversion, additional I/O or exits.
+#[cfg(feature = "own-o0-original-file-combined-model")]
+fn combined_utf8_file_graph(proof: &VerifiedFileBuffer) -> bool {
+    let (mut path, mut utf8) = (0, 0);
+    for block in &proof.function().blocks {
+        if !matches!(
+            block.exit,
+            Exit::Goto(_) | Exit::Branch { .. } | Exit::TryOpenReadonly { .. } | Exit::Return(_)
+        ) {
+            return false;
+        }
+        for op in &block.ops {
+            match op {
+                Op::PathValid { .. } => path += 1,
+                Op::Utf8Valid { .. } => utf8 += 1,
+                Op::Assign { .. }
+                | Op::Eq { .. }
+                | Op::Empty { .. }
+                | Op::ReserveTo { .. }
+                | Op::Push { .. }
+                | Op::At { .. }
+                | Op::Len { .. }
+                | Op::Drop { .. }
+                | Op::FileReadInto { .. }
+                | Op::FileClose { .. } => {}
+                _ => return false,
+            }
+        }
+    }
+    (path, utf8) == (1, 1)
+}
+
+#[derive(Clone, Copy)]
+enum Utf8CallScope {
+    Standalone,
+    #[cfg(feature = "own-o0-original-file-combined-model")]
+    Combined,
+}
+impl Utf8CallScope {
+    fn accepts(self, proof: &VerifiedFileBuffer) -> bool {
+        match self {
+            Self::Standalone => single_utf8_file_graph(proof),
+            #[cfg(feature = "own-o0-original-file-combined-model")]
+            Self::Combined => combined_utf8_file_graph(proof),
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn expected_calls(
     proof: &VerifiedFileBuffer,
@@ -255,6 +305,7 @@ fn expected_calls(
     actual_after: Option<&m::Snapshot>,
     effect: Option<&Effect>,
     need: Option<Need>,
+    utf8_scope: Utf8CallScope,
 ) -> R<Vec<ExpectedCall>> {
     use m::Runtime::*;
     const DENIED: u64 = (-7i64) as u64;
@@ -386,8 +437,7 @@ fn expected_calls(
                 }
             }
             Op::Utf8Valid { owner: i, dest } => {
-                if !single_utf8_file_graph(proof) || effect != Some(&Effect::None) || need.is_some()
-                {
+                if !utf8_scope.accepts(proof) || effect != Some(&Effect::None) || need.is_some() {
                     return Err(err(
                         "standalone File UTF-8 source event outside exact oracle",
                     ));
@@ -564,6 +614,15 @@ fn compare_calls(
     h: &History,
     actual: &m::Observation,
 ) -> R<()> {
+    compare_calls_with_scope(proof, e, h, actual, Utf8CallScope::Standalone)
+}
+fn compare_calls_with_scope(
+    proof: &VerifiedFileBuffer,
+    e: &FileEmission,
+    h: &History,
+    actual: &m::Observation,
+    utf8_scope: Utf8CallScope,
+) -> R<()> {
     if h.events.len() != actual.events.len() {
         return Err(err("File source runtime event extent differs"));
     }
@@ -577,6 +636,7 @@ fn compare_calls(
             Some(&m.after),
             Some(&s.effect),
             None,
+            utf8_scope,
         )?;
         if m.calls.len() != want.len() {
             return Err(err("File complete source runtime call count differs"));
@@ -604,6 +664,7 @@ fn compare_calls(
                 None,
                 None,
                 Some(*need),
+                utf8_scope,
             )?;
             if want.len() != raw.calls.len() + 1 {
                 return Err(err("File missing source call prefix count differs"));
@@ -1776,12 +1837,19 @@ mod normal {
         }
 
         #[derive(Debug, Eq, PartialEq)]
-        struct Evidence {
+        struct Evidence<Report> {
             rows: Vec<Decoded>,
             thresholds: Vec<ThresholdEvidence>,
-            report: OwnO0OriginalFileAdmissionReport,
+            report: Report,
         }
 
+        struct Counts {
+            complete_source_histories: usize,
+            missing_source_histories: usize,
+            decoded_histories: usize,
+            denied_stage_rows: usize,
+            deterministic_threshold_rows: usize,
+        }
         fn replay_evidence(
             proof: &VerifiedFileBuffer,
             c: &Candidate<'_>,
@@ -1789,7 +1857,34 @@ mod normal {
             image: &[u8],
             selected: OwnO0OriginalFileMode,
             check_held: impl Fn() -> R<()>,
-        ) -> R<Evidence> {
+        ) -> R<Evidence<OwnO0OriginalFileAdmissionReport>> {
+            replay_evidence_with(
+                proof,
+                c,
+                p,
+                image,
+                Utf8CallScope::Standalone,
+                |counts| OwnO0OriginalFileAdmissionReport {
+                    mode: selected,
+                    complete_source_histories: counts.complete_source_histories,
+                    missing_source_histories: counts.missing_source_histories,
+                    decoded_histories: counts.decoded_histories,
+                    denied_stage_rows: counts.denied_stage_rows,
+                    deterministic_threshold_rows: counts.deterministic_threshold_rows,
+                },
+                check_held,
+            )
+        }
+
+        fn replay_evidence_with<Report>(
+            proof: &VerifiedFileBuffer,
+            c: &Candidate<'_>,
+            p: &Prepared,
+            image: &[u8],
+            scope: Utf8CallScope,
+            report: impl FnOnce(Counts) -> Report,
+            check_held: impl Fn() -> R<()>,
+        ) -> R<Evidence<Report>> {
             let owners = owner_locals(proof);
             let mut rows = vec![];
             let mut complete = 0;
@@ -1807,7 +1902,7 @@ mod normal {
                         replies(h, p.basenames[index].clone(), open),
                     )?;
                     compare_history(c.emission(), h, &actual, &owners, open)?;
-                    compare_calls(proof, c.emission(), h, &actual)?;
+                    compare_calls_with_scope(proof, c.emission(), h, &actual, scope)?;
                     if matches!(open, Some(FileOpenPolicy::Deny(_))) {
                         denied += 1;
                     }
@@ -1854,14 +1949,13 @@ mod normal {
                 check_held()?;
             }
             Ok(Evidence {
-                report: OwnO0OriginalFileAdmissionReport {
-                    mode: selected,
+                report: report(Counts {
                     complete_source_histories: complete,
                     missing_source_histories: p.histories.len() - complete,
                     decoded_histories: rows.len(),
                     denied_stage_rows: denied,
                     deterministic_threshold_rows: checked_thresholds.len(),
-                },
+                }),
                 rows,
                 thresholds: checked_thresholds,
             })
@@ -1880,7 +1974,7 @@ mod normal {
             image: Box<[u8]>,
             readback: Box<[u8]>,
             correspondence: RuntimeEvidence,
-            evidence: Evidence,
+            evidence: Evidence<OwnO0OriginalFileAdmissionReport>,
         }
         impl OwnO0OriginalFileAdmissionData<'_> {
             /// Freshly rederive all original source/threshold policies and
@@ -1975,6 +2069,205 @@ mod normal {
                 evidence,
             })
         }
+
+        #[cfg(feature = "own-o0-original-file-combined-model")]
+        mod combined {
+            use super::*;
+            use crate::o0::implicit_file_mode101_runtime_binding::bind_mode101_file_runtime;
+
+            /// Distinct original mode101 evidence. Counts are not Build,
+            /// native readiness or publication authority.
+            #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+            pub struct OwnO0OriginalCombinedFileModelReport {
+                pub complete_source_histories: usize,
+                pub missing_source_histories: usize,
+                pub decoded_histories: usize,
+                pub denied_stage_rows: usize,
+                pub deterministic_threshold_rows: usize,
+            }
+            fn report(c: Counts) -> OwnO0OriginalCombinedFileModelReport {
+                OwnO0OriginalCombinedFileModelReport {
+                    complete_source_histories: c.complete_source_histories,
+                    missing_source_histories: c.missing_source_histories,
+                    decoded_histories: c.decoded_histories,
+                    denied_stage_rows: c.denied_stage_rows,
+                    deterministic_threshold_rows: c.deterministic_threshold_rows,
+                }
+            }
+            fn require_mode(proof: &VerifiedFileBuffer, candidate: &Candidate<'_>) -> R<()> {
+                let config = candidate.config();
+                if !combined_utf8_file_graph(proof)
+                    || !config.utf8
+                    || config.bulk
+                    || !config.path_valid
+                {
+                    return Err(err(
+                        "explicit combined original File requires mode101 and one PathValid+Utf8Valid",
+                    ));
+                }
+                Ok(())
+            }
+            /// Output of the separate mode101 all-policy model route only.
+            /// No raw bytes, path, conversion to other File data or Build,
+            /// native process, fallback or publication method.
+            pub struct OwnO0OriginalCombinedFileModelData<'proof> {
+                proof: &'proof VerifiedFileBuffer,
+                candidate: Candidate<'proof>,
+                runtime: Box<[u8]>,
+                runtime_seal: Box<[u8]>,
+                image: Box<[u8]>,
+                readback: Box<[u8]>,
+                evidence: Evidence<OwnO0OriginalCombinedFileModelReport>,
+            }
+            impl OwnO0OriginalCombinedFileModelData<'_> {
+                pub fn replay(
+                    &self,
+                    proof: &VerifiedFileBuffer,
+                ) -> Result<OwnO0OriginalCombinedFileModelReport, OwnO0Error> {
+                    let check = || -> R<_> {
+                        if !std::ptr::eq(self.proof, proof)
+                            || self.runtime != self.runtime_seal
+                            || self.image != self.readback
+                            || self.image.is_empty()
+                        {
+                            return Err(err("detached original combined File data"));
+                        }
+                        self.candidate.check(proof)?;
+                        require_mode(proof, &self.candidate)?;
+                        let p = Prepared::original(proof)?;
+                        bind_mode101_file_runtime(&self.candidate, &self.runtime, &self.image)?;
+                        let actual = replay_evidence_with(
+                            proof,
+                            &self.candidate,
+                            &p,
+                            &self.image,
+                            Utf8CallScope::Combined,
+                            report,
+                            || Ok(()),
+                        )?;
+                        if actual != self.evidence {
+                            return Err(err("combined original File all-policy evidence differs"));
+                        }
+                        bind_mode101_file_runtime(&self.candidate, &self.runtime, &self.image)?;
+                        Ok(actual.report)
+                    };
+                    check().map_err(OwnO0Error::BindingRejected)
+                }
+            }
+            pub fn capture_own_original_combined_file_model(
+                proof: &VerifiedFileBuffer,
+            ) -> Result<OwnO0OriginalCombinedFileModelData<'_>, OwnO0Error> {
+                let p = Prepared::original(proof).map_err(OwnO0Error::RouteRejected)?;
+                let candidate = Candidate::build(proof).map_err(OwnO0Error::RouteRejected)?;
+                require_mode(proof, &candidate).map_err(OwnO0Error::RouteRejected)?;
+                let runtime =
+                    crate::buffer_link::compile_buffer_runtime_config(true, false, true, true)
+                        .map_err(OwnO0Error::ModelRejected)?;
+                let held =
+                    Retained::link(&candidate, &runtime).map_err(OwnO0Error::ModelRejected)?;
+                let check = || -> R<_> {
+                    held.check()?;
+                    bind_mode101_file_runtime(&candidate, &runtime, &held.bytes)?;
+                    let evidence = replay_evidence_with(
+                        proof,
+                        &candidate,
+                        &p,
+                        &held.bytes,
+                        Utf8CallScope::Combined,
+                        report,
+                        || held.check(),
+                    )?;
+                    bind_mode101_file_runtime(&candidate, &runtime, &held.bytes)?;
+                    candidate.check(proof)?;
+                    held.check()?;
+                    Ok(evidence)
+                };
+                let evidence = check().map_err(OwnO0Error::BindingRejected)?;
+                let ClosedReadback {
+                    bytes: image,
+                    readback,
+                } = held
+                    .readback_and_close()
+                    .map_err(OwnO0Error::BindingRejected)?;
+                let runtime = runtime.into_boxed_slice();
+                Ok(OwnO0OriginalCombinedFileModelData {
+                    proof,
+                    candidate,
+                    runtime_seal: runtime.clone(),
+                    runtime,
+                    image,
+                    readback,
+                    evidence,
+                })
+            }
+
+            #[test]
+            fn original_combined_file_model_exact_full_and_corrupted_same_image_no_launch() {
+                let text = include_str!("../../../rable-mir/tests/fixtures/byte-buffer/file-read.rb").replace("\r\n","\n")
+                    .replace("result == 7 }", "result == 7 || result == 8 }")
+                    .replace("vec_drop(bytes);\n            if closed { return status; } else { return 7; }",
+                        "let valid: bool = vec_utf8_valid(&bytes); let data: bool = status == 0; vec_drop(bytes); if closed { if data { if valid { return 0; } else { return 8; } } return status; } else { return 7; }");
+                let (f, returns) =
+                    rable_mir::byte_buffer::lower_source_file(&rable_syntax::parse(&text).unwrap())
+                        .unwrap();
+                let proof = rable_logic::verify_byte_buffer_file(&f, &returns).unwrap();
+                let mut a = capture_own_original_combined_file_model(&proof).unwrap();
+                let expected = a.replay(&proof).unwrap();
+                assert_eq!(expected.complete_source_histories, proof.normal_paths());
+                assert_eq!(
+                    expected.deterministic_threshold_rows,
+                    2 * (OpenFailure::ALL.len() + 516)
+                );
+                assert!(expected.missing_source_histories > 0 && expected.denied_stage_rows > 1);
+                assert!(a.replay(&proof.clone()).is_err());
+                // Both predicate calls truly execute in the decoded history.
+                for (runtime, comparison) in [
+                    (m::Runtime::PathValid, 1),
+                    (m::Runtime::Utf8, 0),
+                    (m::Runtime::Utf8, 1),
+                ] {
+                    assert!(
+                        a.evidence
+                            .rows
+                            .iter()
+                            .flat_map(|r| &r.actual.events)
+                            .flat_map(|e| &e.calls)
+                            .any(|c| c.runtime == runtime && c.reply == comparison)
+                    );
+                }
+                crate::o0::implicit_file_mode101_runtime_binding::reject_mode101_mutations(
+                    &a.candidate,
+                    &a.runtime,
+                    &a.image,
+                );
+                // Independent runtime/source/caller checks even on paired seals.
+                a.image[0] ^= 1;
+                a.readback[0] ^= 1;
+                assert!(a.replay(&proof).is_err());
+                a.image[0] ^= 1;
+                a.readback[0] ^= 1;
+                a.runtime[0] ^= 1;
+                a.runtime_seal[0] ^= 1;
+                assert!(a.replay(&proof).is_err());
+                a.runtime[0] ^= 1;
+                a.runtime_seal[0] ^= 1;
+                a.evidence.thresholds[0].decoded.elf.exit_arg ^= 1 << 32;
+                assert!(a.replay(&proof).is_err());
+                a.evidence.thresholds[0].decoded.elf.exit_arg ^= 1 << 32;
+                assert_eq!(a.replay(&proof).unwrap(), expected);
+                assert!(capture_own_original_file_admission_data(&proof).is_err());
+                assert!(
+                    capture_own_original_combined_file_model(&Case::Base.proof().unwrap()).is_err()
+                );
+                eprintln!("original combined File mode101 {expected:?}");
+            }
+        }
+
+        #[cfg(feature = "own-o0-original-file-combined-model")]
+        pub use combined::{
+            OwnO0OriginalCombinedFileModelData, OwnO0OriginalCombinedFileModelReport,
+            capture_own_original_combined_file_model,
+        };
 
         /// Separate opt-in restricted closed FileBuffer Build authority.
         /// Owns the newly checked all-policy image; cannot be constructed
@@ -2144,6 +2437,11 @@ mod normal {
 
     #[cfg(feature = "own-o0-original-file-build")]
     pub(crate) use build_admission::FileBuildPayload;
+    #[cfg(feature = "own-o0-original-file-combined-model")]
+    pub use build_admission::{
+        OwnO0OriginalCombinedFileModelData, OwnO0OriginalCombinedFileModelReport,
+        capture_own_original_combined_file_model,
+    };
     #[cfg(feature = "own-o0-original-file-build-admission")]
     pub use build_admission::{
         OwnO0OriginalFileAdmissionData, OwnO0OriginalFileAdmissionReport, OwnO0OriginalFileMode,
@@ -2151,6 +2449,7 @@ mod normal {
     };
     #[cfg(feature = "own-o0-original-file-build")]
     pub use build_admission::{OwnO0OriginalFileBuildArtifact, prepare_own_original_file_build};
+
     struct CheckedFile<'proof> {
         report: OwnO0FileBufferModelReport<'proof>,
         runtime: Vec<u8>,

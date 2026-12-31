@@ -269,3 +269,9 @@ pub use full_effects::{
 pub(crate) use full_effects::FileBuildPayload;
 #[cfg(feature = "own-o0-original-file-build")]
 pub use full_effects::{OwnO0OriginalFileBuildArtifact, prepare_own_original_file_build};
+
+#[cfg(feature = "own-o0-original-file-combined-model")]
+pub use full_effects::{
+    OwnO0OriginalCombinedFileModelData, OwnO0OriginalCombinedFileModelReport,
+    capture_own_original_combined_file_model,
+};
