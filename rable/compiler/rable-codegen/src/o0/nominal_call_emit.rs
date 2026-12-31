@@ -457,7 +457,22 @@ impl<'a, 'p> Transport<'a, 'p> {
             feature = "own-o0-nominal-register-model"
         ))]
         if mode == PacketMode::Register {
-            check_register_source(catalog, proof)?;
+            let _direct_register = {
+                #[cfg(all(test, feature = "own-o0-nominal-mixed-register-private"))]
+                {
+                    _boundary != CopyBoundary::MixedByValueRegister
+                }
+                #[cfg(not(all(test, feature = "own-o0-nominal-mixed-register-private")))]
+                {
+                    true
+                }
+            };
+            if _direct_register {
+                check_register_source(catalog, proof)?;
+            } else {
+                #[cfg(all(test, feature = "own-o0-nominal-mixed-register-private"))]
+                mixed_byvalue::validate_register(catalog, proof)?;
+            }
         }
         #[cfg(all(test, feature = "own-o0-nominal-mixed-stack32-private"))]
         let mixed_wide = if _boundary == CopyBoundary::MixedByValueWide {
@@ -983,6 +998,8 @@ enum CopyBoundary {
         feature = "own-o0-nominal-mixed-byvalue-model"
     ))]
     MixedByValue,
+    #[cfg(all(test, feature = "own-o0-nominal-mixed-register-private"))]
+    MixedByValueRegister,
     #[cfg(all(test, feature = "own-o0-nominal-mixed-stack32-private"))]
     MixedByValueWide,
 }
@@ -1032,6 +1049,14 @@ impl<'p> Candidate<'p> {
                 if local_mode != LocalMode::CopyLocals {
                     return Err(err(
                         "mixed by-value boundary requires exact Copy-local shape",
+                    ));
+                }
+            }
+            #[cfg(all(test, feature = "own-o0-nominal-mixed-register-private"))]
+            CopyBoundary::MixedByValueRegister => {
+                if mode != PacketMode::Register || local_mode != LocalMode::CopyLocals {
+                    return Err(err(
+                        "mixed by-value boundary requires original Register6 Copy-local shape",
                     ));
                 }
             }
@@ -1200,6 +1225,10 @@ fn check_copy_local_source(
     ))]
     if copy_boundary == CopyBoundary::MixedByValue {
         mixed_byvalue::validate(catalog, proof)?;
+    }
+    #[cfg(all(test, feature = "own-o0-nominal-mixed-register-private"))]
+    if copy_boundary == CopyBoundary::MixedByValueRegister {
+        mixed_byvalue::validate_register(catalog, proof)?;
     }
     #[cfg(all(test, feature = "own-o0-nominal-mixed-stack32-private"))]
     if copy_boundary == CopyBoundary::MixedByValueWide {

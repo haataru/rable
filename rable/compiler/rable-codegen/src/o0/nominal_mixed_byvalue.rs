@@ -7,6 +7,8 @@ use crate::o0::ordinary_nominal_source_model::model_experimental_own_o0_nominal_
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum MixedProfile {
+    #[cfg(all(test, feature = "own-o0-nominal-mixed-register-private"))]
+    Register6,
     Stack13,
     #[cfg(all(test, feature = "own-o0-nominal-mixed-stack32-private"))]
     Stack32,
@@ -14,6 +16,8 @@ enum MixedProfile {
 impl MixedProfile {
     fn cap(self) -> usize {
         match self {
+            #[cfg(all(test, feature = "own-o0-nominal-mixed-register-private"))]
+            Self::Register6 => 6,
             Self::Stack13 => 13,
             #[cfg(all(test, feature = "own-o0-nominal-mixed-stack32-private"))]
             Self::Stack32 => 32,
@@ -21,6 +25,8 @@ impl MixedProfile {
     }
     fn floor(self) -> usize {
         match self {
+            #[cfg(all(test, feature = "own-o0-nominal-mixed-register-private"))]
+            Self::Register6 => 3,
             Self::Stack13 => 7,
             #[cfg(all(test, feature = "own-o0-nominal-mixed-stack32-private"))]
             Self::Stack32 => 14,
@@ -53,6 +59,8 @@ fn signature(f: &Function, profile: MixedProfile) -> Result<usize, String> {
             .filter(|n| *n <= profile.cap())
             .ok_or_else(|| {
                 err(match profile {
+                    #[cfg(all(test, feature = "own-o0-nominal-mixed-register-private"))]
+                    MixedProfile::Register6 => "mixed by-value original Register6 width exceeded",
                     MixedProfile::Stack13 => "mixed by-value original Stack13 width exceeded",
                     #[cfg(all(test, feature = "own-o0-nominal-mixed-stack32-private"))]
                     MixedProfile::Stack32 => "mixed by-value original Stack32 width exceeded",
@@ -285,6 +293,10 @@ struct Selected {
 fn select(proof: &VerifiedProgram) -> Result<Selected, String> {
     select_in(proof, MixedProfile::Stack13)
 }
+#[cfg(all(test, feature = "own-o0-nominal-mixed-register-private"))]
+fn select_register(proof: &VerifiedProgram) -> Result<Selected, String> {
+    select_in(proof, MixedProfile::Register6)
+}
 #[cfg(all(test, feature = "own-o0-nominal-mixed-stack32-private"))]
 fn select_wide(proof: &VerifiedProgram) -> Result<Selected, String> {
     select_in(proof, MixedProfile::Stack32)
@@ -337,6 +349,10 @@ fn select_in(proof: &VerifiedProgram, profile: MixedProfile) -> Result<Selected,
     }
     if live.is_empty() || live.iter().map(|s| s.4).max() != widths.iter().copied().max() {
         return Err(err(match profile {
+            #[cfg(all(test, feature = "own-o0-nominal-mixed-register-private"))]
+            MixedProfile::Register6 => {
+                "mixed by-value requires live mixed aggregate-return Register6 call"
+            }
             MixedProfile::Stack13 => {
                 "mixed by-value requires live mixed aggregate-return Stack13 call"
             }
@@ -366,6 +382,33 @@ pub(in crate::o0) fn validate_wide(
     proof: &VerifiedProgram,
 ) -> Result<(), String> {
     validate_selection(catalog, proof, select_wide(proof)?)
+}
+#[cfg(all(test, feature = "own-o0-nominal-mixed-register-private"))]
+pub(super) fn validate_register(
+    catalog: &NominalCatalog<'_>,
+    proof: &VerifiedProgram,
+) -> Result<(), String> {
+    validate_selection(catalog, proof, select_register(proof)?)?;
+    // This distinct source capability has no positive incoming RBP or
+    // outgoing stack slot authority. Recheck every stored packet, even
+    // unexecuted ones, and use only original six-register ingress.
+    for id in 0..proof.program().functions.len() {
+        let ingress = Ingress::from_frame(catalog.frame(id))?;
+        if !ingress.stack_ordinals.is_empty() || ingress.register_ordinals.len() > 6 {
+            return Err(err("mixed Register6 original no-stack ingress differs"));
+        }
+    }
+    for site in catalog.sites() {
+        let packet =
+            Packet::from_site(catalog.frame(site.caller), catalog.frame(site.callee), site)?;
+        if packet.wire_words > 6
+            || !packet.stack_install.is_empty()
+            || packet.transfers.iter().any(|t| t.outgoing.is_some())
+        {
+            return Err(err("mixed Register6 original no-stack packet differs"));
+        }
+    }
+    Ok(())
 }
 fn validate_selection(
     catalog: &NominalCatalog<'_>,
@@ -1035,5 +1078,358 @@ enum Choice {{Missing,Value(i16),Present(bool)}}
                 .unwrap_err()
                 .contains("requires live mixed aggregate-return")
         );
+    }
+}
+
+#[cfg(all(test, feature = "own-o0-nominal-mixed-register-private"))]
+mod register_mixed_tests {
+    use super::*;
+    struct HeldRegister<'p> {
+        candidate: Candidate<'p>,
+        selection: Selected,
+        seal: Vec<u8>,
+    }
+    impl<'p> HeldRegister<'p> {
+        fn capture(proof: &'p VerifiedProgram) -> Result<Self, String> {
+            let selection = select_register(proof)?;
+            let candidate = Candidate::new_modes_with_boundary(
+                proof,
+                PacketMode::Register,
+                LocalMode::CopyLocals,
+                CopyBoundary::MixedByValueRegister,
+            )?;
+            let seal = candidate.image.clone();
+            let held = Self {
+                candidate,
+                selection,
+                seal,
+            };
+            held.observe(proof)?;
+            Ok(held)
+        }
+        fn observe(
+            &self,
+            proof: &VerifiedProgram,
+        ) -> Result<rable_semantics::OrdinaryCopyObservation, String> {
+            if self.candidate.image != self.seal || select_register(proof)? != self.selection {
+                return Err(err("mixed Register6 retained image/selection differs"));
+            }
+            let mut plan = self
+                .candidate
+                .geometry_with_boundary(proof, CopyBoundary::MixedByValueRegister)?;
+            let (full, expected, traffic) = required(&self.candidate, &mut plan)?;
+            compare_register(&self.seal, &plan, full, &expected, &traffic)
+        }
+    }
+
+    fn source(width: usize, array: bool, peer: i16) -> String {
+        let singleton = width == 3;
+        let sum = width >= 6;
+        let minimum = if singleton {
+            3
+        } else if sum {
+            6
+        } else {
+            4
+        };
+        let formals = (0..width - minimum)
+            .map(|i| format!(",w{i}:u64"))
+            .collect::<String>();
+        let args = (0..width - minimum)
+            .map(|i| format!(",{}", 22 + i))
+            .collect::<String>();
+        let (choice, value) = if sum {
+            (
+                "enum Choice {Missing,Value(i16),Present(bool)}",
+                "Choice::Present(true)",
+            )
+        } else {
+            ("enum Choice {Missing,Present}", "Choice::Present")
+        };
+        let (decl, ty, val, contract, project) = match (array, singleton) {
+            (true, true) => (
+                "",
+                "[i16;1]",
+                "[-1234]".to_owned(),
+                "result[0]==old(p)[0]",
+                "q[0]",
+            ),
+            (true, false) => (
+                "",
+                "[i16;2]",
+                format!("[-1234,{peer}]"),
+                "result[0]==old(p)[0] && result[1]==old(p)[1]",
+                "q[0]",
+            ),
+            (false, true) => (
+                "struct RegisterPair{a:i16}",
+                "RegisterPair",
+                "new RegisterPair{a:-1234}".to_owned(),
+                "result.a==old(p).a",
+                "q.a",
+            ),
+            (false, false) => (
+                "struct RegisterPair{a:i16,b:i16}",
+                "RegisterPair",
+                format!("new RegisterPair{{a:-1234,b:{peer}}}"),
+                "result.a==old(p).a && result.b==old(p).b",
+                "q.a",
+            ),
+        };
+        format!(
+            r#"
+{choice}
+{decl}
+#[verified] #[total] fn transport(v:Choice{formals},p:{ty})->{ty} ensures{{{contract}}}{{return p;}}
+#[verified] #[total] fn main()->i16 ensures{{result==-1234}}{{
+ let v:Choice={value};let p:{ty}={val};let q:{ty}=transport(v{args},p);return {project};
+}}
+"#
+        )
+    }
+    #[test]
+    fn exact_original_mixed_register_three_to_six_words_record_array_and_full_cpu() {
+        for width in 3..=6 {
+            for array in [false, true] {
+                let src = source(width, array, 57);
+                let p = proof(&src);
+                let h = HeldRegister::capture(&p).unwrap();
+                let obs = h.observe(&p).unwrap();
+                let call = &h.candidate.catalog.source_model().calls()[0];
+                let full = (-1234i64) as u64;
+                let values = if width == 3 {
+                    vec![full]
+                } else {
+                    vec![full, 57]
+                };
+                let nominal = if width == 6 { vec![2, 0, 1] } else { vec![1] };
+                assert_eq!(call.arguments[0].words, nominal);
+                assert_eq!(call.arguments.last().unwrap().words, values);
+                assert_eq!(call.result.words, values);
+                assert_eq!(call.result.ty, call.arguments.last().unwrap().ty);
+                assert!(is_copy_aggregate(&call.result.ty));
+                assert_eq!(obs.elf.exit_arg, full);
+                assert_eq!(
+                    obs.events
+                        .iter()
+                        .filter(|e| matches!(e, Actual::HiddenStore { .. }))
+                        .count(),
+                    values.len()
+                );
+                assert!(
+                    obs.events
+                        .iter()
+                        .any(|e| matches!(e,Actual::Destination{words,..} if words==&values))
+                );
+                assert_eq!(h.selection.profile, MixedProfile::Register6);
+                assert_eq!(h.selection.live[0].4, width);
+                assert_eq!(h.selection.widths.iter().copied().max(), Some(width));
+                let mut plan = h
+                    .candidate
+                    .geometry_with_boundary(&p, CopyBoundary::MixedByValueRegister)
+                    .unwrap();
+                let (_, _, traffic) = required(&h.candidate, &mut plan).unwrap();
+                assert!(traffic.is_empty());
+                assert!(plan.sites.iter().all(|s| s.stage.len() <= 6));
+                // Test-only original backend admission, no legacy generation
+                // in the actual mixed capability or generated-host execution.
+                let graph = crate::graph(p.program()).unwrap();
+                let old = crate::object_for_graph(
+                    p.program(),
+                    graph,
+                    crate::NativeTarget::Linux,
+                    |name, id| p.check_proved(name, id),
+                    |name, b| p.block_unreachable(name, b),
+                )
+                .unwrap();
+                assert_eq!(&old[..4], b"\x7fELF");
+                assert!(h.observe(&proof(&src)).is_err());
+                assert!(h.candidate.geometry(&p).is_err());
+                assert!(
+                    h.candidate
+                        .geometry_with_boundary(&p, CopyBoundary::MixedByValue)
+                        .is_err()
+                );
+                assert!(Mixed::capture(&p).is_err());
+                assert!(
+                    Candidate::new_modes(&p, PacketMode::Register, LocalMode::CopyLocals).is_err()
+                );
+                if width > 3 {
+                    let alt = proof(&source(width, array, 58));
+                    let changed = HeldRegister::capture(&alt).unwrap();
+                    assert_eq!(changed.observe(&alt).unwrap().elf.exit_arg, full);
+                    assert_ne!(
+                        changed.candidate.catalog.source_model().calls(),
+                        h.candidate.catalog.source_model().calls()
+                    );
+                    assert!(h.observe(&alt).is_err());
+                }
+            }
+        }
+    }
+    #[test]
+    fn exact_mixed_register_same_result_peer_and_distinct_call_target_mutations() {
+        for (width, array) in [(4, false), (5, true), (6, false), (6, true)] {
+            let p = proof(&source(width, array, 57));
+            let mut h = HeldRegister::capture(&p).unwrap();
+            let c = &mut h.candidate;
+            let mut plan = c
+                .geometry_with_boundary(&p, CopyBoundary::MixedByValueRegister)
+                .unwrap();
+            let (full, expected, traffic) = required(c, &mut plan).unwrap();
+            compare_register(&c.image, &plan, full, &expected, &traffic).unwrap();
+            let site = c
+                .catalog
+                .sites()
+                .iter()
+                .find(|s| s.wire_words == width)
+                .unwrap();
+            let call = &c.frames[site.caller].calls[&(site.block, site.statement)];
+            let range = c
+                .ranges
+                .iter()
+                .find(|r| r.function.index() == site.caller)
+                .unwrap();
+            let f = c.catalog.frame(site.caller);
+            let ordinal = width - 1;
+            let at = range.start + call.opcode - 7;
+            let mut raw = c.text.bytes.clone();
+            let opcode = match width {
+                4 => [0x48, 0x8b, 0x8d],
+                5 => [0x4c, 0x8b, 0x85],
+                6 => [0x4c, 0x8b, 0x8d],
+                _ => unreachable!(),
+            };
+            assert_eq!(&raw[at..at + 3], &opcode);
+            assert_eq!(
+                &raw[at + 3..at + 7],
+                &f.staging(ordinal).unwrap().displacement().to_le_bytes()
+            );
+            raw[at + 3..at + 7]
+                .copy_from_slice(&f.staging(ordinal - 1).unwrap().displacement().to_le_bytes());
+            c.text = Text::new(raw, 0).unwrap();
+            c.image = image(&c.text).unwrap();
+            h.seal = c.image.clone();
+            assert_eq!(
+                rable_semantics::model_linux_elf(&h.seal, FUEL)
+                    .unwrap()
+                    .exit_arg,
+                full
+            );
+            assert!(
+                c.geometry_with_boundary(&p, CopyBoundary::MixedByValueRegister)
+                    .is_ok()
+            );
+            assert!(compare_register(&h.seal, &plan, full, &expected, &traffic).is_err());
+            assert!(h.observe(&p).is_err());
+        }
+        // Both actual callees have the same proven behavior and type.
+        // Retargeting the second live call to the first preserves complete
+        // scalar outcome but violates original call-site/function identity.
+        let src = source(6, false, 57);
+        let alternate = src
+            .lines()
+            .find(|s| s.contains("fn transport("))
+            .unwrap()
+            .replace("fn transport(", "fn alternate(");
+        let dual=src.replace("#[verified] #[total] fn main()",&format!("{alternate} #[verified] #[total] fn main()"))
+            .replace("let q:RegisterPair=transport(v,p);return q.a;","let prior:RegisterPair=alternate(v,p);let q:RegisterPair=transport(v,p);return q.a;");
+        assert!(dual.contains("let prior:RegisterPair=alternate"));
+        let p = proof(&dual);
+        let mut h = HeldRegister::capture(&p).unwrap();
+        let c = &mut h.candidate;
+        assert_eq!(c.catalog.source_model().calls().len(), 2);
+        let mut plan = c
+            .geometry_with_boundary(&p, CopyBoundary::MixedByValueRegister)
+            .unwrap();
+        let (full, expected, traffic) = required(c, &mut plan).unwrap();
+        compare_register(&c.image, &plan, full, &expected, &traffic).unwrap();
+        let site = c
+            .catalog
+            .sites()
+            .iter()
+            .find(|s| c.catalog.frame(s.callee).source().name == "transport")
+            .unwrap();
+        let alt = c
+            .catalog
+            .sites()
+            .iter()
+            .find(|s| c.catalog.frame(s.callee).source().name == "alternate")
+            .unwrap();
+        let call = &c.frames[site.caller].calls[&(site.block, site.statement)];
+        let caller = c
+            .ranges
+            .iter()
+            .find(|r| r.function.index() == site.caller)
+            .unwrap();
+        let original = c
+            .ranges
+            .iter()
+            .find(|r| r.function.index() == site.callee)
+            .unwrap();
+        let dest = c
+            .ranges
+            .iter()
+            .find(|r| r.function.index() == alt.callee)
+            .unwrap();
+        let at = caller.start + call.opcode;
+        let mut raw = c.text.bytes.clone();
+        assert_eq!(raw[at], 0xe8);
+        let old = i32::from_le_bytes(raw[at + 1..at + 5].try_into().unwrap());
+        assert_eq!(at as i64 + 5 + i64::from(old), original.start as i64);
+        let rel = i32::try_from(dest.start as i64 - at as i64 - 5).unwrap();
+        raw[at + 1..at + 5].copy_from_slice(&rel.to_le_bytes());
+        c.text = Text::new(raw, 0).unwrap();
+        c.image = image(&c.text).unwrap();
+        h.seal = c.image.clone();
+        assert_eq!(
+            rable_semantics::model_linux_elf(&h.seal, FUEL)
+                .unwrap()
+                .exit_arg,
+            full
+        );
+        assert!(
+            c.geometry_with_boundary(&p, CopyBoundary::MixedByValueRegister)
+                .is_ok()
+        );
+        assert!(compare_register(&h.seal, &plan, full, &expected, &traffic).is_err());
+        assert!(h.observe(&p).is_err());
+    }
+    #[test]
+    fn exact_original_mixed_register_rejects_dead_only_stack_partial_reference_and_unsupported_shapes()
+     {
+        let record = source(6, false, 57);
+        let array = source(6, true, 57);
+        for src in [
+            source(7,false,57),
+            source(14,true,57),
+            record.replace("let v:Choice=","let empty:[i16;0]=[];let v:Choice="),
+            record.replace("let p:RegisterPair=new RegisterPair{a:-1234,b:57};", "let mut p:RegisterPair=new RegisterPair{a:-1234,b:57};p.b=58;"),
+            array.replace("return q[0];","let i:u64=0;return q[i];"),
+            array.replace("#[verified] #[total] fn main()", "#[verified] #[total] fn read(a:&[i16;2])->i16 ensures{result==old(*a)[0]}{return (*a)[0];} #[verified] #[total] fn main()").replace("return q[0];","return read(&q);"),
+            record.replace("result.a==old(p).a && result.b==old(p).b","result==old(p)"),
+        ]{
+            let p=proof(&src);
+            assert!(HeldRegister::capture(&p).is_err(),"{src}");
+        }
+        let dead = record.replace(
+            "let q:RegisterPair=transport(v,p);return q.a;",
+            "if false {let q:RegisterPair=transport(v,p);} return -1234;",
+        );
+        assert!(dead.contains("if false"));
+        let p = proof(&dead);
+        assert!(
+            p.program()
+                .functions
+                .iter()
+                .flat_map(|f| &f.blocks)
+                .flat_map(|b| &b.statements)
+                .any(|s| matches!(s,Statement::Call{function,..} if function=="transport"))
+        );
+        assert!(HeldRegister::capture(&p).is_err());
+        // Narrow source is still accepted by the old narrow mixed route.
+        let p = proof(&source(7, true, 57));
+        assert!(Mixed::capture(&p).is_ok());
+        assert!(HeldRegister::capture(&p).is_err());
     }
 }
