@@ -2609,6 +2609,10 @@ mod combined_model {
             mod nonexec_publication {
                 include!("nominal_nonexecuting.rs");
             }
+            #[cfg(feature = "own-o0-nominal-mixed-build-output")]
+            pub use nonexec_publication::{
+                OwnO0MixedBuildArtifact, prepare_experimental_own_o0_mixed_build,
+            };
             #[cfg(feature = "own-o0-nominal-build-output")]
             pub use nonexec_publication::{
                 OwnO0NominalBuildArtifact, prepare_experimental_own_o0_nominal_build,
@@ -3346,6 +3350,8 @@ mod combined_model {
             }
         }
 
+        #[cfg(feature = "own-o0-nominal-mixed-build-output")]
+        pub use held::{OwnO0MixedBuildArtifact, prepare_experimental_own_o0_mixed_build};
         #[cfg(feature = "own-o0-nominal-build-output")]
         pub use held::{OwnO0NominalBuildArtifact, prepare_experimental_own_o0_nominal_build};
         #[cfg(feature = "own-o0-nominal-nonexec-publication")]
@@ -3403,6 +3409,8 @@ mod combined_model {
         }
     }
 
+    #[cfg(feature = "own-o0-nominal-mixed-build-output")]
+    pub use unified::{OwnO0MixedBuildArtifact, prepare_experimental_own_o0_mixed_build};
     #[cfg(feature = "own-o0-nominal-build-output")]
     pub use unified::{OwnO0NominalBuildArtifact, prepare_experimental_own_o0_nominal_build};
     #[cfg(feature = "own-o0-nominal-nonexec-publication")]
@@ -3483,6 +3491,8 @@ pub use combined_model::{
     OwnO0NominalCopyLocalModelReport, model_experimental_own_o0_nominal_copy_locals,
 };
 
+#[cfg(feature = "own-o0-nominal-mixed-build-output")]
+pub use combined_model::{OwnO0MixedBuildArtifact, prepare_experimental_own_o0_mixed_build};
 #[cfg(feature = "own-o0-nominal-build-output")]
 pub use combined_model::{OwnO0NominalBuildArtifact, prepare_experimental_own_o0_nominal_build};
 #[cfg(feature = "own-o0-nominal-nonexec-publication")]

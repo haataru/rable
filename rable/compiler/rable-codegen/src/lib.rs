@@ -304,6 +304,12 @@ pub use o0::{
     model_experimental_own_o0_mixed_build_admission,
 };
 #[cfg(all(
+    feature = "own-o0-nominal-mixed-build-output",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::{OwnO0MixedBuildArtifact, prepare_experimental_own_o0_mixed_build};
+#[cfg(all(
     feature = "own-o0-nominal-mixed-byvalue-model",
     target_os = "linux",
     target_arch = "x86_64"

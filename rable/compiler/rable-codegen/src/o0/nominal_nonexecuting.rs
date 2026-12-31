@@ -297,8 +297,63 @@ impl OwnO0NominalNonexecutingArtifact<'_, '_> {
         Staged::prepare(self, proof, destination_leaf)?.install(self, proof)
     }
 }
+
+// Internal typed stage authority. The older nominal/nonexec and Build
+// paths retain their original concrete proof/source checks. Mixed Build
+// is a separate fresh model/source artifact, never a caller byte slice.
+#[derive(Clone, Copy)]
+enum StageAuthority<'a, 'p, 'd> {
+    Nominal(&'a OwnO0NominalNonexecutingArtifact<'p, 'd>),
+    #[cfg(feature = "own-o0-nominal-mixed-build-output")]
+    Mixed(&'a OwnO0MixedBuildArtifact<'p, 'd>),
+}
+impl<'a, 'p, 'd> StageAuthority<'a, 'p, 'd> {
+    fn root(&self) -> &'d OwnO0NominalOutputDirectory {
+        match self {
+            Self::Nominal(a) => a.root,
+            #[cfg(feature = "own-o0-nominal-mixed-build-output")]
+            Self::Mixed(a) => a.root,
+        }
+    }
+    fn check_binding(&self, proof: &VerifiedProgram) -> PublicationResult<()> {
+        match self {
+            Self::Nominal(a) => a.check_binding(proof),
+            #[cfg(feature = "own-o0-nominal-mixed-build-output")]
+            Self::Mixed(a) => a.check_binding(proof),
+        }
+    }
+    fn write_image(&self, file: &mut File) -> PublicationResult<()> {
+        match self {
+            Self::Nominal(a) => file.write_all(&a.held.sealed_image).map_err(io)?,
+            #[cfg(feature = "own-o0-nominal-mixed-build-output")]
+            Self::Mixed(a) => a.certificate.write_sealed_stage_image(file).map_err(io)?,
+        }
+        file.flush().map_err(io)
+    }
+    fn image_len(&self) -> usize {
+        match self {
+            Self::Nominal(a) => a.held.sealed_image.len(),
+            #[cfg(feature = "own-o0-nominal-mixed-build-output")]
+            Self::Mixed(a) => a.certificate.sealed_stage_len(),
+        }
+    }
+    fn same_image(&self, readback: &[u8]) -> bool {
+        match self {
+            Self::Nominal(a) => readback == a.held.sealed_image,
+            #[cfg(feature = "own-o0-nominal-mixed-build-output")]
+            Self::Mixed(a) => a.certificate.matches_sealed_stage_image(readback),
+        }
+    }
+    fn matches_nominal(&self, a: &OwnO0NominalNonexecutingArtifact<'_, '_>) -> bool {
+        matches!(self,Self::Nominal(old) if std::ptr::eq(*old,a))
+    }
+    #[cfg(feature = "own-o0-nominal-mixed-build-output")]
+    fn matches_mixed(&self, a: &OwnO0MixedBuildArtifact<'_, '_>) -> bool {
+        matches!(self,Self::Mixed(old) if std::ptr::eq(*old,a))
+    }
+}
 struct Staged<'a, 'p, 'd> {
-    artifact: &'a OwnO0NominalNonexecutingArtifact<'p, 'd>,
+    artifact: StageAuthority<'a, 'p, 'd>,
     destination: PathBuf,
     temp: tempfile::TempDir,
     directory: File,
@@ -312,13 +367,21 @@ impl<'a, 'p, 'd> Staged<'a, 'p, 'd> {
         proof: &VerifiedProgram,
         leaf: &str,
     ) -> PublicationResult<Self> {
-        a.check_binding(proof)?;
-        let destination = a.root.leaf(leaf)?;
+        Self::prepare_bound(StageAuthority::Nominal(a), proof, leaf)
+    }
+    fn prepare_bound(
+        artifact: StageAuthority<'a, 'p, 'd>,
+        proof: &VerifiedProgram,
+        leaf: &str,
+    ) -> PublicationResult<Self> {
+        artifact.check_binding(proof)?;
+        let root = artifact.root();
+        let destination = root.leaf(leaf)?;
         absent(&destination)?;
         let temp = tempfile::Builder::new()
             .prefix(".rable-nominal-nonexec-")
             .permissions(fs::Permissions::from_mode(0o700))
-            .tempdir_in(a.root.anchor())
+            .tempdir_in(root.anchor())
             .map_err(io)?;
         fs::set_permissions(temp.path(), fs::Permissions::from_mode(0o700)).map_err(io)?;
         let directory = OpenOptions::new()
@@ -337,13 +400,11 @@ impl<'a, 'p, 'd> Staged<'a, 'p, 'd> {
             .map_err(io)?;
         file.set_permissions(fs::Permissions::from_mode(0o600))
             .map_err(io)?;
-        file.write_all(&a.held.sealed_image)
-            .and_then(|_| file.flush())
-            .map_err(io)?;
+        artifact.write_image(&mut file)?;
         let directory_id = Identity::of(&directory.metadata().map_err(io)?);
         let image_id = Identity::of(&file.metadata().map_err(io)?);
         let s = Self {
-            artifact: a,
+            artifact,
             destination,
             temp,
             directory,
@@ -358,7 +419,7 @@ impl<'a, 'p, 'd> Staged<'a, 'p, 'd> {
         fd_path(&self.directory).join("image")
     }
     fn identity_mode(&self, mode: u32) -> PublicationResult<()> {
-        let root = self.artifact.root;
+        let root = self.artifact.root();
         root.check()?;
         let dir = self.directory.metadata().map_err(io)?;
         let named = fs::symlink_metadata(self.temp.path()).map_err(io)?;
@@ -378,7 +439,7 @@ impl<'a, 'p, 'd> Staged<'a, 'p, 'd> {
         if self.image_id.uid != self.directory_id.uid
             || self.image_id.dev != self.directory_id.dev
             || self.image_id.mode & 0o7777 != mode
-            || self.image_id.len != self.artifact.held.sealed_image.len() as u64
+            || self.image_id.len != self.artifact.image_len() as u64
         {
             return Err("nominal publication staged image metadata differs".into());
         }
@@ -393,7 +454,10 @@ impl<'a, 'p, 'd> Staged<'a, 'p, 'd> {
     }
     fn check_mode(&self, mode: u32) -> PublicationResult<()> {
         self.identity_mode(mode)?;
-        if read_exact(&self.file, self.image_id.len)? != self.artifact.held.sealed_image {
+        if !self
+            .artifact
+            .same_image(&read_exact(&self.file, self.image_id.len)?)
+        {
             return Err("nominal publication staged readback differs".into());
         }
         self.identity_mode(mode)
@@ -406,7 +470,7 @@ impl<'a, 'p, 'd> Staged<'a, 'p, 'd> {
         a: &OwnO0NominalNonexecutingArtifact<'_, '_>,
         proof: &VerifiedProgram,
     ) -> PublicationResult<()> {
-        if !std::ptr::eq(self.artifact, a) || !std::ptr::eq(a.held.proof, proof) {
+        if !self.artifact.matches_nominal(a) || !std::ptr::eq(a.held.proof, proof) {
             return Err("nominal publication detached artifact/proof".into());
         }
         self.check()?;
@@ -419,6 +483,13 @@ impl<'a, 'p, 'd> Staged<'a, 'p, 'd> {
         Ok(())
     }
 }
+
+#[cfg(feature = "own-o0-nominal-mixed-build-output")]
+mod mixed_build_output {
+    include!("nominal_mixed_build_output.rs");
+}
+#[cfg(feature = "own-o0-nominal-mixed-build-output")]
+pub use mixed_build_output::{OwnO0MixedBuildArtifact, prepare_experimental_own_o0_mixed_build};
 
 #[cfg(feature = "own-o0-nominal-build-output")]
 mod build_output {

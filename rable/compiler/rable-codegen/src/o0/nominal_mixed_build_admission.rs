@@ -497,6 +497,77 @@ pub fn model_experimental_own_o0_mixed_build_admission(
     })
 }
 
+// No public raw image accessor. Only the exact compiler's internal typed
+// stage authority can request write/readback against this retained seal.
+#[cfg(feature = "own-o0-nominal-mixed-build-output")]
+impl OwnO0MixedBuildAdmissionModel<'_> {
+    pub(in crate::o0::sum_copy::nominal_call_emit) fn sealed_stage_len(&self) -> usize {
+        self.held.sealed_image.len()
+    }
+    pub(in crate::o0::sum_copy::nominal_call_emit) fn matches_sealed_stage_image(
+        &self,
+        bytes: &[u8],
+    ) -> bool {
+        bytes == self.held.sealed_image
+    }
+    pub(in crate::o0::sum_copy::nominal_call_emit) fn write_sealed_stage_image(
+        &self,
+        file: &mut std::fs::File,
+    ) -> std::io::Result<()> {
+        use std::io::Write;
+        file.write_all(&self.held.sealed_image)
+    }
+    pub(in crate::o0::sum_copy::nominal_call_emit) fn same_original_proof(
+        &self,
+        proof: &VerifiedProgram,
+    ) -> bool {
+        std::ptr::eq(self.held.proof, proof)
+    }
+}
+#[cfg(all(test, feature = "own-o0-nominal-mixed-build-output"))]
+impl OwnO0MixedBuildAdmissionModel<'_> {
+    pub(in crate::o0::sum_copy::nominal_call_emit) fn test_detach_graph(&mut self) {
+        self.admission.sites[0].wire_words -= 1;
+    }
+    pub(in crate::o0::sum_copy::nominal_call_emit) fn test_same_result_peer_substitution(
+        &mut self,
+    ) {
+        let c = &mut self.held.candidate;
+        let site = &c.catalog.sites()[0];
+        let width = site.wire_words;
+        assert!(width > 6);
+        let call = &c.frames[site.caller].calls[&(site.block, site.statement)];
+        let range = c
+            .ranges
+            .iter()
+            .find(|r| r.function.index() == site.caller)
+            .unwrap();
+        let f = c.catalog.frame(site.caller);
+        let at = range.start + call.opcode - 42 - 14;
+        let mut raw = c.text.bytes.clone();
+        let old = rable_semantics::model_linux_elf(&self.held.sealed_image, FUEL)
+            .unwrap()
+            .exit_arg;
+        assert_eq!(&raw[at..at + 3], &[0x48, 0x8b, 0x85]);
+        assert_eq!(
+            &raw[at + 3..at + 7],
+            &f.staging(width - 1).unwrap().displacement().to_le_bytes()
+        );
+        raw[at + 3..at + 7]
+            .copy_from_slice(&f.staging(width - 2).unwrap().displacement().to_le_bytes());
+        c.text = Text::new(raw, 0).unwrap();
+        c.image = image(&c.text).unwrap();
+        self.held.sealed_image = c.image.clone();
+        assert_eq!(
+            rable_semantics::model_linux_elf(&self.held.sealed_image, FUEL)
+                .unwrap()
+                .exit_arg,
+            old
+        );
+        assert!(self.admission.bind(&self.held, self.held.proof).is_ok());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
