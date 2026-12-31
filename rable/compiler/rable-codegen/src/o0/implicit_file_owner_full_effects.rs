@@ -1710,7 +1710,8 @@ mod normal {
     /// proof and selected finite policy. The complete original source and
     /// decoded report remain bound (including typed missing responses).
     /// No path, generated process, alternate runtime, NativeReady marker,
-    /// publication method or fallback is supplied.
+    /// publication method (unless separately opted into selected data-only output)
+    /// or fallback is supplied.
     pub struct OwnO0RawFileBufferLinkedArtifact<'proof> {
         proof: &'proof VerifiedFileBuffer,
         policy: OwnO0FileBufferModelPolicy,
@@ -1849,7 +1850,8 @@ mod normal {
     /// proof and selected finite policy. The complete original source and
     /// decoded report remain bound (including typed missing responses).
     /// No path, generated process, alternate runtime, NativeReady marker,
-    /// publication method or fallback is supplied.
+    /// publication method (unless separately opted into selected data-only output)
+    /// or fallback is supplied.
     pub struct OwnO0PathValidFileBufferLinkedArtifact<'proof> {
         proof: &'proof VerifiedFileBuffer,
         policy: OwnO0FileBufferModelPolicy,
@@ -1994,7 +1996,8 @@ mod normal {
     /// decoded report remain bound (including typed missing responses).
     /// Exactly one standalone Utf8Valid in the original admitted graph.
     /// No path, generated process, alternate runtime, NativeReady marker,
-    /// publication method or fallback is supplied.
+    /// publication method (unless separately opted into selected data-only output)
+    /// or fallback is supplied.
     pub struct OwnO0Utf8FileBufferLinkedArtifact<'proof> {
         proof: &'proof VerifiedFileBuffer,
         policy: OwnO0FileBufferModelPolicy,
@@ -2138,6 +2141,215 @@ mod normal {
         };
         artifact.check_binding(proof, artifact.report.policy())?;
         Ok(artifact)
+    }
+
+    // Selected data publication is intentionally distinct from FileBuffer
+    // Build/Run/Validate or all-history admission. No observation-only route
+    // and no new runtime mode can enter this seam.
+    #[cfg(feature = "own-o0-original-file-nonexec-publication")]
+    fn fresh_selected_file_replay(
+        proof: &VerifiedFileBuffer,
+        policy: &OwnO0FileBufferModelPolicy,
+        bytes: &[u8],
+        stored: &m::Observation,
+    ) -> R<()> {
+        // The original implicit CLI uses this exact independent reference
+        // budget before native selection. Existing per-mode binding remains
+        // mandatory in addition to this relation.
+        let reference =
+            rable_semantics::byte_buffer_cfg::explore_closed_file(proof.function(), 200_000)
+                .map_err(|why| err(&format!("original File proof reference: {why:?}")))?;
+        proof
+            .check_reference_observations(&reference)
+            .map_err(|why| err(&format!("original File exact proof/reference: {why:?}")))?;
+        let candidate = Candidate::build(proof)?;
+        let PreparedSource { history, basename } = prepare_source(proof, policy)
+            .map_err(|why| err(&format!("selected File source replay: {why}")))?;
+        // Execute only the independent decoder on the exact retained image.
+        // Rechecking caller code uses the original source plan, never another
+        // linked ELF, and no new runtime is compiled or user file opened.
+        let observed = m::model_implicit_file_owner_source(
+            bytes,
+            FUEL,
+            plan(candidate.emission(), &history)?,
+            m::SourceReplies {
+                allocations: policy.allocations.clone(),
+                basename,
+                open: policy.open,
+                read: policy.read,
+                close: policy.close,
+            },
+        )?;
+        compare_history(
+            candidate.emission(),
+            &history,
+            &observed,
+            &owner_locals(proof),
+            policy.open,
+        )?;
+        compare_calls(proof, candidate.emission(), &history, &observed)?;
+        if &observed != stored {
+            return Err(err(
+                "fresh retained FileBuffer selected machine observation differs",
+            ));
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "own-o0-original-file-nonexec-publication")]
+    macro_rules! selected_file_data {
+        ($artifact:ident) => {
+            impl $artifact<'_> {
+                fn check_selected_data(
+                    &self, proof: &VerifiedFileBuffer,
+                    policy: &OwnO0FileBufferModelPolicy,
+                ) -> R<()> {
+                    self.check_binding(proof, policy).map_err(|why| why.to_string())?;
+                    fresh_selected_file_replay(proof, policy, &self.bytes, &self.actual)?;
+                    self.check_binding(proof, policy).map_err(|why| why.to_string())
+                }
+
+                /// Install the exact retained linked image as nonexecuting
+                /// data (0600) for this *one selected finite abstract policy*,
+                /// even if that policy ends in a checked missing response.
+                /// The original typed proof, exact runtime/caller/loader
+                /// correspondence and a fresh independent machine replay on
+                /// the retained image are mandatory before stage creation and
+                /// atomic no-clobber installation into the held private
+                /// directory. No external runtime, pathname/input contents,
+                /// executable authority, full-policy or native-ready claim,
+                /// new linked image, generated process, fallback or CLI route.
+                pub fn publish_selected_policy_data(
+                    &self, proof: &VerifiedFileBuffer,
+                    policy: &OwnO0FileBufferModelPolicy,
+                    directory: &crate::OwnO0ByteOutputDirectory,
+                    leaf: &str,
+                ) -> R<()> {
+                    crate::o0::implicit_byte_owner_threshold_link::full_effects::original_model::runtime_binding::publish_selected_file_data(
+                        &self.bytes, directory, leaf, || self.check_selected_data(proof, policy),
+                    )
+                }
+            }
+        };
+    }
+
+    #[cfg(feature = "own-o0-original-file-nonexec-publication")]
+    selected_file_data!(OwnO0RawFileBufferLinkedArtifact);
+    #[cfg(feature = "own-o0-original-file-nonexec-publication")]
+    selected_file_data!(OwnO0PathValidFileBufferLinkedArtifact);
+    #[cfg(feature = "own-o0-original-file-nonexec-publication")]
+    selected_file_data!(OwnO0Utf8FileBufferLinkedArtifact);
+
+    #[cfg(all(test, feature = "own-o0-original-file-nonexec-publication"))]
+    #[test]
+    fn exact_selected_file_data_fresh_machine_stage_and_mutation_controls_no_launch() {
+        use std::{cell::Cell, fs, os::unix::fs::{FileExt, PermissionsExt}};
+        use crate::OwnO0ByteOutputDirectory;
+        use crate::o0::implicit_byte_owner_threshold_link::full_effects::original_model::runtime_binding::publish_selected_file_data;
+        use ResourceFixtureAllocation::Available;
+
+        let proof = Case::Base.proof().unwrap();
+        let policy = OwnO0FileBufferModelPolicy {
+            allocations: vec![Available, Available],
+            open: Some(FileOpenPolicy::Opened),
+            read: Some(FileReadPolicy::Data(42)),
+            close: Some(FileClosePolicy::Closed),
+        };
+        let mut a =
+            compile_experimental_own_path_valid_file_buffer_linked(&proof, policy.clone()).unwrap();
+        let actual = a.actual.clone();
+        let tmp = tempfile::tempdir().unwrap();
+        let private = tmp.path().join("private");
+        fs::create_dir(&private).unwrap();
+        fs::set_permissions(&private, fs::Permissions::from_mode(0o700)).unwrap();
+        let directory = OwnO0ByteOutputDirectory::open_private(&private).unwrap();
+        // A stored machine observation and its seal may be paired together.
+        // The old comparison need not cover instruction count: fresh replay
+        // binds the entire actual observation, not just source final results.
+        let m::Completion::Returned { elf, .. } = &mut a.actual.completion else {
+            panic!("ordinary File return")
+        };
+        elf.instructions += 1;
+        a.actual_seal = a.actual.clone();
+        assert!(a.check_binding(&proof, &policy).is_ok());
+        assert!(
+            a.publish_selected_policy_data(&proof, &policy, &directory, "out")
+                .unwrap_err()
+                .contains("fresh retained FileBuffer selected machine observation differs")
+        );
+        assert_eq!(fs::read_dir(&private).unwrap().count(), 0);
+        a.actual = actual.clone();
+        a.actual_seal = actual;
+        a.publish_selected_policy_data(&proof, &policy, &directory, "exact")
+            .unwrap();
+        assert_eq!(fs::read(private.join("exact")).unwrap(), a.bytes());
+        // Paired image/readback mutation still fails independent runtime/caller binding.
+        a.bytes[0] ^= 1;
+        a.readback[0] ^= 1;
+        assert!(
+            a.publish_selected_policy_data(&proof, &policy, &directory, "out")
+                .is_err()
+        );
+        a.bytes[0] ^= 1;
+        a.readback[0] ^= 1;
+        assert_eq!(fs::read_dir(&private).unwrap().count(), 1);
+        let calls = Cell::new(0);
+        let result = publish_selected_file_data(&a.bytes, &directory, "out", || {
+            a.check_selected_data(&proof, &policy)?;
+            let previous = calls.get();
+            calls.set(previous + 1);
+            if previous == 1 {
+                let staged = fs::read_dir(&private)
+                    .unwrap()
+                    .filter_map(Result::ok)
+                    .find(|e| {
+                        e.file_name()
+                            .to_string_lossy()
+                            .starts_with(".rable-byte-nonexec-")
+                    })
+                    .unwrap()
+                    .path()
+                    .join("program");
+                let held = fs::OpenOptions::new().write(true).open(staged).unwrap();
+                held.write_at(&[a.bytes[0] ^ 1], 0).unwrap();
+            }
+            Ok(())
+        });
+        assert_eq!(calls.get(), 2);
+        assert!(result.unwrap_err().contains("readback differs"));
+        assert_eq!(fs::read_dir(&private).unwrap().count(), 1);
+        let calls = Cell::new(0);
+        let result = publish_selected_file_data(&a.bytes, &directory, "out", || {
+            a.check_selected_data(&proof, &policy)?;
+            let previous = calls.get();
+            calls.set(previous + 1);
+            if previous == 1 {
+                fs::write(private.join("out"), b"late").unwrap();
+            }
+            Ok(())
+        });
+        assert!(result.unwrap_err().contains("cannot publish"));
+        assert_eq!(fs::read(private.join("out")).unwrap(), b"late");
+        assert_eq!(fs::read_dir(&private).unwrap().count(), 2);
+        let swapped = tmp.path().join("swapped");
+        let calls = Cell::new(0);
+        let result = publish_selected_file_data(&a.bytes, &directory, "new", || {
+            a.check_selected_data(&proof, &policy)?;
+            let previous = calls.get();
+            calls.set(previous + 1);
+            if previous == 1 {
+                fs::rename(&private, &swapped).unwrap();
+                fs::create_dir(&private).unwrap();
+                fs::set_permissions(&private, fs::Permissions::from_mode(0o700)).unwrap();
+            }
+            Ok(())
+        });
+        assert!(result.is_err());
+        assert_eq!(fs::read_dir(&private).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(&swapped).unwrap().count(), 2);
+        assert_eq!(fs::read(swapped.join("exact")).unwrap(), a.bytes());
+        assert_eq!(fs::read(swapped.join("out")).unwrap(), b"late");
+        assert!(a.check_selected_data(&proof, &policy).is_ok());
     }
 
     #[test]

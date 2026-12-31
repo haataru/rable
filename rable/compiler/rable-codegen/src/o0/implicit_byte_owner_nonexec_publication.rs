@@ -164,8 +164,8 @@ impl StagedMode {
     }
 }
 
-struct Staged<'a, 'p> {
-    artifact: &'a Artifact<'p>,
+struct StageFiles<'a> {
+    bytes: &'a [u8],
     root: &'a OwnO0ByteOutputDirectory,
     destination: PathBuf,
     temporary: tempfile::TempDir,
@@ -175,16 +175,8 @@ struct Staged<'a, 'p> {
     image_id: Id,
 }
 
-impl<'a, 'p> Staged<'a, 'p> {
-    fn prepare(
-        artifact: &'a Artifact<'p>,
-        proof: &VerifiedByteBuffer,
-        root: &'a OwnO0ByteOutputDirectory,
-        leaf: &str,
-    ) -> R<Self> {
-        // Original exact finite admitted proof, support/loader/caller and
-        // source/CPU/policy replay before any output stage is created.
-        artifact.replay(proof)?;
+impl<'a> StageFiles<'a> {
+    fn prepare(bytes: &'a [u8], root: &'a OwnO0ByteOutputDirectory, leaf: &str) -> R<Self> {
         let destination = root.leaf(leaf)?;
         let temporary = tempfile::Builder::new()
             .prefix(".rable-byte-nonexec-")
@@ -207,15 +199,15 @@ impl<'a, 'p> Staged<'a, 'p> {
             .custom_flags(NOFOLLOW)
             .open(&path)
             .map_err(io_error)?;
-        file.write_all(&artifact.image)
+        file.write_all(bytes)
             .and_then(|_| file.flush())
             .map_err(io_error)?;
         file.set_permissions(fs::Permissions::from_mode(0o600))
             .map_err(io_error)?;
         let directory_id = Id::of(&directory.metadata().map_err(io_error)?);
         let image_id = Id::of(&file.metadata().map_err(io_error)?);
-        let staged = Self {
-            artifact,
+        Ok(Self {
+            bytes,
             root,
             destination,
             temporary,
@@ -223,9 +215,7 @@ impl<'a, 'p> Staged<'a, 'p> {
             directory_id,
             file,
             image_id,
-        };
-        staged.check()?;
-        Ok(staged)
+        })
     }
     fn path(&self) -> PathBuf {
         fd_path(&self.directory).join("program")
@@ -257,7 +247,7 @@ impl<'a, 'p> Staged<'a, 'p> {
             || self.image_id.dev != self.directory_id.dev
             || self.image_id.mode & 0o7777 != 0o600
             || self.image_id.links != 1
-            || self.image_id.len != self.artifact.image.len() as u64
+            || self.image_id.len != self.bytes.len() as u64
         {
             return Err(err(
                 "nonexecuting original byte staged identity/extent/mode differs",
@@ -272,18 +262,53 @@ impl<'a, 'p> Staged<'a, 'p> {
         }
         Ok(())
     }
+    fn check(&self, mode: StagedMode) -> R<()> {
+        self.check_identity(mode)?;
+        let mut bytes = vec![0; self.bytes.len()];
+        self.file.read_exact_at(&mut bytes, 0).map_err(io_error)?;
+        if bytes != self.bytes {
+            return Err(err("nonexecuting original byte staged readback differs"));
+        }
+        self.check_identity(mode)
+    }
+}
+
+// Preserve the private ByteBuffer artifact/proof binding on top of the
+// shared held filesystem stage. Only this wrapper can reach its existing
+// executable transitions, and only under that separate Build feature.
+struct Staged<'a, 'p> {
+    artifact: &'a Artifact<'p>,
+    files: StageFiles<'a>,
+}
+impl<'a, 'p> std::ops::Deref for Staged<'a, 'p> {
+    type Target = StageFiles<'a>;
+    fn deref(&self) -> &Self::Target {
+        &self.files
+    }
+}
+impl<'a, 'p> Staged<'a, 'p> {
+    fn prepare(
+        artifact: &'a Artifact<'p>,
+        proof: &VerifiedByteBuffer,
+        root: &'a OwnO0ByteOutputDirectory,
+        leaf: &str,
+    ) -> R<Self> {
+        // Original exact finite admitted proof, support/loader/caller and
+        // source/CPU/policy replay before any output stage is created.
+        artifact.replay(proof)?;
+        let staged = Self {
+            artifact,
+            files: StageFiles::prepare(&artifact.image, root, leaf)?,
+        };
+        staged.check()?;
+        Ok(staged)
+    }
     fn check(&self) -> R<()> {
         self.check_mode(StagedMode::Data)
     }
     fn check_mode(&self, mode: StagedMode) -> R<()> {
         self.artifact.seals()?;
-        self.check_identity(mode)?;
-        let mut bytes = vec![0; self.artifact.image.len()];
-        self.file.read_exact_at(&mut bytes, 0).map_err(io_error)?;
-        if bytes != self.artifact.image {
-            return Err(err("nonexecuting original byte staged readback differs"));
-        }
-        self.check_identity(mode)
+        self.files.check(mode)
     }
     fn install(self, artifact: &Artifact<'_>, proof: &VerifiedByteBuffer) -> R<()> {
         if !std::ptr::eq(self.artifact, artifact) || !std::ptr::eq(artifact.proof, proof) {
@@ -299,6 +324,30 @@ impl<'a, 'p> Staged<'a, 'p> {
         Ok(())
     }
 }
+// Crate-internal data-only seam for the exact typed original FileBuffer
+// adapter. It cannot change mode, select another result or return a raw
+// stage. Each caller must rebind the same sealed image and its own exact
+// original proof/policy before creation and immediately before installation.
+#[cfg(feature = "own-o0-original-file-nonexec-publication")]
+pub(crate) fn publish_selected_file_data(
+    bytes: &[u8],
+    root: &OwnO0ByteOutputDirectory,
+    leaf: &str,
+    replay_binding: impl Fn() -> R<()>,
+) -> R<()> {
+    replay_binding()?;
+    let stage = StageFiles::prepare(bytes, root, leaf)?;
+    stage.check(StagedMode::Data)?;
+    replay_binding()?;
+    stage.check(StagedMode::Data)?;
+    fs::hard_link(stage.path(), &stage.destination).map_err(|why| {
+        err(&format!(
+            "nonexecuting original FileBuffer cannot publish: {why}"
+        ))
+    })?;
+    Ok(())
+}
+
 impl OwnO0OriginalByteModelArtifact<'_> {
     /// Install exactly this retained, model-checked image as a new data file
     /// with mode 0600. Replays source and machine model twice without machine

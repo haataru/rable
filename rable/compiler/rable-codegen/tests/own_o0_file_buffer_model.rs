@@ -1051,3 +1051,176 @@ fn normal_library_standalone_utf8_file_linked_artifact_preserves_exact_source_an
     assert!(observation.read.is_none() && observation.close.is_none());
     refused.check_binding(&first, &refusal).unwrap();
 }
+
+#[cfg(feature = "own-o0-original-file-nonexec-publication")]
+mod selected_data {
+    use super::*;
+    use rable_codegen::OwnO0ByteOutputDirectory;
+    use std::{
+        fs,
+        os::unix::fs::{MetadataExt, PermissionsExt, symlink},
+        path::Path,
+    };
+
+    fn private() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        dir
+    }
+    fn identity(path: &Path) -> (u64, u64, u64, u32, u64) {
+        let m = fs::symlink_metadata(path).unwrap();
+        (m.dev(), m.ino(), m.len(), m.mode(), m.nlink())
+    }
+    fn selected_policies() -> [OwnO0FileBufferModelPolicy; 3] {
+        use ResourceFixtureAllocation::{Available, Denied};
+        [
+            full(FileReadPolicy::Data(255), FileClosePolicy::Closed),
+            OwnO0FileBufferModelPolicy {
+                allocations: vec![Available, Available],
+                open: Some(FileOpenPolicy::Opened),
+                ..Default::default()
+            },
+            OwnO0FileBufferModelPolicy {
+                allocations: vec![Denied],
+                ..Default::default()
+            },
+        ]
+    }
+    #[test]
+    fn original_file_selected_data_three_modes_full_missing_denied_no_launch() {
+        let dir = private();
+        let root = OwnO0ByteOutputDirectory::open_private(dir.path()).unwrap();
+        // These are actual original source basenames. They are model
+        // roles, never host path inputs. The fixture file must be untouched.
+        fs::write(dir.path().join("q7"), b"not model data").unwrap();
+        let input_id = identity(&dir.path().join("q7"));
+        macro_rules! selected_mode {
+            ($mode:literal, $source:expr, $compile:ident) => {{
+                let p = proof_source(&$source);
+                let mut expected = None;
+                for (i, policy) in selected_policies().into_iter().enumerate() {
+                    let artifact = $compile(&p, policy.clone()).unwrap();
+                    let output = format!("{}-{i}", $mode);
+                    artifact.publish_selected_policy_data(&p, &policy, &root, &output).unwrap();
+                    let path = dir.path().join(&output);
+                    let bytes = fs::read(&path).unwrap();
+                    assert_eq!(bytes, artifact.bytes());
+                    let original = identity(&path);
+                    assert_eq!((original.2, original.3 & 0o7777, original.4), (bytes.len() as u64, 0o600, 1));
+                    if let Some(expected) = &expected {
+                        assert_eq!(expected, &bytes);
+                    } else { expected = Some(bytes.clone()); }
+                    if i == 1 {
+                        assert!(matches!(artifact.report().source_history().completion, Completion::Missing { need: Need::Read, .. }));
+                    } else {
+                        assert!(matches!(artifact.report().source_history().completion, Completion::Returned(_)));
+                    }
+                    assert!(artifact.publish_selected_policy_data(&p, &policy, &root, &output).is_err());
+                    assert!(artifact.publish_selected_policy_data(&p.clone(), &policy, &root, "detached").is_err());
+                    let changed = selected_policies()[(i+1)%3].clone();
+                    assert!(artifact.publish_selected_policy_data(&p, &changed, &root, "wrong-policy").is_err());
+                    assert_eq!(identity(&path), original);
+                    assert_eq!(fs::read(path).unwrap(), bytes);
+                    assert_eq!(identity(&dir.path().join("q7")), input_id);
+                    assert_eq!(fs::read(dir.path().join("q7")).unwrap(), b"not model data");
+                    println!("original selected FileBuffer {} policy {i}: {} exact data bytes, mode0600, no generated host", $mode, bytes.len());
+                }
+            }};
+        }
+        selected_mode!(
+            "raw000",
+            raw_text(b"q7", 4),
+            compile_experimental_own_raw_file_buffer_linked
+        );
+        selected_mode!(
+            "path001",
+            text(b"q7", 4),
+            compile_experimental_own_path_valid_file_buffer_linked
+        );
+        selected_mode!(
+            "utf8100",
+            standalone_utf8_text(b"q7", 4),
+            compile_experimental_own_utf8_file_buffer_linked
+        );
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 10);
+    }
+
+    #[test]
+    fn original_file_selected_data_refuses_existing_alias_unsafe_parent_no_launch() {
+        let p = proof_source(&raw_text(b"q7", 4));
+        let detached = proof_source(&raw_text(b"v8", 4));
+        let policy = full(FileReadPolicy::Data(255), FileClosePolicy::Closed);
+        let artifact = compile_experimental_own_raw_file_buffer_linked(&p, policy.clone()).unwrap();
+        let dir = private();
+        let root = OwnO0ByteOutputDirectory::open_private(dir.path()).unwrap();
+        let input = dir.path().join("q7");
+        fs::write(&input, b"not model data").unwrap();
+        assert!(
+            artifact
+                .publish_selected_policy_data(&detached, &policy, &root, "out")
+                .is_err()
+        );
+        let alias = dir.path().join("alias");
+        let dangling = dir.path().join("dangling");
+        let hard = dir.path().join("input-alias");
+        let directory = dir.path().join("directory");
+        let occupied = dir.path().join("occupied");
+        symlink("q7", &alias).unwrap();
+        symlink("missing", &dangling).unwrap();
+        fs::hard_link(&input, &hard).unwrap();
+        fs::create_dir(&directory).unwrap();
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(&occupied, b"occupant").unwrap();
+        let before = identity(&input);
+        let entries = fs::read_dir(dir.path()).unwrap().count();
+        assert!(OwnO0ByteOutputDirectory::open_private(&directory).is_err());
+        for leaf in [
+            "q7",
+            "alias",
+            "dangling",
+            "input-alias",
+            "directory",
+            "occupied",
+        ] {
+            let path = dir.path().join(leaf);
+            let held = identity(&path);
+            assert!(
+                artifact
+                    .publish_selected_policy_data(&p, &policy, &root, leaf)
+                    .is_err()
+            );
+            assert_eq!(identity(&path), held);
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), entries);
+        }
+        for leaf in ["", "/", "../out", ".", "..", "sub/file", "file/"] {
+            assert!(
+                artifact
+                    .publish_selected_policy_data(&p, &policy, &root, leaf)
+                    .is_err()
+            );
+        }
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(
+            artifact
+                .publish_selected_policy_data(&p, &policy, &root, "out")
+                .is_err()
+        );
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(identity(&input), before);
+        assert_eq!(fs::read(&input).unwrap(), b"not model data");
+        assert_eq!(fs::read(&occupied).unwrap(), b"occupant");
+        assert_eq!(fs::read_link(&alias).unwrap(), Path::new("q7"));
+        assert_eq!(fs::read_link(&dangling).unwrap(), Path::new("missing"));
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), entries);
+        let wrong_mode = proof_source(&standalone_utf8_text(b"q7", 4));
+        assert!(matches!(
+            compile_experimental_own_raw_file_buffer_linked(&wrong_mode, policy.clone()),
+            Err(OwnO0Error::RouteRejected(_))
+        ));
+        let too_large = proof_source(&raw_text(b"q7", 65));
+        assert!(matches!(
+            compile_experimental_own_raw_file_buffer_linked(&too_large, policy),
+            Err(OwnO0Error::RouteRejected(_))
+        ));
+    }
+}
