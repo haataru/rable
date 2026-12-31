@@ -1275,3 +1275,126 @@ mod all_policy_admission {
         }
     }
 }
+
+#[cfg(feature = "own-o0-original-file-build")]
+mod restricted_all_policy_build {
+    use super::*;
+    use rable_codegen::{OwnO0ByteOutputDirectory, prepare_own_original_file_build};
+    use std::{
+        fs,
+        os::unix::fs::{PermissionsExt, symlink},
+    };
+
+    #[test]
+    fn original_file_restricted_build_three_modes_exact_output_no_launch() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let root = OwnO0ByteOutputDirectory::open_private(tmp.path()).unwrap();
+        fs::write(tmp.path().join("input"), b"fixture-unmodified").unwrap();
+        for (src, mode, leaf) in [
+            (raw_text(b"input", 4), 0, "raw"),
+            (text(b"input", 4), 1, "path"),
+            (standalone_utf8_text(b"input", 4), 2, "utf8"),
+        ] {
+            let proof = proof_source(&src);
+            let build = prepare_own_original_file_build(&proof).unwrap();
+            build.publish(&proof, &root, leaf).unwrap();
+            let exe = tmp.path().join(leaf);
+            let bytes = fs::read(&exe).unwrap();
+            assert_eq!(
+                fs::metadata(&exe).unwrap().permissions().mode() & 0o7777,
+                0o500
+            );
+            assert!(bytes.starts_with(b"\x7fELF"));
+            let policy = full(FileReadPolicy::Data(42), FileClosePolicy::Closed);
+            let data_leaf = format!("{leaf}-data");
+            let expected = match mode {
+                0 => {
+                    let a = compile_experimental_own_raw_file_buffer_linked(&proof, policy.clone())
+                        .unwrap();
+                    a.publish_selected_policy_data(&proof, &policy, &root, &data_leaf)
+                        .unwrap();
+                    a.bytes().to_vec()
+                }
+                1 => {
+                    let a = compile_experimental_own_path_valid_file_buffer_linked(
+                        &proof,
+                        policy.clone(),
+                    )
+                    .unwrap();
+                    a.publish_selected_policy_data(&proof, &policy, &root, &data_leaf)
+                        .unwrap();
+                    a.bytes().to_vec()
+                }
+                _ => {
+                    let a =
+                        compile_experimental_own_utf8_file_buffer_linked(&proof, policy.clone())
+                            .unwrap();
+                    a.publish_selected_policy_data(&proof, &policy, &root, &data_leaf)
+                        .unwrap();
+                    a.bytes().to_vec()
+                }
+            };
+            assert_eq!(bytes, expected);
+            assert_eq!(fs::read(tmp.path().join(&data_leaf)).unwrap(), expected);
+            assert_eq!(
+                fs::metadata(tmp.path().join(data_leaf))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o7777,
+                0o600
+            );
+            assert_eq!(
+                fs::read(tmp.path().join("input")).unwrap(),
+                b"fixture-unmodified"
+            );
+            eprintln!(
+                "restricted original File Build {leaf}: {} exact bytes, fixed0500 versus data0600",
+                bytes.len()
+            );
+        }
+    }
+
+    #[test]
+    fn original_file_restricted_build_refuses_existing_path_and_outside_limits_no_launch() {
+        let proof = proof_source(&raw_text(b"input", 4));
+        let build = prepare_own_original_file_build(&proof).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let root = OwnO0ByteOutputDirectory::open_private(tmp.path()).unwrap();
+        let input = tmp.path().join("input");
+        fs::write(&input, b"immutable input").unwrap();
+        fs::hard_link(&input, tmp.path().join("alias")).unwrap();
+        symlink(&input, tmp.path().join("symlink")).unwrap();
+        fs::create_dir(tmp.path().join("directory")).unwrap();
+        for leaf in [
+            "input",
+            "alias",
+            "symlink",
+            "directory",
+            "../out",
+            ".",
+            "x/",
+            "bad\0leaf",
+        ] {
+            assert!(build.publish(&proof, &root, leaf).is_err());
+        }
+        assert!(build.publish(&proof.clone(), &root, "out").is_err());
+        assert_eq!(fs::read(&input).unwrap(), b"immutable input");
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 4);
+        fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(build.publish(&proof, &root, "out").is_err());
+        fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        for source in [
+            raw_text(b"x", 65), raw_text(b"../x", 4),
+            standalone_utf8_text(b"x", 4).replace(
+                "let opened: Result<File,u8>",
+                "let valid_path: bool = file_path_valid(&name); let not_valid: bool = valid_path == false; if not_valid { vec_drop(name); return 6; } let opened: Result<File,u8>",
+            ),
+        ] {
+            let bad = proof_source(&source);
+            assert!(matches!(prepare_own_original_file_build(&bad), Err(OwnO0Error::RouteRejected(_))));
+        }
+    }
+}

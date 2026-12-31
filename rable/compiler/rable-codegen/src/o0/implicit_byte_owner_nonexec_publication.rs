@@ -147,18 +147,30 @@ impl OwnO0ByteOutputDirectory {
 #[derive(Clone, Copy)]
 enum StagedMode {
     Data,
-    #[cfg(feature = "own-o0-original-byte-build")]
+    #[cfg(any(
+        feature = "own-o0-original-byte-build",
+        feature = "own-o0-original-file-build"
+    ))]
     BuildReadOnly,
-    #[cfg(feature = "own-o0-original-byte-build")]
+    #[cfg(any(
+        feature = "own-o0-original-byte-build",
+        feature = "own-o0-original-file-build"
+    ))]
     BuildExecutable,
 }
 impl StagedMode {
     fn permissions(self) -> u32 {
         match self {
             Self::Data => 0o600,
-            #[cfg(feature = "own-o0-original-byte-build")]
+            #[cfg(any(
+                feature = "own-o0-original-byte-build",
+                feature = "own-o0-original-file-build"
+            ))]
             Self::BuildReadOnly => 0o400,
-            #[cfg(feature = "own-o0-original-byte-build")]
+            #[cfg(any(
+                feature = "own-o0-original-byte-build",
+                feature = "own-o0-original-file-build"
+            ))]
             Self::BuildExecutable => 0o500,
         }
     }
@@ -348,6 +360,153 @@ pub(crate) fn publish_selected_file_data(
     Ok(())
 }
 
+// Separate typed File Build consumer. No generic executable bytes/callback
+// seam: only the privately constructed original all-policy payload can
+// enter. Existing Byte and selected File data stages remain unchanged.
+#[cfg(feature = "own-o0-original-file-build")]
+mod restricted_file_build {
+    use super::*;
+    use crate::o0::implicit_file_owner_threshold_link::FileBuildPayload;
+
+    struct FileStage<'a, 'p> {
+        payload: FileBuildPayload<'a, 'p>,
+        files: StageFiles<'a>,
+    }
+    impl<'a, 'p> FileStage<'a, 'p> {
+        fn prepare(
+            payload: FileBuildPayload<'a, 'p>,
+            root: &'a OwnO0ByteOutputDirectory,
+            leaf: &str,
+        ) -> R<Self> {
+            payload.replay()?;
+            let files = StageFiles::prepare(payload.image, root, leaf)?;
+            files.check(StagedMode::Data)?;
+            Ok(Self { payload, files })
+        }
+        fn seal_read_only(&self) -> R<()> {
+            self.files.check(StagedMode::Data)?;
+            self.files
+                .file
+                .set_permissions(fs::Permissions::from_mode(0o400))
+                .map_err(io_error)?;
+            self.files.check(StagedMode::BuildReadOnly)
+        }
+        fn make_executable(self) -> R<ExecutableFileStage<'a>> {
+            self.files.check(StagedMode::BuildReadOnly)?;
+            self.payload.replay()?;
+            self.files.check(StagedMode::BuildReadOnly)?;
+            self.files
+                .file
+                .set_permissions(fs::Permissions::from_mode(0o500))
+                .map_err(io_error)?;
+            self.files.check(StagedMode::BuildExecutable)?;
+            Ok(ExecutableFileStage { files: self.files })
+        }
+    }
+
+    struct ExecutableFileStage<'a> {
+        files: StageFiles<'a>,
+    }
+    impl ExecutableFileStage<'_> {
+        fn install(self) -> R<()> {
+            self.files.check(StagedMode::BuildExecutable)?;
+            fs::hard_link(self.files.path(), &self.files.destination).map_err(|why| {
+                err(&format!(
+                    "restricted original File Build cannot publish: {why}"
+                ))
+            })?;
+            Ok(())
+        }
+    }
+
+    pub(crate) fn publish_restricted_file_build(
+        payload: FileBuildPayload<'_, '_>,
+        root: &OwnO0ByteOutputDirectory,
+        leaf: &str,
+    ) -> R<()> {
+        let stage = FileStage::prepare(payload, root, leaf)?;
+        stage.seal_read_only()?;
+        stage.make_executable()?.install()
+    }
+
+    #[test]
+    fn original_file_restricted_build_stage_transitions_and_mutations_no_launch() {
+        use crate::o0::implicit_file_owner_threshold::Case as FileCase;
+        let proof = FileCase::Base.proof().unwrap();
+        let built = crate::prepare_own_original_file_build(&proof).unwrap();
+        let outer = tempfile::tempdir().unwrap();
+        let dir = outer.path().join("private");
+        let swapped = outer.path().join("swapped");
+        fs::create_dir(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        let root = OwnO0ByteOutputDirectory::open_private(&dir).unwrap();
+        let stage = FileStage::prepare(built.test_payload(&proof), &root, "exact").unwrap();
+        assert_eq!(stage.files.image_id.mode & 0o7777, 0o600);
+        stage.seal_read_only().unwrap();
+        assert_eq!(stage.files.file.metadata().unwrap().mode() & 0o7777, 0o400);
+        let stage = stage.make_executable().unwrap();
+        assert_eq!(stage.files.file.metadata().unwrap().mode() & 0o7777, 0o500);
+        let expected = Id {
+            mode: (stage.files.image_id.mode & !0o7777) | 0o500,
+            ..stage.files.image_id
+        };
+        stage.install().unwrap();
+        assert!(Id::of(&fs::symlink_metadata(dir.join("exact")).unwrap()) == expected);
+        let original = fs::read(dir.join("exact")).unwrap();
+        assert_eq!(original, built.test_payload(&proof).image);
+        // Wrong image even with exact contents, not the held proof's image.
+        let mut detached = built.test_payload(&proof);
+        detached.image = &original;
+        assert!(FileStage::prepare(detached, &root, "out").is_err());
+        let stage = FileStage::prepare(built.test_payload(&proof), &root, "out").unwrap();
+        stage.files.file.write_at(&[original[0] ^ 1], 0).unwrap();
+        assert!(stage.seal_read_only().is_err());
+        drop(stage);
+
+        let stage = FileStage::prepare(built.test_payload(&proof), &root, "out").unwrap();
+        stage.seal_read_only().unwrap();
+        stage.files.file.write_at(&[original[0] ^ 1], 0).unwrap();
+        assert!(stage.make_executable().is_err());
+        let stage = FileStage::prepare(built.test_payload(&proof), &root, "out").unwrap();
+        stage.seal_read_only().unwrap();
+        let stage = stage.make_executable().unwrap();
+        stage
+            .files
+            .file
+            .set_permissions(fs::Permissions::from_mode(0o600))
+            .unwrap();
+        assert!(stage.install().is_err());
+        let stage = FileStage::prepare(built.test_payload(&proof), &root, "out").unwrap();
+        stage.seal_read_only().unwrap();
+        let stage = stage.make_executable().unwrap();
+        fs::hard_link(
+            stage.files.path(),
+            fd_path(&stage.files.directory).join("alias"),
+        )
+        .unwrap();
+        assert!(stage.install().is_err());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        let stage = FileStage::prepare(built.test_payload(&proof), &root, "out").unwrap();
+        stage.seal_read_only().unwrap();
+        let stage = stage.make_executable().unwrap();
+        fs::write(dir.join("out"), b"late").unwrap();
+        assert!(stage.install().unwrap_err().contains("cannot publish"));
+        assert_eq!(fs::read(dir.join("out")).unwrap(), b"late");
+        let stage = FileStage::prepare(built.test_payload(&proof), &root, "new").unwrap();
+        stage.seal_read_only().unwrap();
+        let stage = stage.make_executable().unwrap();
+        fs::rename(&dir, &swapped).unwrap();
+        fs::create_dir(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(stage.install().is_err());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(&swapped).unwrap().count(), 2);
+        assert_eq!(fs::read(swapped.join("exact")).unwrap(), original);
+    }
+}
+
+#[cfg(feature = "own-o0-original-file-build")]
+pub(crate) use restricted_file_build::publish_restricted_file_build;
 impl OwnO0OriginalByteModelArtifact<'_> {
     /// Install exactly this retained, model-checked image as a new data file
     /// with mode 0600. Replays source and machine model twice without machine

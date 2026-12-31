@@ -380,3 +380,6 @@ pub use nonexec_publication::{OwnO0OriginalByteBuildArtifact, prepare_own_origin
 
 #[cfg(feature = "own-o0-original-file-nonexec-publication")]
 pub(crate) use nonexec_publication::publish_selected_file_data;
+
+#[cfg(feature = "own-o0-original-file-build")]
+pub(crate) use nonexec_publication::publish_restricted_file_build;

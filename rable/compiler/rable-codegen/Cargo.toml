@@ -43,6 +43,9 @@ own-o0-original-file-nonexec-publication = ["own-o0-file-buffer-model", "own-o0-
 # Bounded original FileBuffer all-policy admission evidence only.
 own-o0-original-file-build-admission = ["own-o0-file-buffer-model"]
 
+# Explicit restricted own FileBuffer Build; no conversion from model data.
+own-o0-original-file-build = ["own-o0-original-file-build-admission", "own-o0-original-file-nonexec-publication"]
+
 [dependencies]
 rable-mir = { path = "../rable-mir" }
 rable-syntax = { path = "../rable-syntax", optional = true }

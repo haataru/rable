@@ -264,3 +264,8 @@ pub use full_effects::{
     OwnO0OriginalFileAdmissionData, OwnO0OriginalFileAdmissionReport, OwnO0OriginalFileMode,
     capture_own_original_file_admission_data,
 };
+
+#[cfg(feature = "own-o0-original-file-build")]
+pub(crate) use full_effects::FileBuildPayload;
+#[cfg(feature = "own-o0-original-file-build")]
+pub use full_effects::{OwnO0OriginalFileBuildArtifact, prepare_own_original_file_build};

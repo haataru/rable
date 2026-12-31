@@ -1976,6 +1976,122 @@ mod normal {
             })
         }
 
+        /// Separate opt-in restricted closed FileBuffer Build authority.
+        /// Owns the newly checked all-policy image; cannot be constructed
+        /// from any existing opaque model-data or selected-policy artifact.
+        /// The old proof/ref and finite source/caller/runtime/CPU envelope
+        /// remain mandatory. No Run/Validate, native execution, path getter,
+        /// or claim of compatibility with the wider legacy File profile.
+        #[cfg(feature = "own-o0-original-file-build")]
+        pub struct OwnO0OriginalFileBuildArtifact<'p> {
+            data: OwnO0OriginalFileAdmissionData<'p>,
+        }
+
+        /// One capture of the exact bounded original File Build evidence,
+        /// not delegated to an alternate backend or selector. The 1MiB
+        /// threshold in the original deterministic Validate policy inventory
+        /// is an abstract allowance, never a larger linked source extent.
+        #[cfg(feature = "own-o0-original-file-build")]
+        pub fn prepare_own_original_file_build(
+            proof: &VerifiedFileBuffer,
+        ) -> Result<OwnO0OriginalFileBuildArtifact<'_>, OwnO0Error> {
+            Ok(OwnO0OriginalFileBuildArtifact {
+                data: capture_own_original_file_admission_data(proof)?,
+            })
+        }
+
+        // Private construction, no returned token or public byte getter.
+        // This is the only typed input the shared anchored filesystem stage
+        // can accept for the File executable path. The borrowed bytes must
+        // be those of the exact newly captured Build image, independently
+        // replayed before creation and again from the sealed image prelink.
+        #[cfg(feature = "own-o0-original-file-build")]
+        pub(crate) struct FileBuildPayload<'a, 'p> {
+            artifact: &'a OwnO0OriginalFileBuildArtifact<'p>,
+            proof: &'a VerifiedFileBuffer,
+            pub(crate) image: &'a [u8],
+        }
+
+        #[cfg(feature = "own-o0-original-file-build")]
+        impl FileBuildPayload<'_, '_> {
+            pub(crate) fn replay(&self) -> R<()> {
+                if !std::ptr::eq(self.artifact.data.proof, self.proof)
+                    || !std::ptr::eq(self.image, self.artifact.data.image.as_ref())
+                {
+                    return Err(err("restricted original File Build detached proof/image"));
+                }
+                self.artifact
+                    .data
+                    .replay(self.proof)
+                    .map_err(|why| why.to_string())?;
+                Ok(())
+            }
+        }
+
+        #[cfg(feature = "own-o0-original-file-build")]
+        impl<'p> OwnO0OriginalFileBuildArtifact<'p> {
+            fn payload<'a>(&'a self, proof: &'a VerifiedFileBuffer) -> FileBuildPayload<'a, 'p> {
+                FileBuildPayload {
+                    artifact: self,
+                    proof,
+                    image: &self.data.image,
+                }
+            }
+
+            /// Publish exactly this retained ELF as a new checked private
+            /// directory leaf, fixed own mode0500 and atomic no-clobber.
+            /// Full bounded source and CPU evidence is replayed before the
+            /// private stage and before installation on the same held bytes.
+            /// No launch; existing directory capability guarantees apply.
+            pub fn publish(
+                &self,
+                proof: &VerifiedFileBuffer,
+                root: &crate::OwnO0ByteOutputDirectory,
+                leaf: &str,
+            ) -> R<()> {
+                crate::o0::implicit_byte_owner_threshold_link::full_effects::original_model::runtime_binding::publish_restricted_file_build(
+                    self.payload(proof), root, leaf,
+                )
+            }
+
+            #[cfg(test)]
+            pub(crate) fn test_payload<'a>(
+                &'a self,
+                proof: &'a VerifiedFileBuffer,
+            ) -> FileBuildPayload<'a, 'p> {
+                self.payload(proof)
+            }
+        }
+
+        #[cfg(feature = "own-o0-original-file-build")]
+        #[test]
+        fn original_file_restricted_build_rejects_detached_all_policy_evidence_no_launch() {
+            use std::{fs, os::unix::fs::PermissionsExt};
+            let proof = Case::Base.proof().unwrap();
+            let mut built = prepare_own_original_file_build(&proof).unwrap();
+            let tmp = tempfile::tempdir().unwrap();
+            fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o700)).unwrap();
+            let root = crate::OwnO0ByteOutputDirectory::open_private(tmp.path()).unwrap();
+            assert!(built.publish(&proof.clone(), &root, "out").is_err());
+            // Paired image/readback mutation cannot bypass the independent
+            // original support/caller binding.
+            built.data.image[0] ^= 1;
+            built.data.readback[0] ^= 1;
+            assert!(built.publish(&proof, &root, "out").is_err());
+            built.data.image[0] ^= 1;
+            built.data.readback[0] ^= 1;
+            built.data.evidence.thresholds[0].decoded.elf.exit_arg ^= 1 << 32;
+            assert!(built.publish(&proof, &root, "out").is_err());
+            built.data.evidence.thresholds[0].decoded.elf.exit_arg ^= 1 << 32;
+            assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 0);
+            built.publish(&proof, &root, "exact").unwrap();
+            let path = tmp.path().join("exact");
+            assert_eq!(fs::read(&path).unwrap(), built.data.image.as_ref());
+            assert_eq!(
+                fs::metadata(path).unwrap().permissions().mode() & 0o7777,
+                0o500
+            );
+        }
         #[test]
         fn original_file_return_threshold_and_detached_admission_data_no_launch() {
             let proof = Case::Base.proof().unwrap();
@@ -2026,11 +2142,15 @@ mod normal {
         }
     }
 
+    #[cfg(feature = "own-o0-original-file-build")]
+    pub(crate) use build_admission::FileBuildPayload;
     #[cfg(feature = "own-o0-original-file-build-admission")]
     pub use build_admission::{
         OwnO0OriginalFileAdmissionData, OwnO0OriginalFileAdmissionReport, OwnO0OriginalFileMode,
         capture_own_original_file_admission_data,
     };
+    #[cfg(feature = "own-o0-original-file-build")]
+    pub use build_admission::{OwnO0OriginalFileBuildArtifact, prepare_own_original_file_build};
     struct CheckedFile<'proof> {
         report: OwnO0FileBufferModelReport<'proof>,
         runtime: Vec<u8>,
