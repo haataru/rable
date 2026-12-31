@@ -239,7 +239,7 @@ fn stage(
     fs::hard_link(&path, &output).map_err(|why| format!("fixture no-clobber link: {why}"))?;
     // This post-link validation belongs to the test fixture, NOT production
     // publication. The 0600 file is cleaned with its private fixture.
-    exact_file(&file, &output, 2)?;
+    exact_file(&file, &output, bytes, 2)?;
     drop(file);
     drop(held_dir);
     dir.close().map_err(err)?;
