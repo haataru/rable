@@ -2398,6 +2398,458 @@ mod combined_model {
                 }
             }
 
+            // The original ordinary Build checks entry and emits an executable
+            // (rable-cli/main.rs, check_entry/build). Native run is separate.
+            // This test-only gate is deliberately NOT that Build contract:
+            // it can install only non-executable 0600 data in an owned fixture.
+            #[cfg(all(test, feature = "own-o0-nominal-publication-metadata"))]
+            mod publication_metadata {
+                use super::*;
+                use std::{
+                    fs::{self, File, Metadata, OpenOptions},
+                    io::Write,
+                    os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+                    path::{Component, Path, PathBuf},
+                };
+
+                type Check = Result<(), String>;
+                fn io(e: std::io::Error) -> String {
+                    e.to_string()
+                }
+                fn same_inode(a: &Metadata, b: &Metadata) -> bool {
+                    a.dev() == b.dev() && a.ino() == b.ino()
+                }
+                fn exact_directory(held: &File, name: &Path) -> Check {
+                    let a = held.metadata().map_err(io)?;
+                    let b = fs::symlink_metadata(name).map_err(io)?;
+                    if !a.is_dir()
+                        || !b.is_dir()
+                        || !same_inode(&a, &b)
+                        || a.mode() & 0o7777 != 0o700
+                        || b.mode() != a.mode()
+                    {
+                        return Err("fixture directory identity or mode differs".into());
+                    }
+                    Ok(())
+                }
+                fn exact_file(
+                    held: &File,
+                    name: &Path,
+                    expected: &[u8],
+                    mode: Option<u32>,
+                ) -> Check {
+                    let check = || -> Check {
+                        let a = held.metadata().map_err(io)?;
+                        let b = fs::symlink_metadata(name).map_err(io)?;
+                        if !a.is_file()
+                            || !b.is_file()
+                            || !same_inode(&a, &b)
+                            || a.nlink() != 1
+                            || b.nlink() != 1
+                            || a.len() != expected.len() as u64
+                            || b.len() != a.len()
+                            || b.mode() != a.mode()
+                            || mode.is_some_and(|m| a.mode() & 0o7777 != m)
+                        {
+                            return Err("fixture file identity, extent or mode differs".into());
+                        }
+                        Ok(())
+                    };
+                    check()?;
+                    let mut readback = vec![0; expected.len()];
+                    held.read_exact_at(&mut readback, 0).map_err(io)?;
+                    if readback != expected {
+                        return Err("fixture file bytes differ".into());
+                    }
+                    check()
+                }
+                struct SourceSeal {
+                    path: PathBuf,
+                    file: File,
+                    bytes: Vec<u8>,
+                }
+                impl SourceSeal {
+                    fn capture(
+                        dir: &tempfile::TempDir,
+                        proof: &VerifiedProgram,
+                    ) -> Result<Self, String> {
+                        let path = dir.path().join("source.rb");
+                        let file = File::open(&path).map_err(io)?;
+                        let bytes = fs::read(&path).map_err(io)?;
+                        let seal = Self { path, file, bytes };
+                        seal.check(proof)?;
+                        Ok(seal)
+                    }
+                    fn check(&self, proof: &VerifiedProgram) -> Check {
+                        exact_file(&self.file, &self.path, &self.bytes, None)?;
+                        let text = std::str::from_utf8(&self.bytes).map_err(|e| e.to_string())?;
+                        let syntax = rable_syntax::parse(text)
+                            .map_err(|e| format!("fixture source syntax: {e:?}"))?;
+                        let lower = rable_mir::lower(&syntax)
+                            .map_err(|e| format!("fixture source MIR: {e:?}"))?;
+                        if &lower != proof.program() {
+                            return Err("fixture source/proof differs".into());
+                        }
+                        Ok(())
+                    }
+                }
+                fn original_entry(proof: &VerifiedProgram) -> Check {
+                    let f = proof
+                        .program()
+                        .functions
+                        .iter()
+                        .find(|f| f.name == "main")
+                        .ok_or("native entry requires fn main()")?;
+                    if !f.params.is_empty() {
+                        return Err("native main must have no parameters".into());
+                    }
+                    if !f.ret.is_integer() && !matches!(f.ret, Ty::Bool | Ty::Unit) {
+                        return Err(
+                            "native main must return a fixed-width integer, bool, or ()".into()
+                        );
+                    }
+                    if !f
+                        .requires
+                        .iter()
+                        .all(|e| matches!(e.kind, ExprKind::Bool(true)))
+                    {
+                        return Err(
+                            "native main has no caller: omit requires or use literal true".into(),
+                        );
+                    }
+                    Ok(())
+                }
+                fn absent(name: &Path) -> Check {
+                    match fs::symlink_metadata(name) {
+                        Ok(_) => Err("fixture destination already exists".into()),
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                        Err(e) => Err(io(e)),
+                    }
+                }
+                // No general publisher: all paths are under the supplied test
+                // TempDir; the controlled hook is used only for prelink negatives.
+                // Same-parent link is atomic/no-clobber. The owned fixture has no
+                // concurrent untrusted filesystem actors; this is not a general
+                // race-free arbitrary-path publication claim.
+                fn install(
+                    dir: &tempfile::TempDir,
+                    source: &SourceSeal,
+                    held: &Held<'_>,
+                    proof: &VerifiedProgram,
+                    route: UnifiedNominalModelRoute,
+                    name: &Path,
+                    before_final_check: impl FnOnce(&Path, &Path),
+                ) -> Check {
+                    original_entry(proof)?;
+                    held.replay(proof)?;
+                    if route != held.evidence.report.route {
+                        return Err("fixture route differs".into());
+                    }
+                    let parent = File::open(dir.path()).map_err(io)?;
+                    exact_directory(&parent, dir.path())?;
+                    if source.path != dir.path().join("source.rb") {
+                        return Err("foreign fixture source".into());
+                    }
+                    source.check(proof)?;
+                    if !matches!(
+                        name.components().collect::<Vec<_>>().as_slice(),
+                        [Component::Normal(_)]
+                    ) {
+                        return Err("fixture destination must be one filename".into());
+                    }
+                    let output = dir.path().join(name);
+                    absent(&output)?;
+                    let stage = tempfile::Builder::new()
+                        .prefix(".nominal-model-0600-")
+                        .permissions(fs::Permissions::from_mode(0o700))
+                        .tempdir_in(dir.path())
+                        .map_err(io)?;
+                    fs::set_permissions(stage.path(), fs::Permissions::from_mode(0o700))
+                        .map_err(io)?;
+                    let stage_dir = File::open(stage.path()).map_err(io)?;
+                    let path = stage.path().join("image");
+                    let mut file = OpenOptions::new()
+                        .read(true)
+                        .write(true)
+                        .create_new(true)
+                        .mode(0o600)
+                        .open(&path)
+                        .map_err(io)?;
+                    file.set_permissions(fs::Permissions::from_mode(0o600))
+                        .map_err(io)?;
+                    file.write_all(&held.sealed_image)
+                        .and_then(|_| file.flush())
+                        .map_err(io)?;
+                    let stage_check = || -> Check {
+                        exact_directory(&parent, dir.path())?;
+                        exact_directory(&stage_dir, stage.path())?;
+                        exact_file(&file, &path, &held.sealed_image, Some(0o600))
+                    };
+                    stage_check()?;
+                    before_final_check(&path, &output);
+                    source.check(proof)?;
+                    held.replay(proof)?;
+                    stage_check()?;
+                    // No chmod to executable, run, re-emit or fallback. Do
+                    // not remove/replace a late occupant; only the private
+                    // staging name is cleaned up by TempDir on return.
+                    fs::hard_link(&path, &output).map_err(|e| format!("fixture link: {e}"))?;
+                    Ok(())
+                }
+                fn fixture(src: &str, p: &VerifiedProgram) -> (tempfile::TempDir, SourceSeal) {
+                    let dir = tempfile::tempdir().unwrap();
+                    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+                    fs::write(dir.path().join("source.rb"), src).unwrap();
+                    let seal = SourceSeal::capture(&dir, p).unwrap();
+                    (dir, seal)
+                }
+                #[test]
+                fn exact_six_original_held_nominal_nonexecuting_fixture_metadata() {
+                    for (src, route, full, stack) in [
+                        (
+                            register_tests::NOMINAL.to_owned(),
+                            UnifiedNominalModelRoute::PureRegister6,
+                            (-12345i64) as u64,
+                            0,
+                        ),
+                        (
+                            SOURCE.to_owned(),
+                            UnifiedNominalModelRoute::PureStack13,
+                            42,
+                            6,
+                        ),
+                        (
+                            wide_tests::source(32, -12345),
+                            UnifiedNominalModelRoute::PureStack32,
+                            (-12345i64) as u64,
+                            52,
+                        ),
+                        (
+                            register_tests::mixed(),
+                            UnifiedNominalModelRoute::CopyLocalRegister6,
+                            (-32768i64) as u64,
+                            0,
+                        ),
+                        (
+                            copy_local_tests::MIXED.to_owned(),
+                            UnifiedNominalModelRoute::CopyLocalStack13,
+                            (-32768i64) as u64,
+                            6,
+                        ),
+                        (
+                            copy_local_tests::wide_source(),
+                            UnifiedNominalModelRoute::CopyLocalStack32,
+                            (-12345i64) as u64,
+                            52,
+                        ),
+                    ] {
+                        let p = proof(&src);
+                        let h = Held::capture(&p).unwrap();
+                        let (dir, seal) = fixture(&src, &p);
+                        let source_meta = seal.file.metadata().unwrap();
+                        let original_stage = std::cell::Cell::new(None);
+                        install(
+                            &dir,
+                            &seal,
+                            &h,
+                            &p,
+                            route,
+                            Path::new("image.data"),
+                            |stage, output| {
+                                assert!(!output.exists());
+                                let meta = fs::symlink_metadata(stage).unwrap();
+                                assert_eq!(meta.mode() & 0o7777, 0o600);
+                                assert_eq!(meta.nlink(), 1);
+                                assert_eq!(
+                                    fs::symlink_metadata(stage.parent().unwrap())
+                                        .unwrap()
+                                        .mode()
+                                        & 0o7777,
+                                    0o700
+                                );
+                                assert_eq!(stage.parent().unwrap().parent().unwrap(), dir.path());
+                                original_stage.set(Some((meta.dev(), meta.ino())));
+                            },
+                        )
+                        .unwrap();
+                        let out = dir.path().join("image.data");
+                        let meta = fs::symlink_metadata(&out).unwrap();
+                        assert_eq!(Some((meta.dev(), meta.ino())), original_stage.get());
+                        assert_eq!(meta.nlink(), 1);
+                        assert_eq!(meta.mode() & 0o7777, 0o600);
+                        assert_eq!(fs::read(&out).unwrap(), h.sealed_image);
+                        assert_eq!(h.evidence.full, full);
+                        assert_eq!(h.evidence.observed.stack_count(), stack);
+                        assert!(same_inode(
+                            &source_meta,
+                            &fs::symlink_metadata(&seal.path).unwrap()
+                        ));
+                        assert_eq!(fs::read(&seal.path).unwrap(), seal.bytes);
+                        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+                    }
+                }
+                #[test]
+                fn exact_nominal_fixture_refuses_detached_source_route_alias_and_occupants() {
+                    let src = register_tests::NOMINAL;
+                    let p = proof(src);
+                    let h = Held::capture(&p).unwrap();
+                    let (dir, seal) = fixture(src, &p);
+                    let route = h.evidence.report.route;
+                    let no_hook = |_: &Path, _: &Path| panic!("rejected before staging");
+                    assert!(
+                        install(
+                            &dir,
+                            &seal,
+                            &h,
+                            &proof(src),
+                            route,
+                            Path::new("out"),
+                            no_hook
+                        )
+                        .is_err()
+                    );
+                    assert!(
+                        install(
+                            &dir,
+                            &seal,
+                            &h,
+                            &p,
+                            UnifiedNominalModelRoute::PureStack13,
+                            Path::new("out"),
+                            no_hook
+                        )
+                        .is_err()
+                    );
+                    assert!(seal.check(&proof(SOURCE)).is_err());
+                    for name in ["source.rb", "./source.rb", "../out", "sub/out", "."] {
+                        assert!(
+                            install(&dir, &seal, &h, &p, route, Path::new(name), no_hook).is_err()
+                        );
+                    }
+                    let existing = dir.path().join("existing");
+                    fs::write(&existing, b"original").unwrap();
+                    let symlink = dir.path().join("dangling");
+                    std::os::unix::fs::symlink("missing", &symlink).unwrap();
+                    fs::create_dir(dir.path().join("directory")).unwrap();
+                    for name in ["existing", "dangling", "directory"] {
+                        assert!(
+                            install(&dir, &seal, &h, &p, route, Path::new(name), no_hook).is_err()
+                        );
+                    }
+                    assert_eq!(fs::read(&existing).unwrap(), b"original");
+                    assert_eq!(fs::read_link(&symlink).unwrap(), Path::new("missing"));
+                    assert!(dir.path().join("directory").is_dir());
+                    let out = dir.path().join("late");
+                    assert!(
+                        install(&dir, &seal, &h, &p, route, Path::new("late"), |_, dest| {
+                            fs::write(dest, b"late").unwrap()
+                        })
+                        .unwrap_err()
+                        .contains("fixture link")
+                    );
+                    assert_eq!(fs::read(&out).unwrap(), b"late");
+                    let alias = dir.path().join("alias");
+                    fs::hard_link(&seal.path, &alias).unwrap();
+                    assert!(
+                        install(&dir, &seal, &h, &p, route, Path::new("alias"), no_hook).is_err()
+                    );
+                    assert_eq!(fs::read(&alias).unwrap(), seal.bytes);
+                    assert_eq!(fs::read(&seal.path).unwrap(), seal.bytes);
+                    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 6);
+                }
+                #[test]
+                fn exact_nominal_fixture_refuses_stage_bytes_identity_mode_and_source_changes() {
+                    let src = register_tests::NOMINAL;
+                    let p = proof(src);
+                    let mut h = Held::capture(&p).unwrap();
+                    let (dir, seal) = fixture(src, &p);
+                    h.sealed_image[0] ^= 1;
+                    let bad = install(
+                        &dir,
+                        &seal,
+                        &h,
+                        &p,
+                        h.evidence.report.route,
+                        Path::new("out"),
+                        |_, _| panic!("corrupt held image reached staging"),
+                    );
+                    assert!(
+                        bad.unwrap_err()
+                            .contains("original proof/image seal differs")
+                    );
+                    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+                    h.sealed_image[0] ^= 1;
+                    let route = h.evidence.report.route;
+                    for case in 0..8 {
+                        let (dir, seal) = fixture(src, &p);
+                        let reached = std::cell::Cell::new(false);
+                        let result =
+                            install(&dir, &seal, &h, &p, route, Path::new("out"), |stage, _| {
+                                reached.set(true);
+                                match case {
+                                    0 => {
+                                        let mut bytes = fs::read(stage).unwrap();
+                                        bytes[0] ^= 1;
+                                        fs::write(stage, bytes).unwrap();
+                                    }
+                                    1 => {
+                                        let bytes = fs::read(stage).unwrap();
+                                        fs::remove_file(stage).unwrap();
+                                        fs::write(stage, bytes).unwrap();
+                                        fs::set_permissions(
+                                            stage,
+                                            fs::Permissions::from_mode(0o600),
+                                        )
+                                        .unwrap();
+                                    }
+                                    2 => {
+                                        fs::remove_file(stage).unwrap();
+                                        std::os::unix::fs::symlink(&seal.path, stage).unwrap();
+                                    }
+                                    3 => {
+                                        fs::set_permissions(
+                                            stage,
+                                            fs::Permissions::from_mode(0o400),
+                                        )
+                                        .unwrap();
+                                    }
+                                    4 => {
+                                        fs::hard_link(stage, stage.with_file_name("alias"))
+                                            .unwrap();
+                                    }
+                                    5 => {
+                                        fs::write(&seal.path, b"different source").unwrap();
+                                    }
+                                    6 => {
+                                        fs::remove_file(&seal.path).unwrap();
+                                        fs::write(&seal.path, &seal.bytes).unwrap();
+                                    }
+                                    7 => {
+                                        fs::set_permissions(
+                                            stage.parent().unwrap(),
+                                            fs::Permissions::from_mode(0o750),
+                                        )
+                                        .unwrap();
+                                    }
+                                    _ => unreachable!(),
+                                }
+                            });
+                        assert!(reached.get(), "prelink hook not reached: case {case}");
+                        let expected = match case {
+                            0 => "fixture file bytes differs",
+                            7 => "fixture directory identity or mode differs",
+                            _ => "fixture file identity, extent or mode differs",
+                        };
+                        assert!(
+                            result.unwrap_err().contains(expected),
+                            "case {case}: {expected}"
+                        );
+                        assert!(!dir.path().join("out").exists());
+                        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+                    }
+                }
+            }
+
             /// A sealed, model-only nominal call observation over one retained image.
             /// Replay uses the original proof and independent source/CPU evidence;
             /// it never emits another candidate. The report is the only public data.
