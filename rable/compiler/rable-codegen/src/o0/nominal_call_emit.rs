@@ -1342,6 +1342,11 @@ pub use mixed_byvalue::{
     MixedNominalByValueRoute, OwnO0UnifiedMixedByValueModel, OwnO0UnifiedMixedByValueModelReport,
     model_experimental_own_o0_unified_mixed_byvalue,
 };
+#[cfg(feature = "own-o0-nominal-mixed-build-admission-model")]
+pub use mixed_byvalue::{
+    OwnO0MixedBuildAdmissionModel, OwnO0MixedBuildAdmissionReport,
+    model_experimental_own_o0_mixed_build_admission,
+};
 #[cfg(feature = "own-o0-nominal-mixed-byvalue-model")]
 pub use mixed_byvalue::{
     OwnO0MixedNominalByValueModel, model_experimental_own_o0_mixed_nominal_byvalue,

@@ -193,6 +193,14 @@ pub fn model_experimental_own_o0_unified_mixed_byvalue(
     // Selection is deterministic and occurs before any machine lowering.
     // Exactly one Candidate is produced; errors propagate without retry.
     let selection = select_unified(proof).map_err(OwnO0Error::RouteRejected)?;
+    capture_selected(proof, selection)
+}
+// Internal fresh construction from a private original source selection.
+// Never takes an existing model or a caller-declared route.
+fn capture_selected(
+    proof: &VerifiedProgram,
+    selection: Selected,
+) -> Result<OwnO0UnifiedMixedByValueModel<'_>, OwnO0Error> {
     let candidate = Candidate::new_modes_with_boundary(
         proof,
         selection.profile.mode(),
@@ -211,6 +219,16 @@ pub fn model_experimental_own_o0_unified_mixed_byvalue(
         evidence,
     })
 }
+
+#[cfg(feature = "own-o0-nominal-mixed-build-admission-model")]
+mod build_admission {
+    include!("nominal_mixed_build_admission.rs");
+}
+#[cfg(feature = "own-o0-nominal-mixed-build-admission-model")]
+pub use build_admission::{
+    OwnO0MixedBuildAdmissionModel, OwnO0MixedBuildAdmissionReport,
+    model_experimental_own_o0_mixed_build_admission,
+};
 
 #[cfg(test)]
 mod tests {

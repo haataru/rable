@@ -922,6 +922,11 @@ pub use unified_mixed::{
     MixedNominalByValueRoute, OwnO0UnifiedMixedByValueModel, OwnO0UnifiedMixedByValueModelReport,
     model_experimental_own_o0_unified_mixed_byvalue,
 };
+#[cfg(feature = "own-o0-nominal-mixed-build-admission-model")]
+pub use unified_mixed::{
+    OwnO0MixedBuildAdmissionModel, OwnO0MixedBuildAdmissionReport,
+    model_experimental_own_o0_mixed_build_admission,
+};
 
 #[cfg(all(test, feature = "own-o0-nominal-mixed-stack32-private"))]
 mod wide_tests {

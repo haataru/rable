@@ -258,6 +258,11 @@ pub use sum_copy::{
     NominalCopyLocalAssignment, NominalCopyPacketProfile, OwnO0NominalCopyLocalModel,
     OwnO0NominalCopyLocalModelReport, model_experimental_own_o0_nominal_copy_locals,
 };
+#[cfg(feature = "own-o0-nominal-mixed-build-admission-model")]
+pub use sum_copy::{
+    OwnO0MixedBuildAdmissionModel, OwnO0MixedBuildAdmissionReport,
+    model_experimental_own_o0_mixed_build_admission,
+};
 #[cfg(feature = "own-o0-nominal-mixed-byvalue-model")]
 pub use sum_copy::{
     OwnO0MixedNominalByValueModel, model_experimental_own_o0_mixed_nominal_byvalue,
