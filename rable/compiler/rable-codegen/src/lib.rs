@@ -277,6 +277,15 @@ pub use o0::typed_vector_model::{
     validate_experimental_own_typed_vector_model,
 };
 #[cfg(all(
+    feature = "own-o0-nominal-mixed-unified-model",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::{
+    MixedNominalByValueRoute, OwnO0UnifiedMixedByValueModel, OwnO0UnifiedMixedByValueModelReport,
+    model_experimental_own_o0_unified_mixed_byvalue,
+};
+#[cfg(all(
     feature = "own-o0-nominal-copy-locals-model",
     target_os = "linux",
     target_arch = "x86_64"

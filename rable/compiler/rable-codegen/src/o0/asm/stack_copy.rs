@@ -547,15 +547,21 @@ impl<'a, 'p> NominalStack32<'a, 'p> {
     }
 }
 
-/// Separate test-only mixed nominal + fixed Copy argument/hidden-result ABI.
+/// Separate sealed mixed nominal + fixed Copy argument/hidden-result model ABI.
 /// A validated live 14--32-word original mixed graph is required before any
 /// positive stack offset is available. The old direct-nominal and normal
 /// Stack13 capabilities are not widened and cannot construct this type.
-#[cfg(all(test, feature = "own-o0-nominal-mixed-stack32-private"))]
+#[cfg(any(
+    all(test, feature = "own-o0-nominal-mixed-stack32-private"),
+    feature = "own-o0-nominal-mixed-unified-model"
+))]
 pub(in crate::o0) struct MixedStack32<'a, 'p> {
     catalog: &'a crate::o0::copy_call_abi::nominal_abi_catalog::NominalCatalog<'p>,
 }
-#[cfg(all(test, feature = "own-o0-nominal-mixed-stack32-private"))]
+#[cfg(any(
+    all(test, feature = "own-o0-nominal-mixed-stack32-private"),
+    feature = "own-o0-nominal-mixed-unified-model"
+))]
 impl<'a, 'p> MixedStack32<'a, 'p> {
     const CAP: usize = 32;
     pub(in crate::o0) fn new(

@@ -1606,6 +1606,11 @@ enum State{Idle,Ready,Done}
 #[path = "nominal_call_emit.rs"]
 pub(in crate::o0) mod nominal_call_emit;
 
+#[cfg(feature = "own-o0-nominal-mixed-unified-model")]
+pub use nominal_call_emit::{
+    MixedNominalByValueRoute, OwnO0UnifiedMixedByValueModel, OwnO0UnifiedMixedByValueModelReport,
+    model_experimental_own_o0_unified_mixed_byvalue,
+};
 #[cfg(feature = "own-o0-nominal-copy-locals-model")]
 pub use nominal_call_emit::{
     NominalCopyLocalAssignment, NominalCopyPacketProfile, OwnO0NominalCopyLocalModel,

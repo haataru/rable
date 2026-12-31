@@ -248,6 +248,11 @@ mod stream_source_trace;
 mod stream_stack_watch_plan;
 #[cfg(any(test, feature = "own-o0-experimental"))]
 mod sum_copy;
+#[cfg(feature = "own-o0-nominal-mixed-unified-model")]
+pub use sum_copy::{
+    MixedNominalByValueRoute, OwnO0UnifiedMixedByValueModel, OwnO0UnifiedMixedByValueModelReport,
+    model_experimental_own_o0_unified_mixed_byvalue,
+};
 #[cfg(feature = "own-o0-nominal-copy-locals-model")]
 pub use sum_copy::{
     NominalCopyLocalAssignment, NominalCopyPacketProfile, OwnO0NominalCopyLocalModel,

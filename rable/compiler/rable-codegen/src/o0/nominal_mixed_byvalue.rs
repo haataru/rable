@@ -7,28 +7,46 @@ use crate::o0::ordinary_nominal_source_model::model_experimental_own_o0_nominal_
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum MixedProfile {
-    #[cfg(all(test, feature = "own-o0-nominal-mixed-register-private"))]
+    #[cfg(any(
+        all(test, feature = "own-o0-nominal-mixed-register-private"),
+        feature = "own-o0-nominal-mixed-unified-model"
+    ))]
     Register6,
     Stack13,
-    #[cfg(all(test, feature = "own-o0-nominal-mixed-stack32-private"))]
+    #[cfg(any(
+        all(test, feature = "own-o0-nominal-mixed-stack32-private"),
+        feature = "own-o0-nominal-mixed-unified-model"
+    ))]
     Stack32,
 }
 impl MixedProfile {
     fn cap(self) -> usize {
         match self {
-            #[cfg(all(test, feature = "own-o0-nominal-mixed-register-private"))]
+            #[cfg(any(
+                all(test, feature = "own-o0-nominal-mixed-register-private"),
+                feature = "own-o0-nominal-mixed-unified-model"
+            ))]
             Self::Register6 => 6,
             Self::Stack13 => 13,
-            #[cfg(all(test, feature = "own-o0-nominal-mixed-stack32-private"))]
+            #[cfg(any(
+                all(test, feature = "own-o0-nominal-mixed-stack32-private"),
+                feature = "own-o0-nominal-mixed-unified-model"
+            ))]
             Self::Stack32 => 32,
         }
     }
     fn floor(self) -> usize {
         match self {
-            #[cfg(all(test, feature = "own-o0-nominal-mixed-register-private"))]
+            #[cfg(any(
+                all(test, feature = "own-o0-nominal-mixed-register-private"),
+                feature = "own-o0-nominal-mixed-unified-model"
+            ))]
             Self::Register6 => 3,
             Self::Stack13 => 7,
-            #[cfg(all(test, feature = "own-o0-nominal-mixed-stack32-private"))]
+            #[cfg(any(
+                all(test, feature = "own-o0-nominal-mixed-stack32-private"),
+                feature = "own-o0-nominal-mixed-unified-model"
+            ))]
             Self::Stack32 => 14,
         }
     }
@@ -59,10 +77,16 @@ fn signature(f: &Function, profile: MixedProfile) -> Result<usize, String> {
             .filter(|n| *n <= profile.cap())
             .ok_or_else(|| {
                 err(match profile {
-                    #[cfg(all(test, feature = "own-o0-nominal-mixed-register-private"))]
+                    #[cfg(any(
+                        all(test, feature = "own-o0-nominal-mixed-register-private"),
+                        feature = "own-o0-nominal-mixed-unified-model"
+                    ))]
                     MixedProfile::Register6 => "mixed by-value original Register6 width exceeded",
                     MixedProfile::Stack13 => "mixed by-value original Stack13 width exceeded",
-                    #[cfg(all(test, feature = "own-o0-nominal-mixed-stack32-private"))]
+                    #[cfg(any(
+                        all(test, feature = "own-o0-nominal-mixed-stack32-private"),
+                        feature = "own-o0-nominal-mixed-unified-model"
+                    ))]
                     MixedProfile::Stack32 => "mixed by-value original Stack32 width exceeded",
                 })
             })?;
@@ -293,15 +317,24 @@ struct Selected {
 fn select(proof: &VerifiedProgram) -> Result<Selected, String> {
     select_in(proof, MixedProfile::Stack13)
 }
-#[cfg(all(test, feature = "own-o0-nominal-mixed-register-private"))]
+#[cfg(any(
+    all(test, feature = "own-o0-nominal-mixed-register-private"),
+    feature = "own-o0-nominal-mixed-unified-model"
+))]
 fn select_register(proof: &VerifiedProgram) -> Result<Selected, String> {
     select_in(proof, MixedProfile::Register6)
 }
-#[cfg(all(test, feature = "own-o0-nominal-mixed-stack32-private"))]
+#[cfg(any(
+    all(test, feature = "own-o0-nominal-mixed-stack32-private"),
+    feature = "own-o0-nominal-mixed-unified-model"
+))]
 fn select_wide(proof: &VerifiedProgram) -> Result<Selected, String> {
     select_in(proof, MixedProfile::Stack32)
 }
 fn select_in(proof: &VerifiedProgram, profile: MixedProfile) -> Result<Selected, String> {
+    select_checked(proof, profile, source_widths(proof, profile)?)
+}
+fn source_widths(proof: &VerifiedProgram, profile: MixedProfile) -> Result<Vec<usize>, String> {
     source_policy(proof)?;
     // Independent legacy cross-check is test evidence, never runtime routing.
     #[cfg(test)]
@@ -317,6 +350,27 @@ fn select_in(proof: &VerifiedProgram, profile: MixedProfile) -> Result<Selected,
             LocalMode::CopyLocals.shape(&local.ty)?;
         }
     }
+    Ok(widths)
+}
+#[cfg(feature = "own-o0-nominal-mixed-unified-model")]
+fn select_unified(proof: &VerifiedProgram) -> Result<Selected, String> {
+    // Measure every stored source signature within the maximum supported
+    // envelope, then select exactly one tier. There is no emitter probing,
+    // rejection-based retry or fallback; live source must justify that tier.
+    let widths = source_widths(proof, MixedProfile::Stack32)?;
+    let profile = match widths.iter().copied().max() {
+        Some(3..=6) => MixedProfile::Register6,
+        Some(7..=13) => MixedProfile::Stack13,
+        Some(14..=32) => MixedProfile::Stack32,
+        _ => return Err(err("unified mixed original packet width outside 3..32")),
+    };
+    select_checked(proof, profile, widths)
+}
+fn select_checked(
+    proof: &VerifiedProgram,
+    profile: MixedProfile,
+    widths: Vec<usize>,
+) -> Result<Selected, String> {
     let source =
         model_experimental_own_o0_nominal_call_source(proof).map_err(|why| format!("{why:?}"))?;
     let mut live = vec![];
@@ -349,14 +403,20 @@ fn select_in(proof: &VerifiedProgram, profile: MixedProfile) -> Result<Selected,
     }
     if live.is_empty() || live.iter().map(|s| s.4).max() != widths.iter().copied().max() {
         return Err(err(match profile {
-            #[cfg(all(test, feature = "own-o0-nominal-mixed-register-private"))]
+            #[cfg(any(
+                all(test, feature = "own-o0-nominal-mixed-register-private"),
+                feature = "own-o0-nominal-mixed-unified-model"
+            ))]
             MixedProfile::Register6 => {
                 "mixed by-value requires live mixed aggregate-return Register6 call"
             }
             MixedProfile::Stack13 => {
                 "mixed by-value requires live mixed aggregate-return Stack13 call"
             }
-            #[cfg(all(test, feature = "own-o0-nominal-mixed-stack32-private"))]
+            #[cfg(any(
+                all(test, feature = "own-o0-nominal-mixed-stack32-private"),
+                feature = "own-o0-nominal-mixed-unified-model"
+            ))]
             MixedProfile::Stack32 => {
                 "mixed by-value requires live mixed aggregate-return Stack32 call"
             }
@@ -376,14 +436,20 @@ pub(super) fn validate(
 ) -> Result<(), String> {
     validate_selection(catalog, proof, select(proof)?)
 }
-#[cfg(all(test, feature = "own-o0-nominal-mixed-stack32-private"))]
+#[cfg(any(
+    all(test, feature = "own-o0-nominal-mixed-stack32-private"),
+    feature = "own-o0-nominal-mixed-unified-model"
+))]
 pub(in crate::o0) fn validate_wide(
     catalog: &NominalCatalog<'_>,
     proof: &VerifiedProgram,
 ) -> Result<(), String> {
     validate_selection(catalog, proof, select_wide(proof)?)
 }
-#[cfg(all(test, feature = "own-o0-nominal-mixed-register-private"))]
+#[cfg(any(
+    all(test, feature = "own-o0-nominal-mixed-register-private"),
+    feature = "own-o0-nominal-mixed-unified-model"
+))]
 pub(super) fn validate_register(
     catalog: &NominalCatalog<'_>,
     proof: &VerifiedProgram,
@@ -846,6 +912,16 @@ fn exact_independent_mixed_policy_rejects_nested_value_eq_before_legacy_referenc
     );
     assert!(crate::graph(p.program()).is_err());
 }
+
+#[cfg(feature = "own-o0-nominal-mixed-unified-model")]
+mod unified_mixed {
+    include!("nominal_mixed_unified.rs");
+}
+#[cfg(feature = "own-o0-nominal-mixed-unified-model")]
+pub use unified_mixed::{
+    MixedNominalByValueRoute, OwnO0UnifiedMixedByValueModel, OwnO0UnifiedMixedByValueModelReport,
+    model_experimental_own_o0_unified_mixed_byvalue,
+};
 
 #[cfg(all(test, feature = "own-o0-nominal-mixed-stack32-private"))]
 mod wide_tests {
