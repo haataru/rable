@@ -241,6 +241,18 @@ impl<'a> StreamEnvironment<'a> {
         });
         Ok(env)
     }
+    /// Attach response-ledger counters to the original single-line policy.
+    /// No repeated-stream bounds, heap mappings, or alternate stdio effects.
+    pub(super) fn new_line_report_observed(
+        reads: &'a [Stdin],
+        replies: &'a [ReportWriteReply],
+        progress: &'a ScheduleProgress,
+    ) -> Result<Self, String> {
+        let mut env = Self::new_report(reads, replies)?;
+        env.progress = Some(progress);
+        env.report.as_mut().expect("single report policy").progress = Some(progress);
+        Ok(env)
+    }
     /// Only the combined fixed-file report observer can request this
     /// environment. The file watcher authorizes acquisition mappings;
     /// no stdin byte profile or mapping after acquisition is admitted.

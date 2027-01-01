@@ -90,6 +90,24 @@ fn normal_library_report_retains_distinct_linked_images_for_equal_line_semantics
         aa.check_binding(&b),
         Err(OwnO0Error::BindingRejected(_))
     ));
+    // A public caller supplies abstract replies, never alternate machine
+    // bytes. The exact original retained proof is still required even for
+    // a nonterminal observation. A real LF on empty input is a completion.
+    let read = aa
+        .observe_missing_reply(&a, &[ReadOutcome::Byte(0xff)], &[])
+        .unwrap();
+    assert!(
+        matches!(read, rable_semantics::LineReportMissing::Read { reads, .. }
+        if reads == [rable_semantics::Stdin::Byte(0xff)])
+    );
+    assert!(matches!(
+        aa.observe_missing_reply(&b, &[], &[]),
+        Err(OwnO0Error::BindingRejected(_))
+    ));
+    assert!(matches!(
+        aa.observe_missing_reply(&a, &[ReadOutcome::Byte(10)], &[]),
+        Err(OwnO0Error::ModelRejected(_))
+    ));
     assert_eq!(aa.bytes().get(..4), Some(b"\x7fELF".as_slice()));
     assert_eq!(bb.bytes().get(..4), Some(b"\x7fELF".as_slice()));
     assert_ne!(aa.bytes(), bb.bytes());
