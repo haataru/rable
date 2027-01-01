@@ -208,6 +208,90 @@ mod tests {
         assert_eq!(fs::read_link(dangling).unwrap(), Path::new("absent"));
     }
 
+    // Physically controllable representatives from the unchanged original
+    // catalogue, not a new native acceptance catalogue. Include the same
+    // 17-byte read bound reached by full LF and overflow, with unread suffix.
+    #[test]
+    #[ignore = "explicit representative original own line smoke; seven actual held-image launches, no publication"]
+    fn original_line_build_native_representative_smoke_no_publication() {
+        let proof = proof();
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("line");
+        // Full original finite actual-image gate before selecting any
+        // physical representative. All launches use this same held image.
+        let p = Prepared::new(&proof, &output).unwrap();
+        assert_eq!(p.cases.len(), NATIVE_ROWS);
+        let rows = [
+            ("\teof", LineKind::EmptyEof, 0, 0),
+            ("3931203932\teof", LineKind::PartialEof, 5, 5),
+            (
+                "31323334353637384142434445464748\teof",
+                LineKind::PartialEof,
+                16,
+                16,
+            ),
+            ("39312039320a6e657874\teof", LineKind::Lf, 5, 6),
+            (
+                "313233343536373841424344454647480a39312039320a69676e6f726564\teof",
+                LineKind::Lf,
+                16,
+                17,
+            ),
+            (
+                "20202020202020202020202020202020200a39312039320a69676e6f726564\teof",
+                LineKind::Overflow,
+                16,
+                17,
+            ),
+            ("\terror", LineKind::ReadError, 0, 0),
+        ];
+        let catalogue = include_str!("../line_schedules.tsv");
+        let mut selected = std::collections::BTreeSet::new();
+        let mut kinds = std::collections::BTreeSet::new();
+        for (row, kind, used, consumed) in rows {
+            assert_eq!(catalogue.lines().filter(|r| *r == row).count(), 1);
+            let reads = schedule(row).unwrap();
+            let original = proof.source().interpret(&reads).unwrap();
+            let o = original.observation;
+            assert_eq!((o.kind, o.used, o.consumed), (kind, used, consumed));
+            assert_eq!(o.unused, &reads[usize::from(o.attempts)..]);
+            let [data @ .., ReadOutcome::Eof | ReadOutcome::Error] = reads.as_slice() else {
+                panic!("original representative terminal is absent");
+            };
+            let data = data
+                .iter()
+                .map(|r| match r {
+                    ReadOutcome::Byte(byte) => *byte,
+                    _ => panic!("original representative data is not a byte"),
+                })
+                .collect::<Vec<_>>();
+            let status = u8::try_from(original.result).unwrap();
+            let index = p
+                .cases
+                .iter()
+                .position(|c| {
+                    c.data == data
+                        && c.status == status
+                        && c.consumed == u64::from(consumed)
+                        && c.read_error == (kind == LineKind::ReadError)
+                })
+                .expect("exact physical representative is in original native catalogue");
+            assert!(selected.insert(index));
+            kinds.insert(kind.code());
+            // Reuse the production supervisor; it checks actual input
+            // consumption, no output, status, timeout and held identity.
+            one(&p.staged, index, &p.cases[index]).unwrap();
+            p.staged.check(0o400).unwrap();
+            assert!(!output.exists());
+        }
+        assert_eq!(kinds, [0, 1, 2, 3, 4].into());
+        assert_eq!(selected.len(), 7);
+        // No NativeAccepted token or publication: this smoke is neither the
+        // complete native catalogue nor authority to publish the artifact.
+        drop(p);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
     #[test]
     #[ignore = "explicit original own line native build; 1838 actual held-image launches"]
     fn original_line_build_native_corpus_and_no_clobber_publication() {
