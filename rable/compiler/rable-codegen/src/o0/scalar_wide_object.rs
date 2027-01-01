@@ -1,7 +1,10 @@
 //! Checked scalar object extension: all eight integer widths plus Bool,
-//! at most 8 raw System V words. Exact original selected noncalling acyclic
+//! at most 8 raw System V words. Also supports a single exact empty Unit
+//! definition over these inputs. Exact original selected noncalling acyclic
 //! body with proof checks and independently decoded ingress/guard regions.
 //! No publication, linker subprocess, loader, host execution or fallback.
+mod selected;
+mod wrapper;
 use super::asm::{
     Assembler, Condition, FrameLayout, FunctionId, LinkedCallSite, Register, link_functions,
 };
@@ -9,7 +12,7 @@ use super::freestanding_object::extract_checked_scalar;
 use super::lower::asm_error;
 use super::object;
 use super::scalar_object::{check_call, model_image};
-use super::width_emit::{WidthEmission, emit_selected_width};
+#[cfg(test)]
 use super::width_validate::validate_selected_body;
 use super::word_width::{Signedness, Width, WordKind};
 use rable_logic::VerifiedProgram;
@@ -22,7 +25,7 @@ const FUEL: u64 = 100_000;
 struct Body {
     selected: usize,
     formals: Vec<(usize, WordKind)>,
-    emission: WidthEmission,
+    emission: selected::Emission,
     text: Vec<u8>,
     ranges: Vec<object::FunctionRange>,
     call: LinkedCallSite,
@@ -46,11 +49,7 @@ fn lower(proof: &VerifiedProgram, entry: &str) -> Result<Body, String> {
         .iter()
         .map(|&id| Ok((id, kind(&source.locals[id].ty)?)))
         .collect::<Result<Vec<_>, String>>()?;
-    let result = kind(&source.ret)?;
-    let (emission, body) = emit_selected_width(proof, entry)?;
-    if result != emission.result {
-        return Err("checked full scalar original result differs".into());
-    }
+    let (emission, body) = selected::lower(proof, entry, source, selected)?;
     // Local raw word homes then alignment padding, then outgoing stack bank
     // at fixed pre-call RSP. Stack argument 6 = deepest slot, 7 = next.
     let count = formals.len();
@@ -131,8 +130,17 @@ fn lower(proof: &VerifiedProgram, entry: &str) -> Result<Body, String> {
         .map_err(asm_error)?;
     }
     let call_site = a.call_local(FunctionId::new(selected)).map_err(asm_error)?;
-    a.mov_reg(Register::Rdx, Register::Rax).map_err(asm_error)?;
-    a.mov_imm(Register::Rax, 0).map_err(asm_error)?;
+    match emission {
+        selected::Emission::EmptyUnit => {
+            // The empty Unit leaf leaves RAX unspecified. Produce both public zero words.
+            a.mov_imm(Register::Rax, 0).map_err(asm_error)?;
+            a.mov_reg(Register::Rdx, Register::Rax).map_err(asm_error)?;
+        }
+        selected::Emission::Width(_) => {
+            a.mov_reg(Register::Rdx, Register::Rax).map_err(asm_error)?;
+            a.mov_imm(Register::Rax, 0).map_err(asm_error)?;
+        }
+    }
     a.epilogue().map_err(asm_error)?;
     a.bind(invalid).map_err(asm_error)?;
     a.mov_imm(Register::Rax, 0).map_err(asm_error)?;
@@ -163,12 +171,7 @@ fn lower(proof: &VerifiedProgram, entry: &str) -> Result<Body, String> {
         })
         .collect::<Vec<_>>();
     check_call(&text, &ranges, *call, selected)?;
-    validate_selected_body(
-        proof,
-        entry,
-        &emission,
-        &text[ranges[1].start..ranges[1].end],
-    )?;
+    emission.validate(proof, entry, &text[ranges[1].start..ranges[1].end])?;
     Ok(Body {
         selected,
         formals,
@@ -219,17 +222,16 @@ impl Candidate {
             || fresh.text != self.body.text
             || fresh.ranges != self.body.ranges
             || fresh.call != self.body.call
-            || fresh.emission.bytes != self.body.emission.bytes
-            || fresh.emission.result != self.body.emission.result
-            || fresh.emission.check_sites != self.body.emission.check_sites
-            || fresh.emission.guards != self.body.emission.guards
-            || fresh.emission.block_offsets != self.body.emission.block_offsets
-            || fresh.emission.frame_bytes != self.body.emission.frame_bytes
-            || fresh.emission.trap_offset != self.body.emission.trap_offset
+            || !fresh.emission.same(&self.body.emission)
         {
             return Err("checked full scalar retained source/body differs".into());
         }
-        object::validate_scalar(&self.bytes, catalog(&self.body))
+        object::validate_scalar(&self.bytes, catalog(&self.body))?;
+        let (text, ranges) = extract_checked_scalar(&self.bytes)?;
+        wrapper::validate(proof, entry, text, &ranges)?;
+        self.body
+            .emission
+            .validate(proof, entry, &text[ranges[1].start..ranges[1].end])
     }
     pub(super) fn observe(
         &self,
@@ -252,13 +254,10 @@ fn observe_object(
     if ranges != body.ranges || words.len() != body.formals.len() {
         return Err("checked full scalar actual catalog/arity differs".into());
     }
+    wrapper::validate(proof, entry, text, &ranges)?;
     check_call(text, &ranges, body.call, body.selected)?;
-    validate_selected_body(
-        proof,
-        entry,
-        &body.emission,
-        &text[ranges[1].start..ranges[1].end],
-    )?;
+    body.emission
+        .validate(proof, entry, &text[ranges[1].start..ranges[1].end])?;
     let expected = execute_scalar_entry(proof.program(), entry, words, FUEL)?;
     let actual = model_linux_elf(&model_image(text, words, expected.status)?, FUEL)?;
     if actual.exit_arg != expected.value || actual.exit != expected.value as u8 {
@@ -302,7 +301,12 @@ pub(super) fn relocation_view(
             .iter()
             .map(|(_, word)| super::verified_link::word(*word))
             .collect(),
-        result: super::verified_link::word(c.body.emission.result),
+        result: match &c.body.emission {
+            selected::Emission::Width(e) => super::verified_link::word(e.result),
+            selected::Emission::EmptyUnit => {
+                return Err("checked Unit relocation view not admitted".into());
+            }
+        },
     };
     let definitions = c
         .body
@@ -470,7 +474,10 @@ mod tests {
             "#[verified] #[total] fn selected(x:i16)->i16 ensures{result>=-16384 && result<=16383}{return x/2;}",
         );
         let c = Candidate::build(&p, "selected").unwrap();
-        assert!(!c.body.emission.guards.is_empty());
+        let selected::Emission::Width(emission) = &c.body.emission else {
+            panic!("expected width body")
+        };
+        assert!(!emission.guards.is_empty());
         assert_eq!(
             c.observe(&p, "selected", &[(-32768i64) as u64]).unwrap(),
             ScalarObservation {
@@ -480,7 +487,7 @@ mod tests {
         );
         assert!(c.observe(&p, "selected", &[]).is_err());
         let mut wrong = c.bytes.clone();
-        let at = 64 + c.body.ranges[1].start + c.body.emission.guards[0].start;
+        let at = 64 + c.body.ranges[1].start + emission.guards[0].start;
         wrong[at] ^= 1;
         assert!(observe_object(&p, "selected", &wrong, &c.body, &[(-32768i64) as u64]).is_err());
     }
@@ -488,7 +495,10 @@ mod tests {
     fn selected_ingress_wrong_stack_word_and_source_rejected() {
         let p = proof(EIGHT);
         let c = Candidate::build(&p, "selected").unwrap();
-        let mut altered = c.body.emission.bytes.clone();
+        let selected::Emission::Width(emission) = &c.body.emission else {
+            panic!("expected width body")
+        };
+        let mut altered = emission.bytes.clone();
         let at = altered
             .windows(7)
             .position(|w| w == [0x48, 0x8b, 0x85, 24, 0, 0, 0])
@@ -506,5 +516,130 @@ mod tests {
         );
         assert!(c.check_binding(&other, "selected").is_err());
         assert!(c.check_binding(&p, "a_unused").is_err());
+    }
+
+    #[test]
+    fn checked_empty_unit_guards_all_formals_before_call_and_returns_full_zeros() {
+        let p = proof(
+            "#[verified] #[total] fn selected(a:u8,b:i16,c:u32,d:bool,e:i64,f:u64,g:i8,h:i32) {}",
+        );
+        let c = Candidate::build(&p, "selected").unwrap();
+        let good = [
+            200,
+            (-32000i64) as u64,
+            0xabcd,
+            1,
+            u64::MAX,
+            42,
+            (-9i64) as u64,
+            321,
+        ];
+        assert_eq!(
+            c.observe(&p, "selected", &good).unwrap(),
+            ScalarObservation {
+                status: 0,
+                value: 0
+            }
+        );
+        // Even ignored params are checked. Includes both stack words and a
+        // nonzero valid final stack word left in scratch RAX before CALL.
+        for (i, bad) in [
+            (0, 256),
+            (1, 0xffff),
+            (2, 1 << 32),
+            (3, 2),
+            (6, 255),
+            (7, 0xffff_ffff),
+        ] {
+            let mut raw = good;
+            raw[i] = bad;
+            assert_eq!(
+                c.observe(&p, "selected", &raw).unwrap(),
+                ScalarObservation {
+                    status: 1,
+                    value: 0
+                }
+            );
+        }
+        let (text, ranges) = extract_checked_scalar(c.bytes()).unwrap();
+        let mut changed = text.to_vec();
+        // Exchange the success tail with the old width tail of identical
+        // extent. It looks right when the callee's RAX happens to be zero.
+        let at = c.body.call.return_offset;
+        changed[at..at + 13].rotate_right(3);
+        assert!(wrapper::validate(&p, "selected", &changed, &ranges).is_err());
+        let at = ranges[1].start;
+        changed[at] ^= 1;
+        assert!(
+            c.body
+                .emission
+                .validate(&p, "selected", &changed[at..])
+                .is_err()
+        );
+        assert!(c.observe(&p, "selected", &good[..7]).is_err());
+        assert!(relocation_view(&p, "selected").is_err());
+    }
+
+    #[test]
+    fn checked_empty_unit_does_not_replace_nonempty_or_conditional_source() {
+        for src in [
+            "#[verified] #[total] fn selected(x:u8) { let n:u8=x; }",
+            "#[verified] #[total] fn other() {} #[verified] #[total] fn selected() {}",
+        ] {
+            let p = proof(src);
+            assert!(rable_mir::freestanding_scalar_entry(p.program(), "selected").is_ok());
+            assert!(Candidate::build(&p, "selected").is_err());
+        }
+        // Unlike the supported external ABI with an unsupported body above,
+        // a nonliteral requires fails the original external entry gate itself.
+        let p = proof("#[verified] #[total] fn selected(x:u8) requires{x<42} {}");
+        let original = rable_mir::freestanding_scalar_entry(p.program(), "selected").unwrap_err();
+        assert_eq!(Candidate::build(&p, "selected").unwrap_err(), original);
+    }
+
+    #[test]
+    fn actual_checked_wrapper_matches_source_at_each_arity() {
+        for n in 0..=8 {
+            let parameters = (0..n)
+                .map(|i| format!("p{i}:u16"))
+                .collect::<Vec<_>>()
+                .join(",");
+            let p = proof(&format!(
+                "#[verified] #[total] fn selected({parameters})->u64 ensures{{result==298}}{{return 298;}}"
+            ));
+            let c = Candidate::build(&p, "selected").unwrap();
+            let (text, ranges) = extract_checked_scalar(c.bytes()).unwrap();
+            wrapper::validate(&p, "selected", text, &ranges).unwrap();
+            assert_eq!(
+                c.observe(&p, "selected", &vec![0xabcd; n]).unwrap(),
+                ScalarObservation {
+                    status: 0,
+                    value: 298
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn actual_checked_wrapper_rejects_each_changed_instruction_byte() {
+        // The original contains signed, unsigned, Bool, unrestricted and stack
+        // formals. Test the independent reader itself, not the re-emitter's
+        // equality check. A one-bit change must not be hidden by choosing a
+        // sample input which never visits the mutated instruction.
+        let p = proof(EIGHT);
+        let c = Candidate::build(&p, "selected").unwrap();
+        let (text, ranges) = extract_checked_scalar(c.bytes()).unwrap();
+        let mut changed = text.to_vec();
+        for at in 0..ranges[0].end {
+            changed[at] ^= 1;
+            assert!(
+                wrapper::validate(&p, "selected", &changed, &ranges).is_err(),
+                "accepted changed wrapper byte {at}"
+            );
+            changed[at] ^= 1;
+        }
+        let other = proof(&EIGHT.replace("g:i8", "g:u8"));
+        assert!(wrapper::validate(&other, "selected", text, &ranges).is_err());
+        assert!(wrapper::validate(&p, "a_unused", text, &ranges).is_err());
     }
 }

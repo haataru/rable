@@ -130,7 +130,16 @@ fn original_object_entry_policy_does_not_equal_current_own_body_parity() {
         Ty::Unit
     );
     assert!(freestanding_object::Candidate::build(&unit, "selected").is_err());
-    assert!(scalar_wide_object::Candidate::build(&unit, "selected").is_err());
+    let checked = scalar_wide_object::Candidate::build(&unit, "selected").unwrap();
+    assert_eq!(
+        checked.observe(&unit, "selected", &[]).unwrap(),
+        ScalarObservation {
+            status: 0,
+            value: 0
+        }
+    );
+    let nonempty = proof("#[verified] #[total] fn selected(){let n:u64=1;}");
+    assert!(scalar_wide_object::Candidate::build(&nonempty, "selected").is_err());
     let width =
         proof("#[verified] #[total] fn selected()->i16 ensures{result==-32768}{return -32768;}");
     assert_eq!(

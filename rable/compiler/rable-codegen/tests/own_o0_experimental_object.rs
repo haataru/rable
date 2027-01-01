@@ -144,13 +144,32 @@ fn feature_selected_checked_sample_full_status_value_and_late_stack_rejection() 
             value: (-32768i64) as u64
         })
     );
-    let unsupported = proof("#[verified] #[total] fn chosen() {}");
+    let unit = proof("#[verified] #[total] fn chosen() {}");
     assert!(matches!(
-        compile_experimental_own_o0_object(&unsupported, ClosedScalar, "chosen", &[]),
+        compile_experimental_own_o0_object(&unit, ClosedScalar, "chosen", &[]),
         Err(OwnO0Error::RouteRejected(_))
     ));
+    let unit_object =
+        compile_experimental_own_o0_object(&unit, CheckedScalar, "chosen", &[]).unwrap();
+    assert_eq!(
+        unit_object.checked_observation(),
+        Some(&ScalarObservation {
+            status: 0,
+            value: 0
+        })
+    );
+    let unit = proof("#[verified] #[total] fn chosen(x:bool) {}");
+    let invalid = compile_experimental_own_o0_object(&unit, CheckedScalar, "chosen", &[2]).unwrap();
+    assert_eq!(
+        invalid.checked_observation(),
+        Some(&ScalarObservation {
+            status: 1,
+            value: 0
+        })
+    );
+    let nonempty = proof("#[verified] #[total] fn chosen(){let n:u64=1;}");
     assert!(matches!(
-        compile_experimental_own_o0_object(&unsupported, CheckedScalar, "chosen", &[]),
+        compile_experimental_own_o0_object(&nonempty, CheckedScalar, "chosen", &[]),
         Err(OwnO0Error::RouteRejected(_))
     ));
 }
