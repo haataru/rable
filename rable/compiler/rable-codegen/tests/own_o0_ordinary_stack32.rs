@@ -145,11 +145,15 @@ fn stack32_publication_rebinds_exact_original_token_route_and_bytes() {
 #[test]
 fn whole_original_graph_arity_bound_and_existing_register6_route_remain_strict() {
     let (source, _) = nested_source(33);
-    let p = proof(&source);
-    assert!(matches!(
-        compile_experimental_own_o0(&p, OwnO0Route::WideDirectStack32),
-        Err(OwnO0Error::RouteRejected(_))
-    ));
+    // The established MIR ABI rejects 33 original call words before
+    // issuing a proof token. Do not expect this unsupported source to
+    // reach the new backend or bypass the original admission policy.
+    let syntax = rable_syntax::parse(&source).unwrap();
+    let diagnostics = rable_mir::lower(&syntax).unwrap_err();
+    for callee in ["relay", "leaf"] {
+        let expected = format!("callee '{callee}' exceeds 32 flattened ABI words");
+        assert!(diagnostics.iter().any(|d| d.message.contains(&expected)));
+    }
     let (source, _) = nested_source(7);
     let disconnected =
         proof(&(source + " #[verified] #[total] fn unused()->u64 ensures{result==0}{return 0;}"));
