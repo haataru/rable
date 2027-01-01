@@ -6,7 +6,7 @@ use rable_logic::VerifiedProgram;
 use std::{
     fs::{self, OpenOptions},
     io::{Read, Seek, SeekFrom, Write},
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
     path::Path,
 };
 
@@ -37,15 +37,38 @@ impl std::error::Error for OwnO0PublishError {}
 /// This is a new non-default, Linux x86-64-only ordinary output boundary.
 /// It neither admits a new source profile nor executes the generated image.
 /// The caller cannot supply replacement ELF bytes, a linker, or a fallback.
+/// The newly modeled WideDirectStack32 route publishes data read-only (0400).
 pub fn publish_experimental_own_o0(
     artifact: &OwnO0Artifact<'_>,
     proof: &VerifiedProgram,
     route: OwnO0Route,
     output: &Path,
 ) -> Result<(), OwnO0PublishError> {
+    // This newly admitted route has only independent model evidence.
+    // Preserve the established executable contract for earlier routes.
+    if route == OwnO0Route::WideDirectStack32 {
+        return publish_experimental_own_o0_model_data(artifact, proof, route, output);
+    }
     publish_checked(artifact.bytes(), output, || {
         artifact.check_binding(proof, route)
     })
+}
+
+/// Model-data publication has the same sealed proof, exact byte readback
+/// and no-clobber contract, but never installs an executable permission.
+/// The caller cannot select a mode or supply replacement image bytes.
+pub(super) fn publish_experimental_own_o0_model_data(
+    artifact: &OwnO0Artifact<'_>,
+    proof: &VerifiedProgram,
+    route: OwnO0Route,
+    output: &Path,
+) -> Result<(), OwnO0PublishError> {
+    publish_checked_mode(
+        artifact.bytes(),
+        output,
+        OrdinaryStagingMode::ModelData,
+        || artifact.check_binding(proof, route),
+    )
 }
 
 /// Atomically install an explicitly selected immutable composed typed
@@ -512,6 +535,26 @@ fn publish_checked(
     output: &Path,
     check_binding: impl Fn() -> Result<(), OwnO0Error>,
 ) -> Result<(), OwnO0PublishError> {
+    publish_checked_mode(
+        bytes,
+        output,
+        OrdinaryStagingMode::ExistingExecutable,
+        check_binding,
+    )
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum OrdinaryStagingMode {
+    ExistingExecutable,
+    ModelData,
+}
+
+fn publish_checked_mode(
+    bytes: &[u8],
+    output: &Path,
+    staging: OrdinaryStagingMode,
+    check_binding: impl Fn() -> Result<(), OwnO0Error>,
+) -> Result<(), OwnO0PublishError> {
     use OwnO0PublishError::{BindingRejected, OutputRejected};
     check_binding().map_err(BindingRejected)?;
     let parent = output
@@ -530,13 +573,22 @@ fn publish_checked(
         .read(true)
         .write(true)
         .create_new(true)
-        .mode(0o755)
+        .mode(match staging {
+            OrdinaryStagingMode::ExistingExecutable => 0o755,
+            OrdinaryStagingMode::ModelData => 0o600,
+        })
         .open(&path)
         .map_err(|why| OutputRejected(format!("creating staged ELF: {why}")))?;
     file.write_all(bytes)
         .and_then(|_| file.flush())
         .and_then(|_| file.seek(SeekFrom::Start(0)))
         .map_err(|why| OutputRejected(format!("staging ELF: {why}")))?;
+    if staging == OrdinaryStagingMode::ModelData {
+        // Strip every execute, write, and group/other permission before
+        // readback and publication, independent of umask.
+        file.set_permissions(fs::Permissions::from_mode(0o400))
+            .map_err(|why| OutputRejected(format!("sealing staged model data: {why}")))?;
+    }
     let mut readback = vec![0; bytes.len()];
     let mut trailing = [0];
     file.read_exact(&mut readback)
@@ -555,6 +607,10 @@ fn publish_checked(
     let named = fs::symlink_metadata(&path)
         .map_err(|why| OutputRejected(format!("checking staged ELF path: {why}")))?;
     let mode = held.mode();
+    let mode_matches = match staging {
+        OrdinaryStagingMode::ExistingExecutable => mode & 0o500 == 0o500 && mode & 0o7022 == 0,
+        OrdinaryStagingMode::ModelData => mode & 0o7777 == 0o400,
+    };
     if !held.is_file()
         || !named.is_file()
         || held.dev() != named.dev()
@@ -564,14 +620,47 @@ fn publish_checked(
         || held.len() != bytes.len() as u64
         || named.len() != held.len()
         || named.mode() != mode
-        || mode & 0o500 != 0o500
-        || mode & 0o7022 != 0
+        || !mode_matches
     {
         return Err(OutputRejected(
-            "staged ELF extent, identity or executable mode differs".into(),
+            match staging {
+                OrdinaryStagingMode::ExistingExecutable => {
+                    "staged ELF extent, identity or executable mode differs"
+                }
+                OrdinaryStagingMode::ModelData => {
+                    "staged ELF extent, identity or read-only model-data mode differs"
+                }
+            }
+            .into(),
         ));
     }
     check_binding().map_err(BindingRejected)?;
+    if staging == OrdinaryStagingMode::ModelData {
+        // Keep the exact held inode and nonexecuting mode attached to the
+        // staged name immediately before publication.
+        let final_held = file
+            .metadata()
+            .map_err(|why| OutputRejected(why.to_string()))?;
+        let final_named =
+            fs::symlink_metadata(&path).map_err(|why| OutputRejected(why.to_string()))?;
+        if !final_held.is_file()
+            || !final_named.is_file()
+            || final_held.dev() != held.dev()
+            || final_held.ino() != held.ino()
+            || final_named.dev() != held.dev()
+            || final_named.ino() != held.ino()
+            || final_held.len() != held.len()
+            || final_named.len() != held.len()
+            || final_held.nlink() != 1
+            || final_named.nlink() != 1
+            || final_held.mode() & 0o7777 != 0o400
+            || final_named.mode() != final_held.mode()
+        {
+            return Err(OutputRejected(
+                "read-only staged model data changed before publication".into(),
+            ));
+        }
+    }
     // No fallible operation follows successful publication. Dropping the
     // private temporary directory only removes its own name for the inode.
     fs::hard_link(&path, output)

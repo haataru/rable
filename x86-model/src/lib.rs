@@ -69,9 +69,9 @@ mod o0_loop;
 
 #[doc(hidden)]
 pub use o0_calls::{
-    WideCallFunction, WideCallTail, model_closed_o0_wide_calls_elf,
-    model_selected_o0_stack8_calls_elf, model_selected_o0_stack32_calls_elf,
-    model_selected_o0_wide_calls_elf,
+    WideCallFunction, WideCallTail, model_closed_o0_stack32_calls_elf,
+    model_closed_o0_wide_calls_elf, model_selected_o0_stack8_calls_elf,
+    model_selected_o0_stack32_calls_elf, model_selected_o0_wide_calls_elf,
 };
 mod o0_width;
 #[doc(hidden)]

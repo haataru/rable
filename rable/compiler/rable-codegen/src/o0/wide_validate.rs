@@ -11,7 +11,8 @@ use rable_mir::{Expr, ExprKind, Function, Statement, Terminator, Ty};
 use rable_semantics::{
     O0CallSiteId, O0MachineCall, O0MachineFunction, O0MachineObservation, O0MachinePlan,
     O0WordKind, Outcome, WideCallFunction, WideCallTail, WidthGuardKind, WidthGuardPlan,
-    WidthGuardRegion, compare_model_return, execute, execute_closed_o0_wide_calls,
+    WidthGuardRegion, compare_model_return, execute, execute_closed_o0_stack32_calls,
+    execute_closed_o0_wide_calls, model_closed_o0_stack32_calls_elf,
     model_closed_o0_wide_calls_elf,
 };
 #[cfg(any(test, feature = "own-o0-experimental"))]
@@ -306,16 +307,46 @@ pub(super) fn validate_emission(
     bytes: &[u8],
     candidate: &WideDirectEmission,
 ) -> Result<O0MachineObservation, String> {
+    validate_closed_transport(proof, bytes, candidate, ScalarTransport::Register6)
+}
+
+pub(super) fn validate_closed_stack32_emission(
+    proof: &VerifiedProgram,
+    bytes: &[u8],
+    candidate: &WideDirectEmission,
+) -> Result<O0MachineObservation, String> {
+    validate_closed_transport(proof, bytes, candidate, ScalarTransport::Stack32)
+}
+
+fn validate_closed_transport(
+    proof: &VerifiedProgram,
+    bytes: &[u8],
+    candidate: &WideDirectEmission,
+    transport: ScalarTransport,
+) -> Result<O0MachineObservation, String> {
     if bytes.get(193..) != Some(candidate.bytes.as_slice()) {
         return Err("wide call retained bytes differ".into());
     }
-    let (plan, guards) = witness(proof, candidate, None, ScalarTransport::Register6)?;
-    let (value, events) = execute_closed_o0_wide_calls(proof.program(), FUEL)?;
+    // Closed mode witnesses every original function, not a selected closure.
+    let (plan, guards) = witness(proof, candidate, None, transport)?;
+    let (value, events) = match transport {
+        ScalarTransport::Register6 => execute_closed_o0_wide_calls(proof.program(), FUEL)?,
+        ScalarTransport::Stack32 => execute_closed_o0_stack32_calls(proof.program(), FUEL)?,
+        ScalarTransport::Stack8 => {
+            return Err("ordinary eight-word transport has no explicit route".into());
+        }
+    };
     let independent = execute(proof.program(), "main", &[], FUEL);
     if independent != Outcome::Returned(value) {
         return Err("wide source trace return differs".into());
     }
-    let actual = model_closed_o0_wide_calls_elf(bytes, FUEL, &plan, &guards)?;
+    let actual = match transport {
+        ScalarTransport::Register6 => model_closed_o0_wide_calls_elf(bytes, FUEL, &plan, &guards)?,
+        ScalarTransport::Stack32 => model_closed_o0_stack32_calls_elf(bytes, FUEL, &plan, &guards)?,
+        ScalarTransport::Stack8 => {
+            return Err("ordinary eight-word transport has no explicit route".into());
+        }
+    };
     compare_model_return(&independent, &actual.elf)?;
     if actual.elf.exit != actual.elf.exit_arg as u8
         || actual.events != events
@@ -731,6 +762,82 @@ mod tests {
         wrong.functions[0].frame_bytes -= 16;
         assert!(model_selected_o0_stack8_calls_elf(&b, FUEL, &wrong, &guards, &ids).is_err());
     }
+    #[test]
+    fn ordinary_stack32_actual_mutated_ingress_outgoing_and_sparse_ids_reject() {
+        let params = (0..32)
+            .map(|i| format!("a{i}:u64"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let args = (1..=32)
+            .map(|i| i.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        let p = proof(&format!(
+            "#[verified] #[total] fn leaf({params})->u64 ensures{{result==a31}}{{return a31;}}
+             #[verified] #[total] fn main()->u64 ensures{{result==32}}{{return leaf({args});}}"
+        ));
+        let e = super::super::wide_direct::emit_wide_direct_stack32(&p).unwrap();
+        let image_of = |text: Vec<u8>| image(&Text::new(text, 0).unwrap()).unwrap();
+        let b = image_of(e.bytes.clone());
+        assert_eq!(e.entry, 1);
+        let retained = super::super::advanced_artifact::WideCandidate::build_stack32(&p).unwrap();
+        assert_eq!(retained.bytes(), b);
+        assert!(retained.check_stack32_binding(&p).is_ok());
+        assert!(retained.check_binding(&p).is_err());
+        assert_eq!(
+            validate_closed_stack32_emission(&p, &b, &e)
+                .unwrap()
+                .elf
+                .exit_arg,
+            32
+        );
+        assert!(validate_emission(&p, &b, &e).is_err());
+        let (plan, guards) = witness(&p, &e, None, ScalarTransport::Stack32).unwrap();
+        assert_eq!(plan.root, 1);
+        assert_eq!(
+            model_closed_o0_stack32_calls_elf(&b, FUEL, &plan, &guards)
+                .unwrap()
+                .elf
+                .exit_arg,
+            32
+        );
+        assert!(model_closed_o0_wide_calls_elf(&b, FUEL, &plan, &guards).is_err());
+        // Direct independent machine decoder challenges: do not compare a
+        // mutated image to freshly lowered bytes (that would trivially fail).
+        let leaf = e.functions.iter().find(|f| f.function == 0).unwrap();
+        let ingress = leaf.start
+            + e.bytes[leaf.start..leaf.end]
+                .windows(7)
+                .position(|w| w == [0x48, 0x8b, 0x85, 216, 0, 0, 0])
+                .unwrap();
+        for bad in [0i32, 8, 208, 224, -8] {
+            let mut raw = e.bytes.clone();
+            raw[ingress + 3..ingress + 7].copy_from_slice(&bad.to_le_bytes());
+            assert!(
+                model_closed_o0_stack32_calls_elf(&image_of(raw), FUEL, &plan, &guards).is_err()
+            );
+        }
+        let root = &e.functions[0];
+        let displacement = -(root.frame_bytes as i32) + 25 * 8;
+        let mut pattern = vec![0x48, 0x89, 0x85];
+        pattern.extend(displacement.to_le_bytes());
+        let outgoing = root.start
+            + e.bytes[root.start..root.end]
+                .windows(7)
+                .position(|w| w == pattern)
+                .unwrap();
+        for bad in [displacement - 8, displacement + 8, -8] {
+            let mut raw = e.bytes.clone();
+            raw[outgoing + 3..outgoing + 7].copy_from_slice(&bad.to_le_bytes());
+            assert!(
+                model_closed_o0_stack32_calls_elf(&image_of(raw), FUEL, &plan, &guards).is_err()
+            );
+        }
+        let mut sparse = plan.clone();
+        sparse.functions[1].function = 3;
+        assert!(model_closed_o0_stack32_calls_elf(&b, FUEL, &sparse, &guards).is_err());
+    }
+
     #[test]
     fn stack32_actual_last_ingress_outgoing_bounds_and_old_observers_reject() {
         let params = (0..32)

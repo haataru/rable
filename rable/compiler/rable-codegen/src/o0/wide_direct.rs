@@ -467,19 +467,42 @@ pub(super) struct WideDirectEmission {
 /// arguments or results: canonical full words cross the ABI unchanged.
 /// Independent source/decoded ABI trace validation is still required.
 pub(super) fn emit_wide_direct(proof: &VerifiedProgram) -> Result<WideDirectEmission, String> {
+    emit_ordinary_wide(proof, ScalarTransport::Register6)
+}
+
+/// Explicit ordinary main with up to 32 ordered scalar words per call.
+/// Retain the whole original graph; never relabel main as an object entry.
+pub(super) fn emit_wide_direct_stack32(
+    proof: &VerifiedProgram,
+) -> Result<WideDirectEmission, String> {
+    emit_ordinary_wide(proof, ScalarTransport::Stack32)
+}
+
+fn emit_ordinary_wide(
+    proof: &VerifiedProgram,
+    transport: ScalarTransport,
+) -> Result<WideDirectEmission, String> {
     let count = proof.program().functions.len();
     if !(2..=16).contains(&count) {
         return Err(err("expected bounded multi-function original"));
     }
     let bodies = (0..count)
-        .map(|id| Ok((id, plan_body(proof, id, ScalarTransport::Register6)?)))
+        .map(|id| Ok((id, plan_body(proof, id, transport)?)))
         .collect::<Result<BTreeMap<_, _>, String>>()?;
     let scratch = bodies
         .values()
         .map(|body| body.scratch_words)
         .collect::<Vec<_>>();
-    let abi = WideCallCatalog::from_proof(proof, &scratch)?;
-    let raw = emit_raw(proof, &bodies, &abi, ScalarTransport::Register6)?;
+    let abi = match transport {
+        ScalarTransport::Register6 => WideCallCatalog::from_proof(proof, &scratch)?,
+        ScalarTransport::Stack32 => {
+            WideCallCatalog::from_proof_transport(proof, &scratch, transport)?
+        }
+        ScalarTransport::Stack8 => {
+            return Err(err("ordinary eight-word transport has no explicit route"));
+        }
+    };
+    let raw = emit_raw(proof, &bodies, &abi, transport)?;
     finish_link(raw, abi.entry())
 }
 

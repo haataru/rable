@@ -476,8 +476,11 @@ fn catalog<'a>(
     transport: StackTransport,
 ) -> Result<Catalog<'a>, String> {
     header(bytes)?;
-    if transport.limit() > 6 && (!wide || selected_ids.is_none()) {
-        return err("stack transport only selected wide observer");
+    // Ordinary stack32 is explicitly exposed through its own closed-wide
+    // observer. The selected-only stack8 gate and old narrow/6-word observers
+    // remain unchanged; ordinary observers still require dense original IDs.
+    if transport.limit() > 6 && (!wide || (selected_ids.is_none() && transport.limit() != 32)) {
+        return err("stack transport outside explicit wide observer");
     }
     let limit = transport.limit();
     let total = bytes.len() - HEADER - START;
@@ -1071,6 +1074,17 @@ pub fn model_closed_o0_wide_calls_elf(
         None,
         StackTransport::Register6,
     )
+}
+/// Explicit ordinary closed-wide observer for up to 32 ordered words.
+/// Unlike the selected-object observer, no sparse source ID set is accepted.
+#[doc(hidden)]
+pub fn model_closed_o0_stack32_calls_elf(
+    bytes: &[u8],
+    fuel: u64,
+    plan: &O0MachinePlan,
+    wide: &[WideCallFunction],
+) -> Result<O0MachineObservation, String> {
+    model_call_graph(bytes, fuel, plan, Some(wide), None, StackTransport::Stack32)
 }
 /// Separate model for the exact selected original wide source closure.
 /// This remains observation of supplied bytes, not source proof authority.
