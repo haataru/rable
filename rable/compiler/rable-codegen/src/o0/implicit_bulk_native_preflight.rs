@@ -13,7 +13,7 @@ use rable_semantics::{
     BulkStdin, BulkStreamPolicy, ElfBulkStreamObservation,
     bulk_stream_reference::{self as source, BulkResponse, Completion, Exit, Fault, Incomplete},
     byte_vec::{ReleaseOutcome, ReserveOutcome},
-    stream_machine::{self, BulkTrace, Snapshot},
+    stream_machine::{self, BulkPendingStop, BulkTrace, Snapshot},
 };
 use std::{
     collections::BTreeSet,
@@ -38,6 +38,17 @@ pub struct OwnBulkStreamRegularCase {
     pub expected_linux_status: u8,
     pub expected_consumed_offset: u64,
     pub modeled_completed_reads: usize,
+}
+
+/// Actual finite-model malformed response after one or more successful
+/// transfers. The initialized prefix remains live at the pending read;
+/// these are never counted as completed native or regular-file cases.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct OwnBulkStreamPartialFault {
+    pub initialized_prefix: u64,
+    pub completed_calls: usize,
+    pub pending_requested: u64,
+    pub malformed_count: u64,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -209,6 +220,8 @@ pub struct OwnBulkStreamNativePreflight<'p> {
     image: Retained,
     inputs: Vec<Input>,
     rows: Vec<Evidence>,
+    partial_faults: Vec<Evidence>,
+    partial_fault_summaries: Vec<OwnBulkStreamPartialFault>,
     regular_evidence: Vec<Evidence>,
     summaries: Vec<OwnBulkStreamRegularCase>,
 }
@@ -271,6 +284,92 @@ fn evaluate(
     })
 }
 
+/// Independent arithmetic for the existing fixed partition catalog size,
+/// not computed from the observed rows. Each nonempty partition adds two
+/// successful terminal rows and one missing-response row; the catalog
+/// deliberately retains two malformed-first control rows.
+fn expected_catalog_counts(n: u64) -> (usize, usize, usize) {
+    if n == 0 {
+        return (2, 0, 0);
+    }
+    let chunks = [0, 1, 17, 272, 1296, 3344]
+        .into_iter()
+        .filter(|end| n > *end)
+        .count();
+    (2 + 2 * chunks + usize::from(chunks > 1), chunks, 2)
+}
+
+/// Separate coverage extension; keep the original fixed catalog and its
+/// counts unchanged. A zero-byte or oversized data response after progress
+/// must neither advance the original live owner nor invent a completion.
+fn collect_partial_faults(
+    proof: &VerifiedBulkStreamLoop,
+    c: &Candidate<'_>,
+    image: &Retained,
+) -> R<(Vec<Evidence>, Vec<OwnBulkStreamPartialFault>)> {
+    let n = proof.plan().limit;
+    if n < 2 {
+        return Ok((vec![], vec![]));
+    }
+    let positions = BTreeSet::from([1, n / 2, n - 1]);
+    let expected_rows = 2 * positions.len();
+    let mut evidence = vec![];
+    let mut summaries = vec![];
+    for used in positions {
+        let expected = prefix(used);
+        // Where possible, retain multiple actually committed calls before
+        // the malformed boundary, not just one large successful transfer.
+        let mut committed = vec![Reply::Data(expected[..1].to_vec())];
+        if used > 1 {
+            committed.push(Reply::Data(expected[1..].to_vec()));
+        }
+        let requested = n - used;
+        for malformed in [0, requested + 1] {
+            let count = committed.len();
+            let mut replies = committed.clone();
+            replies.push(Reply::Data(vec![42; malformed as usize]));
+            let row = evaluate(proof, c, image, ReserveOutcome::Available, &replies)?;
+            if row.source.completion
+                != Completion::Fault(Fault::MalformedData {
+                    requested,
+                    actual: malformed,
+                })
+                || row.actual.is_ok()
+                || !row.source.owner_live
+                || row.source.total != used
+                || row
+                    .source
+                    .prefix
+                    .as_ref()
+                    .is_none_or(|p| p.capacity != n || p.bytes != expected)
+                || row.trace.total != used
+                || row.trace.reads.len() != count
+                || row.trace.pending
+                    != Some(BulkPendingStop::Malformed {
+                        index: count as u64,
+                        requested,
+                        actual: malformed,
+                    })
+            {
+                return Err(err(
+                    "bulk preflight actual partial malformed boundary differs",
+                ));
+            }
+            summaries.push(OwnBulkStreamPartialFault {
+                initialized_prefix: used,
+                completed_calls: count,
+                pending_requested: requested,
+                malformed_count: malformed,
+            });
+            evidence.push(row);
+        }
+    }
+    if evidence.len() != expected_rows || summaries.len() != expected_rows {
+        return Err(err("bulk preflight partial fault inventory differs"));
+    }
+    Ok((evidence, summaries))
+}
+
 fn collect(
     proof: &VerifiedBulkStreamLoop,
     c: &Candidate<'_>,
@@ -300,10 +399,7 @@ fn collect(
         rows.push(actual);
     }
     let n = proof.plan().limit;
-    if rows.len() != counts.0 + counts.1 + counts.2
-        || (n > 0 && (counts.0 == 0 || counts.1 == 0 || counts.2 != 2))
-        || (n == 0 && counts != (2, 0, 0))
-    {
+    if rows.len() != counts.0 + counts.1 + counts.2 || counts != expected_catalog_counts(n) {
         return Err(err("bulk preflight exact model category inventory differs"));
     }
     let cases = regular_cases(n);
@@ -385,6 +481,7 @@ pub fn prepare_experimental_own_bulk_stream_native_preflight(
         .collect::<R<Vec<_>>>()?;
     inventory(&image, &inputs)?;
     let (rows, regular_evidence, summaries) = collect(proof, &c, &image, &inputs)?;
+    let (partial_faults, partial_fault_summaries) = collect_partial_faults(proof, &c, &image)?;
     let this = OwnBulkStreamNativePreflight {
         proof,
         runtime,
@@ -392,6 +489,8 @@ pub fn prepare_experimental_own_bulk_stream_native_preflight(
         image,
         inputs,
         rows,
+        partial_faults,
+        partial_fault_summaries,
         regular_evidence,
         summaries,
     };
@@ -413,6 +512,13 @@ impl OwnBulkStreamNativePreflight<'_> {
             })
     }
 
+    /// Additional distinct malformed-after-progress rows only. These are
+    /// separate from the existing fixed reference catalog and any future
+    /// actual native tests.
+    pub fn modeled_partial_faults(&self) -> &[OwnBulkStreamPartialFault] {
+        &self.partial_fault_summaries
+    }
+
     pub fn regular_file_expectations(&self) -> &[OwnBulkStreamRegularCase] {
         &self.summaries
     }
@@ -431,7 +537,13 @@ impl OwnBulkStreamNativePreflight<'_> {
             return Err(err("bulk preflight fixed runtime drift"));
         }
         let (rows, regular, summaries) = collect(proof, &c, &self.image, &self.inputs)?;
-        if rows != self.rows || regular != self.regular_evidence || summaries != self.summaries {
+        let (partial_faults, partial_summaries) = collect_partial_faults(proof, &c, &self.image)?;
+        if rows != self.rows
+            || regular != self.regular_evidence
+            || summaries != self.summaries
+            || partial_faults != self.partial_faults
+            || partial_summaries != self.partial_fault_summaries
+        {
             return Err(err("bulk preflight same-image ordered replay differs"));
         }
         inventory(&self.image, &self.inputs)
@@ -441,6 +553,24 @@ impl OwnBulkStreamNativePreflight<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn exact_original_partition_count_is_independent_of_observed_rows() {
+        for (n, expected) in [
+            (0, (2, 0, 0)),
+            (1, (4, 1, 2)),
+            (2, (7, 2, 2)),
+            (17, (7, 2, 2)),
+            (18, (9, 3, 2)),
+            (272, (9, 3, 2)),
+            (273, (11, 4, 2)),
+            (1297, (13, 5, 2)),
+            (3345, (15, 6, 2)),
+            (4096, (15, 6, 2)),
+        ] {
+            assert_eq!(expected_catalog_counts(n), expected);
+        }
+    }
+
     #[test]
     fn preflight_refuses_input_offset_alias_and_equal_bytes_replacement() {
         let input = Input::prepare(&[0, 255, 73]).unwrap();

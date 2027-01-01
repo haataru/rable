@@ -400,6 +400,6 @@ pub use owner_cutpoints::{OwnBulkStreamLinkedModel, model_experimental_own_bulk_
 mod native_preflight;
 #[cfg(feature = "own-o0-bulk-stream-native-preflight")]
 pub use native_preflight::{
-    OwnBulkStreamNativePreflight, OwnBulkStreamRegularCase,
+    OwnBulkStreamNativePreflight, OwnBulkStreamPartialFault, OwnBulkStreamRegularCase,
     prepare_experimental_own_bulk_stream_native_preflight,
 };

@@ -38,7 +38,7 @@ pub use o0::implicit_bulk_stream_link::{
     target_arch = "x86_64"
 ))]
 pub use o0::implicit_bulk_stream_link::{
-    OwnBulkStreamNativePreflight, OwnBulkStreamRegularCase,
+    OwnBulkStreamNativePreflight, OwnBulkStreamPartialFault, OwnBulkStreamRegularCase,
     prepare_experimental_own_bulk_stream_native_preflight,
 };
 #[cfg(all(

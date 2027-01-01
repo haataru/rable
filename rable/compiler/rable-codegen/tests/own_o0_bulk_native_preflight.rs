@@ -49,6 +49,7 @@ fn exact_zero_and_single_byte_preflight_stops_without_inventing_reads() {
     let zero = proof(0);
     let preflight = prepare(&zero).unwrap();
     assert_eq!(preflight.modeled_row_counts(), (2, 0, 0));
+    assert!(preflight.modeled_partial_faults().is_empty());
     let cases = preflight.regular_file_expectations();
     assert_eq!(cases.len(), 1);
     assert_eq!(cases[0].expected_exit, Exit::BoundReached);
@@ -65,6 +66,7 @@ fn exact_zero_and_single_byte_preflight_stops_without_inventing_reads() {
     let one = proof(1);
     let preflight = prepare(&one).unwrap();
     assert_eq!(preflight.modeled_row_counts(), (4, 1, 2));
+    assert!(preflight.modeled_partial_faults().is_empty());
     let cases = preflight.regular_file_expectations();
     assert_eq!(cases.len(), 2);
     assert_eq!(
@@ -81,4 +83,39 @@ fn exact_zero_and_single_byte_preflight_stops_without_inventing_reads() {
         ),
         (0, 0)
     );
+}
+
+#[test]
+fn same_held_bulk_preflight_preserves_multiple_initialized_prefix_fault_boundaries() {
+    let source = proof(17);
+    let preflight = prepare(&source).unwrap();
+    // Existing catalog remains unchanged. The additional six actual
+    // malformed-after-progress rows are an explicit separate claim.
+    assert_eq!(preflight.modeled_row_counts(), (7, 2, 2));
+    assert_eq!(
+        preflight
+            .modeled_partial_faults()
+            .iter()
+            .map(|r| (
+                r.initialized_prefix,
+                r.completed_calls,
+                r.pending_requested,
+                r.malformed_count
+            ))
+            .collect::<Vec<_>>(),
+        [
+            (1, 1, 16, 0),
+            (1, 1, 16, 17),
+            (8, 2, 9, 0),
+            (8, 2, 9, 10),
+            (16, 2, 1, 0),
+            (16, 2, 1, 2),
+        ]
+    );
+    preflight.replay_preflight(&source).unwrap();
+
+    // Coincident prefix positions deduplicate, not inflate the count.
+    let tiny = proof(2);
+    let preflight = prepare(&tiny).unwrap();
+    assert_eq!(preflight.modeled_partial_faults().len(), 2);
 }
