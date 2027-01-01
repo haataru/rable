@@ -584,13 +584,17 @@ mod tests {
     fn checked_empty_unit_does_not_replace_nonempty_or_conditional_source() {
         for src in [
             "#[verified] #[total] fn selected(x:u8) { let n:u8=x; }",
-            "#[verified] #[total] fn selected(x:u8) requires{x<42} {}",
             "#[verified] #[total] fn other() {} #[verified] #[total] fn selected() {}",
         ] {
             let p = proof(src);
             assert!(rable_mir::freestanding_scalar_entry(p.program(), "selected").is_ok());
             assert!(Candidate::build(&p, "selected").is_err());
         }
+        // Unlike the supported external ABI with an unsupported body above,
+        // a nonliteral requires fails the original external entry gate itself.
+        let p = proof("#[verified] #[total] fn selected(x:u8) requires{x<42} {}");
+        let original = rable_mir::freestanding_scalar_entry(p.program(), "selected").unwrap_err();
+        assert_eq!(Candidate::build(&p, "selected").unwrap_err(), original);
     }
 
     #[test]
