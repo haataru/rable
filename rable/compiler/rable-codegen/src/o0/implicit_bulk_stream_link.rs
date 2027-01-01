@@ -1,6 +1,6 @@
 //! Retained original bounded bulk stream image and independent finite
 //! observations over the actual linked bytes. No generated process.
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-bulk-stream-native-preflight"))]
 use super::implicit_bulk_stream_loop::{Reply, Row, reference_rows};
 use super::implicit_bulk_stream_reloc::Candidate;
 use rable_semantics::{
@@ -397,3 +397,14 @@ mod owner_cutpoints;
 pub use owner_cutpoints::OwnBulkStreamOutputDirectory;
 #[cfg(feature = "own-o0-bulk-stream-linked")]
 pub use owner_cutpoints::{OwnBulkStreamLinkedModel, model_experimental_own_bulk_stream_linked};
+#[cfg(feature = "own-o0-bulk-stream-native-preflight")]
+#[path = "implicit_bulk_native_preflight.rs"]
+mod native_preflight;
+#[cfg(feature = "own-o0-bulk-stream-native-preflight")]
+pub use native_preflight::{
+    OwnBulkStreamNativePreflight, OwnBulkStreamPartialFault, OwnBulkStreamRegularCase,
+    prepare_experimental_own_bulk_stream_native_preflight,
+};
+
+#[cfg(feature = "own-o0-bulk-stream-validate-preflight")]
+pub use native_preflight::{OwnBulkStreamValidateObservation, OwnBulkStreamValidatePhase};

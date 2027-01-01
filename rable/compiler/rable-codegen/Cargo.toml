@@ -41,6 +41,8 @@ own-o0-scalar-stream-model = ["own-o0-effects-experimental"]
 own-o0-bulk-stream-object = ["own-o0-scalar-stream-model"]
 own-o0-bulk-stream-linked = ["own-o0-bulk-stream-object"]
 own-o0-bulk-stream-nonexec = ["own-o0-bulk-stream-linked"]
+own-o0-bulk-stream-native-preflight = ["own-o0-bulk-stream-linked"]
+own-o0-bulk-stream-validate-preflight = ["own-o0-bulk-stream-native-preflight"]
 own-o0-file-buffer-model = ["own-o0-effects-experimental"]
 own-o0-typed-vector-model = ["own-o0-effects-experimental"]
 own-o0-resource-model = ["own-o0-typed-vector-model"]
@@ -263,3 +265,11 @@ required-features = ["own-o0-bulk-stream-linked"]
 [[test]]
 name = "own_o0_bulk_stream_nonexec"
 required-features = ["own-o0-bulk-stream-nonexec"]
+
+[[test]]
+name = "own_o0_bulk_native_preflight"
+required-features = ["own-o0-bulk-stream-native-preflight"]
+
+[[test]]
+name = "own_o0_bulk_validate_preflight"
+required-features = ["own-o0-bulk-stream-validate-preflight"]
