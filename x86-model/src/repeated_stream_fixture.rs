@@ -894,7 +894,7 @@ impl RepeatedWatch {
     }
 }
 
-/// Separate same-CPU conditional Copy adjunct for the eight-state Stream13
+/// Separate same-CPU conditional Copy adjunct for the bounded 1..8-state Stream13
 /// route. The existing outer watch retains all argument, report, completion,
 /// committed-state, and syscall policy. This adapter cannot expand that
 /// policy or grant arbitrary callback address/stack access.
@@ -912,7 +912,12 @@ impl<'p> OwnStreamWatch<'p> {
     ) -> Result<Self, String> {
         use super::{FoldCopyNamespace, FoldCopyRoot, own_fold_copy::RootBinding};
         let outer = RepeatedWatch::new(ranges, descriptor)?;
-        if outer.descriptor.n() != 8
+        let n = outer.descriptor.n();
+        let step_words = n + 5;
+        // The independently validated caller descriptor fixes the exact
+        // width; the same linked root definition must expose its distinct
+        // hidden result width and complete argument wire inventory.
+        if !(1..=8).contains(&n)
             || plan
                 .frames
                 .iter()
@@ -931,7 +936,7 @@ impl<'p> OwnStreamWatch<'p> {
                 (f.start, f.end) == range && f.wire_words == wire && f.hidden_words == Some(hidden)
             }) && list.next().is_none()
         };
-        if !root_frame(0, ranges[0], 1, 8) || !root_frame(1, ranges[1], 13, 13) {
+        if !root_frame(0, ranges[0], 1, n) || !root_frame(1, ranges[1], step_words, step_words) {
             return err("own repeated exact original root extent/ABI differs");
         }
         let bindings = [

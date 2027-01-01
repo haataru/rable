@@ -124,7 +124,12 @@ fn append(
 }
 fn bind_scope(original: &Plan<'_>, c: &StreamEmission<'_>) -> R<()> {
     let retained = &c.plan.original;
-    if !std::ptr::eq(original.proof, retained.caller.proof)
+    let n = original.callback.caller.abi.state_words();
+    let step_words = n + 5;
+    if !(1..=8).contains(&n)
+        || original.observer.state_types.len() != n
+        || original.callback.caller.state.len() != n
+        || !std::ptr::eq(original.proof, retained.caller.proof)
         || !std::ptr::eq(
             original.callback.caller.abi.program(),
             retained.caller.abi.program(),
@@ -146,9 +151,13 @@ fn bind_scope(original: &Plan<'_>, c: &StreamEmission<'_>) -> R<()> {
         || original.callback.caller.frame.slot_offset != retained.caller.frame.slot_offset
         || original.callback.frames.keys().ne(retained.frames.keys())
         || original.callback.calls.len() != retained.calls.len()
-        || retained.caller.abi.state_words() != 8
-        || c.plan.abi.roots[1].wire_words != 13
-        || c.plan.abi.roots[1].result_words.len() != 13
+        || retained.caller.abi.state_words() != n
+        || retained.caller.abi.step_argument_words() != step_words
+        || retained.caller.abi.step_result_words() != step_words
+        || c.plan.abi.roots[0].wire_words != 1
+        || c.plan.abi.roots[0].result_words.len() != n
+        || c.plan.abi.roots[1].wire_words != step_words
+        || c.plan.abi.roots[1].result_words.len() != step_words
         || c.plan.abi.chain_bytes > 32768
     {
         return Err(err(
