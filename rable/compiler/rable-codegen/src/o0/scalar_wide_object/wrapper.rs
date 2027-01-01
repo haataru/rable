@@ -146,9 +146,17 @@ pub(super) fn validate(
     }
     const MOV_RDX_RAX: [u8; 3] = [0x48, 0x89, 0xc2];
     const RET: [u8; 5] = [0x48, 0x89, 0xec, 0x5d, 0xc3];
-    c.expect(MOV_RDX_RAX)?; // (status, value) = (0, callee RAX)
-    c.expect([0x48, 0xb8])?;
-    c.expect(0_u64.to_le_bytes())?;
+    if source.ret == Ty::Unit {
+        // The empty Unit leaf leaves RAX unspecified. Both public words must be zero,
+        // regardless of the callee's arbitrary previous RAX contents.
+        c.expect([0x48, 0xb8])?;
+        c.expect(0_u64.to_le_bytes())?;
+        c.expect(MOV_RDX_RAX)?;
+    } else {
+        c.expect(MOV_RDX_RAX)?; // (status, value) = (0, callee RAX)
+        c.expect([0x48, 0xb8])?;
+        c.expect(0_u64.to_le_bytes())?;
+    }
     c.expect(RET)?;
     if rejects.iter().any(|&target| target != c.at) {
         return Err("scalar wrapper rejection does not bypass the call".into());
