@@ -59,6 +59,8 @@ pub(super) mod experimental_heap;
 pub(super) mod experimental_object;
 #[cfg(feature = "own-o0-experimental")]
 pub(super) mod experimental_publish;
+#[cfg(feature = "own-o0-experimental")]
+pub(super) mod experimental_replay;
 #[cfg(feature = "own-o0-effects-experimental")]
 pub(super) mod experimental_scoped;
 #[cfg(any(test, feature = "own-o0-file-fold-model"))]
