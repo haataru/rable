@@ -302,6 +302,20 @@ fn original_byte_sealed_replay_rejects_detached_proof_report_equal_result_image_
             .contains("replay report/runtime facts")
     );
     a.report.actual.runtime_calls -= 1;
+    // Transfer one counted instruction between distinct deterministic
+    // policies. Preserve the aggregate, all returns, IO, source facts,
+    // support, image and policy identities. Fresh same-image replay must
+    // still reject the forged per-policy terminal evidence.
+    a.report.actual.deterministic[0].terminal.elf.instructions += 1;
+    a.report.actual.deterministic[1].terminal.elf.instructions -= 1;
+    assert!(
+        a.replay(&proof)
+            .unwrap_err()
+            .contains("replay report/runtime facts")
+    );
+    a.report.actual.deterministic[0].terminal.elf.instructions -= 1;
+    a.report.actual.deterministic[1].terminal.elf.instructions += 1;
+    assert_eq!(a.replay(&proof).unwrap(), expected);
     a.report.rows.swap(0, 1);
     assert!(a.replay(&proof).is_err());
     a.report.rows.swap(0, 1);

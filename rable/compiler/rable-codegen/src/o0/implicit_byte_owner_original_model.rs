@@ -18,7 +18,9 @@ use crate::o0::{
     implicit_byte_owner_threshold::{Policy, Row},
 };
 use rable_logic::{ProofNormalObservation, ProofReadOutcome, ProofValue, ProofWriteObservation};
-use rable_semantics::{StdioPolicy, model_linux_byte_buffer_elf, model_linux_stdio_elf};
+use rable_semantics::{
+    ElfStdioObservation, StdioPolicy, model_linux_byte_buffer_elf, model_linux_stdio_elf,
+};
 const LEGACY_LIMIT: u64 = 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -119,6 +121,21 @@ fn matches_policy(h: &History, p: Policy) -> bool {
         _ => true,
     })
 }
+/// Keep the policy identity tied to one *complete* original history, not
+/// merely a return value shared by multiple allocation/IO histories.
+fn policy_history_index(catalog: &[History], policy: Policy) -> R<usize> {
+    let mut matching = catalog
+        .iter()
+        .enumerate()
+        .filter(|(_, h)| matches_policy(h, policy));
+    let (index, _) = matching
+        .next()
+        .ok_or_else(|| err("original deterministic policy lacks complete source history"))?;
+    if matching.next().is_some() {
+        return Err(err("original deterministic source policy is not unique"));
+    }
+    Ok(index)
+}
 fn original_policy_rows(
     proof: &VerifiedByteBuffer,
     catalog: &[History],
@@ -127,13 +144,7 @@ fn original_policy_rows(
     let mut rows = vec![];
     let mut seen = std::collections::BTreeSet::new();
     for policy in selected.policies() {
-        let mut matching = catalog.iter().filter(|h| matches_policy(h, policy));
-        let h = matching
-            .next()
-            .ok_or_else(|| err("original deterministic policy lacks complete source history"))?;
-        if matching.next().is_some() {
-            return Err(err("original deterministic source policy is not unique"));
-        }
+        let h = &catalog[policy_history_index(catalog, policy)?];
         let Completion::Returned(obs) = &h.completion else {
             unreachable!()
         };
@@ -250,6 +261,38 @@ impl<'p> Prepared<'p> {
         Ok(())
     }
 }
+/// Exact terminal evidence from both observations of one retained ELF.
+/// Both observers use the same decoder; this equality is a consistency
+/// check, not an independent hardware execution or instruction-count proof.
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct DeterministicEvidence {
+    policy: Policy,
+    source_index: usize,
+    terminal: ElfStdioObservation,
+}
+fn corroborate_policy(
+    rows: &[History],
+    complete: &[Option<ElfStdioObservation>],
+    row: &Row,
+    terminal: ElfStdioObservation,
+) -> R<DeterministicEvidence> {
+    let source_index = policy_history_index(rows, row.policy)?;
+    let source_terminal = complete
+        .get(source_index)
+        .and_then(Option::as_ref)
+        .ok_or_else(|| err("deterministic policy lacks decoded complete original history"))?;
+    if source_terminal != &terminal {
+        return Err(err(
+            "deterministic policy exact original machine history terminal differs",
+        ));
+    }
+    Ok(DeterministicEvidence {
+        policy: row.policy,
+        source_index,
+        terminal,
+    })
+}
+
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 struct ActualSummary {
     complete: usize,
@@ -263,6 +306,7 @@ struct ActualSummary {
     utf8_false: usize,
     completed_instructions: u64,
     policies: usize,
+    deterministic: Vec<DeterministicEvidence>,
 }
 #[derive(Debug)]
 struct Report<'p> {
@@ -284,10 +328,30 @@ impl Report<'_> {
             || self.actual.complete != fresh.full
             || self.actual.missing != fresh.missing
             || self.actual.policies != fresh.rows.len()
+            || self.actual.deterministic.len() != fresh.rows.len()
         {
             return Err(err(
                 "original report source/evaluated row inventory differs",
             ));
+        }
+        for (row, evidence) in fresh.rows.iter().zip(&self.actual.deterministic) {
+            if evidence.policy != row.policy
+                || evidence.source_index != policy_history_index(&fresh.histories, row.policy)?
+                || !(1..=FUEL).contains(&evidence.terminal.elf.instructions)
+            {
+                return Err(err(
+                    "original deterministic policy evidence identity differs",
+                ));
+            }
+            match row.policy {
+                Policy::AllocatorThreshold(_) => {
+                    if evidence.terminal.stdin.is_some() || evidence.terminal.stdout.is_some() {
+                        return Err(err("original deterministic allocator evidence has stdio"));
+                    }
+                    row.compare_allocator(&evidence.terminal.elf)?;
+                }
+                Policy::Stdio(_) => row.compare_stdio(&evidence.terminal)?,
+            }
         }
         Ok(())
     }
@@ -357,6 +421,7 @@ fn observe_image(
         .filter_map(|(i, t)| (*t == LocalType::Owner).then_some(i))
         .collect::<Vec<_>>();
     let mut summary = ActualSummary::default();
+    let mut completed = Vec::with_capacity(prepared.histories.len());
     for h in &prepared.histories {
         check_image()?;
         let replies = m::Replies {
@@ -386,7 +451,7 @@ fn observe_image(
         #[cfg(test)]
         negatives.observe(proof, c.emission(), h, &actual, &decoded, &owner_locals);
         match actual.completion {
-            m::Completion::Returned { elf, .. } => {
+            m::Completion::Returned { elf, read, write } => {
                 if elf.exit != elf.exit_arg as u8
                     || elf.instructions == 0
                     || elf.instructions > FUEL
@@ -398,8 +463,16 @@ fn observe_image(
                     .completed_instructions
                     .checked_add(elf.instructions)
                     .ok_or_else(|| err("actual instruction count overflow"))?;
+                completed.push(Some(ElfStdioObservation {
+                    elf,
+                    stdin: read,
+                    stdout: write,
+                }));
             }
-            m::Completion::Missing(_) => summary.missing += 1,
+            m::Completion::Missing(_) => {
+                completed.push(None);
+                summary.missing += 1;
+            }
         }
         for e in actual.events {
             summary.runtime_calls += e.calls.len();
@@ -424,20 +497,38 @@ fn observe_image(
     }
     for row in &prepared.rows {
         check_image()?;
-        match row.policy {
+        let terminal = match row.policy {
             Policy::AllocatorThreshold(n) => {
-                row.compare_allocator(&model_linux_byte_buffer_elf(bytes, FUEL, n)?)?
+                let elf = model_linux_byte_buffer_elf(bytes, FUEL, n)?;
+                row.compare_allocator(&elf)?;
+                ElfStdioObservation {
+                    elf,
+                    stdin: None,
+                    stdout: None,
+                }
             }
             Policy::Stdio(policy) => {
-                row.compare_stdio(&model_linux_stdio_elf(bytes, FUEL, policy)?)?
+                let observed = model_linux_stdio_elf(bytes, FUEL, policy)?;
+                row.compare_stdio(&observed)?;
+                observed
             }
+        };
+        let evidence = corroborate_policy(&prepared.histories, &completed, row, terminal)?;
+        #[cfg(test)]
+        {
+            // The old return/IO-only gate cannot detect this mismatch.
+            let mut changed = evidence.terminal.clone();
+            changed.elf.instructions ^= 1;
+            assert!(corroborate_policy(&prepared.histories, &completed, row, changed).is_err());
         }
+        summary.deterministic.push(evidence);
         summary.policies += 1;
         check_image()?;
     }
     if summary.complete != prepared.full
         || summary.missing != prepared.missing
         || summary.policies != prepared.rows.len()
+        || summary.deterministic.len() != prepared.rows.len()
     {
         return Err(err("actual exact model row inventory differs"));
     }
@@ -543,6 +634,33 @@ fn original_byte_generic_stdio_exact_original_policy_catalog_same_image_no_launc
         report.check_source(&proof).unwrap();
     }
 }
+#[test]
+fn original_byte_equal_return_different_alloc_histories_cannot_swap_policy_evidence_no_launch() {
+    // Successful allocation, push and cleanup and allocation refusal have
+    // indistinguishable caller return/stdio. Their original source and
+    // decoded machine histories nevertheless remain distinct.
+    let text = Case::Closed.source().replace("return value;", "return 0;");
+    let proof = source_proof(&text);
+    let mut report = model(Prepared::new(&proof).unwrap(), &mut Negatives::default()).unwrap();
+    assert_eq!(report.rows.len(), 2);
+    assert_eq!(report.rows[0].expected, report.rows[1].expected);
+    let rows = &mut report.actual.deterministic;
+    assert_ne!(rows[0].source_index, rows[1].source_index);
+    assert_eq!(rows[0].terminal.elf.exit_arg, rows[1].terminal.elf.exit_arg);
+    assert_ne!(
+        rows[0].terminal.elf.instructions,
+        rows[1].terminal.elf.instructions
+    );
+    let original = rows.clone();
+    rows[0].source_index = rows[1].source_index;
+    assert!(report.check_source(&proof).is_err());
+    report.actual.deterministic = original.clone();
+    report.actual.deterministic.swap(0, 1);
+    assert!(report.check_source(&proof).is_err());
+    report.actual.deterministic = original;
+    report.check_source(&proof).unwrap();
+}
+
 #[test]
 fn original_byte_source_model_envelope_refuses_large_and_detached_before_emission() {
     let source = Case::Closed
