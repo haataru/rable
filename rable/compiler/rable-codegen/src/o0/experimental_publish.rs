@@ -279,15 +279,15 @@ pub fn publish_experimental_own_typed_heap_map_linked(
 /// One original classified source proof owns either the typed Map8 or the
 /// exact minimum-tier legacy graph; no alternate projection or retry.
 /// Preserve destination preflight, exact finite report and mode 0500,
-/// with a fresh independent replay before staging and immediately pre-link.
-/// This does not execute the generated image.
+/// with a fresh independent replay on the original held inode immediately pre-link.
+/// This does not execute the generated image, re-link or copy it.
 #[cfg(feature = "own-o0-heap-map-profile")]
 pub fn build_own_heap_map_profile(
     source: &str,
     output: &Path,
 ) -> Result<crate::HeapMapArtifactReport, String> {
+    use crate::HeapMapArtifactReport;
     use crate::typed_profile_destination::destination;
-    use crate::{HeapMapArtifactReport, OwnO0HeapObjectRoute as Route};
     use rable_mir::heap_map_graph::{HeapMapTier, MAX_POSITIVE_RESERVE_SITES};
 
     fn summary(
@@ -335,42 +335,34 @@ pub fn build_own_heap_map_profile(
         }
         // The existing typed binder additionally rechecks its exact typed
         // proof/reference. It cannot retry or select another dialect/tier.
-        let artifact =
-            crate::compile_experimental_own_typed_heap_map_linked(proof, Route::TypedMap)
-                .map_err(|why| why.to_string())?;
-        let report = artifact.report();
-        let result = summary(
-            true,
-            report.tier(),
-            report.reserve_bound(),
-            report.history_counts(),
-            report.normal_status(),
-            report.checked_statuses(),
-        )?;
-        publish_checked_profile(artifact.bytes(), &output, || {
-            artifact.check_binding(proof, Route::TypedMap)
-        })
-        .map_err(|why| why.to_string())?;
-        return Ok(result);
+        return super::typed_heap_map_model::publish_typed_heap_map_profile(
+            proof,
+            &output,
+            |report| {
+                summary(
+                    true,
+                    report.tier(),
+                    report.reserve_bound(),
+                    report.history_counts(),
+                    report.normal_status(),
+                    report.checked_statuses(),
+                )
+            },
+        );
     }
-    super::legacy_heap_map_model::with_selected_legacy_artifact(
+    super::legacy_heap_map_model::publish_selected_legacy_profile(
         source,
         classified,
-        |proof, artifact| {
-            let report = artifact.report();
-            let result = summary(
+        &output,
+        |report| {
+            summary(
                 false,
                 report.tier(),
                 report.reserve_bound(),
                 report.history_counts(),
                 report.normal_status(),
                 report.checked_statuses(),
-            )?;
-            publish_checked_profile(artifact.bytes(), &output, || {
-                artifact.check_binding(proof, Route::LegacyMap)
-            })
-            .map_err(|why| why.to_string())?;
-            Ok(result)
+            )
         },
     )
 }
@@ -594,7 +586,6 @@ fn publish_checked(
     feature = "own-o0-resource-model",
     feature = "own-o0-typed-heap-set-model",
     feature = "own-o0-typed-append-model",
-    feature = "own-o0-heap-map-profile",
     feature = "own-o0-scoped-profile"
 ))]
 fn publish_checked_profile(

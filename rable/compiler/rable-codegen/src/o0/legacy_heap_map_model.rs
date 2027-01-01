@@ -27,7 +27,7 @@ use std::collections::BTreeSet;
 #[path = "legacy_heap_map_artifact.rs"]
 mod artifact;
 #[cfg(feature = "own-o0-heap-map-profile")]
-pub(super) use artifact::with_selected_legacy_artifact;
+pub(super) use artifact::publish_selected_legacy_profile;
 pub use artifact::{
     OwnO0LegacyHeapMapLinkedArtifact, compile_experimental_own_legacy_heap_map_linked,
 };

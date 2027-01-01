@@ -38,11 +38,22 @@ pub(super) struct Retained {
 }
 impl Retained {
     pub(super) fn link(c: &WideMapObject<'_>, runtime: &[u8]) -> R<Self> {
+        Self::link_in(c, runtime, None)
+    }
+    pub(super) fn link_in(
+        c: &WideMapObject<'_>,
+        runtime: &[u8],
+        parent: Option<&std::path::Path>,
+    ) -> R<Self> {
         c.validate_fixed_runtime(runtime)?;
-        let directory = tempfile::Builder::new()
-            .permissions(fs::Permissions::from_mode(0o700))
-            .tempdir()
-            .map_err(io)?;
+        let mut builder = tempfile::Builder::new();
+        builder.permissions(fs::Permissions::from_mode(0o700));
+        let directory = match parent {
+            Some(parent) => builder.tempdir_in(parent),
+            None => builder.tempdir(),
+        }
+        .map_err(io)?;
+        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700)).map_err(io)?;
         let dir = OpenOptions::new()
             .read(true)
             .custom_flags(O_NOFOLLOW | O_DIRECTORY)
@@ -85,9 +96,9 @@ impl Retained {
         Ok(a)
     }
     pub(super) fn check(&self) -> R<()> {
-        self.readback().map(|_| ())
+        self.readback_mode(0o400, 1).map(|_| ())
     }
-    fn readback(&self) -> R<Vec<u8>> {
+    fn readback_mode(&self, mode: u32, links: u64) -> R<Vec<u8>> {
         let named_dir = fs::symlink_metadata(self.directory.path()).map_err(io)?;
         let held_dir = self.dir.metadata().map_err(io)?;
         let named = fs::symlink_metadata(&self.path).map_err(io)?;
@@ -98,8 +109,8 @@ impl Retained {
         let exact_file = |m: &fs::Metadata| {
             m.is_file()
                 && (m.dev(), m.ino(), m.uid()) == self.id
-                && m.mode() & 0o7777 == 0o400
-                && m.nlink() == 1
+                && m.mode() & 0o7777 == mode
+                && m.nlink() == links
                 && m.len() == self.bytes.len() as u64
         };
         if !exact_dir(&named_dir)
@@ -136,7 +147,7 @@ impl Retained {
     ))]
     pub(super) fn finish_image(self) -> R<(Vec<u8>, Vec<u8>)> {
         self.check()?;
-        let readback = self.readback()?;
+        let readback = self.readback_mode(0o400, 1)?;
         self.check()?;
         if readback != self.bytes {
             return Err(err("final whole Map image readback differs"));
@@ -152,6 +163,40 @@ impl Retained {
         drop(dir);
         directory.close().map_err(io)?;
         Ok((bytes, readback))
+    }
+    /// Internal heap-map profile only. The caller must complete its original
+    /// proof/decoded replay on this very held file first. No additional image
+    /// or caller bytes are accepted. Final hard link never overwrites an
+    /// existing directory entry, even a dangling symlink.
+    #[cfg(feature = "own-o0-heap-map-profile")]
+    pub(super) fn publish_profile(self, output: &std::path::Path) -> R<()> {
+        self.check()?;
+        if self.directory.path().parent() != output.parent() {
+            return Err(err(
+                "profile destination is not the held link's original parent",
+            ));
+        }
+        self.file
+            .set_permissions(fs::Permissions::from_mode(0o500))
+            .map_err(io)?;
+        self.readback_mode(0o500, 1)?;
+        fs::hard_link(&self.path, output)
+            .map_err(|why| format!("cannot publish {}: {why}", output.display()))?;
+        let published = fs::symlink_metadata(output).map_err(io)?;
+        if !published.is_file()
+            || (published.dev(), published.ino(), published.uid()) != self.id
+            || published.nlink() != 2
+            || published.mode() & 0o7777 != 0o500
+            || published.len() != self.bytes.len() as u64
+        {
+            return Err(err(
+                "published profile name is not the original retained inode",
+            ));
+        }
+        self.readback_mode(0o500, 2)?;
+        // Drop the private link, leaving exactly the newly installed name.
+        // On failed pre-link checks, only the private tempfile is discarded.
+        Ok(())
     }
     #[cfg(test)]
     fn check_mutations(&self, c: &WideMapObject<'_>) -> R<()> {
@@ -313,3 +358,6 @@ fn exact_own_o0_wide_map_all_original_tiered_and_typed_linked_histories_without_
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 #[path = "wide_map_fixed_smoke.rs"]
 mod fixed_smoke;
+
+#[cfg(all(test, feature = "own-o0-heap-map-profile"))]
+mod profile_tests;

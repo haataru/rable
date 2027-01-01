@@ -302,6 +302,14 @@ fn checked_model_candidate<'p>(
     proof: &'p VerifiedTypedHeapMap,
     route: OwnO0HeapObjectRoute,
 ) -> Result<CheckedCandidate<'p>, OwnO0Error> {
+    checked_model_candidate_in(proof, route, None)
+}
+
+fn checked_model_candidate_in<'p>(
+    proof: &'p VerifiedTypedHeapMap,
+    route: OwnO0HeapObjectRoute,
+    parent: Option<&std::path::Path>,
+) -> Result<CheckedCandidate<'p>, OwnO0Error> {
     let graph = proof.graph();
     let k = graph.positive_reserve_sites();
     if route != OwnO0HeapObjectRoute::TypedMap
@@ -340,7 +348,11 @@ fn checked_model_candidate<'p>(
         .map_err(OwnO0Error::BindingRejected)?;
     let runtime = crate::buffer_link::compile_heap_map_runtime_tier(candidate.runtime().tier)
         .map_err(OwnO0Error::BindingRejected)?;
-    let retained = Retained::link(&candidate, &runtime).map_err(OwnO0Error::BindingRejected)?;
+    let retained = match parent {
+        Some(parent) => Retained::link_in(&candidate, &runtime, Some(parent)),
+        None => Retained::link(&candidate, &runtime),
+    }
+    .map_err(OwnO0Error::BindingRejected)?;
     let runtime_facts =
         bind_typed_map_runtime(&runtime, &retained.bytes).map_err(OwnO0Error::BindingRejected)?;
     let report = observe(&candidate, &retained.bytes, proof, runtime_facts, || {
@@ -365,6 +377,40 @@ fn checked_model_candidate<'p>(
         held: retained,
         report,
     })
+}
+
+/// Original Build path, distinct from the immutable model-data API. The
+/// source-bound candidate is linked once on the final destination filesystem.
+#[cfg(feature = "own-o0-heap-map-profile")]
+pub(super) fn publish_typed_heap_map_profile<T>(
+    proof: &VerifiedTypedHeapMap,
+    output: &std::path::Path,
+    summary: impl FnOnce(&OwnO0TypedHeapMapModelReport<'_>) -> Result<T, String>,
+) -> Result<T, String> {
+    let parent = output.parent().ok_or("typed map output parent absent")?;
+    let route = OwnO0HeapObjectRoute::TypedMap;
+    let CheckedCandidate {
+        candidate,
+        runtime,
+        held,
+        report,
+    } = checked_model_candidate_in(proof, route, Some(parent)).map_err(|why| why.to_string())?;
+    let result = summary(&report)?;
+    report
+        .check_binding(proof, route)
+        .map_err(|why| why.to_string())?;
+    candidate.check(Proof::Typed(proof))?;
+    let correspondence = bind_typed_map_runtime(&runtime, &held.bytes)?;
+    let observed = observe(&candidate, &held.bytes, proof, correspondence, || {
+        held.check()
+    })?;
+    if !observed.same_report(&report)
+        || bind_typed_map_runtime(&runtime, &held.bytes)? != correspondence
+    {
+        return Err(err("original typed Map profile replay differs"));
+    }
+    held.publish_profile(output)?;
+    Ok(result)
 }
 
 /// Explicit finite linked-model route for the original sealed typed Map8
