@@ -5,6 +5,10 @@
 use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic as M, OpKind as K, Register as R};
 use std::collections::BTreeMap;
 mod bulk_stdio;
+mod own_byte_stdio_callback;
+pub use own_byte_stdio_callback::{
+    OwnByteCallback, OwnByteStdioObservation, model_own_byte_stdio_callback,
+};
 mod o0_copy;
 mod o0_fixed_exclusive_array;
 #[doc(hidden)]
@@ -1819,6 +1823,7 @@ pub mod stream_owner_cutpoints;
 
 enum CallWatch<'w, 'p> {
     Byte(&'w mut ByteCallWatch),
+    OwnByte(&'w mut own_byte_stdio_callback::Watch),
     Line(&'w mut line_stdio::LineCallWatch),
     Report(&'w mut line_report_stdio::ReportCallWatch),
     ClosedStreamFixture(&'w mut closed_stream_fixture::FixtureWatch),
@@ -1838,6 +1843,7 @@ impl CallWatch<'_, '_> {
     fn entry(&self) -> u64 {
         match self {
             Self::Byte(watch) => watch.entry,
+            Self::OwnByte(watch) => watch.entry,
             Self::Line(watch) => watch.entry,
             Self::Report(watch) => watch.entry,
             Self::ClosedStreamFixture(watch) => watch.init_entry,
@@ -1856,6 +1862,7 @@ impl CallWatch<'_, '_> {
 
     fn before(&mut self, cpu: &Cpu<'_>, instruction: &Instruction) -> Result<(), String> {
         match self {
+            Self::OwnByte(watch) => watch.before(instruction),
             Self::Report(watch) => watch.before(cpu, instruction),
             Self::ClosedStreamFixture(watch) => watch.before(cpu, instruction),
             Self::RepeatedStreamFixture(watch) => watch.before(cpu, instruction),
@@ -1875,6 +1882,7 @@ impl CallWatch<'_, '_> {
     fn entered(&mut self, cpu: &mut Cpu<'_>, instruction: &Instruction) -> Result<(), String> {
         match self {
             Self::Byte(watch) => watch.entered(cpu, instruction),
+            Self::OwnByte(watch) => watch.entered(cpu, instruction),
             Self::Line(watch) => watch.entered(cpu, instruction),
             Self::Report(watch) => watch.entered(cpu, instruction),
             Self::ClosedStreamFixture(watch) => watch.entered(cpu, instruction),

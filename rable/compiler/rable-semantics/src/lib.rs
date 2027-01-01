@@ -145,6 +145,9 @@ pub use rable_x86_model::{
 pub use rable_x86_model::{
     MiniCompilerObservation, MiniCompilerPlan, model_closed_mini_compiler_elf,
 };
+pub use rable_x86_model::{
+    OwnByteCallback, OwnByteStdioObservation, model_own_byte_stdio_callback,
+};
 #[doc(hidden)]
 pub use rable_x86_model::{
     PathImageAllocationObservation, PathImageBufferRole, PathImageMachineObservation,

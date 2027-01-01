@@ -1,5 +1,7 @@
 //! Proof admission of the distinct typed pure byte I/O plan. A dedicated
 //! native route must independently validate the exact executable.
+mod callback_observation;
+
 use crate::{
     Finding, FiniteByteImageError, ProofNormalObservation, ProofReadOutcome, ProofValue,
     ProofWriteObservation, Verdict, VerifiedProgram, check_finite_byte_image, verify,
