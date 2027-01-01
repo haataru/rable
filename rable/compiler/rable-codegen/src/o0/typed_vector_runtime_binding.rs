@@ -58,14 +58,25 @@ struct Runtime<'a> {
 #[derive(Clone, Copy)]
 enum BufferRuntimeMode {
     Plain,
+    #[cfg(feature = "own-o0-bulk-stream-linked")]
+    BulkStream,
     #[cfg(feature = "own-o0-typed-mutation-model")]
     TypedTail,
 }
 
 impl BufferRuntimeMode {
+    fn stream_names(self) -> &'static [&'static str] {
+        match self {
+            #[cfg(feature = "own-o0-bulk-stream-linked")]
+            Self::BulkStream => &["rable_buffer_read_stdin", "rable_buffer_write_stdout"],
+            _ => &[],
+        }
+    }
     fn tail_name(self) -> Option<&'static str> {
         match self {
             Self::Plain => None,
+            #[cfg(feature = "own-o0-bulk-stream-linked")]
+            Self::BulkStream => None,
             #[cfg(feature = "own-o0-typed-mutation-model")]
             Self::TypedTail => Some(super::reloc_object::TYPED_TRUNCATE_TAIL_NAME),
         }
@@ -159,8 +170,10 @@ fn runtime_object_mode(bytes: &[u8], mode: BufferRuntimeMode) -> R<Runtime<'_>> 
         .map(|(name, _)| name)
         .into_iter()
         .chain(tail_name)
+        .chain(mode.stream_names().iter().copied())
     {
         let typed_tail = tail_name == Some(name);
+        let stream = mode.stream_names().contains(&name);
         let mut found = defs.iter().filter(|s| s.name() == Ok(name));
         let s = found.next().ok_or_else(|| err("runtime function absent"))?;
         if found.next().is_some()
@@ -208,6 +221,20 @@ fn runtime_object_mode(bytes: &[u8], mode: BufferRuntimeMode) -> R<Runtime<'_>> 
             let preceding = offset.checked_sub(3).and_then(|n| original.get(n..offset));
             let field = if typed_tail {
                 typed_tail_field(offset, r_type, a, preceding)
+            } else if stream {
+                // Only the two extra fixed stream functions may use these
+                // compiler-owned STATE relocations. The ordinary plain
+                // function context checks below remain unchanged.
+                // This is exact object-to-image relocation correspondence,
+                // not an admission of arbitrary runtime object code.
+                match r_type {
+                    PC32 => a
+                        .checked_add(4)
+                        .filter(|v| v.rem_euclid(8) == 0)
+                        .or_else(|| a.checked_add(5).filter(|v| v.rem_euclid(8) == 0)),
+                    ABS32 | ABS32S => Some(a),
+                    _ => None,
+                }
             } else {
                 match (r_type, preceding) {
                     (PC32, Some([0x48, 0x83, 0x3d])) if original.get(end) == Some(&0) => a
@@ -437,6 +464,20 @@ pub(super) fn bind_scalar_stream_runtime(
         }
     }
     bind_runtime(buffer, true, image)
+}
+
+#[cfg(feature = "own-o0-bulk-stream-linked")]
+pub(super) fn bind_bulk_stream_runtime(runtime: &[u8], image: &[u8]) -> R<RuntimeCorrespondence> {
+    let names = super::implicit_bulk_stream_reloc::exports();
+    crate::buffer_link::validate_object(runtime, &BTreeSet::new(), &names)?;
+    super::fixed_runtime_image::bind_startup_for(image, names)?;
+    // Exactly one original runtime support object, no separate scalar I/O
+    // object and no extra linked ordinary functions.
+    bind_runtime(
+        runtime_object_mode(runtime, BufferRuntimeMode::BulkStream)?,
+        true,
+        image,
+    )
 }
 
 fn bind_runtime(

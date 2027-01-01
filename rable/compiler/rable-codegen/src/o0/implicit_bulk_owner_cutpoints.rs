@@ -3,9 +3,10 @@
 //! exact source rank, token/base continuity, and pending malformed/missing
 //! boundaries. No new fixture launch or arbitrary partition claim.
 use super::*;
+#[cfg(test)]
+use rable_semantics::{bulk_stream_reference::BulkResponse, byte_vec::ReleaseOutcome};
 use rable_semantics::{
-    bulk_stream_reference::{self as source, BulkResponse, OwnerBoundary as E, Prefix},
-    byte_vec::ReleaseOutcome,
+    bulk_stream_reference::{self as source, OwnerBoundary as E, Prefix},
     stream_machine::{self, Point as P, Snapshot},
 };
 
@@ -141,6 +142,7 @@ fn compare_owner(n: u64, expected: &History, actual: &[Snapshot]) -> R<()> {
     Ok(())
 }
 
+#[cfg(test)]
 #[test]
 fn actual_own_o0_bulk_stream_owner_cutpoints_fixed_rows() {
     const SOURCE: &str =
@@ -224,4 +226,247 @@ fn actual_own_o0_bulk_stream_owner_cutpoints_fixed_rows() {
     }
     assert_eq!(counts, (28, 9, 6));
     assert!(mutated > 0);
+}
+
+#[cfg(feature = "own-o0-bulk-stream-linked")]
+mod linked {
+    use super::*;
+    use crate::o0::typed_vector_runtime_binding::{
+        RuntimeCorrespondence, bind_bulk_stream_runtime,
+    };
+    use rable_semantics::{
+        bulk_stream_reference::BulkResponse,
+        byte_vec::{ReleaseOutcome, ReserveOutcome},
+    };
+    /// Independent correspondence for one caller-supplied finite schedule.
+    /// No path, permission transition or execution function. Incomplete
+    /// observations intentionally carry no reusable linked image.
+    #[derive(Debug)]
+    pub struct OwnBulkStreamLinkedModel<'proof> {
+        proof: &'proof rable_logic::VerifiedBulkStreamLoop,
+        reserve: ReserveOutcome,
+        responses: Vec<OwnedResponse>,
+        report: source::Report,
+        runtime: RuntimeCorrespondence,
+        cutpoints: usize,
+        complete_image: Option<Box<[u8]>>,
+    }
+
+    #[derive(Debug, Eq, PartialEq)]
+    enum OwnedResponse {
+        Data(Vec<u8>),
+        Eof,
+        Error,
+    }
+
+    impl OwnedResponse {
+        fn from_source(r: BulkResponse<'_>) -> Self {
+            match r {
+                BulkResponse::Data(data) => Self::Data(data.to_vec()),
+                BulkResponse::Eof => Self::Eof,
+                BulkResponse::Error => Self::Error,
+            }
+        }
+        fn equals(&self, r: BulkResponse<'_>) -> bool {
+            match (self, r) {
+                (Self::Data(a), BulkResponse::Data(b)) => a == b,
+                (Self::Eof, BulkResponse::Eof) | (Self::Error, BulkResponse::Error) => true,
+                _ => false,
+            }
+        }
+    }
+
+    impl OwnBulkStreamLinkedModel<'_> {
+        pub fn source_report(&self) -> &source::Report {
+            &self.report
+        }
+        pub fn compared_cutpoints(&self) -> usize {
+            self.cutpoints
+        }
+        /// Data only. This is the exact read-back image held during one
+        /// complete observation, not publication or universal validation.
+        pub fn modeled_complete_image(&self) -> Option<&[u8]> {
+            self.complete_image.as_deref()
+        }
+        pub fn runtime_correspondence_counts(&self) -> (usize, usize, usize, usize, u64, usize) {
+            let r = self.runtime;
+            (
+                r.functions,
+                r.relative,
+                r.absolute,
+                r.signed_absolute,
+                r.state_bytes,
+                r.unwind_relocations,
+            )
+        }
+        /// Readback must match the exact original finite-model image;
+        /// incomplete schedules can never authorize a linked readback.
+        pub fn check_readback(
+            &self,
+            proof: &rable_logic::VerifiedBulkStreamLoop,
+            reserve: ReserveOutcome,
+            reads: &[BulkResponse<'_>],
+            candidate: &[u8],
+        ) -> R<()> {
+            self.check_binding(proof, reserve, reads)?;
+            if self.modeled_complete_image() != Some(candidate) {
+                return Err(err("detached or incomplete bulk modeled readback"));
+            }
+            Ok(())
+        }
+        pub fn check_binding(
+            &self,
+            proof: &rable_logic::VerifiedBulkStreamLoop,
+            reserve: ReserveOutcome,
+            reads: &[BulkResponse<'_>],
+        ) -> R<()> {
+            if !std::ptr::eq(self.proof, proof)
+                || self.reserve != reserve
+                || self.responses.len() != reads.len()
+                || self.responses.iter().zip(reads).any(|(a, b)| !a.equals(*b))
+            {
+                return Err(err("detached original bulk proof or finite schedule"));
+            }
+            Ok(())
+        }
+    }
+
+    /// The caller cannot supply runtime bytes, symbol addresses, an output
+    /// path, a replacement source result, or a backend alternative.
+    pub fn model_experimental_own_bulk_stream_linked<'proof>(
+        proof: &'proof rable_logic::VerifiedBulkStreamLoop,
+        reserve: ReserveOutcome,
+        reads: &[BulkResponse<'_>],
+    ) -> R<OwnBulkStreamLinkedModel<'proof>> {
+        let n = proof.plan().limit;
+        let payload = reads
+            .iter()
+            .try_fold(0usize, |total, r| {
+                total.checked_add(match r {
+                    BulkResponse::Data(b) => b.len(),
+                    BulkResponse::Eof | BulkResponse::Error => 0,
+                })
+            })
+            .ok_or_else(|| err("bulk schedule payload overflow"))?;
+        if !matches!(reserve, ReserveOutcome::Available | ReserveOutcome::Denied)
+            || n > rable_mir::bulk_stream_loop::MAX_BULK_BYTES
+            || reads.len() as u64 > n + 2
+            || payload as u64 > 2 * n + 2
+        {
+            return Err(err("finite bulk schedule outside bounded model envelope"));
+        }
+        let c = Candidate::build(proof)?;
+        let points = probes(&c)?;
+        let mut history = vec![];
+        let report = source::observe_checked_bulk_stream(
+            proof.plan(),
+            source::Schedule {
+                reserve,
+                reads,
+                release: ReleaseOutcome::Released,
+            },
+            65_536,
+            &mut |event, prefix| history.push((event, prefix.cloned())),
+        )
+        .map_err(|why| err(&format!("checked source rejected: {why:?}")))?;
+        if !matches!(
+            report.completion,
+            Completion::Returned(_)
+                | Completion::Incomplete(Incomplete::MissingReadResponse)
+                | Completion::Fault(Fault::MalformedData { .. })
+        ) {
+            return Err(err("source stopped outside original modeled outcomes"));
+        }
+        let runtime = crate::buffer_link::compile_stream_runtime()?;
+        let retained = Retained::link(&c, &runtime)?;
+        retained.check()?;
+        let facts = bind_bulk_stream_runtime(&runtime, &retained.bytes)?;
+        let errors = read_errors(&retained.bytes)?;
+        let machine_reads: Vec<_> = reads
+            .iter()
+            .map(|r| match r {
+                BulkResponse::Data(b) => BulkStdin::Data(b),
+                BulkResponse::Eof => BulkStdin::Eof,
+                BulkResponse::Error => BulkStdin::Error,
+            })
+            .collect();
+        let (actual, snapshots) = stream_machine::canonical_bulk(
+            &retained.bytes,
+            FUEL,
+            BulkStreamPolicy {
+                reads: &machine_reads,
+                max_bytes: n,
+                allow_mmap_at_most: if reserve == ReserveOutcome::Available {
+                    n
+                } else {
+                    0
+                },
+            },
+            &points,
+        )?;
+        compare_report(&report, &actual, &errors)?;
+        compare_owner(n, &history, &snapshots)?;
+        retained.check()?;
+        c.bind_linked_image(&retained.bytes)?;
+        if bind_bulk_stream_runtime(&runtime, &retained.bytes)? != facts {
+            return Err(err("retained runtime correspondence drift"));
+        }
+        let readback = retained.readback_and_close()?;
+        let result = OwnBulkStreamLinkedModel {
+            proof,
+            reserve,
+            responses: reads
+                .iter()
+                .copied()
+                .map(OwnedResponse::from_source)
+                .collect(),
+            report,
+            runtime: facts,
+            cutpoints: snapshots.len(),
+            complete_image: actual.is_ok().then_some(readback),
+        };
+        result.check_binding(proof, reserve, reads)?;
+        Ok(result)
+    }
+}
+#[cfg(feature = "own-o0-bulk-stream-linked")]
+pub use linked::{OwnBulkStreamLinkedModel, model_experimental_own_bulk_stream_linked};
+
+#[cfg(all(test, feature = "own-o0-bulk-stream-linked"))]
+#[test]
+fn actual_bulk_runtime_binding_rejects_body_state_and_call_relocation_mutations() {
+    use crate::o0::typed_vector_runtime_binding::bind_bulk_stream_runtime;
+    use object_reader::{Object, ObjectSection, ObjectSymbol};
+
+    const SOURCE: &str =
+        include_str!("../../../rable-mir/tests/fixtures/byte-buffer/bulk-stream-loop.rb");
+    let ast = rable_syntax::parse(&SOURCE.replace("4096", "5")).unwrap();
+    let original = rable_mir::bulk_stream_loop::lower_source(&ast).unwrap();
+    let proof = rable_logic::verify_bounded_bulk_stream(&original).unwrap();
+    let c = Candidate::build(&proof).unwrap();
+    let runtime = crate::buffer_link::compile_stream_runtime().unwrap();
+    let held = Retained::link(&c, &runtime).unwrap();
+    let facts = bind_bulk_stream_runtime(&runtime, &held.bytes).unwrap();
+    assert_eq!(facts.state_bytes, 520);
+    let linked = object_reader::File::parse(held.bytes.as_slice()).unwrap();
+    let offset = |name: &str| {
+        let s = linked.symbols().find(|s| s.name() == Ok(name)).unwrap();
+        let sec = linked.section_by_index(s.section_index().unwrap()).unwrap();
+        usize::try_from(sec.file_range().unwrap().0 + s.address() - sec.address()).unwrap()
+    };
+    let state = linked
+        .symbols()
+        .find(|s| s.name().is_ok_and(|n| n.ends_with("STATE")))
+        .unwrap();
+    let name = state.name().unwrap();
+    for at in [offset(name), offset("rable_buffer_read_stdin")] {
+        let mut bad = held.bytes.clone();
+        bad[at] ^= 1;
+        assert!(bind_bulk_stream_runtime(&runtime, &bad).is_err());
+    }
+    let at = offset("rable_main") + c.emission().read.opcode + 1;
+    let mut bad = held.bytes.clone();
+    bad[at] ^= 1;
+    assert!(c.bind_linked_image(&bad).is_err());
+    held.check().unwrap();
 }

@@ -78,6 +78,14 @@ impl Watch {
         Self::new_checked(bytes, limit, probes)
     }
 
+    fn canonical_bulk(bytes: &[u8], limit: u64, probes: &[(usize, Point)]) -> Result<Self, String> {
+        if limit > bulk_stdio::MAX_BULK_BYTES || probes.len() > 12 || bytes.len() > 16 * 1024 * 1024
+        {
+            return err("canonical bulk stream exceeds bounded observer envelope");
+        }
+        Self::new_checked(bytes, limit, probes)
+    }
+
     fn new_checked(bytes: &[u8], limit: u64, probes: &[(usize, Point)]) -> Result<Self, String> {
         let ranges =
             super::closed_resource_fixture::bounded_resource_symbols(bytes, &[b"rable_main\0"], 0)?;
@@ -270,7 +278,36 @@ pub fn bulk(
     if fuel > 5_000_000 {
         return err("bulk instruction budget outside profile");
     }
-    let mut watch = Watch::new(bytes, policy.max_bytes, probes, true)?;
+    let watch = Watch::new(bytes, policy.max_bytes, probes, true)?;
+    bulk_inner(bytes, fuel, policy, watch)
+}
+
+/// Canonical source plan may use nonfixture limits. Keep the existing fixed
+/// entry unchanged; bound schedule count and memory before any decoding.
+#[doc(hidden)]
+pub fn canonical_bulk(
+    bytes: &[u8],
+    fuel: u64,
+    policy: BulkStreamPolicy<'_>,
+    probes: &[(usize, Point)],
+) -> Result<(Result<ElfBulkStreamObservation, String>, Vec<Snapshot>), String> {
+    if fuel > 5_000_000
+        || policy.max_bytes > bulk_stdio::MAX_BULK_BYTES
+        || policy.reads.len() as u64 > policy.max_bytes + 2
+        || !(policy.allow_mmap_at_most == 0 || policy.allow_mmap_at_most == policy.max_bytes)
+    {
+        return err("canonical bulk stream policy outside original bound");
+    }
+    let watch = Watch::canonical_bulk(bytes, policy.max_bytes, probes)?;
+    bulk_inner(bytes, fuel, policy, watch)
+}
+
+fn bulk_inner(
+    bytes: &[u8],
+    fuel: u64,
+    policy: BulkStreamPolicy<'_>,
+    mut watch: Watch,
+) -> Result<(Result<ElfBulkStreamObservation, String>, Vec<Snapshot>), String> {
     let result = model_observed(
         bytes,
         fuel,
@@ -296,6 +333,36 @@ pub fn bulk(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn canonical_bulk_bound_preserves_old_fixed_entry_and_rejects_bad_policy() {
+        let policy = BulkStreamPolicy {
+            reads: &[],
+            max_bytes: 3,
+            allow_mmap_at_most: 3,
+        };
+        assert_eq!(
+            bulk(&[], 0, policy, &[]).unwrap_err(),
+            "original stream snapshot geometry exceeds fixed envelope"
+        );
+        assert!(canonical_bulk(&[], 0, policy, &[]).is_err());
+        let invalid = BulkStreamPolicy {
+            allow_mmap_at_most: 2,
+            ..policy
+        };
+        assert_eq!(
+            canonical_bulk(&[], 0, invalid, &[]).unwrap_err(),
+            "canonical bulk stream policy outside original bound"
+        );
+        let invalid = BulkStreamPolicy {
+            max_bytes: 4097,
+            ..policy
+        };
+        assert_eq!(
+            canonical_bulk(&[], 0, invalid, &[]).unwrap_err(),
+            "canonical bulk stream policy outside original bound"
+        );
+    }
+
     #[test]
     fn canonical_scalar_bound_is_distinct_from_old_fixed_observer() {
         let old = StreamPolicy {

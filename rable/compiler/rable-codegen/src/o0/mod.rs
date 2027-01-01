@@ -115,8 +115,8 @@ mod heap_associative_lower;
 mod heap_associative_reloc;
 #[cfg(any(test, feature = "own-o0-typed-heap-set-model"))]
 mod heap_associative_validate;
-#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
-mod implicit_bulk_stream_link;
+#[cfg(any(test, feature = "own-o0-bulk-stream-linked"))]
+pub(super) mod implicit_bulk_stream_link;
 #[cfg(any(test, feature = "own-o0-bulk-stream-object"))]
 mod implicit_bulk_stream_loop;
 #[cfg(feature = "own-o0-bulk-stream-object")]
