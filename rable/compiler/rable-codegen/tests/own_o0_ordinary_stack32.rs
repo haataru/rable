@@ -11,7 +11,7 @@ use rable_logic::VerifiedProgram;
 use rable_semantics::{
     O0CallEvent, Value, execute_closed_o0_stack32_calls, execute_closed_o0_wide_calls,
 };
-use std::fs;
+use std::{fs, os::unix::fs::PermissionsExt};
 
 fn proof(source: &str) -> VerifiedProgram {
     let mir = rable_mir::lower(&rable_syntax::parse(source).unwrap()).unwrap();
@@ -126,11 +126,19 @@ fn stack32_publication_rebinds_exact_original_token_route_and_bytes() {
     assert!(!output.exists());
     publish_experimental_own_o0(&artifact, &p, OwnO0Route::WideDirectStack32, &output).unwrap();
     assert_eq!(fs::read(&output).unwrap(), artifact.bytes());
+    assert_eq!(
+        fs::metadata(&output).unwrap().permissions().mode() & 0o7777,
+        0o400
+    );
     assert!(matches!(
         publish_experimental_own_o0(&artifact, &p, OwnO0Route::WideDirectStack32, &output),
         Err(OwnO0PublishError::OutputRejected(_))
     ));
     assert_eq!(fs::read(&output).unwrap(), artifact.bytes());
+    assert_eq!(
+        fs::metadata(&output).unwrap().permissions().mode() & 0o7777,
+        0o400
+    );
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
 }
 
