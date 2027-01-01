@@ -306,6 +306,17 @@ pub use sum_copy::{
     OwnO0WideNominalCallModel, OwnO0WideNominalCallModelReport,
     model_experimental_own_o0_wide_nominal_call,
 };
+#[cfg(all(
+    any(
+        feature = "own-o0-single-mutation-held-preflight",
+        feature = "own-o0-single-ordinary-held-preflight",
+        feature = "own-o0-composed-ordinary-held-preflight"
+    ),
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+#[path = "single_vector_caller/held_descriptors.rs"]
+mod held_sequence_descriptors;
 #[cfg(feature = "own-o0-typed-append-model")]
 pub(super) mod typed_append_model;
 #[cfg(all(test, feature = "own-o0-typed-append-model"))]

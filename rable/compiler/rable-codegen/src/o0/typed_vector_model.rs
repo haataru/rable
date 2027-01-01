@@ -285,6 +285,60 @@ impl<'p> OwnO0TypedVectorModelReport<'p> {
     }
 }
 
+impl OwnO0TypedVectorModelReport<'_> {
+    fn replay_histories(
+        &self,
+        proof: &PreparedComposedTypedMachineLayout<'_>,
+        descriptor: &rable_semantics::ComposedTypedFixturePlan,
+        mut observe: impl FnMut(&[A]) -> R<ComposedTypedObservation>,
+    ) -> R<()> {
+        // Reuse the same original independent comparator as construction;
+        // never infer an expected observation from an emitted caller or
+        // accept a self-consistent forged copy of both private seals.
+        let mut next_history = 0;
+        let facts = compare::compare_all(proof, descriptor, |schedule| {
+            let held = self
+                .histories
+                .get(next_history)
+                .ok_or_else(|| err("original Vector schedule absent"))?;
+            if held.schedule != schedule {
+                return Err(err("retained Vector schedule order differs"));
+            }
+            next_history += 1;
+            let actual = observe(schedule);
+            let matches = match (&held.outcome, &actual) {
+                (OwnO0TypedVectorOutcome::Returned(expected), Ok(observed)) => expected == observed,
+                (
+                    OwnO0TypedVectorOutcome::Incomplete {
+                        consumed,
+                        diagnostic,
+                    },
+                    Err(observed),
+                ) => *consumed == schedule.len() && diagnostic == observed,
+                _ => false,
+            };
+            if !matches {
+                return Err(err(
+                    "exact retained Vector history differs from model replay",
+                ));
+            }
+            // The comparator still independently judges complete and
+            // incomplete histories from the original proof and byte model.
+            // Matching diagnostic text alone is never a completed result.
+            actual
+        })
+        .map_err(|why| why.to_string())?;
+        let statuses = facts.iter().map(|f| f.status).collect::<BTreeSet<_>>();
+        if facts.len() != 1usize << proof.max_growth_responses()
+            || next_history != self.histories.len()
+            || statuses != self.statuses
+        {
+            return Err(err("retained Vector proof outcomes differ"));
+        }
+        Ok(())
+    }
+}
+
 impl OwnO0TypedVectorLinkedArtifact<'_> {
     /// Read-only bytes of the exact linker image observed by all original
     /// model histories. This is model data, not an execution-ready token.
@@ -342,57 +396,15 @@ impl OwnO0TypedVectorLinkedArtifact<'_> {
                     "retained linked runtime correspondence differs from report",
                 ));
             }
-            // Reuse the same original independent comparator as construction;
-            // never infer an expected observation from an emitted caller or
-            // accept a self-consistent forged copy of both private seals.
-            let mut next_history = 0;
-            let facts = compare::compare_all(proof, candidate.descriptor(), |schedule| {
-                let held = self
-                    .report
-                    .histories
-                    .get(next_history)
-                    .ok_or_else(|| err("original Vector schedule absent"))?;
-                if held.schedule != schedule {
-                    return Err(err("retained Vector schedule order differs"));
-                }
-                next_history += 1;
-                let actual = model_closed_composed_typed_elf(
-                    &self.bytes,
-                    FUEL,
-                    candidate.descriptor(),
-                    schedule,
-                );
-                let matches = match (&held.outcome, &actual) {
-                    (OwnO0TypedVectorOutcome::Returned(expected), Ok(observed)) => {
-                        expected == observed
-                    }
-                    (
-                        OwnO0TypedVectorOutcome::Incomplete {
-                            consumed,
-                            diagnostic,
-                        },
-                        Err(observed),
-                    ) => *consumed == schedule.len() && diagnostic == observed,
-                    _ => false,
-                };
-                if !matches {
-                    return Err(err(
-                        "exact retained Vector history differs from model replay",
-                    ));
-                }
-                // The comparator still independently judges complete and
-                // incomplete histories from the original proof and byte model.
-                // Matching diagnostic text alone is never a completed result.
-                actual
-            })
-            .map_err(|why| why.to_string())?;
-            let statuses = facts.iter().map(|f| f.status).collect::<BTreeSet<_>>();
-            if facts.len() != 1usize << proof.max_growth_responses()
-                || next_history != self.report.histories.len()
-                || statuses != self.report.statuses
-            {
-                return Err(err("retained Vector proof outcomes differ"));
-            }
+            self.report
+                .replay_histories(proof, candidate.descriptor(), |schedule| {
+                    model_closed_composed_typed_elf(
+                        &self.bytes,
+                        FUEL,
+                        candidate.descriptor(),
+                        schedule,
+                    )
+                })?;
             candidate.bind_linked_image(&self.bytes)?;
             bind_startup(&self.bytes)?;
             if bind_fixed_runtime(&self.runtime, &self.bytes)? != self.report.runtime {
@@ -649,3 +661,6 @@ mod artifact_tests {
         a.check_binding(&plan, route).unwrap();
     }
 }
+
+#[cfg(feature = "own-o0-composed-ordinary-held-preflight")]
+pub(crate) mod held_preflight;
