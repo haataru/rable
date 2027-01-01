@@ -393,5 +393,7 @@ mod fixed_smoke;
 
 #[path = "implicit_bulk_owner_cutpoints.rs"]
 mod owner_cutpoints;
+#[cfg(feature = "own-o0-bulk-stream-nonexec")]
+pub use owner_cutpoints::OwnBulkStreamOutputDirectory;
 #[cfg(feature = "own-o0-bulk-stream-linked")]
 pub use owner_cutpoints::{OwnBulkStreamLinkedModel, model_experimental_own_bulk_stream_linked};

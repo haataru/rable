@@ -252,6 +252,15 @@ mod linked {
         runtime: RuntimeCorrespondence,
         cutpoints: usize,
         complete_image: Option<Box<[u8]>>,
+        #[cfg(feature = "own-o0-bulk-stream-nonexec")]
+        replay: Option<SealedReplay>,
+    }
+
+    #[cfg(feature = "own-o0-bulk-stream-nonexec")]
+    #[derive(Debug)]
+    struct SealedReplay {
+        runtime: Box<[u8]>,
+        snapshots: Vec<Snapshot>,
     }
 
     #[derive(Debug, Eq, PartialEq)]
@@ -321,6 +330,81 @@ mod linked {
                 return Err(err("detached or incomplete bulk modeled readback"));
             }
             Ok(())
+        }
+        /// Rerun independent actual code/model comparison on the exact retained
+        /// image. There is no relink, recompile or new outcome supplied by
+        /// the caller. A previously completed schedule is necessary, not
+        /// sufficient for native admission.
+        #[cfg(feature = "own-o0-bulk-stream-nonexec")]
+        pub(super) fn replay_original(
+            &self,
+            proof: &rable_logic::VerifiedBulkStreamLoop,
+            reserve: ReserveOutcome,
+            reads: &[BulkResponse<'_>],
+        ) -> R<()> {
+            self.check_binding(proof, reserve, reads)?;
+            let image = self
+                .modeled_complete_image()
+                .ok_or_else(|| err("incomplete bulk schedule has no capture authority"))?;
+            let sealed = self
+                .replay
+                .as_ref()
+                .ok_or_else(|| err("bulk original replay seal absent"))?;
+            let c = Candidate::build(proof)?;
+            let points = probes(&c)?;
+            c.validate_fixed_runtime(&sealed.runtime)?;
+            c.bind_linked_image(image)?;
+            if bind_bulk_stream_runtime(&sealed.runtime, image)? != self.runtime {
+                return Err(err("bulk replay runtime correspondence differs"));
+            }
+            let mut history = vec![];
+            let report = source::observe_checked_bulk_stream(
+                proof.plan(),
+                source::Schedule {
+                    reserve,
+                    reads,
+                    release: ReleaseOutcome::Released,
+                },
+                65_536,
+                &mut |event, prefix| history.push((event, prefix.cloned())),
+            )
+            .map_err(|why| err(&format!("bulk replay source rejection {why:?}")))?;
+            if report != self.report || !matches!(report.completion, Completion::Returned(_)) {
+                return Err(err("bulk replay complete source observation differs"));
+            }
+            let machine_reads: Vec<_> = reads
+                .iter()
+                .map(|r| match r {
+                    BulkResponse::Data(b) => BulkStdin::Data(b),
+                    BulkResponse::Eof => BulkStdin::Eof,
+                    BulkResponse::Error => BulkStdin::Error,
+                })
+                .collect();
+            let n = proof.plan().limit;
+            let evidence = stream_machine::canonical_bulk_with_trace(
+                image,
+                FUEL,
+                BulkStreamPolicy {
+                    reads: &machine_reads,
+                    max_bytes: n,
+                    allow_mmap_at_most: if reserve == ReserveOutcome::Available {
+                        n
+                    } else {
+                        0
+                    },
+                },
+                &points,
+            )?;
+            if evidence.result.is_err()
+                || evidence.trace != self.trace
+                || evidence.snapshots != sealed.snapshots
+                || evidence.snapshots.len() != self.cutpoints
+            {
+                return Err(err("bulk replay decoded history or completion differs"));
+            }
+            compare_report(&report, &evidence.result, &read_errors(image)?)?;
+            compare_trace(n, &report, &evidence.trace)?;
+            compare_owner(n, &history, &evidence.snapshots)
         }
         pub fn check_binding(
             &self,
@@ -492,6 +576,11 @@ mod linked {
             runtime: facts,
             cutpoints: snapshots.len(),
             complete_image: actual.is_ok().then_some(readback),
+            #[cfg(feature = "own-o0-bulk-stream-nonexec")]
+            replay: actual.is_ok().then_some(SealedReplay {
+                runtime: runtime.into_boxed_slice(),
+                snapshots,
+            }),
         };
         result.check_binding(proof, reserve, reads)?;
         Ok(result)
@@ -499,6 +588,11 @@ mod linked {
 }
 #[cfg(feature = "own-o0-bulk-stream-linked")]
 pub use linked::{OwnBulkStreamLinkedModel, model_experimental_own_bulk_stream_linked};
+#[cfg(feature = "own-o0-bulk-stream-nonexec")]
+#[path = "implicit_bulk_nonexec.rs"]
+mod nonexec;
+#[cfg(feature = "own-o0-bulk-stream-nonexec")]
+pub use nonexec::OwnBulkStreamOutputDirectory;
 
 #[cfg(all(test, feature = "own-o0-bulk-stream-linked"))]
 #[test]

@@ -25,6 +25,12 @@ mod mini_path_fixed_plan;
 ))]
 mod o0;
 #[cfg(all(
+    feature = "own-o0-bulk-stream-nonexec",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::implicit_bulk_stream_link::OwnBulkStreamOutputDirectory;
+#[cfg(all(
     feature = "own-o0-bulk-stream-linked",
     target_os = "linux",
     target_arch = "x86_64"
