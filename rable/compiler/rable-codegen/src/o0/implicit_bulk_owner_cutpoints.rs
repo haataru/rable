@@ -238,6 +238,7 @@ mod linked {
         bulk_stream_reference::BulkResponse,
         byte_vec::{ReleaseOutcome, ReserveOutcome},
     };
+    use stream_machine::{BulkPendingStop, BulkTrace};
     /// Independent correspondence for one caller-supplied finite schedule.
     /// No path, permission transition or execution function. Incomplete
     /// observations intentionally carry no reusable linked image.
@@ -247,6 +248,7 @@ mod linked {
         reserve: ReserveOutcome,
         responses: Vec<OwnedResponse>,
         report: source::Report,
+        trace: BulkTrace,
         runtime: RuntimeCorrespondence,
         cutpoints: usize,
         complete_image: Option<Box<[u8]>>,
@@ -280,6 +282,12 @@ mod linked {
         pub fn source_report(&self) -> &source::Report {
             &self.report
         }
+        /// Actual committed decoded transfers and (on an incomplete
+        /// schedule) the exact typed pre-transfer stop.
+        pub fn machine_trace(&self) -> &BulkTrace {
+            &self.trace
+        }
+
         pub fn compared_cutpoints(&self) -> usize {
             self.cutpoints
         }
@@ -329,6 +337,60 @@ mod linked {
             }
             Ok(())
         }
+    }
+
+    fn compare_trace(n: u64, report: &Report, trace: &BulkTrace) -> R<()> {
+        if report.total != trace.total || report.reads.len() != trace.reads.len() {
+            return Err(err("actual committed bulk transcript extent differs"));
+        }
+        for (s, m) in report.reads.iter().zip(&trace.reads) {
+            let response = match s.response {
+                ResponseKind::Data => BulkResponseKind::Data,
+                ResponseKind::Eof => BulkResponseKind::Eof,
+                ResponseKind::Error => BulkResponseKind::Error,
+            };
+            if (
+                response,
+                s.requested,
+                s.actual,
+                s.status,
+                s.bytes.as_slice(),
+            ) != (
+                m.response,
+                m.requested,
+                m.actual,
+                m.status,
+                m.bytes.as_slice(),
+            ) {
+                return Err(err("actual committed bulk transcript differs"));
+            }
+        }
+        let index = report.reads.len() as u64;
+        let pending = match report.completion {
+            Completion::Returned(_) => None,
+            Completion::Incomplete(Incomplete::MissingReadResponse) => {
+                Some(BulkPendingStop::Missing {
+                    index,
+                    requested: n
+                        .checked_sub(report.total)
+                        .ok_or_else(|| err("source pending extent"))?,
+                })
+            }
+            Completion::Fault(Fault::MalformedData { requested, actual }) => {
+                Some(BulkPendingStop::Malformed {
+                    index,
+                    requested,
+                    actual,
+                })
+            }
+            _ => return Err(err("unsupported source completion")),
+        };
+        if pending != trace.pending {
+            return Err(err(
+                "actual typed pending bulk response differs from source",
+            ));
+        }
+        Ok(())
     }
 
     /// The caller cannot supply runtime bytes, symbol addresses, an output
@@ -390,7 +452,11 @@ mod linked {
                 BulkResponse::Error => BulkStdin::Error,
             })
             .collect();
-        let (actual, snapshots) = stream_machine::canonical_bulk(
+        let stream_machine::CanonicalBulkTraceRun {
+            result: actual,
+            snapshots,
+            trace,
+        } = stream_machine::canonical_bulk_with_trace(
             &retained.bytes,
             FUEL,
             BulkStreamPolicy {
@@ -405,6 +471,7 @@ mod linked {
             &points,
         )?;
         compare_report(&report, &actual, &errors)?;
+        compare_trace(n, &report, &trace)?;
         compare_owner(n, &history, &snapshots)?;
         retained.check()?;
         c.bind_linked_image(&retained.bytes)?;
@@ -421,6 +488,7 @@ mod linked {
                 .map(OwnedResponse::from_source)
                 .collect(),
             report,
+            trace,
             runtime: facts,
             cutpoints: snapshots.len(),
             complete_image: actual.is_ok().then_some(readback),

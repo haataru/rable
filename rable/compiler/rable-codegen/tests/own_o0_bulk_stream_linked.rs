@@ -6,6 +6,7 @@ use rable_logic::{VerifiedBulkStreamLoop, verify_bounded_bulk_stream};
 use rable_semantics::{
     bulk_stream_reference::{BulkResponse, Completion, Exit, Fault, Incomplete},
     byte_vec::ReserveOutcome,
+    stream_machine::BulkPendingStop,
 };
 const SOURCE: &str = include_str!("../../rable-mir/tests/fixtures/byte-buffer/bulk-stream-loop.rb");
 
@@ -103,6 +104,26 @@ fn bulk_linked_model_preserves_partial_terminal_and_incomplete_owner_states() {
         Completion::Incomplete(Incomplete::MissingReadResponse)
     );
     assert!(missing.source_report().owner_live && missing.modeled_complete_image().is_none());
+    let partial = missing.machine_trace();
+    assert_eq!(partial.total, 2);
+    assert_eq!(partial.reads.len(), 1);
+    assert_eq!(
+        (
+            partial.reads[0].requested,
+            partial.reads[0].actual,
+            partial.reads[0].status
+        ),
+        (5, 2, 0)
+    );
+    assert_eq!(partial.reads[0].bytes, [7, 0]);
+    assert_eq!(
+        partial.pending,
+        Some(BulkPendingStop::Missing {
+            index: 1,
+            requested: 3
+        })
+    );
+
     let malformed = model(
         &original,
         Available,
@@ -117,6 +138,17 @@ fn bulk_linked_model_preserves_partial_terminal_and_incomplete_owner_states() {
         })
     );
     assert!(malformed.source_report().owner_live && malformed.modeled_complete_image().is_none());
+    assert_eq!(malformed.machine_trace().reads, partial.reads);
+    assert_eq!(malformed.machine_trace().total, partial.total);
+    assert_eq!(
+        malformed.machine_trace().pending,
+        Some(BulkPendingStop::Malformed {
+            index: 1,
+            requested: 3,
+            actual: 4
+        })
+    );
+
     let denied = model(&original, Denied, &[BulkResponse::Data(&[55])]).unwrap();
     assert_eq!(
         denied.source_report().completion,

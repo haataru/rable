@@ -6,7 +6,9 @@ use super::{
     CallWatch, Cpu, Instruction, M, R, bulk_stdio, byte_memory::Memory, byte_stdio, err,
     model_observed,
 };
+pub use crate::bulk_stdio::{BulkPendingStop, BulkTrace};
 use crate::{BulkStreamPolicy, ElfBulkStreamObservation, ElfStreamObservation, StreamPolicy};
+use std::cell::RefCell;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Point {
@@ -279,7 +281,7 @@ pub fn bulk(
         return err("bulk instruction budget outside profile");
     }
     let watch = Watch::new(bytes, policy.max_bytes, probes, true)?;
-    bulk_inner(bytes, fuel, policy, watch)
+    bulk_inner(bytes, fuel, policy, watch, None)
 }
 
 /// Canonical source plan may use nonfixture limits. Keep the existing fixed
@@ -291,6 +293,16 @@ pub fn canonical_bulk(
     policy: BulkStreamPolicy<'_>,
     probes: &[(usize, Point)],
 ) -> Result<(Result<ElfBulkStreamObservation, String>, Vec<Snapshot>), String> {
+    let watch = canonical_bulk_watch(bytes, fuel, policy, probes)?;
+    bulk_inner(bytes, fuel, policy, watch, None)
+}
+
+fn canonical_bulk_watch(
+    bytes: &[u8],
+    fuel: u64,
+    policy: BulkStreamPolicy<'_>,
+    probes: &[(usize, Point)],
+) -> Result<Watch, String> {
     if fuel > 5_000_000
         || policy.max_bytes > bulk_stdio::MAX_BULK_BYTES
         || policy.reads.len() as u64 > policy.max_bytes + 2
@@ -298,8 +310,46 @@ pub fn canonical_bulk(
     {
         return err("canonical bulk stream policy outside original bound");
     }
-    let watch = Watch::canonical_bulk(bytes, policy.max_bytes, probes)?;
-    bulk_inner(bytes, fuel, policy, watch)
+    Watch::canonical_bulk(bytes, policy.max_bytes, probes)
+}
+
+/// Independently recorded syscall history, even on a typed pre-transfer
+/// stop. The caller still binds all actual code and exact source cutpoints.
+pub struct CanonicalBulkTraceRun {
+    pub result: Result<ElfBulkStreamObservation, String>,
+    pub snapshots: Vec<Snapshot>,
+    pub trace: BulkTrace,
+}
+
+/// This variant retains only committed transfers and the actual typed
+/// missing/malformed scheduling boundary, never a synthesized result.
+#[doc(hidden)]
+pub fn canonical_bulk_with_trace(
+    bytes: &[u8],
+    fuel: u64,
+    policy: BulkStreamPolicy<'_>,
+    probes: &[(usize, Point)],
+) -> Result<CanonicalBulkTraceRun, String> {
+    let watch = canonical_bulk_watch(bytes, fuel, policy, probes)?;
+    let progress = RefCell::new(BulkTrace::default());
+    let (result, snapshots) = bulk_inner(bytes, fuel, policy, watch, Some(&progress))?;
+    let trace = progress.into_inner();
+    match &result {
+        Ok(r) if trace.pending.is_none() && trace.reads == r.reads && trace.total == r.total => {}
+        Err(_) if trace.pending.is_some() => {}
+        _ => return err("canonical bulk actual syscall trace/completion differs"),
+    }
+    if snapshots
+        .last()
+        .is_none_or(|s| s.completed != trace.reads.len())
+    {
+        return err("canonical bulk actual syscall trace/cutpoint count differs");
+    }
+    Ok(CanonicalBulkTraceRun {
+        result,
+        snapshots,
+        trace,
+    })
 }
 
 fn bulk_inner(
@@ -307,14 +357,19 @@ fn bulk_inner(
     fuel: u64,
     policy: BulkStreamPolicy<'_>,
     mut watch: Watch,
+    progress: Option<&RefCell<BulkTrace>>,
 ) -> Result<(Result<ElfBulkStreamObservation, String>, Vec<Snapshot>), String> {
+    let environment = match progress {
+        Some(p) => bulk_stdio::Environment::observed(policy, p)?,
+        None => bulk_stdio::Environment::new(policy)?,
+    };
     let result = model_observed(
         bytes,
         fuel,
         Some(Memory::new(policy.allow_mmap_at_most)?),
         None,
         None,
-        Some(bulk_stdio::Environment::new(policy)?),
+        Some(environment),
         None,
         Some(CallWatch::StreamOwner(&mut watch)),
     )
