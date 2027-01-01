@@ -74,6 +74,16 @@ impl<'a> Environment<'a> {
         if fd != 0 {
             return Err("unsupported bulk read descriptor".into());
         }
+        // A terminal read ends this bounded source loop. A broken caller
+        // must not be able to consume the next prescribed response just
+        // because the byte budget has not been exhausted.
+        if self
+            .reads
+            .last()
+            .is_some_and(|last| last.response != BulkResponseKind::Data)
+        {
+            return Err("bulk stream read after terminal response".into());
+        }
         let n = self.policy.max_bytes;
         if self.reads.len() as u64 >= n || self.total >= n {
             return Err("bulk stream read bound exhausted (inconclusive)".into());
@@ -226,6 +236,36 @@ mod tests {
         assert_eq!(bytes, [1, 2, 0, 0, 0]);
         assert!(m.read(other, &mut bytes));
         assert_eq!(bytes, [0; 5]);
+    }
+
+    #[test]
+    fn read_after_eof_or_error_is_rejected_without_committing_the_next_response() {
+        for terminal in [BulkStdin::Eof, BulkStdin::Error] {
+            let reads = [BulkStdin::Data(&[11]), terminal, BulkStdin::Data(&[99])];
+            let mut env = Environment::new(BulkStreamPolicy {
+                reads: &reads,
+                max_bytes: 8,
+                allow_mmap_at_most: 8,
+            })
+            .unwrap();
+            let mut m = Memory::new(8).unwrap();
+            let base = map(&mut m, 8);
+            assert!(m.write(base, &[77; 8]));
+            assert_eq!(env.read(&mut m, 0, base, 8), Ok(1));
+            let expected = if terminal == BulkStdin::Eof { 0 } else { EBADF };
+            assert_eq!(env.read(&mut m, 0, base + 1, 7), Ok(expected));
+            let completed = env.reads.clone();
+            assert_eq!(completed.len(), 2);
+            assert_eq!(
+                env.read(&mut m, 0, base + 1, 7).unwrap_err(),
+                "bulk stream read after terminal response"
+            );
+            assert_eq!(env.reads, completed);
+            assert_eq!(env.total, 1);
+            let mut raw = [0; 8];
+            assert!(m.read(base, &mut raw));
+            assert_eq!(raw, [11, 77, 77, 77, 77, 77, 77, 77]);
+        }
     }
 
     #[test]
