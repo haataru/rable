@@ -382,6 +382,15 @@ pub fn execute_closed_o0_wide_calls(
         .map_err(|why| format!("O0 wide source trace incomplete: {why:?}"))
 }
 
+/// Explicit ordinary 32-word direct-call source trace, rooted at original main.
+#[doc(hidden)]
+pub fn execute_closed_o0_stack32_calls(
+    program: &Program,
+    fuel: u64,
+) -> Result<(Value, Vec<O0CallEvent>), String> {
+    machine::execute_closed_o0_stack32_calls(program, fuel)
+        .map_err(|why| format!("O0 closed stack32 source trace incomplete: {why:?}"))
+}
 /// Original selected parameterless wide call trace, with source IDs rather
 /// than a manufactured main. Ordinary closed source route unchanged.
 #[doc(hidden)]
@@ -416,9 +425,9 @@ pub fn execute_selected_o0_stack32_calls(
 }
 #[doc(hidden)]
 pub use rable_x86_model::{
-    WideCallFunction, WideCallTail, model_closed_o0_wide_calls_elf,
-    model_selected_o0_stack8_calls_elf, model_selected_o0_stack32_calls_elf,
-    model_selected_o0_wide_calls_elf,
+    WideCallFunction, WideCallTail, model_closed_o0_stack32_calls_elf,
+    model_closed_o0_wide_calls_elf, model_selected_o0_stack8_calls_elf,
+    model_selected_o0_stack32_calls_elf, model_selected_o0_wide_calls_elf,
 };
 
 #[doc(hidden)]

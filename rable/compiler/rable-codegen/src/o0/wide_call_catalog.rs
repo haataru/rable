@@ -122,6 +122,15 @@ impl<'p> WideCallCatalog<'p> {
         proof: &'p VerifiedProgram,
         scratch_words: &[usize],
     ) -> Result<Self, String> {
+        Self::from_proof_transport(proof, scratch_words, ScalarTransport::Register6)
+    }
+
+    /// Whole original ordinary program, not the selected object closure.
+    pub(super) fn from_proof_transport(
+        proof: &'p VerifiedProgram,
+        scratch_words: &[usize],
+        transport: ScalarTransport,
+    ) -> Result<Self, String> {
         let program = proof.program();
         let functions = &program.functions;
         if !(2..=MAX_FUNCTIONS).contains(&functions.len()) || scratch_words.len() != functions.len()
@@ -141,7 +150,7 @@ impl<'p> WideCallCatalog<'p> {
             return Err(err("original main must be parameterless"));
         }
         let scratch = scratch_words.iter().copied().enumerate().collect();
-        Self::build(proof, entry, &scratch, ScalarTransport::Register6, None)
+        Self::build(proof, entry, &scratch, transport, None)
     }
 
     #[cfg(any(test, feature = "own-o0-experimental"))]

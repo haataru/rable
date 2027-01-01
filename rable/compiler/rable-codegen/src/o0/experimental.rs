@@ -32,6 +32,9 @@ pub enum OwnO0Route {
     ClosedScalarDirect,
     /// Closed, acyclic direct-call graph across all eight widths and Bool.
     WideDirect,
+    /// Original ordinary scalar call graph with up to 32 ordered SysV words.
+    /// Explicitly distinct from the original six-register-only route.
+    WideDirectStack32,
     /// Original single-main ranked scalar loops with exact edge chronology.
     RankedScalarLoop,
     /// Original closed acyclic canonical Copy arrays and nominal records.
@@ -72,6 +75,7 @@ enum Candidate {
     Width(WidthArtifact, ElfObservation),
     Direct(DirectArtifact, O0MachineObservation),
     Wide(WideCandidate, O0MachineObservation),
+    WideStack32(WideCandidate, O0MachineObservation),
     Loop(LoopArtifact, O0LoopObservation),
     Copy(CopyCandidate, CopyMachineObservation),
     Dynamic(DynamicCandidate, CopyMachineObservation),
@@ -99,6 +103,7 @@ impl OwnO0Artifact<'_> {
             Candidate::Width(..) => OwnO0Route::ClosedWidth,
             Candidate::Direct(..) => OwnO0Route::ClosedScalarDirect,
             Candidate::Wide(..) => OwnO0Route::WideDirect,
+            Candidate::WideStack32(..) => OwnO0Route::WideDirectStack32,
             Candidate::Loop(..) => OwnO0Route::RankedScalarLoop,
             Candidate::Copy(..) => OwnO0Route::FixedCopy,
             Candidate::Dynamic(..) => OwnO0Route::DynamicCopy,
@@ -112,7 +117,7 @@ impl OwnO0Artifact<'_> {
             Candidate::Scalar(artifact, _) => artifact.bytes(),
             Candidate::Width(artifact, _) => artifact.bytes(),
             Candidate::Direct(artifact, _) => artifact.bytes(),
-            Candidate::Wide(artifact, _) => artifact.bytes(),
+            Candidate::Wide(artifact, _) | Candidate::WideStack32(artifact, _) => artifact.bytes(),
             Candidate::Loop(artifact, _) => artifact.bytes(),
             Candidate::Copy(artifact, _) => artifact.bytes(),
             Candidate::Dynamic(artifact, _) => artifact.bytes(),
@@ -124,7 +129,9 @@ impl OwnO0Artifact<'_> {
     fn observation(&self) -> &ElfObservation {
         match &self.candidate {
             Candidate::Scalar(_, observed) | Candidate::Width(_, observed) => observed,
-            Candidate::Direct(_, observed) | Candidate::Wide(_, observed) => &observed.elf,
+            Candidate::Direct(_, observed)
+            | Candidate::Wide(_, observed)
+            | Candidate::WideStack32(_, observed) => &observed.elf,
             Candidate::Loop(_, observed) => &observed.elf,
             Candidate::Copy(_, observed)
             | Candidate::Dynamic(_, observed)
@@ -146,7 +153,9 @@ impl OwnO0Artifact<'_> {
     /// observations, retained only for an explicitly selected direct route.
     pub fn direct_observation(&self) -> Option<&O0MachineObservation> {
         match &self.candidate {
-            Candidate::Direct(_, observed) | Candidate::Wide(_, observed) => Some(observed),
+            Candidate::Direct(_, observed)
+            | Candidate::Wide(_, observed)
+            | Candidate::WideStack32(_, observed) => Some(observed),
             _ => None,
         }
     }
@@ -198,6 +207,7 @@ impl OwnO0Artifact<'_> {
             Candidate::Width(artifact, _) => artifact.check_binding(proof),
             Candidate::Direct(artifact, _) => artifact.check_binding(proof),
             Candidate::Wide(artifact, _) => artifact.check_binding(proof),
+            Candidate::WideStack32(artifact, _) => artifact.check_stack32_binding(proof),
             Candidate::Loop(artifact, _) => artifact.check_binding(proof),
             Candidate::Copy(artifact, _) => artifact.check_binding(proof),
             Candidate::Dynamic(artifact, _) => artifact.check_binding(proof),
@@ -242,6 +252,17 @@ pub fn compile_experimental_own_o0(
                 wide_validate::validate_emission(proof, artifact.bytes(), artifact.emission())
                     .map_err(OwnO0Error::ModelRejected)?;
             Candidate::Wide(artifact, observed)
+        }
+        OwnO0Route::WideDirectStack32 => {
+            let artifact =
+                WideCandidate::build_stack32(proof).map_err(OwnO0Error::RouteRejected)?;
+            let observed = wide_validate::validate_closed_stack32_emission(
+                proof,
+                artifact.bytes(),
+                artifact.emission(),
+            )
+            .map_err(OwnO0Error::ModelRejected)?;
+            Candidate::WideStack32(artifact, observed)
         }
         OwnO0Route::RankedScalarLoop => {
             let artifact = build_loop_candidate(proof).map_err(OwnO0Error::RouteRejected)?;

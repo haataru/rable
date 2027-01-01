@@ -3,7 +3,7 @@
 //! neither authorizes file publication, host execution or public admission.
 use super::{
     Text, elf, payload,
-    wide_direct::{WideDirectEmission, emit_wide_direct},
+    wide_direct::{WideDirectEmission, emit_wide_direct, emit_wide_direct_stack32},
 };
 use super::{
     copy_emit::dynamic::{DynamicEmission, emit_dynamic_copy},
@@ -88,22 +88,44 @@ impl DynamicValidated {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum WideMode {
+    Register6,
+    Stack32,
+}
+impl WideMode {
+    fn emit(self, proof: &VerifiedProgram) -> Result<WideDirectEmission, String> {
+        match self {
+            Self::Register6 => emit_wide_direct(proof),
+            Self::Stack32 => emit_wide_direct_stack32(proof),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct WideCandidate {
+    mode: WideMode,
     original: Program,
     emission: WideDirectEmission,
     bytes: Vec<u8>,
 }
 impl WideCandidate {
     pub(super) fn build(proof: &VerifiedProgram) -> Result<Self, String> {
-        let emission = emit_wide_direct(proof)?;
+        Self::build_mode(proof, WideMode::Register6)
+    }
+    pub(super) fn build_stack32(proof: &VerifiedProgram) -> Result<Self, String> {
+        Self::build_mode(proof, WideMode::Stack32)
+    }
+    fn build_mode(proof: &VerifiedProgram, mode: WideMode) -> Result<Self, String> {
+        let emission = mode.emit(proof)?;
         let bytes = super::image(&Text::new(emission.bytes.clone(), 0)?)?;
         let candidate = Self {
+            mode,
             original: proof.program().clone(),
             emission,
             bytes,
         };
-        candidate.check_binding(proof)?;
+        candidate.check_binding_mode(proof, mode)?;
         Ok(candidate)
     }
     pub(super) fn bytes(&self) -> &[u8] {
@@ -113,10 +135,16 @@ impl WideCandidate {
         &self.emission
     }
     pub(super) fn check_binding(&self, proof: &VerifiedProgram) -> Result<(), String> {
-        if self.original != *proof.program() {
-            return Err("private wide direct original proof differs".into());
+        self.check_binding_mode(proof, WideMode::Register6)
+    }
+    pub(super) fn check_stack32_binding(&self, proof: &VerifiedProgram) -> Result<(), String> {
+        self.check_binding_mode(proof, WideMode::Stack32)
+    }
+    fn check_binding_mode(&self, proof: &VerifiedProgram, mode: WideMode) -> Result<(), String> {
+        if self.original != *proof.program() || self.mode != mode {
+            return Err("private wide direct original proof or explicit transport differs".into());
         }
-        let exact = emit_wide_direct(proof)?;
+        let exact = mode.emit(proof)?;
         if exact != self.emission {
             return Err("private wide direct original function/check/call metadata differs".into());
         }
