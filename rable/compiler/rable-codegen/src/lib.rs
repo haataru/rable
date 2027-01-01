@@ -135,15 +135,6 @@ pub use o0::experimental_publish::publish_experimental_own_typed_text_linked;
 ))]
 pub use o0::experimental_publish::{OwnO0PublishError, publish_experimental_own_o0};
 #[cfg(all(
-    feature = "own-o0-experimental",
-    target_os = "linux",
-    target_arch = "x86_64"
-))]
-pub use o0::experimental_replay::{
-    OwnO0BuildEvidence, OwnO0ReplayBuildError, OwnO0ReplayBuildReport,
-    build_experimental_own_o0_linear, build_experimental_own_o0_portable,
-};
-#[cfg(all(
     feature = "own-o0-resource-model",
     target_os = "linux",
     target_arch = "x86_64"
@@ -158,6 +149,15 @@ pub use o0::experimental_publish::{
 ))]
 pub use o0::experimental_publish::{
     publish_experimental_own_typed_heap_set_linked, publish_own_heap_set_profile_linked,
+};
+#[cfg(all(
+    feature = "own-o0-experimental",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::experimental_replay::{
+    OwnO0BuildEvidence, OwnO0ReplayBuildError, OwnO0ReplayBuildReport,
+    build_experimental_own_o0_linear, build_experimental_own_o0_portable,
 };
 #[cfg(all(
     feature = "own-o0-effects-experimental",
