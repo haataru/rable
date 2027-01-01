@@ -179,24 +179,29 @@ impl Retained {
         self.file
             .set_permissions(fs::Permissions::from_mode(0o500))
             .map_err(io)?;
+        let parent = output.parent().ok_or("profile output parent absent")?;
+        let held_parent = OpenOptions::new()
+            .read(true)
+            .custom_flags(O_NOFOLLOW | O_DIRECTORY)
+            .open(parent)
+            .map_err(io)?;
         self.readback_mode(0o500, 1)?;
-        fs::hard_link(&self.path, output)
-            .map_err(|why| format!("cannot publish {}: {why}", output.display()))?;
-        let published = fs::symlink_metadata(output).map_err(io)?;
-        if !published.is_file()
-            || (published.dev(), published.ino(), published.uid()) != self.id
-            || published.nlink() != 2
-            || published.mode() & 0o7777 != 0o500
-            || published.len() != self.bytes.len() as u64
+        let parent_metadata = held_parent.metadata().map_err(io)?;
+        let named_parent = fs::symlink_metadata(parent).map_err(io)?;
+        if !parent_metadata.is_dir()
+            || !named_parent.is_dir()
+            || (parent_metadata.dev(), parent_metadata.ino())
+                != (named_parent.dev(), named_parent.ino())
+            || parent_metadata.dev() != self.id.0
+            || fs::canonicalize(parent).map_err(io)? != parent
         {
-            return Err(err(
-                "published profile name is not the original retained inode",
-            ));
+            return Err(err("profile destination parent identity differs"));
         }
-        self.readback_mode(0o500, 2)?;
-        // Drop the private link, leaving exactly the newly installed name.
-        // On failed pre-link checks, only the private tempfile is discarded.
-        Ok(())
+        // The atomic link itself is the commit boundary. A pathname lookup
+        // after successful publication could fail despite installing output.
+        // Use the already observed descriptor, not a replaceable staging
+        // pathname, and never perform a fallible operation after success.
+        install_profile_inode(&self.file, &held_parent, output)
     }
     #[cfg(test)]
     fn check_mutations(&self, c: &WideMapObject<'_>) -> R<()> {
@@ -279,6 +284,47 @@ impl Retained {
         }
         self.check()
     }
+}
+/// Linux-only link of the exact held inode to one basename in the held
+/// destination parent. Like the original no-clobber publication, this is
+/// not a defence against a same-uid process changing the owner's storage.
+#[cfg(feature = "own-o0-heap-map-profile")]
+fn install_profile_inode(image: &File, parent: &File, output: &std::path::Path) -> R<()> {
+    use std::ffi::{CString, c_char, c_int};
+    use std::os::{fd::AsRawFd, unix::ffi::OsStrExt};
+    let name = output.file_name().ok_or("profile output basename absent")?;
+    let leaf = CString::new(name.as_bytes()).map_err(|_| err("invalid profile basename"))?;
+    let source = CString::new(format!("/proc/self/fd/{}", image.as_raw_fd()))
+        .map_err(|_| err("invalid held profile descriptor path"))?;
+    unsafe extern "C" {
+        fn linkat(
+            oldfd: c_int,
+            oldpath: *const c_char,
+            newfd: c_int,
+            newpath: *const c_char,
+            flags: c_int,
+        ) -> c_int;
+    }
+    // SAFETY: Linux linkat uses the held source descriptor's procfs
+    // symlink with AT_SYMLINK_FOLLOW; destination is one NUL-terminated
+    // basename relative to the live held parent fd. It is no-replace.
+    if unsafe {
+        linkat(
+            -100,
+            source.as_ptr(),
+            parent.as_raw_fd(),
+            leaf.as_ptr(),
+            0x400,
+        )
+    } != 0
+    {
+        return Err(format!(
+            "cannot publish {}: {}",
+            output.display(),
+            std::io::Error::last_os_error()
+        ));
+    }
+    Ok(())
 }
 #[test]
 fn exact_own_o0_wide_map_all_original_tiered_and_typed_linked_histories_without_launch() {

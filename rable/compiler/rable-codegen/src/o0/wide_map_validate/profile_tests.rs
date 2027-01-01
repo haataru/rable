@@ -105,3 +105,40 @@ fn original_typed_map_held_profile_refuses_image_changes_and_late_occupants_no_l
         );
     }
 }
+
+#[test]
+fn original_heap_map_commit_links_held_inode_not_replaced_staging_name_no_clobber() {
+    // Exercise only the private final link primitive; no generated ELF launch.
+    // The full typed/legacy tests above separately verify the original proof,
+    // model replay, mode and staged identity before reaching this primitive.
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("staging");
+    fs::write(&path, b"observed bytes").unwrap();
+    let image = File::open(&path).unwrap();
+    image
+        .set_permissions(fs::Permissions::from_mode(0o500))
+        .unwrap();
+    let old = image.metadata().unwrap();
+    let moved = root.path().join("retained");
+    fs::rename(&path, &moved).unwrap();
+    fs::write(&path, b"substitute").unwrap();
+    let parent = File::open(root.path()).unwrap();
+    let output = root.path().join("output");
+    install_profile_inode(&image, &parent, &output).unwrap();
+    let actual = fs::symlink_metadata(&output).unwrap();
+    assert_eq!(
+        (actual.dev(), actual.ino(), actual.uid()),
+        (old.dev(), old.ino(), old.uid())
+    );
+    assert_eq!(actual.mode() & 0o7777, 0o500);
+    assert_eq!(actual.nlink(), 2);
+    assert_eq!(fs::read(&output).unwrap(), b"observed bytes");
+    assert_eq!(fs::read(&path).unwrap(), b"substitute");
+    assert!(install_profile_inode(&image, &parent, &output).is_err());
+    let dangling = root.path().join("dangling");
+    symlink("missing", &dangling).unwrap();
+    assert!(install_profile_inode(&image, &parent, &dangling).is_err());
+    assert_eq!(fs::read_link(&dangling).unwrap(), PathBuf::from("missing"));
+    assert_eq!(fs::read(&output).unwrap(), b"observed bytes");
+    assert_eq!(fs::symlink_metadata(&output).unwrap().nlink(), 2);
+}
