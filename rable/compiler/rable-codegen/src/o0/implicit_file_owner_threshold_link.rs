@@ -240,6 +240,8 @@ fn actual_own_file_buffer_fixed_original_threshold_rows_no_launch() {
     assert!(read_negative && descriptor_negative);
 }
 
+#[path = "implicit_file_descriptor_contract.rs"]
+pub(super) mod descriptor_contract;
 #[cfg(test)]
 #[path = "implicit_file_owner_fixed_smoke.rs"]
 mod fixed_smoke;
