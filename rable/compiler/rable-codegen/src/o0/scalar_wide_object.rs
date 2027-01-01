@@ -2,6 +2,7 @@
 //! at most 8 raw System V words. Exact original selected noncalling acyclic
 //! body with proof checks and independently decoded ingress/guard regions.
 //! No publication, linker subprocess, loader, host execution or fallback.
+mod wrapper;
 use super::asm::{
     Assembler, Condition, FrameLayout, FunctionId, LinkedCallSite, Register, link_functions,
 };
@@ -229,7 +230,9 @@ impl Candidate {
         {
             return Err("checked full scalar retained source/body differs".into());
         }
-        object::validate_scalar(&self.bytes, catalog(&self.body))
+        object::validate_scalar(&self.bytes, catalog(&self.body))?;
+        let (text, ranges) = extract_checked_scalar(&self.bytes)?;
+        wrapper::validate(proof, entry, text, &ranges)
     }
     pub(super) fn observe(
         &self,
@@ -252,6 +255,7 @@ fn observe_object(
     if ranges != body.ranges || words.len() != body.formals.len() {
         return Err("checked full scalar actual catalog/arity differs".into());
     }
+    wrapper::validate(proof, entry, text, &ranges)?;
     check_call(text, &ranges, body.call, body.selected)?;
     validate_selected_body(
         proof,
@@ -506,5 +510,51 @@ mod tests {
         );
         assert!(c.check_binding(&other, "selected").is_err());
         assert!(c.check_binding(&p, "a_unused").is_err());
+    }
+
+    #[test]
+    fn actual_checked_wrapper_matches_source_at_each_arity() {
+        for n in 0..=8 {
+            let parameters = (0..n)
+                .map(|i| format!("p{i}:u16"))
+                .collect::<Vec<_>>()
+                .join(",");
+            let p = proof(&format!(
+                "#[verified] #[total] fn selected({parameters})->u64 ensures{{result==298}}{{return 298;}}"
+            ));
+            let c = Candidate::build(&p, "selected").unwrap();
+            let (text, ranges) = extract_checked_scalar(c.bytes()).unwrap();
+            wrapper::validate(&p, "selected", text, &ranges).unwrap();
+            assert_eq!(
+                c.observe(&p, "selected", &vec![0xabcd; n]).unwrap(),
+                ScalarObservation {
+                    status: 0,
+                    value: 298
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn actual_checked_wrapper_rejects_each_changed_instruction_byte() {
+        // The original contains signed, unsigned, Bool, unrestricted and stack
+        // formals. Test the independent reader itself, not the re-emitter's
+        // equality check. A one-bit change must not be hidden by choosing a
+        // sample input which never visits the mutated instruction.
+        let p = proof(EIGHT);
+        let c = Candidate::build(&p, "selected").unwrap();
+        let (text, ranges) = extract_checked_scalar(c.bytes()).unwrap();
+        let mut changed = text.to_vec();
+        for at in 0..ranges[0].end {
+            changed[at] ^= 1;
+            assert!(
+                wrapper::validate(&p, "selected", &changed, &ranges).is_err(),
+                "accepted changed wrapper byte {at}"
+            );
+            changed[at] ^= 1;
+        }
+        let other = proof(&EIGHT.replace("g:i8", "g:u8"));
+        assert!(wrapper::validate(&other, "selected", text, &ranges).is_err());
+        assert!(wrapper::validate(&p, "a_unused", text, &ranges).is_err());
     }
 }
