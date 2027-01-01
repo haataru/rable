@@ -21,7 +21,7 @@ use rable_mir::{
     byte_buffer::{Exit, Operand},
     pure_byte_io::Op,
 };
-use rable_semantics::{Stdin, Stdout, model_linux_pure_byte_stdio_elf};
+use rable_semantics::{Stdin, Stdout};
 use std::collections::{BTreeMap, BTreeSet};
 
 const MAIN: &str = "rable_main";
@@ -404,7 +404,8 @@ fn model(
             Stdin::Error => ProofReadOutcome::Error,
         };
         for output in [Stdout::Success, Stdout::Error] {
-            let m = model_linux_pure_byte_stdio_elf(image, FUEL, input, output)
+            let m = proof
+                .compare_own_byte_stdio_elf(image, FUEL, input, output)
                 .map_err(|why| format!("own byte model {input:?}/{output:?}: {why}"))?;
             let expected = plan
                 .traces()
@@ -433,7 +434,7 @@ fn model(
             };
             if actual != expected.observation
                 || m.helper_entry != entry
-                || usize::from(m.helper_calls) != usize::from(matches!(input, Stdin::Byte(_)))
+                || usize::from(m.callback.is_some()) != usize::from(matches!(input, Stdin::Byte(_)))
                 || m.stdio.stdout_byte()
                     != expected
                         .observation
@@ -445,7 +446,7 @@ fn model(
                 ));
             }
             report.cases += 1;
-            report.calls += usize::from(m.helper_calls);
+            report.calls += usize::from(m.callback.is_some());
             seen.insert(actual);
         }
     }
@@ -513,6 +514,29 @@ mod tests {
     fn actual_linked_own_byte_stdio_all_source_paths_no_launch() {
         let p = proof(SOURCE);
         let (image, report) = checked(&p);
+        // A failed write produces no stdout byte, but the callback must
+        // still actually return its source byte and offer it to that write.
+        let failed = p
+            .compare_own_byte_stdio_elf(&image, FUEL, Stdin::Byte(b'a'), Stdout::Error)
+            .unwrap();
+        let cb = failed.callback.unwrap();
+        assert_eq!((cb.input, cb.status, cb.value), (b'a', 0, u64::from(b'A')));
+        assert_eq!(failed.stdio.stdout.unwrap().byte, b'A');
+        assert_eq!(failed.stdio.stdout_byte(), None);
+        for input in [Stdin::Eof, Stdin::Error] {
+            let terminal = p
+                .compare_own_byte_stdio_elf(&image, FUEL, input, Stdout::Error)
+                .unwrap();
+            assert!(terminal.callback.is_none() && terminal.stdio.stdout.is_none());
+        }
+        // Both contracts and implementations verify; the stored image
+        // computes uppercase with 32, not the other proof's 31.
+        let changed = proof(&SOURCE.replace("32", "31"));
+        assert!(
+            changed
+                .compare_own_byte_stdio_elf(&image, FUEL, Stdin::Byte(b'a'), Stdout::Error)
+                .is_err()
+        );
         let other = proof(SOURCE);
         let companion = Companion::build(&p).unwrap();
         let caller = Caller::build(&p, &companion).unwrap();
