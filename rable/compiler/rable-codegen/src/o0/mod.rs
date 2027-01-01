@@ -46,6 +46,8 @@ mod direct_smoke;
 mod direct_validate;
 #[cfg(test)]
 mod dynamic_copy_fixed_smoke;
+#[cfg(feature = "own-o0-dynamic-fixed-shared-model")]
+pub(super) mod dynamic_fixed_shared_array;
 mod elf;
 #[cfg(feature = "own-o0-experimental")]
 pub(super) mod experimental;
@@ -99,6 +101,7 @@ mod fixed_exclusive_array;
 mod fixed_runtime_image;
 #[cfg(any(test, feature = "own-o0-experimental"))]
 mod fixed_shared_array;
+
 #[cfg(test)]
 mod fixed_smoke;
 #[cfg(any(test, feature = "own-o0-stream-report-model"))]

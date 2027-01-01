@@ -34,6 +34,35 @@ pub struct FixedSharedArrayPlan {
     pub ops: Vec<FixedSharedArrayOp>,
     pub result_slot: usize,
 }
+/// Original runtime-index shared fixed-array profile. Per-call index
+/// roles refer to separately staged source values, never emitter-selected
+/// constants. The existing constant-index plan remains a distinct entry.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DynamicFixedSharedArrayPlan {
+    pub frame_words: usize,
+    pub original_root: usize,
+    pub original_helper: usize,
+    pub helper_offset: usize,
+    pub helper_len: usize,
+    pub ops: Vec<FixedSharedArrayOp>,
+    pub index_slots: BTreeMap<usize, usize>,
+    pub result_slot: usize,
+}
+#[derive(Clone, Copy)]
+enum IndexRoles<'a> {
+    Constant(usize),
+    Runtime(&'a BTreeMap<usize, usize>),
+}
+struct ViewPlan<'a> {
+    frame_words: usize,
+    original_root: usize,
+    original_helper: usize,
+    helper_offset: usize,
+    helper_len: usize,
+    ops: &'a [FixedSharedArrayOp],
+    index: IndexRoles<'a>,
+    result_slot: usize,
+}
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FixedSharedRead {
     pub statement: usize,
@@ -114,18 +143,158 @@ pub fn model_closed_o0_fixed_shared_array(
     fuel: u64,
     p: &FixedSharedArrayPlan,
 ) -> Result<FixedSharedArrayObservation, String> {
+    model_fixed_shared(
+        bytes,
+        fuel,
+        &ViewPlan {
+            frame_words: p.frame_words,
+            original_root: p.original_root,
+            original_helper: p.original_helper,
+            helper_offset: p.helper_offset,
+            helper_len: p.helper_len,
+            ops: &p.ops,
+            index: IndexRoles::Constant(p.helper_index),
+            result_slot: p.result_slot,
+        },
+    )
+}
+#[doc(hidden)]
+pub fn model_closed_o0_dynamic_fixed_shared_array(
+    bytes: &[u8],
+    fuel: u64,
+    p: &DynamicFixedSharedArrayPlan,
+) -> Result<FixedSharedArrayObservation, String> {
+    model_fixed_shared(
+        bytes,
+        fuel,
+        &ViewPlan {
+            frame_words: p.frame_words,
+            original_root: p.original_root,
+            original_helper: p.original_helper,
+            helper_offset: p.helper_offset,
+            helper_len: p.helper_len,
+            ops: &p.ops,
+            index: IndexRoles::Runtime(&p.index_slots),
+            result_slot: p.result_slot,
+        },
+    )
+}
+fn runtime_index_roles(p: &ViewPlan<'_>, indices: &BTreeMap<usize, usize>) -> Result<(), String> {
+    let mut owners = BTreeMap::<usize, (usize, usize)>::new();
+    let mut sites = BTreeSet::new();
+    for op in p.ops {
+        let FixedSharedArrayOp::Borrow {
+            statement,
+            owner,
+            first,
+            len,
+            ..
+        } = *op
+        else {
+            continue;
+        };
+        if len != p.helper_len || !sites.insert(statement) {
+            return err("dynamic fixed shared exact owner/call inventory");
+        }
+        let end = first
+            .checked_add(len)
+            .filter(|&n| n <= p.frame_words)
+            .ok_or("dynamic fixed shared owner extent")?;
+        if let Some(region) = owners.get(&owner) {
+            if *region != (first, end) {
+                return err("dynamic fixed shared repeated owner changed region");
+            }
+        } else {
+            if owners.values().any(|&(from, to)| first < to && from < end) {
+                return err("dynamic fixed shared distinct owner regions overlap");
+            }
+            owners.insert(owner, (first, end));
+        }
+    }
+    if sites.is_empty() || indices.keys().copied().collect::<BTreeSet<_>>() != sites {
+        return err("dynamic fixed shared index inventory differs");
+    }
+    if p.result_slot >= p.frame_words
+        || owners
+            .values()
+            .any(|&(from, to)| (from..to).contains(&p.result_slot))
+    {
+        return err("dynamic fixed shared result aliases owner");
+    }
+    let destinations = p
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            FixedSharedArrayOp::Borrow { dest, .. } => Some(*dest),
+            _ => None,
+        })
+        .collect::<BTreeSet<_>>();
+    for (n, op) in p.ops.iter().enumerate() {
+        if let FixedSharedArrayOp::Borrow {
+            statement, dest, ..
+        } = *op
+        {
+            let i = *indices
+                .get(&statement)
+                .ok_or("dynamic fixed shared missing index")?;
+            if destinations.contains(&i)
+                || [i, dest].iter().any(|&slot| {
+                    slot >= p.frame_words
+                        || owners
+                            .values()
+                            .any(|&(from, to)| (from..to).contains(&slot))
+                })
+            {
+                return err("dynamic fixed shared index/result aliases owner or peer");
+            }
+            // Every call must use a freshly staged runtime argument; a
+            // previous equal value in a role cannot stand in for the
+            // current source index. The decoder will check the actual
+            // Immediate/Move and load, not only this inventory.
+            if !n
+                .checked_sub(1)
+                .and_then(|at| p.ops.get(at))
+                .is_some_and(|op| match op {
+                    FixedSharedArrayOp::Immediate { slot, .. } => *slot == i,
+                    FixedSharedArrayOp::Move { to, from } => *to == i && *from != i,
+                    _ => false,
+                })
+            {
+                return err("dynamic fixed shared missing fresh index stage");
+            }
+        }
+    }
+    Ok(())
+}
+fn model_fixed_shared(
+    bytes: &[u8],
+    fuel: u64,
+    p: &ViewPlan<'_>,
+) -> Result<FixedSharedArrayObservation, String> {
+    let dynamic = matches!(p.index, IndexRoles::Runtime(_));
+    let leaf_bytes = if dynamic {
+        4 + 10 + 3 + 3 + 6 + 4 + 5 + 2
+    } else {
+        16
+    };
     if !(1..=256).contains(&p.frame_words)
         || p.original_root >= 2
         || p.original_helper >= 2
         || p.original_root == p.original_helper
         || !(1..=256).contains(&p.helper_len)
-        || p.helper_index >= p.helper_len
+        || matches!(p.index,IndexRoles::Constant(i) if i>=p.helper_len)
         || p.ops.len() > 16_384
         || fuel > 100_000
         || !(193 + 16..=1024 * 1024).contains(&bytes.len())
-        || p.helper_offset.checked_add(193 + 16) != Some(bytes.len())
+        || p.helper_offset.checked_add(193 + leaf_bytes) != Some(bytes.len())
     {
         return err("fixed shared plan bounds");
+    }
+    if let IndexRoles::Runtime(indices) = p.index {
+        runtime_index_roles(p, indices)?;
+        if bytes.get(bytes.len() - 2..) != Some(&[0x0f, 0x0b]) {
+            return err("dynamic fixed shared terminal trap envelope");
+        }
     }
     // Independent canonical ELF and startup extent, not the emitter reader.
     let mut h = [0; 176];
@@ -215,7 +384,7 @@ pub fn model_closed_o0_fixed_shared_array(
     let mut reads = vec![];
     let mut sites = BTreeSet::new();
     let helper = BODY + p.helper_offset as u64;
-    for op in &p.ops {
+    for op in p.ops {
         if w.cpu.ip >= helper || w.cpu.reg(R::RBP)? != base || w.cpu.reg(R::RSP)? != sp {
             return err("fixed shared active root geometry");
         }
@@ -272,6 +441,29 @@ pub fn model_closed_o0_fixed_shared_array(
                 if w.cpu.reg(R::RDI)? != pointer {
                     return err("fixed shared ascending owner pointer differs");
                 }
+                let index = match p.index {
+                    IndexRoles::Constant(index) => index,
+                    IndexRoles::Runtime(indices) => {
+                        let slot = *indices
+                            .get(&statement)
+                            .ok_or("dynamic fixed shared index role absent")?;
+                        if !init.contains(&slot) {
+                            return err("dynamic fixed shared index not initialized");
+                        }
+                        let raw = frame_word(&w.cpu, base, slot)?;
+                        let index = usize::try_from(raw)
+                            .ok()
+                            .filter(|&i| i < len)
+                            .ok_or("dynamic fixed shared index outside owner")?;
+                        let mut load = [0x48, 0x8b, 0xb5, 0, 0, 0, 0];
+                        load[3..].copy_from_slice(&disp(slot, p.frame_words)?);
+                        w.one(&load)?;
+                        if w.cpu.reg(R::RSI)? != raw {
+                            return err("dynamic fixed shared actual index transport");
+                        }
+                        index
+                    }
+                };
                 let resume = w.cpu.ip + 5;
                 let delta = i32::try_from(helper as i64 - resume as i64)
                     .map_err(|_| "fixed shared relocation")?;
@@ -289,15 +481,47 @@ pub fn model_closed_o0_fixed_shared_array(
                 if w.cpu.reg(R::RBP)? != sp - 16 || w.cpu.reg(R::RDI)? != pointer {
                     return err("fixed shared helper home geometry");
                 }
-                let mut read = [0x48, 0x8b, 0x87, 0, 0, 0, 0];
-                read[3..].copy_from_slice(&((p.helper_index * 8) as i32).to_le_bytes());
-                let i = w.cpu.image.instr(w.cpu.ip)?;
-                if w.cpu.addr(&i)? != pointer + (p.helper_index * 8) as u64 {
-                    return err("fixed shared actual relative read address differs");
+                let address = pointer
+                    .checked_add((index * 8) as u64)
+                    .ok_or("fixed shared address overflow")?;
+                if dynamic {
+                    if w.cpu.reg(R::RSI)? != index as u64 {
+                        return err("dynamic fixed shared formal index differs");
+                    }
+                    let mut imm = [0x48, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0];
+                    imm[2..].copy_from_slice(&(len as u64).to_le_bytes());
+                    w.one(&imm)?;
+                    w.one(&[0x48, 0x89, 0xf1])?; // RCX = runtime formal RSI
+                    w.one(&[0x48, 0x39, 0xc1])?; // CMP RCX,RAX; unsigned index < fixed extent
+                    let trap = 0x400000 + bytes.len() as u64 - 2;
+                    let after = w.cpu.ip + 6;
+                    let delta = i32::try_from(trap as i64 - after as i64)
+                        .map_err(|_| "dynamic fixed shared guard displacement")?;
+                    let mut branch = [0x0f, 0x83, 0, 0, 0, 0];
+                    branch[2..].copy_from_slice(&delta.to_le_bytes());
+                    w.one(&branch)?;
+                    if w.cpu.ip != after {
+                        return err("dynamic fixed shared bounds guard failed");
+                    }
+                    let i = w.cpu.image.instr(w.cpu.ip)?;
+                    if w.cpu.addr(&i)? != address {
+                        return err("dynamic fixed shared decoded read address differs");
+                    }
+                    w.one(&[0x48, 0x8b, 0x04, 0xf7])?;
+                    if w.cpu.ip + 5 != trap {
+                        return err("dynamic fixed shared leaf extent differs");
+                    }
+                } else {
+                    let mut read = [0x48, 0x8b, 0x87, 0, 0, 0, 0];
+                    read[3..].copy_from_slice(&((index * 8) as i32).to_le_bytes());
+                    let i = w.cpu.image.instr(w.cpu.ip)?;
+                    if w.cpu.addr(&i)? != address {
+                        return err("fixed shared actual relative read address differs");
+                    }
+                    w.one(&read)?;
                 }
-                w.one(&read)?;
                 let value = w.cpu.reg(R::RAX)?;
-                if value != words[p.helper_index] {
+                if value != words[index] {
                     return err("fixed shared actual borrowed cell differs");
                 }
                 w.epilogue()?;
@@ -322,7 +546,7 @@ pub fn model_closed_o0_fixed_shared_array(
                     statement,
                     owner,
                     words,
-                    index: p.helper_index,
+                    index,
                     result: value,
                 });
             }
@@ -366,4 +590,75 @@ pub fn model_closed_o0_fixed_shared_array(
         },
         reads,
     })
+}
+
+#[cfg(test)]
+mod dynamic_role_tests {
+    use super::*;
+    #[test]
+    fn dynamic_fixed_shared_runtime_index_inventory_and_owner_region_alias_rejected() {
+        let borrow = |statement, owner, first| FixedSharedArrayOp::Borrow {
+            statement,
+            owner,
+            first,
+            len: 2,
+            dest: 5,
+        };
+        let stage = FixedSharedArrayOp::Immediate { slot: 4, word: 1 };
+        let ops = [
+            stage.clone(),
+            borrow(0, 0, 0),
+            stage.clone(),
+            borrow(1, 1, 2),
+            stage.clone(),
+            borrow(2, 0, 0),
+        ];
+        let indices = BTreeMap::from([(0, 4), (1, 4), (2, 4)]);
+        let p = ViewPlan {
+            frame_words: 6,
+            original_root: 0,
+            original_helper: 1,
+            helper_offset: 32,
+            helper_len: 2,
+            ops: &ops,
+            index: IndexRoles::Runtime(&indices),
+            result_slot: 5,
+        };
+        runtime_index_roles(&p, &indices).unwrap();
+        let bad = BTreeMap::from([(0, 4), (1, 2), (2, 4)]);
+        assert!(runtime_index_roles(&p, &bad).is_err());
+        let bad = BTreeMap::from([(0, 4), (1, 4)]);
+        assert!(runtime_index_roles(&p, &bad).is_err());
+        let bad = BTreeMap::from([(0, 4), (1, 4), (2, 5)]);
+        assert!(runtime_index_roles(&p, &bad).is_err());
+        let ops_bad = [
+            stage.clone(),
+            borrow(0, 0, 0),
+            stage.clone(),
+            borrow(1, 1, 1),
+            stage.clone(),
+            borrow(2, 0, 0),
+        ];
+        let q = ViewPlan { ops: &ops_bad, ..p };
+        assert!(runtime_index_roles(&q, &indices).is_err());
+        let ops_bad = [
+            stage.clone(),
+            borrow(0, 0, 0),
+            stage.clone(),
+            borrow(1, 1, 2),
+            stage.clone(),
+            borrow(2, 0, 2),
+        ];
+        let q = ViewPlan { ops: &ops_bad, ..q };
+        assert!(runtime_index_roles(&q, &indices).is_err());
+        let stale = [
+            stage.clone(),
+            borrow(0, 0, 0),
+            stage,
+            borrow(1, 1, 2),
+            borrow(2, 0, 0),
+        ];
+        let q = ViewPlan { ops: &stale, ..q };
+        assert!(runtime_index_roles(&q, &indices).is_err());
+    }
 }
