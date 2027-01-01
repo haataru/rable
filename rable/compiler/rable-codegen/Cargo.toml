@@ -36,6 +36,8 @@ own-o0-line-report-model = ["own-o0-line-model"]
 own-o0-stream-report-model = ["own-o0-line-report-model"]
 own-o0-file-fold-model = ["own-o0-stream-report-model", "object-reader/write"]
 own-o0-prefix-model = ["own-o0-effects-experimental", "object-reader/write", "dep:rable-syntax"]
+# Direct original FilePrefix finite-model artifact data only, no executable authority.
+own-o0-prefix-nonexec-publication = ["own-o0-prefix-model", "own-o0-original-byte-nonexec-publication"]
 own-o0-scalar-stream-model = ["own-o0-effects-experimental"]
 # Shares the byte-frame emitter and microstep catalog. No legacy dependency.
 own-o0-bulk-stream-object = ["own-o0-scalar-stream-model"]

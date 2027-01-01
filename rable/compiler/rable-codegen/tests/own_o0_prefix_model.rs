@@ -143,3 +143,54 @@ fn normal_library_retains_distinct_own_images_for_same_result_and_rejects_detach
     assert_eq!(missing.report().input_exit(), 131);
     assert!(missing.check_binding(&a).is_ok());
 }
+
+#[cfg(feature = "own-o0-prefix-nonexec-publication")]
+#[test]
+fn normal_library_original_prefix_data_publication_binds_original_no_clobber_no_launch() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+    let proof = prove(HELPER);
+    let detached = prove(HELPER);
+    let other = prove(&HELPER.replace("return 3;", "return 4;"));
+    let artifact = compile_experimental_own_file_prefix_linked(&proof, Some(b"AB")).unwrap();
+    let other_artifact = compile_experimental_own_file_prefix_linked(&other, Some(b"AB")).unwrap();
+    assert_eq!(
+        artifact.report().input_exit(),
+        other_artifact.report().input_exit()
+    );
+    assert_ne!(artifact.bytes(), other_artifact.bytes());
+    let tmp = tempfile::tempdir().unwrap();
+    fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let root = rable_codegen::OwnO0ByteOutputDirectory::open_private(tmp.path()).unwrap();
+    assert!(artifact.publish_data(&detached, &root, "detached").is_err());
+    assert!(artifact.publish_data(&other, &root, "wrong").is_err());
+    assert!(
+        other_artifact
+            .publish_data(&proof, &root, "other-wrong")
+            .is_err()
+    );
+    assert!(artifact.publish_data(&proof, &root, "../escape").is_err());
+    assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 0);
+    artifact.publish_data(&proof, &root, "original").unwrap();
+    let path = tmp.path().join("original");
+    assert_eq!(fs::read(&path).unwrap().as_slice(), artifact.bytes());
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o7777,
+        0o600
+    );
+    let identity = fs::metadata(&path).unwrap();
+    use std::os::unix::fs::MetadataExt;
+    assert!(
+        other_artifact
+            .publish_data(&other, &root, "original")
+            .is_err()
+    );
+    assert_eq!(fs::metadata(&path).unwrap().ino(), identity.ino());
+    assert_eq!(fs::read(&path).unwrap().as_slice(), artifact.bytes());
+    assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
+    other_artifact.publish_data(&other, &root, "other").unwrap();
+    assert_eq!(
+        fs::read(tmp.path().join("other")).unwrap().as_slice(),
+        other_artifact.bytes()
+    );
+    assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 2);
+}
