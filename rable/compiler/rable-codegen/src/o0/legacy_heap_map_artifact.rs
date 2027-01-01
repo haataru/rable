@@ -365,15 +365,27 @@ pub fn compile_experimental_own_legacy_heap_map_linked<'p>(
 
 // Only the public borrowed-proof entry above (which reclassifies exactly once)
 // or the original selected-profile seam below may reach this constructor.
-fn compile_original_legacy(
-    proof: &VerifiedHeapMap,
-) -> Result<OwnO0LegacyHeapMapLinkedArtifact<'_>, OwnO0Error> {
-    let route = OwnO0HeapObjectRoute::LegacyMap;
+struct CheckedLegacy<'p> {
+    candidate: WideMapObject<'p>,
+    runtime: Vec<u8>,
+    held: Retained,
+    report: OwnO0LegacyHeapMapModelReport<'p>,
+    seal: Summary<'p>,
+}
+
+fn check_original_legacy<'p>(
+    proof: &'p VerifiedHeapMap,
+    parent: Option<&std::path::Path>,
+) -> Result<CheckedLegacy<'p>, OwnO0Error> {
     let candidate =
         WideMapObject::build(Proof::Legacy(proof)).map_err(OwnO0Error::RouteRejected)?;
     let runtime = crate::buffer_link::compile_heap_map_runtime_tier(candidate.runtime().tier)
         .map_err(OwnO0Error::BindingRejected)?;
-    let held = Retained::link(&candidate, &runtime).map_err(OwnO0Error::BindingRejected)?;
+    let held = match parent {
+        Some(parent) => Retained::link_in(&candidate, &runtime, Some(parent)),
+        None => Retained::link(&candidate, &runtime),
+    }
+    .map_err(OwnO0Error::BindingRejected)?;
     held.check().map_err(OwnO0Error::BindingRejected)?;
     let correspondence = bind_legacy_map_runtime(&candidate, &runtime, &held.bytes)
         .map_err(OwnO0Error::BindingRejected)?;
@@ -406,6 +418,26 @@ fn compile_original_legacy(
         .clone()
         .into_report(histories)
         .map_err(OwnO0Error::BindingRejected)?;
+    Ok(CheckedLegacy {
+        candidate,
+        runtime,
+        held,
+        report,
+        seal,
+    })
+}
+
+fn compile_original_legacy(
+    proof: &VerifiedHeapMap,
+) -> Result<OwnO0LegacyHeapMapLinkedArtifact<'_>, OwnO0Error> {
+    let route = OwnO0HeapObjectRoute::LegacyMap;
+    let CheckedLegacy {
+        candidate,
+        runtime,
+        held,
+        report,
+        seal,
+    } = check_original_legacy(proof, None)?;
     let (bytes, readback) = held.finish_image().map_err(OwnO0Error::BindingRejected)?;
     let artifact = OwnO0LegacyHeapMapLinkedArtifact {
         candidate,
@@ -419,13 +451,63 @@ fn compile_original_legacy(
     Ok(artifact)
 }
 
+/// Original classified profile publication; retain actual histories only
+/// once, comparing transient replay rows as in the immutable artifact API.
+#[cfg(feature = "own-o0-heap-map-profile")]
+pub(in crate::o0) fn publish_selected_legacy_profile<T>(
+    source: &str,
+    classified: rable_logic::heap_map_proof::ClassifiedMapProof,
+    output: &std::path::Path,
+    summary: impl FnOnce(&OwnO0LegacyHeapMapModelReport<'_>) -> Result<T, String>,
+) -> Result<T, String> {
+    let inputs = crate::heap_map_compare::prepare_classified_legacy(source, classified)?;
+    let proof = inputs.verified;
+    drop(inputs.histories);
+    let parent = output.parent().ok_or("legacy map output parent absent")?;
+    let CheckedLegacy {
+        candidate,
+        runtime,
+        held,
+        report,
+        seal,
+    } = check_original_legacy(&proof, Some(parent)).map_err(|why| why.to_string())?;
+    let result = summary(&report)?;
+    candidate.check(Proof::Legacy(&proof))?;
+    let correspondence = bind_legacy_map_runtime(&candidate, &runtime, &held.bytes)?;
+    let replay = stream_rows(
+        &proof,
+        &candidate,
+        &held.bytes,
+        correspondence,
+        || held.check(),
+        |i, actual| {
+            let expected = report
+                .histories
+                .get(i)
+                .ok_or_else(|| err("original profile row absent"))?;
+            if expected.schedule != actual.schedule || expected.outcome != actual.outcome {
+                return Err(err("original legacy Map profile history differs"));
+            }
+            Ok(())
+        },
+    )?;
+    if replay != seal
+        || Summary::from_report(&report) != seal
+        || bind_legacy_map_runtime(&candidate, &runtime, &held.bytes)? != correspondence
+    {
+        return Err(err("original legacy Map held replay differs"));
+    }
+    held.publish_profile(output)?;
+    Ok(result)
+}
+
 // Consume the original sealed classification before any emitter is consulted.
 // Preserve the old source/reference preparation order, then release that
 // corpus before constructing the single streamed actual report. The callback
 // receives the original borrowed proof and artifact together; neither can
 // escape this scope or trigger a second classification.
-#[cfg(feature = "own-o0-heap-map-profile")]
-pub(in crate::o0) fn with_selected_legacy_artifact<T>(
+#[cfg(all(test, feature = "own-o0-heap-map-profile"))]
+fn with_selected_legacy_artifact<T>(
     source: &str,
     classified: rable_logic::heap_map_proof::ClassifiedMapProof,
     finish: impl FnOnce(&VerifiedHeapMap, &OwnO0LegacyHeapMapLinkedArtifact<'_>) -> Result<T, String>,
