@@ -887,6 +887,122 @@ fn need(n: Need) -> m::Need {
         Need::Close => m::Need::Close,
     }
 }
+// Independent source-side check for the raw syscall at a typed missing
+// response. The observer stops before the kernel effect, and retained
+// replay must not accept just a matching outer runtime call and Need.
+fn pending_owner_mapping<'a>(
+    source: &Snapshot,
+    actual: &'a m::Snapshot,
+    handle: u64,
+) -> R<&'a m::Buffer> {
+    let mut owners = source
+        .bytes
+        .live_owners
+        .iter()
+        .filter(|o| actual.words.get(o.local).copied().flatten() == Some(handle));
+    let owner = owners
+        .next()
+        .ok_or_else(|| err("missing pending original File owner"))?;
+    if owners.next().is_some() || handle == 0 {
+        return Err(err("ambiguous pending original File owner"));
+    }
+    let mut mappings = actual.mappings.iter().filter(|m| m.token == handle);
+    let mapping = mappings
+        .next()
+        .ok_or_else(|| err("missing pending File mapping"))?;
+    if mappings.next().is_some()
+        || mapping.capacity != owner.capacity
+        || mapping.initialized != owner.initial
+    {
+        return Err(err("pending File mapping/owner prefix differs"));
+    }
+    Ok(mapping)
+}
+
+fn compare_pending_syscall(source: &Snapshot, raw: &m::PendingObservation, n: Need) -> R<()> {
+    use m::PendingSyscall as P;
+    // The existing abstract decoder's pinned readable descriptor; not a
+    // real fd from the caller or host. The source path is before its NUL
+    // terminator, and the original source only admits a positive count=1.
+    const MODEL_READABLE: u64 = 42;
+    match (n, &raw.syscall) {
+        (
+            Need::Allocation { requested },
+            P::Mmap {
+                address: 0,
+                length,
+                protection: 3,
+                flags: 0x22,
+                descriptor: u64::MAX,
+                offset: 0,
+            },
+        ) if *length == requested => (),
+        (
+            Need::Open,
+            P::OpenAt {
+                directory,
+                path,
+                flags,
+                mode,
+            },
+        ) if *directory == (-100i64) as u64
+            && *flags == (0o10_000_000 | 0o400_000 | 0o2_000_000)
+            && *mode == 0 =>
+        {
+            let [owner] = raw.pending_call.args.as_slice() else {
+                return Err(err("pending File probe owner argument differs"));
+            };
+            let mapping = pending_owner_mapping(source, &raw.state, *owner)?;
+            if raw.pending_call.runtime != m::Runtime::OpenReadonly
+                || path.is_empty()
+                || path.contains(&0)
+                || *path != mapping.initialized
+            {
+                return Err(err("pending File probe path differs"));
+            }
+        }
+        (
+            Need::Read,
+            P::Read {
+                descriptor: MODEL_READABLE,
+                destination,
+                count: 1,
+            },
+        ) => {
+            let [file, owner, 1] = raw.pending_call.args.as_slice() else {
+                return Err(err("pending File read runtime argument differs"));
+            };
+            let mapping = pending_owner_mapping(source, &raw.state, *owner)?;
+            let offset = mapping.initialized.len() as u64;
+            if raw.pending_call.runtime != m::Runtime::ReadInto
+                || raw.state.file.token != Some(*file)
+                || offset >= mapping.capacity
+                || mapping.base.checked_add(offset) != Some(*destination)
+            {
+                return Err(err(
+                    "pending File read descriptor/initialized suffix differs",
+                ));
+            }
+        }
+        (
+            Need::Close,
+            P::Close {
+                descriptor: MODEL_READABLE,
+            },
+        ) => {
+            let [file] = raw.pending_call.args.as_slice() else {
+                return Err(err("pending File close runtime argument differs"));
+            };
+            if raw.pending_call.runtime != m::Runtime::Close || raw.state.file.token != Some(*file)
+            {
+                return Err(err("pending File close descriptor/token differs"));
+            }
+        }
+        _ => return Err(err("pending File raw syscall/response differs")),
+    }
+    Ok(())
+}
+
 fn compare_history(
     e: &FileEmission,
     h: &History,
@@ -974,6 +1090,7 @@ fn compare_history(
                 ));
             }
             file_snapshot(state, &raw.state, e.file_local, open, &mut seen)?;
+            compare_pending_syscall(state, raw, *n)?;
             let actual = projected(&raw.state, e.file_local)?;
             c::compare_storage_prefix(
                 &src,
@@ -1078,6 +1195,7 @@ struct Negatives {
     descriptor: bool,
     denied_order: Vec<OpenFailure>,
     missing: bool,
+    pending_raw: [bool; 4],
 }
 #[cfg(test)]
 impl Negatives {
@@ -1178,6 +1296,59 @@ impl Negatives {
             assert!(compare_history(e, h, &wrong, owners, policy).is_err());
             self.descriptor = true;
         }
+        if let m::Completion::Missing(p) = &a.completion {
+            let index = match p.need {
+                m::Need::Allocation(_) => 0,
+                m::Need::Open => 1,
+                m::Need::Read => 2,
+                m::Need::Close => 3,
+            };
+            if !self.pending_raw[index] {
+                // All source and observed owner/descriptor snapshots and
+                // runtime-call arguments remain unchanged. Only the exact
+                // actual pre-syscall evidence changes.
+                let fields = [6, 4, 3, 1][index];
+                for field in 0..fields {
+                    let mut wrong = a.clone();
+                    let m::Completion::Missing(raw) = &mut wrong.completion else {
+                        unreachable!()
+                    };
+                    match &mut raw.syscall {
+                        m::PendingSyscall::Mmap {
+                            address,
+                            length,
+                            protection,
+                            flags,
+                            descriptor,
+                            offset,
+                        } => *[address, length, protection, flags, descriptor, offset][field] ^= 1,
+                        m::PendingSyscall::OpenAt {
+                            directory,
+                            path,
+                            flags,
+                            mode,
+                        } => match field {
+                            0 => *directory ^= 1,
+                            1 => path[0] ^= 1,
+                            2 => *flags ^= 1,
+                            3 => *mode ^= 1,
+                            _ => unreachable!(),
+                        },
+                        m::PendingSyscall::Read {
+                            descriptor,
+                            destination,
+                            count,
+                        } => {
+                            *[descriptor, destination, count][field] ^= 1;
+                        }
+                        m::PendingSyscall::Close { descriptor } => *descriptor ^= 1,
+                    }
+                    let why = compare_history(e, h, &wrong, owners, policy).unwrap_err();
+                    assert!(why.contains("pending File"), "{why}");
+                }
+                self.pending_raw[index] = true;
+            }
+        }
         if !self.missing
             && matches!(a.completion,m::Completion::Missing(ref p) if p.need==m::Need::Close)
         {
@@ -1209,7 +1380,13 @@ impl Negatives {
         assert_eq!(self.denied_order.len(), reorderable.len());
         assert!(reorderable.iter().all(|f| self.denied_order.contains(f)));
         assert!(
-            self.word && self.site && self.byte && self.token && self.descriptor && self.missing
+            self.word
+                && self.site
+                && self.byte
+                && self.token
+                && self.descriptor
+                && self.missing
+                && self.pending_raw == [true; 4]
         );
     }
 }
