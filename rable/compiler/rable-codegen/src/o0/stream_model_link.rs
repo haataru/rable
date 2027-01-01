@@ -492,7 +492,8 @@ fn check_corpus(view: &ModelView<'_, '_>) -> R<ModelCounts> {
         // One model CPU, exact linked bytes. On schedule exhaustion the
         // nested checker must already have finished every preceding
         // source activity before the outer typed error may be classified.
-        let actual = rable_semantics::model_repeated_own_stream_copy_elf(
+        let cutpoint = compare::source_cutpoint(proof, &row.schedule.reads, &source.reference)?;
+        let actual = rable_semantics::model_repeated_own_stream_copy_elf_at_cutpoint(
             case.view().bytes(),
             fuel,
             original.original.observer.clone(),
@@ -500,6 +501,7 @@ fn check_corpus(view: &ModelView<'_, '_>) -> R<ModelCounts> {
             case.writes(),
             &closure,
             &stack,
+            cutpoint.as_ref(),
         );
         let outer = actual.as_ref().map(|a| &a.stream);
         let accepted = case.compare_outer(outer).map_err(|why| {
@@ -1173,6 +1175,140 @@ impl<'a, 'p> ModelBudget<'a, 'p> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn original_stream13_missing_reply_compares_live_rollback_and_uncommitted_return() {
+        use rable_semantics::{
+            RepeatedStreamModelError as M,
+            bounded_multi_line_reference::{ReadOutcome, WriteReply},
+            model_repeated_own_stream_copy_elf_at_cutpoint,
+        };
+        let proof = super::super::stream_object::tests::proof();
+        let held = Candidate::link_model_only(&proof).unwrap();
+        let view = held.model_view().unwrap();
+        let manifest = view.manifest();
+        let ranges = view
+            .binding()
+            .functions
+            .iter()
+            .filter_map(|(&identity, r)| {
+                if let Identity::Local(id) = identity {
+                    Some((id, (r.start, r.end)))
+                } else {
+                    None
+                }
+            })
+            .collect::<BTreeMap<_, _>>();
+        // A commits, then B/0xff is partially delivered. Repeat with
+        // 31 prior commits: a stalled 32nd line is not a line-limit exit.
+        for (prior, write_missing) in [(1usize, false), (1, true), (31, true)] {
+            let mut input = b"A\n".repeat(prior);
+            input.extend_from_slice(if write_missing { b"B\xff\nZ" } else { b"B" });
+            let reads = input
+                .iter()
+                .copied()
+                .map(ReadOutcome::Byte)
+                .collect::<Vec<_>>();
+            let writes = vec![WriteReply::Progress(1); prior + usize::from(write_missing)];
+            let s = super::super::stream_source_trace::observe(&proof, &reads, &writes).unwrap();
+            let (closure, stack) = super::super::conditional_copy_project::project_stream(
+                &manifest.companion,
+                &s,
+                &ranges,
+            )
+            .unwrap();
+            let want = compare::source_cutpoint(&proof, &reads, &s.reference)
+                .unwrap()
+                .unwrap();
+            let mr = reads
+                .iter()
+                .copied()
+                .map(compare::model_read)
+                .collect::<Vec<_>>();
+            let mw = writes
+                .iter()
+                .copied()
+                .map(compare::model_write)
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+            let run = |cutpoint: &rable_semantics::OwnStreamCutpoint| {
+                model_repeated_own_stream_copy_elf_at_cutpoint(
+                    view.bytes(),
+                    manifest.original.bounds.per_case_fuel,
+                    manifest.original.observer.clone(),
+                    &mr,
+                    &mw,
+                    &closure,
+                    &stack,
+                    Some(cutpoint),
+                )
+            };
+            assert_eq!(want.state[0], prior as u64);
+            assert_eq!(
+                (
+                    want.line_index,
+                    want.committed_lines,
+                    want.line_read_start,
+                    want.line_write_start
+                ),
+                (prior, prior, 2 * prior, prior)
+            );
+            if write_missing {
+                let (proposal, next) = want.pending_output.as_ref().unwrap();
+                assert_eq!((proposal[0], *next), ((prior + 1) as u64, 255));
+                let mut delivered = vec![b'A'; prior];
+                delivered.push(b'B');
+                assert_eq!(want.delivered, delivered);
+                assert!(matches!(
+                    run(&want),
+                    Err(M::WriteScheduleExhausted {
+                        completed_reads,
+                        completed_writes,
+                        ..
+                    }) if completed_reads==2*prior+3 && completed_writes==prior+1
+                ));
+            } else {
+                assert!(want.pending_output.is_none());
+                assert_eq!(want.delivered.as_slice(), b"A");
+                assert!(matches!(
+                    run(&want),
+                    Err(M::ReadScheduleExhausted {
+                        completed_reads: 3,
+                        completed_writes: 1,
+                        ..
+                    })
+                ));
+            }
+            // Same schedule, nested callback plan, response counts and ELF:
+            // a single substituted committed word, trace, boundary, proposal
+            // lane or attempted byte must no longer classify as exhaustion.
+            for change in 0..if prior == 31 {
+                1
+            } else if write_missing {
+                9
+            } else {
+                6
+            } {
+                let mut bad = want.clone();
+                match change {
+                    0 => bad.state[0] += 1,
+                    1 => bad.committed_lines = 0,
+                    2 => bad.delivered[0] ^= 1,
+                    3 => bad.reads[0] = rable_semantics::Stdin::Byte(90),
+                    4 => bad.line_read_start = 0,
+                    5 => bad.line_write_start = 0,
+                    6 => bad.pending_output.as_mut().unwrap().0[0] = bad.state[0],
+                    7 => bad.pending_output.as_mut().unwrap().1 ^= 1,
+                    _ => bad.pending_output = None,
+                }
+                assert!(
+                    matches!(run(&bad), Err(M::Rejected(_))),
+                    "mismatched source cutpoint {change}"
+                );
+            }
+        }
+        held.check_bytes().unwrap();
+    }
+
     #[test]
     fn exact_original_repeated_stream13_linked_full_corpus() {
         let proof = super::super::stream_object::tests::proof();

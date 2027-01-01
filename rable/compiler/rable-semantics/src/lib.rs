@@ -41,10 +41,11 @@ pub use rable_x86_model::path_image_transport;
 pub use rable_x86_model::{
     BulkResponseKind, BulkStdin, BulkStreamPolicy, ClosedStreamFixtureFrame,
     ClosedStreamFixtureObservation, ElfBulkStreamObservation, OwnRepeatedStreamObservation,
-    RepeatedStreamFixtureFrame, RepeatedStreamFixtureObservation, RepeatedStreamLineObservation,
-    RepeatedStreamModelError, RepeatedStreamStop, StreamFixtureScalar,
-    StreamFixtureStepObservation, model_closed_stream_fixture_elf, model_linux_bulk_stream_elf,
-    model_repeated_own_stream_copy_elf, model_repeated_stream_fixture_elf,
+    OwnStreamCutpoint, RepeatedStreamFixtureFrame, RepeatedStreamFixtureObservation,
+    RepeatedStreamLineObservation, RepeatedStreamModelError, RepeatedStreamStop,
+    StreamFixtureScalar, StreamFixtureStepObservation, model_closed_stream_fixture_elf,
+    model_linux_bulk_stream_elf, model_repeated_own_stream_copy_elf,
+    model_repeated_own_stream_copy_elf_at_cutpoint, model_repeated_stream_fixture_elf,
     model_repeated_stream_fixture_elf_checked,
 };
 pub use rable_x86_model::{

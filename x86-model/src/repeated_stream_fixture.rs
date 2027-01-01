@@ -894,6 +894,22 @@ impl RepeatedWatch {
     }
 }
 
+/// Source expectation for one unanswered request, never a successful exit.
+/// Only the separately bound eight-state single-CPU observer may compare it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OwnStreamCutpoint {
+    pub line_index: usize,
+    pub committed_lines: usize,
+    pub line_read_start: usize,
+    pub line_write_start: usize,
+    pub state: Vec<u64>,
+    pub reads: Vec<Stdin>,
+    pub delivered: Vec<u8>,
+    /// None means an unanswered read. Some is the full uncommitted ABI
+    /// return (next state + report/status/stop) and the next attempted byte.
+    pub pending_output: Option<(Vec<u64>, u8)>,
+}
+
 /// Separate same-CPU conditional Copy adjunct for the eight-state Stream13
 /// route. The existing outer watch retains all argument, report, completion,
 /// committed-state, and syscall policy. This adapter cannot expand that
@@ -901,6 +917,8 @@ impl RepeatedWatch {
 pub(super) struct OwnStreamWatch<'p> {
     outer: RepeatedWatch,
     inner: super::own_fold_copy::Watch<'p>,
+    cutpoint: Option<&'p OwnStreamCutpoint>,
+    matched: bool,
 }
 impl<'p> OwnStreamWatch<'p> {
     fn new(
@@ -957,7 +975,12 @@ impl<'p> OwnStreamWatch<'p> {
             },
         ];
         let inner = super::own_fold_copy::Watch::new_stacked(plan, stack, &bindings, fuel, 13)?;
-        Ok(Self { outer, inner })
+        Ok(Self {
+            outer,
+            inner,
+            cutpoint: None,
+            matched: false,
+        })
     }
     pub(super) fn entry(&self) -> u64 {
         self.outer.init_entry
@@ -1029,7 +1052,88 @@ impl<'p> OwnStreamWatch<'p> {
     pub(super) fn before(&mut self, cpu: &Cpu<'_>, i: &Instruction) -> Result<(), String> {
         self.outer.before(cpu, i)?;
         self.root_before(cpu, i)?;
-        self.inner.before(cpu, i)
+        self.inner.before(cpu, i)?;
+        if let Some(expected) = self.cutpoint
+            && i.mnemonic() == M::Syscall
+            && cpu.reg(R::RAX)? <= 1
+            && reads(cpu)?.len() == expected.reads.len()
+            && writes(cpu)?.len() == expected.delivered.len()
+        {
+            if self.matched {
+                return err("duplicate own stream suspension cutpoint");
+            }
+            self.compare_cutpoint(cpu, expected)?;
+            self.matched = true;
+        }
+        Ok(())
+    }
+
+    fn compare_cutpoint(&self, cpu: &Cpu<'_>, expected: &OwnStreamCutpoint) -> Result<(), String> {
+        let w = &self.outer;
+        let f = w
+            .frame
+            .as_ref()
+            .ok_or("missing repeated frame at cutpoint")?;
+        let p = w
+            .pending
+            .as_ref()
+            .ok_or("missing repeated request at cutpoint")?;
+        let slot = cpu
+            .repeated_state_slot
+            .as_ref()
+            .ok_or("missing committed state slot at cutpoint")?;
+        let actual_state = slot.snapshot(cpu)?;
+        if slot.dirty()
+            || actual_state != w.state
+            || actual_state != expected.state
+            || reads(cpu)? != expected.reads.as_slice()
+            || writes(cpu)?
+                .iter()
+                .zip(&expected.delivered)
+                .any(|(a, b)| a.reply != ReportWriteReply::Success || a.byte != *b)
+            || w.lines.iter().filter(|l| l.committed).count() != expected.committed_lines
+            || w.read_start != expected.line_read_start
+        {
+            return err("own stream suspended committed state or delivered prefix differs");
+        }
+        match (&p.kind, &expected.pending_output) {
+            (Kind::Read { prior }, None)
+                if w.phase == Phase::Reading
+                    && *prior == expected.reads.len()
+                    && w.lines.len() == expected.line_index
+                    && expected.line_write_start == expected.delivered.len() =>
+            {
+                Ok(())
+            }
+            (Kind::Write { prior, byte }, Some((proposal, attempted)))
+                if w.phase == Phase::Writing
+                    && *prior == expected.delivered.len()
+                    && byte == attempted
+                    && w.lines.len().checked_sub(1) == Some(expected.line_index) =>
+            {
+                let line = w
+                    .lines
+                    .last()
+                    .ok_or("missing repeated proposal at cutpoint")?;
+                let n = w.descriptor.n();
+                if line.committed
+                    || line.write_start != expected.line_write_start
+                    || line.result.as_ref() != Some(proposal)
+                    || proposal.len() != n + 5
+                {
+                    return err("own stream suspended uncommitted proposal differs");
+                }
+                // Observe the actual live spill bank too, not only the
+                // watch's earlier return snapshot or equal output bytes.
+                for (i, word) in proposal.iter().enumerate() {
+                    if stack_word(cpu, f.slot + ((n + i) * 8) as u64)? != *word {
+                        return err("own stream suspended proposal bank differs");
+                    }
+                }
+                Ok(())
+            }
+            _ => err("own stream suspended line, phase or next attempted byte differs"),
+        }
     }
     pub(super) fn accesses(&mut self, cpu: &Cpu<'_>, i: &Instruction) -> Result<(), String> {
         // Observe actual post-instruction bytes before outer consumes the
@@ -1065,6 +1169,19 @@ impl<'p> OwnStreamWatch<'p> {
         };
         if !good || p.syscall {
             return err("own repeated missing response outside exact original runtime phase");
+        }
+        if let Some(expected) = self.cutpoint {
+            let end = if expected.pending_output.is_some() {
+                byte_stdio::ScheduleEnd::Write
+            } else {
+                byte_stdio::ScheduleEnd::Read
+            };
+            if !self.matched
+                || progress.exhaustion()
+                    != Some((end, expected.reads.len(), expected.delivered.len()))
+            {
+                return err("own stream missing response not at checked original cutpoint");
+            }
         }
         Ok(())
     }
@@ -1260,6 +1377,26 @@ pub fn model_repeated_own_stream_copy_elf(
     closure: &super::OwnFoldCopyPlan,
     stack: &super::StackedCopyPlan,
 ) -> Result<OwnRepeatedStreamObservation, RepeatedStreamModelError> {
+    model_repeated_own_stream_copy_elf_at_cutpoint(
+        bytes, fuel, frame, reads, writes, closure, stack, None,
+    )
+}
+
+/// Same one-CPU model plus an optional explicit original source cutpoint.
+/// It can only narrow the existing observer: malformed inputs, terminal
+/// replies and any earlier errors never turn into an accepted suspension.
+#[allow(clippy::too_many_arguments)]
+#[doc(hidden)]
+pub fn model_repeated_own_stream_copy_elf_at_cutpoint(
+    bytes: &[u8],
+    fuel: u64,
+    frame: RepeatedStreamFixtureFrame,
+    reads: &[Stdin],
+    writes: &[ReportWriteReply],
+    closure: &super::OwnFoldCopyPlan,
+    stack: &super::StackedCopyPlan,
+    cutpoint: Option<&OwnStreamCutpoint>,
+) -> Result<OwnRepeatedStreamObservation, RepeatedStreamModelError> {
     let reject = RepeatedStreamModelError::Rejected;
     if bytes.len() > 16 * 1024 * 1024 || fuel > 5_000_000 {
         return Err(reject(
@@ -1279,6 +1416,7 @@ pub fn model_repeated_own_stream_copy_elf(
     .map_err(reject)?;
     let progress = byte_stdio::ScheduleProgress::default();
     let mut watch = OwnStreamWatch::new(ranges, frame, closure, stack, fuel).map_err(reject)?;
+    watch.cutpoint = cutpoint;
     let result = model_observed(
         bytes,
         fuel,
@@ -1303,6 +1441,11 @@ pub fn model_repeated_own_stream_copy_elf(
             return Err(reject(why));
         }
     };
+    if cutpoint.is_some() {
+        return Err(reject(
+            "own stream expected suspension, not normal exit".into(),
+        ));
+    }
     let closure = watch.finish().map_err(reject)?;
     let stream = finish_repeated(watch.outer, elf, stream, reads, writes).map_err(reject)?;
     Ok(OwnRepeatedStreamObservation { stream, closure })

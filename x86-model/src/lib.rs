@@ -216,9 +216,10 @@ pub use closed_stream_fixture::{
     model_closed_stream_fixture_elf,
 };
 pub use repeated_stream_fixture::{
-    OwnRepeatedStreamObservation, RepeatedStreamFixtureFrame, RepeatedStreamFixtureObservation,
-    RepeatedStreamLineObservation, RepeatedStreamModelError, RepeatedStreamStop,
-    StreamFixtureScalar, model_repeated_own_stream_copy_elf, model_repeated_stream_fixture_elf,
+    OwnRepeatedStreamObservation, OwnStreamCutpoint, RepeatedStreamFixtureFrame,
+    RepeatedStreamFixtureObservation, RepeatedStreamLineObservation, RepeatedStreamModelError,
+    RepeatedStreamStop, StreamFixtureScalar, model_repeated_own_stream_copy_elf,
+    model_repeated_own_stream_copy_elf_at_cutpoint, model_repeated_stream_fixture_elf,
     model_repeated_stream_fixture_elf_checked,
 };
 mod line_report_stdio;
