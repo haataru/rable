@@ -210,3 +210,10 @@ can provide a different ELF, arguments, or an arbitrary native input schedule.
 Only complete acceptance enables 0500 publication through the original held
 inode and the held output directory, without replacing an existing leaf.
 No default backend switch or general host I/O claim is implied.
+The held input is read back before launching as well as after each case, with
+exact expected offset and identity. Physical stdout/stderr probes are
+nonblocking: data is rejection, silence while running is allowed, and
+an open-but-empty output descriptor after exit is not accepted as EOF.
+Any failed supervision path attempts to kill and reap only its own child,
+refreezes the private held candidate, and cannot publish. The deadline
+never authorizes abandoning a live child or accepting missing output.

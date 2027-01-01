@@ -12,7 +12,7 @@ use std::{
         },
     },
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
     time::{Duration, Instant},
 };
 const O_NOFOLLOW: i32 = 0o400000;
@@ -275,6 +275,82 @@ impl Drop for Refreeze<'_> {
         let _ = self.0.set_permissions(fs::Permissions::from_mode(0o400));
     }
 }
+fn check_input(
+    input: &File,
+    readback: &File,
+    named: &Path,
+    identity: Identity,
+    expected: &Expected,
+    expected_offset: u64,
+) -> Result<(), String> {
+    let identity_matches = || -> Result<bool, String> {
+        Ok(identity.links == 1
+            && identity.mode & 0o7777 == 0o400
+            && identity.len == expected.data.len() as u64
+            && Identity::of(&input.metadata().map_err(io)?) == identity
+            && Identity::of(&readback.metadata().map_err(io)?) == identity
+            && Identity::of(&fs::symlink_metadata(named).map_err(io)?) == identity)
+    };
+    if !identity_matches()? {
+        return Err("fixed line input identity differs".into());
+    }
+    let mut actual = vec![0; expected.data.len()];
+    readback.read_exact_at(&mut actual, 0).map_err(io)?;
+    // read_exact_at doesn't alter the shared input descriptor offset. Check
+    // both actual bytes and offset before passing any FD to a native child.
+    let mut held_input = input;
+    if actual != expected.data
+        || held_input.stream_position().map_err(io)? != expected_offset
+        || !identity_matches()?
+    {
+        return Err("fixed line input bytes or consumed offset differs".into());
+    }
+    Ok(())
+}
+
+// The existing independent ELF gate excludes writes and child creation.
+// Nevertheless the physical gate must independently remain bounded if
+// a descriptor unexpectedly emits data or remains open after child exit.
+fn nonblocking(fd: i32) -> Result<(), String> {
+    unsafe extern "C" {
+        fn fcntl(fd: i32, cmd: i32, ...) -> i32;
+    }
+    // SAFETY: Linux F_GETFL/F_SETFL, flags are inherited plus O_NONBLOCK.
+    // These are the parent's two read-side pipe descriptors only.
+    let flags = unsafe { fcntl(fd, 3) };
+    if flags < 0 || unsafe { fcntl(fd, 4, flags | 0o4000) } < 0 {
+        return Err(io(std::io::Error::last_os_error()));
+    }
+    Ok(())
+}
+
+fn silent(r: &mut impl Read, exited: bool) -> Result<(), String> {
+    match r.read(&mut [0u8; 1]) {
+        Ok(0) => Ok(()),
+        Ok(_) => Err("fixed line unexpected stdout/stderr".into()),
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && !exited => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+            Err("fixed line output descriptor remains open after exit".into())
+        }
+        Err(e) => Err(io(e)),
+    }
+}
+
+// Drop only owns the exact spawned process. Never kill a process group or
+// a different process by PID. Successful try_wait already reaps the child.
+struct SupervisedChild {
+    child: Child,
+    reaped: bool,
+}
+impl Drop for SupervisedChild {
+    fn drop(&mut self) {
+        if !self.reaped {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
 pub(super) fn one(fixed: &Fixed, index: usize, expected: &Expected) -> Result<(), String> {
     fixed.check(0o400)?;
     let input_path = fixed.dir.path().join(format!("input-{index}"));
@@ -304,18 +380,16 @@ pub(super) fn one(fixed: &Fixed, index: usize, expected: &Expected) -> Result<()
         .custom_flags(O_NOFOLLOW)
         .open(&input_path)
         .map_err(io)?;
-    let mut input = if expected.read_error {
+    let input = if expected.read_error {
         writer
     } else {
         drop(writer);
         reader.try_clone().map_err(io)?
     };
-    if Identity::of(&reader.metadata().map_err(io)?) != input_id {
-        return Err("held input readback descriptor differs".into());
+    if input_id.uid != fixed.cwd.metadata().map_err(io)?.uid() {
+        return Err("fixed line input owner differs".into());
     }
-    if Identity::of(&input.metadata().map_err(io)?) != input_id || input_id.links != 1 {
-        return Err("fixed line input identity differs".into());
-    }
+    check_input(&input, &reader, &input_path, input_id, expected, 0)?;
     let guard = Refreeze(&fixed.file);
     fixed
         .file
@@ -364,57 +438,50 @@ pub(super) fn one(fixed: &Fixed, index: usize, expected: &Expected) -> Result<()
             Ok(())
         });
     }
-    let mut process = child.spawn().map_err(io)?;
+    // Last same-image and exact input readback before the exec of the held FD.
+    fixed.check(0o500)?;
+    check_input(&input, &reader, &input_path, input_id, expected, 0)?;
     let deadline = Instant::now() + Duration::from_secs(5);
-    let status = loop {
-        if Instant::now() >= deadline {
-            let _ = process.kill();
-            process.wait().map_err(io)?;
-            return Err("fixed line timeout".into());
-        }
-        match process.try_wait() {
-            Ok(Some(s)) => {
-                break s
-                    .code()
-                    .and_then(|n| u8::try_from(n).ok())
-                    .ok_or("fixed line abnormal exit")?;
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(5)),
-            Err(e) => {
-                let _ = process.kill();
-                process.wait().map_err(io)?;
-                return Err(io(e));
-            }
-        }
+    let mut process = SupervisedChild {
+        child: child.spawn().map_err(io)?,
+        reaped: false,
     };
-    let mut byte = [0u8; 1];
-    if process
+    let mut stdout = process
+        .child
         .stdout
         .take()
-        .ok_or("fixed line stdout absent")?
-        .read(&mut byte)
-        .map_err(io)?
-        != 0
-        || process
-            .stderr
-            .take()
-            .ok_or("fixed line stderr absent")?
-            .read(&mut byte)
-            .map_err(io)?
-            != 0
-    {
-        return Err("fixed line unexpected stdout/stderr".into());
-    }
-    let consumed = input.stream_position().map_err(io)?;
-    let mut data = vec![0; expected.data.len()];
-    reader.read_exact_at(&mut data, 0).map_err(io)?;
-    if consumed != expected.consumed
-        || data != expected.data
-        || Identity::of(&input.metadata().map_err(io)?) != input_id
-        || Identity::of(&fs::symlink_metadata(&input_path).map_err(io)?) != input_id
-    {
-        return Err("fixed line observed consumed bytes or retained input differs".into());
-    }
+        .ok_or("fixed line stdout absent")?;
+    let mut stderr = process
+        .child
+        .stderr
+        .take()
+        .ok_or("fixed line stderr absent")?;
+    nonblocking(stdout.as_raw_fd())?;
+    nonblocking(stderr.as_raw_fd())?;
+    let status = loop {
+        if Instant::now() >= deadline {
+            return Err("fixed line timeout".into());
+        }
+        let status = process.child.try_wait().map_err(io)?;
+        process.reaped = status.is_some();
+        silent(&mut stdout, process.reaped)?;
+        silent(&mut stderr, process.reaped)?;
+        if let Some(status) = status {
+            break status
+                .code()
+                .and_then(|n| u8::try_from(n).ok())
+                .ok_or("fixed line abnormal exit")?;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    check_input(
+        &input,
+        &reader,
+        &input_path,
+        input_id,
+        expected,
+        expected.consumed,
+    )?;
     fixed.check(0o500)?;
     drop(guard);
     fixed.check(0o400)?;
@@ -427,6 +494,51 @@ pub(super) fn one(fixed: &Fixed, index: usize, expected: &Expected) -> Result<()
 #[cfg(all(test, feature = "own-o0-original-line-build"))]
 mod tests {
     use super::*;
+    #[test]
+    fn native_output_probes_never_block_or_confuse_an_open_pipe_with_exit_eof() {
+        use std::os::unix::net::UnixStream;
+        let (mut reader, mut writer) = UnixStream::pair().unwrap();
+        nonblocking(reader.as_raw_fd()).unwrap();
+        assert!(silent(&mut reader, false).is_ok());
+        assert!(silent(&mut reader, true).is_err());
+        writer.write_all(b"unexpected").unwrap();
+        assert!(silent(&mut reader, false).is_err());
+        let (mut reader, writer) = UnixStream::pair().unwrap();
+        nonblocking(reader.as_raw_fd()).unwrap();
+        drop(writer);
+        assert!(silent(&mut reader, true).is_ok());
+    }
+    #[test]
+    fn native_prelaunch_input_readback_requires_same_bytes_identity_and_offset() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("input");
+        let mut writer = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+            .unwrap();
+        writer.write_all(b"A\n").unwrap();
+        writer
+            .set_permissions(fs::Permissions::from_mode(0o400))
+            .unwrap();
+        let id = Identity::of(&writer.metadata().unwrap());
+        let mut reader = File::open(&path).unwrap();
+        let expected = Expected {
+            data: b"A\n".to_vec(),
+            status: 1,
+            consumed: 2,
+            read_error: false,
+        };
+        check_input(&reader, &reader, &path, id, &expected, 0).unwrap();
+        reader.seek(std::io::SeekFrom::Start(1)).unwrap();
+        assert!(check_input(&reader, &reader, &path, id, &expected, 0).is_err());
+        reader.rewind().unwrap();
+        writer.rewind().unwrap();
+        writer.write_all(b"B\n").unwrap();
+        assert!(check_input(&reader, &reader, &path, id, &expected, 0).is_err());
+    }
+
     #[test]
     fn held_line_publication_late_leaf_and_substituted_inode_never_replace() {
         let directory = tempfile::tempdir().unwrap();
