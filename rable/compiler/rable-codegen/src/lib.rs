@@ -250,6 +250,12 @@ pub use o0::legacy_heap_map_model::{
     compile_experimental_own_legacy_heap_map_linked, validate_experimental_own_legacy_heap_map,
 };
 #[cfg(all(
+    feature = "own-o0-original-line-build",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::line_exit_linked::{OwnO0LineStdioBuildReport, build_experimental_own_line_stdio_elf};
+#[cfg(all(
     feature = "own-o0-line-model",
     target_os = "linux",
     target_arch = "x86_64"
@@ -258,6 +264,7 @@ pub use o0::line_exit_linked::{
     OwnO0LineStdioLinkedArtifact, OwnO0LineStdioModelReport,
     compile_experimental_own_line_stdio_linked, validate_experimental_own_line_stdio,
 };
+
 #[cfg(all(
     feature = "own-o0-line-report-model",
     target_os = "linux",

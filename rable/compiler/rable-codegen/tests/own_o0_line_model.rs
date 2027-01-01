@@ -90,6 +90,33 @@ fn normal_library_retains_distinct_linked_images_for_equal_line_semantics() {
         aa.check_binding(&b),
         Err(OwnO0Error::BindingRejected(_))
     ));
+    for input in [
+        vec![ReadOutcome::Eof, ReadOutcome::Byte(99)],
+        vec![
+            ReadOutcome::Byte(0xff),
+            ReadOutcome::Byte(0),
+            ReadOutcome::Error,
+        ],
+        [ReadOutcome::Byte(0xff); 17].to_vec(),
+    ] {
+        let expected = a.source().interpret(&input).unwrap();
+        let actual = aa.observe_completed_line(&a, &input).unwrap();
+        assert_eq!(
+            actual.stream.reads.len(),
+            usize::from(expected.observation.attempts)
+        );
+        assert_eq!(actual.stream.elf.exit_arg, expected.result);
+        assert_eq!(actual.calls[1].lo, expected.observation.lo);
+        assert_eq!(actual.calls[1].hi, expected.observation.hi);
+    }
+    assert!(matches!(
+        aa.observe_completed_line(&detached, &[ReadOutcome::Eof]),
+        Err(OwnO0Error::BindingRejected(_))
+    ));
+    assert!(matches!(
+        aa.observe_completed_line(&a, &[ReadOutcome::Byte(0xff)]),
+        Err(OwnO0Error::ModelRejected(_))
+    ));
     assert_eq!(aa.bytes().get(..4), Some(b"\x7fELF".as_slice()));
     assert_eq!(bb.bytes().get(..4), Some(b"\x7fELF".as_slice()));
     assert!(

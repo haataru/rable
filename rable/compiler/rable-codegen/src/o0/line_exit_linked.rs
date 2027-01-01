@@ -29,6 +29,15 @@ use std::{
     os::unix::fs::{FileExt, MetadataExt, PermissionsExt},
     path::PathBuf,
 };
+#[cfg(any(test, feature = "own-o0-original-line-build"))]
+#[path = "line_exit_held.rs"]
+mod held_native;
+#[cfg(feature = "own-o0-original-line-build")]
+#[path = "line_exit_build.rs"]
+mod original_build;
+#[cfg(feature = "own-o0-original-line-build")]
+pub use original_build::{OwnO0LineStdioBuildReport, build_experimental_own_line_stdio_elf};
+
 type R<T> = Result<T, String>;
 const MAIN: &str = "rable_main";
 const FUEL: u64 = 5_000_000;
@@ -463,6 +472,53 @@ pub(super) fn schedule(line: &str) -> R<Vec<ReadOutcome>> {
     });
     Ok(r)
 }
+/// Same original source/ABI relation for corpus rows and a caller-supplied
+/// completed abstract schedule. No alternate ELF or scalar result is trusted.
+fn compare_completed(
+    image: &[u8],
+    source: &super::line_callback_plan::Plan<'_>,
+    abi: &LineAbi<'_>,
+    replies: &[ReadOutcome],
+) -> R<rable_semantics::ElfPureLineStdioObservation> {
+    let entry = crate::native_helper_symbol::helper_entry(image)?;
+    let expected = source.observe(replies)?;
+    let reads = replies
+        .iter()
+        .map(|r| match r {
+            ReadOutcome::Byte(n) => Stdin::Byte(*n),
+            ReadOutcome::Eof => Stdin::Eof,
+            ReadOutcome::Error => Stdin::Error,
+        })
+        .collect::<Vec<_>>();
+    let model = model_linux_pure_line_stdio_elf(image, FUEL, &reads)
+        .map_err(|why| format!("own line actual model: {why}"))?;
+    if model.stream.reads != reads[..usize::from(expected.input.attempts)]
+        || model.stream.elf.exit_arg != expected.fields[0]
+        || model.stream.elf.exit as u64 != expected.fields[0]
+        || model.helper_entry != entry
+        || model.calls.len() != 2
+    {
+        return Err(err("actual original line stream/result/call count differs"));
+    }
+    for (i, c) in model.calls.iter().enumerate() {
+        let words = [c.lo, c.hi, c.used, c.kind, c.inspect];
+        let (want, value) = &expected.calls[i];
+        if want.as_slice() != words || c.status != 0 || c.value != *value {
+            return Err(err(
+                "actual original line checked callback transport differs",
+            ));
+        }
+        let call = &abi.calls[i];
+        call.check_args(&words)?;
+        if i == 0 {
+            checked_query(call, c.status, c.value)?;
+        } else {
+            call.check_result(c.status, c.value)?;
+        }
+    }
+    Ok(model)
+}
+
 fn validate(
     proof: &LineExitProof,
     caller: &Caller<'_>,
@@ -472,7 +528,6 @@ fn validate(
     caller.bind(proof, companion, image)?;
     let abi = plan_line(LineProfile::Exit(proof))?;
     let source = super::line_callback_plan::prepare(Source::Exit(proof))?;
-    let entry = crate::native_helper_symbol::helper_entry(image)?;
     for reads in [&[][..], &[Stdin::Byte(88)][..]] {
         let diagnostic = match model_linux_pure_line_stdio_elf(image, FUEL, reads) {
             Err(value) => value,
@@ -485,41 +540,8 @@ fn validate(
     let mut exits = BTreeSet::new();
     for row in include_str!("../line_schedules.tsv").lines() {
         let replies = schedule(row)?;
-        let expected = source.observe(&replies)?;
-        let reads = replies
-            .iter()
-            .map(|r| match r {
-                ReadOutcome::Byte(n) => Stdin::Byte(*n),
-                ReadOutcome::Eof => Stdin::Eof,
-                ReadOutcome::Error => Stdin::Error,
-            })
-            .collect::<Vec<_>>();
-        let model = model_linux_pure_line_stdio_elf(image, FUEL, &reads)
-            .map_err(|why| format!("own line actual model {row:?}: {why}"))?;
-        if model.stream.reads != reads[..usize::from(expected.input.attempts)]
-            || model.stream.elf.exit_arg != expected.fields[0]
-            || model.stream.elf.exit as u64 != expected.fields[0]
-            || model.helper_entry != entry
-            || model.calls.len() != 2
-        {
-            return Err(err("actual original line stream/result/call count differs"));
-        }
-        for (i, c) in model.calls.iter().enumerate() {
-            let words = [c.lo, c.hi, c.used, c.kind, c.inspect];
-            let (want, value) = &expected.calls[i];
-            if want.as_slice() != words || c.status != 0 || c.value != *value {
-                return Err(err(
-                    "actual original line checked callback transport differs",
-                ));
-            }
-            let call = &abi.calls[i];
-            call.check_args(&words)?;
-            if i == 0 {
-                checked_query(call, c.status, c.value)?;
-            } else {
-                call.check_result(c.status, c.value)?;
-            }
-        }
+        let model = compare_completed(image, &source, &abi, &replies)
+            .map_err(|why| format!("original line row {row:?}: {why}"))?;
         work = work
             .checked_add(model.stream.elf.instructions)
             .ok_or_else(|| err("decoded line instruction count overflow"))?;
@@ -722,33 +744,67 @@ impl OwnO0LineStdioLinkedArtifact<'_> {
     pub fn report(&self) -> &OwnO0LineStdioModelReport {
         &self.report
     }
+    /// Reusable completed finite read-only observation of the exact retained
+    /// proof and linked image (including both checked continuation returns).
+    /// Reject incomplete schedules rather than implying host EOF or success.
+    /// The caller supplies abstract replies only. No path, execution or new
+    /// source admission. Extra replies beyond the first terminal remain unused.
+    pub fn observe_completed_line(
+        &self,
+        proof: &LineExitProof,
+        replies: &[ReadOutcome],
+    ) -> Result<rable_semantics::ElfPureLineStdioObservation, super::experimental::OwnO0Error> {
+        use super::experimental::OwnO0Error;
+        self.check_seal(proof)
+            .map_err(OwnO0Error::BindingRejected)?;
+        let check = || -> R<_> {
+            if replies.len() > 2049 {
+                return Err(err("line observation schedule outside replay budget"));
+            }
+            let source = super::line_callback_plan::prepare(Source::Exit(proof))?;
+            let abi = plan_line(LineProfile::Exit(proof))?;
+            compare_completed(&self.bytes, &source, &abi, replies)
+        };
+        check().map_err(OwnO0Error::ModelRejected)
+    }
+
     /// Reconstruct and compare the retained original caller/helper metadata,
     /// all actual linked code/call target bytes and fixed runtime/startup.
-    /// The full report and image must match the exact retained data from
-    /// the complete model gate. This is not a new execution or proof token.
+    /// The full original independent model gate is replayed on these
+    /// retained bytes; matching private copies of telemetry are insufficient.
+    /// Not a new execution or proof token.
     pub fn check_binding(
         &self,
         proof: &LineExitProof,
     ) -> Result<(), super::experimental::OwnO0Error> {
         use super::experimental::OwnO0Error;
-        let check = || -> R<()> {
-            if !std::ptr::eq(self.proof, proof)
-                || self.bytes != self.readback
-                || self.report != self.report_seal
-                || self.report.modeled_complete_cases != 1863
-                || self.report.modeled_incomplete_cases != 2
-                || self.report.modeled_callback_returns != 3726
-                || self.report.modeled_instructions == 0
-                || self.report.modeled_exit_codes.is_empty()
-            {
-                return Err(err(
-                    "retained original proof, whole image or model report differs",
-                ));
-            }
-            self.caller.bind(proof, &self.companion, &self.bytes)?;
-            bind_runtime(&self.bytes, &self.runtime)
-        };
-        check().map_err(OwnO0Error::BindingRejected)
+        self.check_seal(proof)
+            .map_err(OwnO0Error::BindingRejected)?;
+        let replayed = validate(proof, &self.caller, &self.companion, &self.bytes)
+            .map_err(OwnO0Error::ModelRejected)?;
+        if replayed != self.report {
+            return Err(OwnO0Error::BindingRejected(err(
+                "replayed original line telemetry differs",
+            )));
+        }
+        Ok(())
+    }
+    fn check_seal(&self, proof: &LineExitProof) -> R<()> {
+        if !std::ptr::eq(self.proof, proof)
+            || self.bytes != self.readback
+            || self.report != self.report_seal
+            || self.report.modeled_complete_cases != 1863
+            || self.report.modeled_incomplete_cases != 2
+            || self.report.modeled_callback_returns != 3726
+            || self.report.modeled_instructions == 0
+            || self.report.modeled_exit_codes.is_empty()
+        {
+            return Err(err(
+                "retained original proof, whole image or model report differs",
+            ));
+        }
+        self.caller.bind(proof, &self.companion, &self.bytes)?;
+        bind_runtime(&self.bytes, &self.runtime)
     }
 }
 
@@ -778,7 +834,9 @@ pub fn compile_experimental_own_line_stdio_linked<'p>(
         report_seal: report.clone(),
         report,
     };
-    artifact.check_binding(proof)?;
+    artifact
+        .check_seal(proof)
+        .map_err(OwnO0Error::BindingRejected)?;
     Ok(artifact)
 }
 #[cfg(test)]
@@ -849,6 +907,23 @@ mod tests {
         a.report.modeled_instructions += 1;
         assert!(a.check_binding(&p).is_err());
         a.report.modeled_instructions -= 1;
+        // Two agreeing seals are not proof of actual model work or exits.
+        for r in [&mut a.report, &mut a.report_seal] {
+            r.modeled_instructions += 1;
+        }
+        assert!(
+            matches!(a.check_binding(&p), Err(super::super::experimental::OwnO0Error::BindingRejected(why)) if why.contains("replayed original line telemetry"))
+        );
+        for r in [&mut a.report, &mut a.report_seal] {
+            r.modeled_instructions -= 1;
+            r.modeled_exit_codes[0] ^= 16;
+        }
+        assert!(
+            matches!(a.check_binding(&p), Err(super::super::experimental::OwnO0Error::BindingRejected(why)) if why.contains("replayed original line telemetry"))
+        );
+        for r in [&mut a.report, &mut a.report_seal] {
+            r.modeled_exit_codes[0] ^= 16;
+        }
 
         let file = ElfFile64::<object_reader::Endianness>::parse(a.bytes.as_ref()).unwrap();
         let main = file.symbols().find(|s| s.name() == Ok(MAIN)).unwrap();

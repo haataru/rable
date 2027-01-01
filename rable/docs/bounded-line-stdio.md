@@ -194,3 +194,26 @@ The latter is an interpretation, not a native line execution. This compact
 mapping is an interim scalar output contract. Human-facing ASCII remains
 a separate pure [formatter](../library/temperature_line_report.rb); no
 stdout is provided. The separate [bounded native line build](bounded-line-native-candidate.md) checks the source/ABI range proofs and the generated ELF before publication; ordinary build still does not admit the effect.
+
+### Explicit own x86-64 O0 Build (candidate)
+
+The non-default Linux x86-64 `own-o0-original-line-build` feature provides
+`build_experimental_own_line_stdio_elf` as a separate library seam. It keeps
+the exact original admitted scalar LineExit proof and caller, validates the
+complete 1,863-row independent byte-model corpus and missing-read cases,
+then stages only the exact immutable image in a private same-parent directory.
+The held image remains 0400 except while checking the original 1,838 native
+regular-file/initial-read-error cases. The 25 prefix read errors remain
+model-only. Each physical case checks exit, consumed bytes and absence of
+stdout/stderr, with the original held descriptor and a timeout. No caller
+can provide a different ELF, arguments, or an arbitrary native input schedule.
+Only complete acceptance enables 0500 publication through the original held
+inode and the held output directory, without replacing an existing leaf.
+No default backend switch or general host I/O claim is implied.
+The held input is read back before launching as well as after each case, with
+exact expected offset and identity. Physical stdout/stderr probes are
+nonblocking: data is rejection, silence while running is allowed, and
+an open-but-empty output descriptor after exit is not accepted as EOF.
+Any failed supervision path attempts to kill and reap only its own child,
+refreezes the private held candidate, and cannot publish. The deadline
+never authorizes abandoning a live child or accepting missing output.

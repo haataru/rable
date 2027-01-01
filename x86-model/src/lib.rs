@@ -1863,6 +1863,7 @@ impl CallWatch<'_, '_> {
     fn before(&mut self, cpu: &Cpu<'_>, instruction: &Instruction) -> Result<(), String> {
         match self {
             Self::OwnByte(watch) => watch.before(instruction),
+            Self::Line(watch) => watch.before(cpu, instruction),
             Self::Report(watch) => watch.before(cpu, instruction),
             Self::ClosedStreamFixture(watch) => watch.before(cpu, instruction),
             Self::RepeatedStreamFixture(watch) => watch.before(cpu, instruction),

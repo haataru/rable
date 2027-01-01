@@ -56,7 +56,45 @@ pub(super) fn terminal_kind(reads: &[Stdin]) -> Option<u64> {
     }
 }
 
+// Independent little-endian packing from actually completed input. The
+// terminal LF/overflow octet is not a stored byte; unused high lanes are zero.
+fn line_tuple(reads: &[Stdin]) -> Result<[u64; 4], String> {
+    let kind = terminal_kind(reads).ok_or("line helper called before complete bounded line")?;
+    let mut stored = [0; 16];
+    let n = reads.len() - 1;
+    for (byte, reply) in stored.iter_mut().zip(&reads[..n]) {
+        let Stdin::Byte(value) = reply else {
+            return err("nonbyte before terminal line response");
+        };
+        *byte = *value;
+    }
+    Ok([
+        u64::from_le_bytes(stored[..8].try_into().unwrap()),
+        u64::from_le_bytes(stored[8..].try_into().unwrap()),
+        n as u64,
+        kind,
+    ])
+}
+
 impl LineCallWatch {
+    pub(super) fn before(&self, cpu: &Cpu<'_>, i: &Instruction) -> Result<(), String> {
+        if i.mnemonic() != M::Syscall {
+            return Ok(());
+        }
+        if cpu.reg(R::RAX)? == 0 {
+            let reads = &cpu
+                .stream
+                .as_ref()
+                .ok_or("missing line stream environment")?
+                .reads;
+            if self.pending.is_some() || self.read_count.is_some() || terminal_kind(reads).is_some()
+            {
+                return err("line read after terminal response or during continuation");
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn entered(&mut self, cpu: &Cpu<'_>, i: &Instruction) -> Result<(), String> {
         let reads = &cpu
             .stream
@@ -75,7 +113,7 @@ impl LineCallWatch {
             let [lo, hi, used, kind, inspect] = pending.words;
             let status = cpu.reg(R::RAX)?;
             let value = cpu.reg(R::RDX)?;
-            if status != 0 || (inspect == 1 && value != 1) {
+            if status != 0 || (inspect == 1 && value != 1) || (inspect == 0 && value > 255) {
                 return err("line helper did not return successful domain inspection/result");
             }
             self.calls.push(LineHelperCallObservation {
@@ -95,8 +133,7 @@ impl LineCallWatch {
         if i.mnemonic() != M::Call || self.pending.is_some() || self.calls.len() >= 2 {
             return err("line helper requires exactly two separate completed calls");
         }
-        let kind_expected =
-            terminal_kind(reads).ok_or("line helper called before complete bounded line")?;
+        let expected = line_tuple(reads)?;
         let words = [
             cpu.reg(R::RDI)?,
             cpu.reg(R::RSI)?,
@@ -105,8 +142,8 @@ impl LineCallWatch {
             cpu.reg(R::R8)?,
         ];
         let [lo, hi, used, kind, inspect] = words;
-        if kind != kind_expected || used != (reads.len() - 1) as u64 {
-            return err("line helper physical length or category differs from completed replies");
+        if [lo, hi, used, kind] != expected {
+            return err("line helper packed words/length/category differ from completed replies");
         }
         if let Some(first) = self.calls.first() {
             if inspect != 0 || [lo, hi, used, kind] != [first.lo, first.hi, first.used, first.kind]
@@ -124,6 +161,13 @@ impl LineCallWatch {
         });
         Ok(())
     }
+}
+
+fn check_exit(value: u64, exit_arg: u64, exit: u8) -> Result<(), String> {
+    if value > 255 || exit_arg != value || u64::from(exit) != value {
+        return err("full line exit differs from returned continuation");
+    }
+    Ok(())
 }
 
 /// One read-only concrete observation of the compiler-produced line fixture.
@@ -160,10 +204,11 @@ pub fn model_linux_pure_line_stdio_elf(
     if watch.pending.is_some() || watch.read_count != Some(stream.reads.len()) {
         return err("line helper observation did not finish");
     }
-    let calls = watch
+    let calls: [LineHelperCallObservation; 2] = watch
         .calls
         .try_into()
         .map_err(|_| "line helper did not return twice".to_string())?;
+    check_exit(calls[1].value, elf.exit_arg, elf.exit)?;
     Ok(ElfPureLineStdioObservation {
         stream: ElfStreamObservation {
             elf,
@@ -177,6 +222,103 @@ pub fn model_linux_pure_line_stdio_elf(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_line_words_and_exit_are_checked_independently_of_two_equal_calls() {
+        let data = [0, 0xff, 1, 2, 3, 4, 5, 6, 0x80, 9, 11, 12, 13, 14, 15, 16];
+        for n in 0..=16 {
+            for terminal in [Stdin::Byte(b'\n'), Stdin::Eof, Stdin::Error] {
+                let mut reads = data[..n]
+                    .iter()
+                    .copied()
+                    .map(Stdin::Byte)
+                    .collect::<Vec<_>>();
+                reads.push(terminal);
+                let mut stored = [0; 16];
+                stored[..n].copy_from_slice(&data[..n]);
+                let [lo, hi, used, _] = line_tuple(&reads).unwrap();
+                assert_eq!(lo.to_le_bytes(), stored[..8]);
+                assert_eq!(hi.to_le_bytes(), stored[8..]);
+                assert_eq!(used, n as u64);
+            }
+        }
+        let mut overflow = data.iter().copied().map(Stdin::Byte).collect::<Vec<_>>();
+        overflow.push(Stdin::Byte(99));
+        assert_eq!(
+            line_tuple(&overflow).unwrap(),
+            [
+                u64::from_le_bytes(data[..8].try_into().unwrap()),
+                u64::from_le_bytes(data[8..].try_into().unwrap()),
+                16,
+                3,
+            ]
+        );
+        assert_eq!(check_exit(255, 255, 255), Ok(()));
+        assert!(check_exit(255, 511, 255).is_err());
+        assert!(check_exit(256, 256, 0).is_err());
+        assert!(check_exit(1, 1, 0).is_err());
+        // Build a private model-state fixture. A genuine direct CALL and
+        // exact read ledger leave even equal wrong words inadmissible.
+        use crate::{Decoder, DecoderOptions, Flags, Image, Reg, STACK_TOP};
+        let replies = [Stdin::Byte(0xff), Stdin::Byte(b'\n')];
+        let mut env = byte_stdio::StreamEnvironment::new_line(&replies).unwrap();
+        env.read().unwrap();
+        env.read().unwrap();
+        let mut cpu = Cpu {
+            image: Image {
+                entry: 0x100,
+                byte_profile: true,
+                code: Vec::new(),
+                readonly: Vec::new(),
+            },
+            r: [Reg::default(); 16],
+            stack: std::collections::BTreeMap::new(),
+            file_fold_window: None,
+            mini_stack: None,
+            fixture_result: None,
+            repeated_state_slot: None,
+            resource_frames: Vec::new(),
+            memory: Some(byte_memory::Memory::new(0).unwrap()),
+            stdio: None,
+            stream: Some(env),
+            bulk: None,
+            file: None,
+            xmm: [None; 16],
+            flags: Flags::default(),
+            ip: 0x100,
+        };
+        cpu.setreg(R::RSP, STACK_TOP).unwrap();
+        let call =
+            Decoder::with_ip(64, &[0xe8, 0xfb, 0, 0, 0], 0x100, DecoderOptions::NONE).decode();
+        for (reg, value) in [
+            (R::RDI, 255),
+            (R::RSI, 0),
+            (R::RDX, 1),
+            (R::RCX, 0),
+            (R::R8, 1),
+        ] {
+            cpu.setreg(reg, value).unwrap();
+        }
+        let mut watch = LineCallWatch {
+            entry: 0x200,
+            pending: None,
+            calls: vec![],
+            read_count: None,
+        };
+        let syscall = Decoder::with_ip(64, &[0x0f, 0x05], 0x100, DecoderOptions::NONE).decode();
+        cpu.setreg(R::RAX, 0).unwrap();
+        assert!(watch.before(&cpu, &syscall).is_err());
+        assert_eq!(cpu.step(&call).unwrap(), None);
+        for (reg, wrong) in [(R::RDI, 0), (R::RSI, 1), (R::RDX, 0), (R::RCX, 1)] {
+            let correct = cpu.reg(reg).unwrap();
+            cpu.setreg(reg, wrong).unwrap();
+            assert!(watch.entered(&cpu, &call).is_err());
+            assert!(watch.pending.is_none());
+            cpu.setreg(reg, correct).unwrap();
+        }
+        watch.entered(&cpu, &call).unwrap();
+        assert!(watch.pending.is_some());
+    }
 
     #[test]
     fn bounded_completed_read_categories() {
