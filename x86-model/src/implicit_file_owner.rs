@@ -144,6 +144,34 @@ pub enum Need {
     Read,
     Close,
 }
+/// Actual decoded pre-syscall boundary of the one missing response.
+/// These are virtual machine registers and model-validated pathname bytes,
+/// not host file descriptors, mapping addresses or a performed syscall.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PendingSyscall {
+    Mmap {
+        address: u64,
+        length: u64,
+        protection: u64,
+        flags: u64,
+        descriptor: u64,
+        offset: u64,
+    },
+    OpenAt {
+        directory: u64,
+        path: Vec<u8>,
+        flags: u64,
+        mode: u64,
+    },
+    Read {
+        descriptor: u64,
+        destination: u64,
+        count: u64,
+    },
+    Close {
+        descriptor: u64,
+    },
+}
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PendingObservation {
     pub packet: u16,
@@ -152,6 +180,7 @@ pub struct PendingObservation {
     pub storage: Vec<StorageEvent>,
     pub calls: Vec<RuntimeCall>,
     pub pending_call: RuntimeCallEntry,
+    pub syscall: PendingSyscall,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RuntimeCallEntry {
@@ -664,7 +693,12 @@ impl Watch {
         }
         Ok(())
     }
-    fn missing_response(&mut self, cpu: &Cpu<'_>, need: Need) -> ResultOf<()> {
+    fn missing_response(
+        &mut self,
+        cpu: &Cpu<'_>,
+        need: Need,
+        syscall: PendingSyscall,
+    ) -> ResultOf<()> {
         let p = self
             .pending
             .as_ref()
@@ -692,6 +726,7 @@ impl Watch {
             storage,
             calls: active.calls.clone(),
             pending_call: p.entry.clone(),
+            syscall,
         });
         Err(MISSING.into())
     }
@@ -726,7 +761,18 @@ impl Watch {
                     return err("implicit actual mapping request differs");
                 }
                 if mem(cpu)?.implicit_remaining()? == 0 {
-                    return self.missing_response(cpu, Need::Allocation(len));
+                    return self.missing_response(
+                        cpu,
+                        Need::Allocation(len),
+                        PendingSyscall::Mmap {
+                            address: cpu.reg(R::RDI)?,
+                            length: len,
+                            protection: cpu.reg(R::RDX)?,
+                            flags: cpu.reg(R::R10)?,
+                            descriptor: cpu.reg(R::R8)?,
+                            offset: cpu.reg(R::R9)?,
+                        },
+                    );
                 }
             }
             11 => {
@@ -760,7 +806,16 @@ impl Watch {
                             if path != mem(cpu)?.implicit_snapshot(h.base, h.cap, h.len)? {
                                 return err("missing File raw path differs from owner bytes");
                             }
-                            return self.missing_response(cpu, Need::Open);
+                            return self.missing_response(
+                                cpu,
+                                Need::Open,
+                                PendingSyscall::OpenAt {
+                                    directory: fd,
+                                    path,
+                                    flags: cpu.reg(R::RDX)?,
+                                    mode: cpu.reg(R::R10)?,
+                                },
+                            );
                         }
                     }
                     Runtime::ReadInto if n == 0 => {
@@ -778,7 +833,15 @@ impl Watch {
                             return err("actual File raw read destination/lease differs");
                         }
                         if self.replies.read.is_none() {
-                            return self.missing_response(cpu, Need::Read);
+                            return self.missing_response(
+                                cpu,
+                                Need::Read,
+                                PendingSyscall::Read {
+                                    descriptor: fd,
+                                    destination: cpu.reg(R::RSI)?,
+                                    count: cpu.reg(R::RDX)?,
+                                },
+                            );
                         }
                     }
                     Runtime::Close if n == 3 => {
@@ -787,7 +850,11 @@ impl Watch {
                             return err("actual File raw close token differs");
                         }
                         if self.replies.close.is_none() {
-                            return self.missing_response(cpu, Need::Close);
+                            return self.missing_response(
+                                cpu,
+                                Need::Close,
+                                PendingSyscall::Close { descriptor: fd },
+                            );
                         }
                     }
                     _ => {
