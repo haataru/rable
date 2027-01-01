@@ -8,7 +8,7 @@ use rable_mir::{
     ownership::byte_buffer::{Exit, LocalType, Op, Operand},
     stream_loop::{LoopCutpoint, StreamOp},
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-bulk-stream-native-preflight"))]
 use rable_semantics::{
     bulk_stream_reference::{
         self as oracle, BulkResponse, Completion, Exit as BulkExit, Fault, Incomplete, Report,
@@ -363,7 +363,7 @@ impl<'p> Plan<'p> {
         Ok(())
     }
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-bulk-stream-native-preflight"))]
 /// Fixed source-only partition catalog. Not an exhaustive chunk language or
 /// allocation-history sweep. The original loop proof is the general bound.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -372,9 +372,9 @@ pub(super) enum Reply {
     Eof,
     Error,
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-bulk-stream-native-preflight"))]
 impl Reply {
-    fn source(&self) -> BulkResponse<'_> {
+    pub(super) fn source(&self) -> BulkResponse<'_> {
         match self {
             Self::Data(b) => BulkResponse::Data(b),
             Self::Eof => BulkResponse::Eof,
@@ -382,14 +382,14 @@ impl Reply {
         }
     }
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-bulk-stream-native-preflight"))]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct Row {
     pub(super) reserve: ReserveOutcome,
     pub(super) replies: Vec<Reply>,
     pub(super) report: Report,
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-bulk-stream-native-preflight"))]
 fn row(
     p: &BulkStreamPlan,
     reserve: ReserveOutcome,
@@ -447,7 +447,7 @@ fn row(
         report,
     })
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-bulk-stream-native-preflight"))]
 fn partition(n: usize, parts: &[usize]) -> Vec<Reply> {
     let bytes: Vec<_> = (0..n)
         .map(|i| [0, 255, 42, 128, 17, 1, 254][i % 7])
@@ -462,7 +462,7 @@ fn partition(n: usize, parts: &[usize]) -> Vec<Reply> {
         })
         .collect()
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-bulk-stream-native-preflight"))]
 pub(super) fn reference_rows(proof: &VerifiedBulkStreamLoop) -> R<Vec<Row>> {
     let plan = Plan::prepare(proof)?;
     plan.check(proof)?;

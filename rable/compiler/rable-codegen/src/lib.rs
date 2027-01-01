@@ -33,6 +33,15 @@ pub use o0::implicit_bulk_stream_link::{
     OwnBulkStreamLinkedModel, model_experimental_own_bulk_stream_linked,
 };
 #[cfg(all(
+    feature = "own-o0-bulk-stream-native-preflight",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::implicit_bulk_stream_link::{
+    OwnBulkStreamNativePreflight, OwnBulkStreamRegularCase,
+    prepare_experimental_own_bulk_stream_native_preflight,
+};
+#[cfg(all(
     feature = "own-o0-bulk-stream-object",
     target_os = "linux",
     target_arch = "x86_64"

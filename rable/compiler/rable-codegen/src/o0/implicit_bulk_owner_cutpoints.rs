@@ -10,7 +10,7 @@ use rable_semantics::{
     stream_machine::{self, Point as P, Snapshot},
 };
 
-fn probes(c: &Candidate<'_>) -> R<Vec<(usize, P)>> {
+pub(super) fn probes(c: &Candidate<'_>) -> R<Vec<(usize, P)>> {
     let packets = &c.emission().body.packets;
     let packet = |b, i| -> R<_> {
         let mut found = packets
@@ -34,8 +34,8 @@ fn probes(c: &Candidate<'_>) -> R<Vec<(usize, P)>> {
         (packet(7, 0)?.end, P::Released),
     ])
 }
-type History = Vec<(E, Option<Prefix>)>;
-fn compare_owner(n: u64, expected: &History, actual: &[Snapshot]) -> R<()> {
+pub(super) type History = Vec<(E, Option<Prefix>)>;
+pub(super) fn compare_owner(n: u64, expected: &History, actual: &[Snapshot]) -> R<()> {
     if actual.len() != expected.len() {
         return Err(err("bulk owner cutpoint count differs"));
     }
@@ -339,7 +339,7 @@ mod linked {
         }
     }
 
-    fn compare_trace(n: u64, report: &Report, trace: &BulkTrace) -> R<()> {
+    pub(in super::super) fn compare_trace(n: u64, report: &Report, trace: &BulkTrace) -> R<()> {
         if report.total != trace.total || report.reads.len() != trace.reads.len() {
             return Err(err("actual committed bulk transcript extent differs"));
         }
@@ -497,6 +497,8 @@ mod linked {
         Ok(result)
     }
 }
+#[cfg(feature = "own-o0-bulk-stream-native-preflight")]
+pub(super) use linked::compare_trace;
 #[cfg(feature = "own-o0-bulk-stream-linked")]
 pub use linked::{OwnBulkStreamLinkedModel, model_experimental_own_bulk_stream_linked};
 
