@@ -58,6 +58,90 @@ fn result_words(
     Ok(words)
 }
 
+/// Project an unanswered syscall from the already evaluated *original*
+/// repeated source row. Never insert an EOF, accept an unanswered byte or
+/// use the next state of an uncommitted proposal as the persistent state.
+#[cfg(any(test, feature = "own-o0-stream-report-model"))]
+pub(super) fn source_cutpoint(
+    proof: &VerifiedStreamTransition,
+    reads: &[ReadOutcome],
+    reference: &rable_semantics::bounded_multi_line_reference::StreamObservation<
+        '_,
+        '_,
+        CopyStreamState,
+    >,
+) -> Result<Option<rable_semantics::OwnStreamCutpoint>, String> {
+    use rable_semantics::OwnStreamCutpoint;
+    if !matches!(reference.stop, Stop::IncompleteRead | Stop::IncompleteWrite) {
+        return Ok(None);
+    }
+    let (line, previous) = reference
+        .lines
+        .split_last()
+        .ok_or("missing source cutpoint line")?;
+    if previous.len() >= 32
+        || previous.iter().any(|l| !l.committed)
+        || line.committed
+        || reference.read_attempts > 544
+        || reference.write_attempts > 512
+        || reference.write_attempts != reference.delivered.len()
+    {
+        return Err("invalid original incomplete stream chronology".into());
+    }
+    let abi = proof.private_abi()?;
+    let schema = abi.state_fields();
+    let (attempts, accepted, pending_output) =
+        match (reference.stop, line.read, &line.write, &line.proposed) {
+            (Stop::IncompleteRead, ReadTrace::Incomplete(r), None, None)
+                if reference.unused_reads.is_empty() =>
+            {
+                (r.attempts, 0, None)
+            }
+            (Stop::IncompleteWrite, ReadTrace::Completed(r), Some(w), Some(proposal))
+                if w.completion == WriteCompletion::Incomplete
+                    && reference.unused_writes.is_empty() =>
+            {
+                let offset = w.events.len();
+                if offset
+                    >= usize::try_from(proposal.used)
+                        .map_err(|_| "invalid pending output extent")?
+                    || w.delivered.len() != offset
+                    || proposal.used > 16
+                {
+                    return Err("original pending report has no next byte".into());
+                }
+                (
+                    r.attempts,
+                    offset,
+                    Some((result_words(proposal, schema)?, proposal.bytes()[offset])),
+                )
+            }
+            _ => return Err("source suspension does not match read/proposal phase".into()),
+        };
+    Ok(Some(OwnStreamCutpoint {
+        line_index: previous.len(),
+        committed_lines: previous.len(),
+        line_read_start: reference
+            .read_attempts
+            .checked_sub(usize::from(attempts))
+            .ok_or("line read offset underflow")?,
+        line_write_start: reference
+            .write_attempts
+            .checked_sub(accepted)
+            .ok_or("line write offset underflow")?,
+        state: state_words(&reference.state, schema)?,
+        reads: reads
+            .get(..reference.read_attempts)
+            .ok_or("source read prefix out of bounds")?
+            .iter()
+            .copied()
+            .map(model_read)
+            .collect(),
+        delivered: reference.delivered.clone(),
+        pending_output,
+    }))
+}
+
 pub(super) fn model_read(reply: ReadOutcome) -> Stdin {
     match reply {
         ReadOutcome::Byte(byte) => Stdin::Byte(byte),
