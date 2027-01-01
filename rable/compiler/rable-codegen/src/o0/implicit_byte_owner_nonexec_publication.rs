@@ -379,6 +379,21 @@ mod restricted_file_build {
         payload: FileBuildPayload<'a, 'p>,
         files: StageFiles<'a>,
     }
+    // The filesystem stage validates its own held inode and expected bytes.
+    // That is not by itself the original File proof/CPU authority. Keep
+    // both borrowed capabilities bound to the same captured slice, even
+    // when an independently staged file happens to contain identical data.
+    fn check_bound_file(
+        payload: &FileBuildPayload<'_, '_>,
+        files: &StageFiles<'_>,
+        mode: StagedMode,
+    ) -> R<()> {
+        if !std::ptr::eq(payload.image, files.bytes) {
+            return Err(err("restricted original File Build detached stage image"));
+        }
+        files.check(mode)
+    }
+
     impl<'a, 'p> FileStage<'a, 'p> {
         fn prepare(
             payload: FileBuildPayload<'a, 'p>,
@@ -387,36 +402,46 @@ mod restricted_file_build {
         ) -> R<Self> {
             payload.replay()?;
             let files = StageFiles::prepare(payload.image, root, leaf)?;
-            files.check(StagedMode::Data)?;
+            check_bound_file(&payload, &files, StagedMode::Data)?;
             Ok(Self { payload, files })
         }
         fn seal_read_only(&self) -> R<()> {
-            self.files.check(StagedMode::Data)?;
+            check_bound_file(&self.payload, &self.files, StagedMode::Data)?;
             self.files
                 .file
                 .set_permissions(fs::Permissions::from_mode(0o400))
                 .map_err(io_error)?;
-            self.files.check(StagedMode::BuildReadOnly)
+            check_bound_file(&self.payload, &self.files, StagedMode::BuildReadOnly)
         }
-        fn make_executable(self) -> R<ExecutableFileStage<'a>> {
-            self.files.check(StagedMode::BuildReadOnly)?;
+        fn make_executable(self) -> R<ExecutableFileStage<'a, 'p>> {
+            check_bound_file(&self.payload, &self.files, StagedMode::BuildReadOnly)?;
             self.payload.replay()?;
-            self.files.check(StagedMode::BuildReadOnly)?;
+            check_bound_file(&self.payload, &self.files, StagedMode::BuildReadOnly)?;
             self.files
                 .file
                 .set_permissions(fs::Permissions::from_mode(0o500))
                 .map_err(io_error)?;
-            self.files.check(StagedMode::BuildExecutable)?;
-            Ok(ExecutableFileStage { files: self.files })
+            check_bound_file(&self.payload, &self.files, StagedMode::BuildExecutable)?;
+            Ok(ExecutableFileStage {
+                payload: self.payload,
+                files: self.files,
+            })
         }
     }
 
-    struct ExecutableFileStage<'a> {
+    struct ExecutableFileStage<'a, 'p> {
+        payload: FileBuildPayload<'a, 'p>,
         files: StageFiles<'a>,
     }
-    impl ExecutableFileStage<'_> {
+    impl ExecutableFileStage<'_, '_> {
         fn install(self) -> R<()> {
-            self.files.check(StagedMode::BuildExecutable)?;
+            // Permission transition never transfers authority to raw bytes.
+            // Revalidate the exact source proof and original machine data
+            // while holding the same stage, then check the held readback
+            // again immediately before the final no-clobber installation.
+            check_bound_file(&self.payload, &self.files, StagedMode::BuildExecutable)?;
+            self.payload.replay()?;
+            check_bound_file(&self.payload, &self.files, StagedMode::BuildExecutable)?;
             fs::hard_link(self.files.path(), &self.files.destination).map_err(|why| {
                 err(&format!(
                     "restricted original File Build cannot publish: {why}"
@@ -465,6 +490,19 @@ mod restricted_file_build {
         assert!(stage.make_executable().is_err());
         assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 0);
 
+        let copied = built.test_payload(&proof).image.to_vec();
+        let stage = FileStage::prepare(built.test_payload(&proof), &root, "copied").unwrap();
+        stage.seal_read_only().unwrap();
+        let mut stage = stage.make_executable().unwrap();
+        stage.files.bytes = &copied;
+        stage.files.check(StagedMode::BuildExecutable).unwrap();
+        assert!(
+            stage
+                .install()
+                .unwrap_err()
+                .contains("detached stage image")
+        );
+        assert!(!tmp.path().join("copied").exists());
         let stage = FileStage::prepare(built.test_payload(&proof), &root, "out").unwrap();
         stage.seal_read_only().unwrap();
         let stage = stage.make_executable().unwrap();
@@ -513,6 +551,71 @@ mod restricted_file_build {
         let mut detached = built.test_payload(&proof);
         detached.image = &original;
         assert!(FileStage::prepare(detached, &root, "out").is_err());
+        // A self-consistent held filesystem stage for an exact byte copy
+        // does not inherit the original artifact's typed authority.
+        let copied = StageFiles::prepare(&original, &root, "copied").unwrap();
+        copied.check(StagedMode::Data).unwrap();
+        let mismatched = FileStage {
+            payload: built.test_payload(&proof),
+            files: copied,
+        };
+        assert!(
+            mismatched
+                .seal_read_only()
+                .unwrap_err()
+                .contains("detached stage image")
+        );
+        drop(mismatched);
+        assert!(!dir.join("copied").exists());
+        let stage = FileStage::prepare(built.test_payload(&proof), &root, "copied").unwrap();
+        stage.seal_read_only().unwrap();
+        let mut executable = stage.make_executable().unwrap();
+        executable.files.bytes = &original;
+        executable.files.check(StagedMode::BuildExecutable).unwrap();
+        assert!(
+            executable
+                .install()
+                .unwrap_err()
+                .contains("detached stage image")
+        );
+        assert!(!dir.join("copied").exists());
+
+        // Replacing the payload alone after mode0500 is likewise rejected,
+        // even though all retained file bytes and inode checks still pass.
+        let stage = FileStage::prepare(built.test_payload(&proof), &root, "out").unwrap();
+        stage.seal_read_only().unwrap();
+        let mut executable = stage.make_executable().unwrap();
+        executable.payload.image = &original;
+        executable.files.check(StagedMode::BuildExecutable).unwrap();
+        assert!(
+            executable
+                .install()
+                .unwrap_err()
+                .contains("detached stage image")
+        );
+        assert!(!dir.join("out").exists());
+        // The payload can refer to the identical original image, but an
+        // equal cloned proof is not the borrowed original proof authority.
+        // File readback and pointer binding alone cannot reject this case;
+        // the final same-image proof replay must do so.
+        let clone = proof.clone();
+        let stage = FileStage::prepare(built.test_payload(&proof), &root, "out").unwrap();
+        stage.seal_read_only().unwrap();
+        let mut executable = stage.make_executable().unwrap();
+        executable.payload = built.test_payload(&clone);
+        check_bound_file(
+            &executable.payload,
+            &executable.files,
+            StagedMode::BuildExecutable,
+        )
+        .unwrap();
+        assert!(
+            executable
+                .install()
+                .unwrap_err()
+                .contains("detached proof/image")
+        );
+        assert!(!dir.join("out").exists());
         let stage = FileStage::prepare(built.test_payload(&proof), &root, "out").unwrap();
         stage.files.file.write_at(&[original[0] ^ 1], 0).unwrap();
         assert!(stage.seal_read_only().is_err());
