@@ -8,6 +8,7 @@ use rable_mir::{
     ownership::byte_buffer::{Exit, LocalType, Op, Operand},
     stream_loop::{LoopCutpoint, StreamOp},
 };
+#[cfg(test)]
 use rable_semantics::{
     bulk_stream_reference::{
         self as oracle, BulkResponse, Completion, Exit as BulkExit, Fault, Incomplete, Report,
@@ -60,6 +61,7 @@ impl ReadAbi {
     /// Abstract classification of the full returned machine word. This is a
     /// wire contract, not an actual runtime/CPU observer. The successful
     /// runtime itself appends the transferred prefix; caller never pushes.
+    #[cfg(test)]
     pub(super) fn classify(self, token: u64, requested: u64, reply: u64) -> R<(u64, u64)> {
         if token == 0
             || token > i64::MAX as u64
@@ -361,6 +363,7 @@ impl<'p> Plan<'p> {
         Ok(())
     }
 }
+#[cfg(test)]
 /// Fixed source-only partition catalog. Not an exhaustive chunk language or
 /// allocation-history sweep. The original loop proof is the general bound.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -369,6 +372,7 @@ pub(super) enum Reply {
     Eof,
     Error,
 }
+#[cfg(test)]
 impl Reply {
     fn source(&self) -> BulkResponse<'_> {
         match self {
@@ -378,12 +382,14 @@ impl Reply {
         }
     }
 }
+#[cfg(test)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct Row {
     pub(super) reserve: ReserveOutcome,
     pub(super) replies: Vec<Reply>,
     pub(super) report: Report,
 }
+#[cfg(test)]
 fn row(
     p: &BulkStreamPlan,
     reserve: ReserveOutcome,
@@ -441,6 +447,7 @@ fn row(
         report,
     })
 }
+#[cfg(test)]
 fn partition(n: usize, parts: &[usize]) -> Vec<Reply> {
     let bytes: Vec<_> = (0..n)
         .map(|i| [0, 255, 42, 128, 17, 1, 254][i % 7])
@@ -455,6 +462,7 @@ fn partition(n: usize, parts: &[usize]) -> Vec<Reply> {
         })
         .collect()
 }
+#[cfg(test)]
 pub(super) fn reference_rows(proof: &VerifiedBulkStreamLoop) -> R<Vec<Row>> {
     let plan = Plan::prepare(proof)?;
     plan.check(proof)?;

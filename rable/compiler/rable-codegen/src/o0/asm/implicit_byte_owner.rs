@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 type R<T> = Result<T, String>;
 const A: Register = Register::Rax;
 const C: Register = Register::Rcx;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-bulk-stream-object"))]
 #[path = "implicit_bulk_stream_emit.rs"]
 pub(in super::super) mod bulk_stream;
 #[cfg(any(test, feature = "own-o0-file-buffer-model"))]

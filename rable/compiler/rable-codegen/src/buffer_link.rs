@@ -879,7 +879,8 @@ pub(super) const APPEND_FUNCTION: (&str, usize) = ("rable_buffer_append_from", 4
 #[cfg(any(
     test,
     feature = "legacy-cranelift",
-    feature = "own-o0-file-buffer-model"
+    feature = "own-o0-file-buffer-model",
+    feature = "own-o0-bulk-stream-object"
 ))]
 pub(super) const STREAM_READ_FUNCTION: (&str, usize) = ("rable_buffer_read_stdin", 2);
 

@@ -25,6 +25,14 @@ mod mini_path_fixed_plan;
 ))]
 mod o0;
 #[cfg(all(
+    feature = "own-o0-bulk-stream-object",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::implicit_bulk_stream_object::{
+    OwnBulkStreamObject, compile_experimental_own_bulk_stream_object,
+};
+#[cfg(all(
     any(test, feature = "own-o0-prefix-model", feature = "own-o0-line-model"),
     target_os = "linux",
     target_arch = "x86_64"

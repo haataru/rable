@@ -270,9 +270,9 @@ pub(super) enum Word {
         feature = "own-o0-file-buffer-model"
     ))]
     ImplicitWriteResponse,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-bulk-stream-object"))]
     BulkStreamRemaining,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-bulk-stream-object"))]
     BulkStreamCountOrError,
     // Distinct hosted File capability wires; not raw pointers or byte owners.
     #[cfg(any(test, feature = "own-o0-file-buffer-model"))]
@@ -592,9 +592,9 @@ fn implicit_file_import(i: &Import) -> bool {
     })
 }
 /// Distinct original repeated bulk stdin ABI, not scalar stdin or File read.
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-bulk-stream-object"))]
 pub(super) const IMPLICIT_BULK_READ_ID: usize = 101;
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-bulk-stream-object"))]
 pub(super) fn implicit_bulk_read_signature() -> Signature {
     Signature {
         params: vec![Word::ImplicitHandle, Word::BulkStreamRemaining],
@@ -927,7 +927,7 @@ pub(super) enum Flavor {
     ImplicitStreamLoop {
         entry_id: usize,
     },
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-bulk-stream-object"))]
     ImplicitBulkStream {
         entry_id: usize,
     },
@@ -982,14 +982,17 @@ impl Flavor {
         }
     }
     fn implicit_ranked_stream(self) -> bool {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "own-o0-bulk-stream-object"))]
         {
             matches!(
                 self,
                 Self::ImplicitStreamLoop { .. } | Self::ImplicitBulkStream { .. }
             )
         }
-        #[cfg(all(not(test), feature = "own-o0-scalar-stream-model"))]
+        #[cfg(all(
+            not(any(test, feature = "own-o0-bulk-stream-object")),
+            feature = "own-o0-scalar-stream-model"
+        ))]
         {
             matches!(self, Self::ImplicitStreamLoop { .. })
         }
@@ -1083,7 +1086,7 @@ impl RelocObject {
 fn bounds(input: RelocText<'_>) -> Result<(), String> {
     let catalog_limit = match input.flavor {
         flavor if flavor.implicit_file_owner() => 114,
-        #[cfg(test)]
+        #[cfg(any(test, feature = "own-o0-bulk-stream-object"))]
         Flavor::ImplicitBulkStream { .. } => 102,
         #[cfg(any(test, feature = "own-o0-scalar-stream-model"))]
         Flavor::ImplicitStreamLoop { .. } => 101,
@@ -1519,7 +1522,7 @@ fn bounds(input: RelocText<'_>) -> Result<(), String> {
                 return Err("O0 fixed implicit StreamLoop source/runtime ABI differs".into());
             }
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "own-o0-bulk-stream-object"))]
         Flavor::ImplicitBulkStream { entry_id } => {
             use super::implicit_byte_owner::Runtime;
             let roles = [
@@ -1927,7 +1930,7 @@ fn bounds(input: RelocText<'_>) -> Result<(), String> {
 }
 
 fn name(id: usize, global: bool, flavor: Flavor) -> String {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-bulk-stream-object"))]
     if let Flavor::ImplicitBulkStream { entry_id } = flavor {
         if id == entry_id {
             return "rable_main".into();

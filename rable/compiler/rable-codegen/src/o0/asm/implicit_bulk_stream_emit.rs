@@ -6,7 +6,7 @@ use crate::o0::{
     implicit_bulk_stream_loop::{
         Arithmetic, Arm, Edge, Origin as BulkOrigin, Payload, Plan as BulkPlan, ReadAbi, Steps,
     },
-    implicit_byte_owner_reloc as byte_reloc,
+    implicit_microstep_catalog as byte_reloc,
 };
 use rable_logic::VerifiedBulkStreamLoop;
 use rable_mir::{

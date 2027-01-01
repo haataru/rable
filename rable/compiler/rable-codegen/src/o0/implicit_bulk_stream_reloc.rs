@@ -1,6 +1,8 @@
 //! Exact original own BulkStream ET_REL shape. Separate bulk-read wire role,
 //! original bound/source identity and original readback/cleanup bytes retained.
 //! No arbitrary link/host/public route.
+#[cfg(test)]
+use super::reloc_object::{IMPLICIT_FILE_RUNTIMES, IMPLICIT_RUNTIMES};
 use super::{
     asm::implicit_byte_owner::{
         self as machine, Site,
@@ -8,11 +10,10 @@ use super::{
     },
     implicit_bulk_stream_loop::{Origin, Plan, Steps},
     implicit_byte_owner::{Cell, Scratch, Step},
-    implicit_byte_owner_reloc::{call_sites, resolve},
+    implicit_microstep_catalog::{call_sites, resolve},
     reloc_object::{
-        CallSite, Definition, Flavor, IMPLICIT_BULK_READ_ID, IMPLICIT_FILE_RUNTIMES,
-        IMPLICIT_RUNTIMES, Import, RelocObject, RelocText, Signature, Word,
-        implicit_bulk_read_signature, implicit_id, implicit_signature,
+        CallSite, Definition, Flavor, IMPLICIT_BULK_READ_ID, Import, RelocObject, RelocText,
+        Signature, Word, implicit_bulk_read_signature, implicit_id, implicit_signature,
     },
 };
 use rable_logic::VerifiedBulkStreamLoop;
@@ -203,6 +204,7 @@ fn view(plan: &Plan<'_>, emission: &BulkEmission) -> R<View> {
 }
 /// Exact support object exports, including unused fixed functions. No target
 /// symbol names are selected by a caller or recovered from external input.
+#[cfg(test)]
 fn exports() -> BTreeSet<&'static str> {
     let mut names: BTreeSet<_> = crate::buffer_link::FUNCTIONS.map(|(n, _)| n).into();
     names.extend([
@@ -248,13 +250,16 @@ impl<'p> Candidate<'p> {
     pub(super) fn object(&self) -> &[u8] {
         self.object.bytes()
     }
+    #[cfg(test)]
     pub(super) fn emission(&self) -> &BulkEmission {
         &self.emission
     }
+    #[cfg(test)]
     pub(super) fn validate_fixed_runtime(&self, bytes: &[u8]) -> R<()> {
         self.check(self.proof)?;
         crate::buffer_link::validate_object(bytes, &BTreeSet::new(), &exports())
     }
+    #[cfg(test)]
     pub(super) fn bind_linked_image(&self, image: &[u8]) -> R<()> {
         use object_reader::{
             Architecture, Object, ObjectKind, ObjectSection, ObjectSymbol, SectionKind, SymbolKind,
