@@ -403,3 +403,6 @@ pub use native_preflight::{
     OwnBulkStreamNativePreflight, OwnBulkStreamPartialFault, OwnBulkStreamRegularCase,
     prepare_experimental_own_bulk_stream_native_preflight,
 };
+
+#[cfg(feature = "own-o0-bulk-stream-validate-preflight")]
+pub use native_preflight::{OwnBulkStreamValidateObservation, OwnBulkStreamValidatePhase};

@@ -331,6 +331,37 @@ pub fn canonical_bulk_with_trace(
     probes: &[(usize, Point)],
 ) -> Result<CanonicalBulkTraceRun, String> {
     let watch = canonical_bulk_watch(bytes, fuel, policy, probes)?;
+    bulk_trace_inner(bytes, fuel, policy, watch)
+}
+
+/// Exact existing CLI Validate memory-policy pair: denied = 0, available =
+/// one MiB. Remain in the original bounded owner envelope (every requested
+/// destination and live mapping still matches the exact source bound).
+/// This does not broaden the canonical source-bound entry.
+#[doc(hidden)]
+pub fn legacy_validate_bulk_with_trace(
+    bytes: &[u8],
+    fuel: u64,
+    policy: BulkStreamPolicy<'_>,
+    probes: &[(usize, Point)],
+) -> Result<CanonicalBulkTraceRun, String> {
+    if fuel > 5_000_000
+        || policy.max_bytes > bulk_stdio::MAX_BULK_BYTES
+        || policy.reads.len() as u64 > policy.max_bytes + 2
+        || !matches!(policy.allow_mmap_at_most, 0 | 1_048_576)
+    {
+        return err("legacy bulk Validate policy outside exact envelope");
+    }
+    let watch = Watch::canonical_bulk(bytes, policy.max_bytes, probes)?;
+    bulk_trace_inner(bytes, fuel, policy, watch)
+}
+
+fn bulk_trace_inner(
+    bytes: &[u8],
+    fuel: u64,
+    policy: BulkStreamPolicy<'_>,
+    watch: Watch,
+) -> Result<CanonicalBulkTraceRun, String> {
     let progress = RefCell::new(BulkTrace::default());
     let (result, snapshots) = bulk_inner(bytes, fuel, policy, watch, Some(&progress))?;
     let trace = progress.into_inner();
@@ -416,6 +447,47 @@ mod tests {
             canonical_bulk(&[], 0, invalid, &[]).unwrap_err(),
             "canonical bulk stream policy outside original bound"
         );
+    }
+
+    #[test]
+    fn legacy_validate_bulk_policy_is_exact_pair_not_weakened_canonical_envelope() {
+        let policy = BulkStreamPolicy {
+            reads: &[],
+            max_bytes: 3,
+            allow_mmap_at_most: 1_048_576,
+        };
+        assert_eq!(
+            canonical_bulk_with_trace(&[], 0, policy, &[])
+                .err()
+                .unwrap(),
+            "canonical bulk stream policy outside original bound"
+        );
+        let error = legacy_validate_bulk_with_trace(&[], 0, policy, &[])
+            .err()
+            .unwrap();
+        assert_ne!(error, "legacy bulk Validate policy outside exact envelope");
+        let denied = BulkStreamPolicy {
+            allow_mmap_at_most: 0,
+            ..policy
+        };
+        assert_ne!(
+            legacy_validate_bulk_with_trace(&[], 0, denied, &[])
+                .err()
+                .unwrap(),
+            "legacy bulk Validate policy outside exact envelope"
+        );
+        for bad in [3, 4096, 1_048_577] {
+            let invalid = BulkStreamPolicy {
+                allow_mmap_at_most: bad,
+                ..policy
+            };
+            assert_eq!(
+                legacy_validate_bulk_with_trace(&[], 0, invalid, &[])
+                    .err()
+                    .unwrap(),
+                "legacy bulk Validate policy outside exact envelope"
+            );
+        }
     }
 
     #[test]

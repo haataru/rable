@@ -224,6 +224,15 @@ pub struct OwnBulkStreamNativePreflight<'p> {
     partial_fault_summaries: Vec<OwnBulkStreamPartialFault>,
     regular_evidence: Vec<Evidence>,
     summaries: Vec<OwnBulkStreamRegularCase>,
+    #[cfg(feature = "own-o0-bulk-stream-validate-preflight")]
+    legacy_validate: LegacyValidateEvidence,
+}
+
+#[derive(Clone, Copy)]
+enum Budget {
+    SourceBound,
+    #[cfg(feature = "own-o0-bulk-stream-validate-preflight")]
+    LegacyValidate,
 }
 
 fn evaluate(
@@ -232,6 +241,17 @@ fn evaluate(
     image: &Retained,
     reserve: ReserveOutcome,
     replies: &[Reply],
+) -> R<Evidence> {
+    evaluate_with_budget(proof, c, image, reserve, replies, Budget::SourceBound)
+}
+
+fn evaluate_with_budget(
+    proof: &VerifiedBulkStreamLoop,
+    c: &Candidate<'_>,
+    image: &Retained,
+    reserve: ReserveOutcome,
+    replies: &[Reply],
+    budget: Budget,
 ) -> R<Evidence> {
     image.check()?;
     let n = proof.plan().limit;
@@ -256,20 +276,35 @@ fn evaluate(
             BulkResponse::Error => BulkStdin::Error,
         })
         .collect();
-    let observed = stream_machine::canonical_bulk_with_trace(
-        &image.bytes,
-        FUEL,
-        BulkStreamPolicy {
-            reads: &machine,
-            max_bytes: n,
-            allow_mmap_at_most: if reserve == ReserveOutcome::Available {
-                n
-            } else {
-                0
-            },
+    let points = probes(c)?;
+    let policy = BulkStreamPolicy {
+        reads: &machine,
+        max_bytes: n,
+        allow_mmap_at_most: if reserve == ReserveOutcome::Available {
+            n
+        } else {
+            0
         },
-        &probes(c)?,
-    )?;
+    };
+    let observed = match budget {
+        Budget::SourceBound => {
+            stream_machine::canonical_bulk_with_trace(&image.bytes, FUEL, policy, &points)?
+        }
+        #[cfg(feature = "own-o0-bulk-stream-validate-preflight")]
+        Budget::LegacyValidate => stream_machine::legacy_validate_bulk_with_trace(
+            &image.bytes,
+            FUEL,
+            BulkStreamPolicy {
+                allow_mmap_at_most: if reserve == ReserveOutcome::Available {
+                    1024 * 1024
+                } else {
+                    0
+                },
+                ..policy
+            },
+            &points,
+        )?,
+    };
     compare_report(&source, &observed.result, &read_errors(&image.bytes)?)?;
     compare_trace(n, &source, &observed.trace)?;
     compare_owner(n, &history, &observed.snapshots)?;
@@ -482,6 +517,8 @@ pub fn prepare_experimental_own_bulk_stream_native_preflight(
     inventory(&image, &inputs)?;
     let (rows, regular_evidence, summaries) = collect(proof, &c, &image, &inputs)?;
     let (partial_faults, partial_fault_summaries) = collect_partial_faults(proof, &c, &image)?;
+    #[cfg(feature = "own-o0-bulk-stream-validate-preflight")]
+    let legacy_validate = collect_legacy_validate(proof, &c, &image)?;
     let this = OwnBulkStreamNativePreflight {
         proof,
         runtime,
@@ -493,6 +530,8 @@ pub fn prepare_experimental_own_bulk_stream_native_preflight(
         partial_fault_summaries,
         regular_evidence,
         summaries,
+        #[cfg(feature = "own-o0-bulk-stream-validate-preflight")]
+        legacy_validate,
     };
     this.replay_preflight(proof)?;
     Ok(this)
@@ -546,7 +585,21 @@ impl OwnBulkStreamNativePreflight<'_> {
         {
             return Err(err("bulk preflight same-image ordered replay differs"));
         }
+        #[cfg(feature = "own-o0-bulk-stream-validate-preflight")]
+        if collect_legacy_validate(proof, &c, &self.image)? != self.legacy_validate {
+            return Err(err(
+                "bulk legacy Validate same-image ordered replay differs",
+            ));
+        }
         inventory(&self.image, &self.inputs)
+    }
+
+    /// Abstract rows from the exact original CLI Validate catalog, including
+    /// both reserve outcomes and repeated partial schedules in original order.
+    /// No row is a physical file/descriptor observation.
+    #[cfg(feature = "own-o0-bulk-stream-validate-preflight")]
+    pub fn legacy_validate_observations(&self) -> &[OwnBulkStreamValidateObservation] {
+        &self.legacy_validate.summaries
     }
 }
 
@@ -589,4 +642,219 @@ mod tests {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
         assert!(input.check().is_err());
     }
+}
+
+#[cfg(feature = "own-o0-bulk-stream-validate-preflight")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OwnBulkStreamValidatePhase {
+    RegularFileLength(u64),
+    WrongDirection,
+    Partial { end: u64, read_error: bool },
+}
+
+#[cfg(feature = "own-o0-bulk-stream-validate-preflight")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct OwnBulkStreamValidateObservation {
+    pub ordinal: usize,
+    pub phase: OwnBulkStreamValidatePhase,
+    pub reserve: ReserveOutcome,
+    pub modeled_full_return: u64,
+    pub modeled_linux_status: u8,
+    pub modeled_completed_calls: usize,
+    pub modeled_initialized_bytes: u64,
+}
+
+#[cfg(feature = "own-o0-bulk-stream-validate-preflight")]
+#[derive(Debug, Eq, PartialEq)]
+struct LegacyValidateEvidence {
+    rows: Vec<Evidence>,
+    summaries: Vec<OwnBulkStreamValidateObservation>,
+}
+
+#[cfg(feature = "own-o0-bulk-stream-validate-preflight")]
+struct ValidateSchedule {
+    phase: OwnBulkStreamValidatePhase,
+    replies: Vec<Reply>,
+    available_prefix: Vec<u8>,
+    available_exit: Exit,
+}
+
+/// Derive the exact old CLI Validate matrix, preserving repeated partial
+/// schedules when the bound is zero. No generic host read callbacks.
+#[cfg(feature = "own-o0-bulk-stream-validate-preflight")]
+fn legacy_validate_schedules(n: u64) -> Vec<ValidateSchedule> {
+    use OwnBulkStreamValidatePhase as Phase;
+    let lengths = BTreeSet::from([
+        0,
+        1,
+        7,
+        63,
+        64,
+        255,
+        256,
+        257,
+        n / 2,
+        n.saturating_sub(1),
+        n,
+        n + 1,
+    ]);
+    let mut cases = vec![];
+    for len in lengths {
+        let bytes: Vec<_> = (0..len.min(n))
+            .map(|i| ((i * 73 + len * 17) & 255) as u8)
+            .collect();
+        let mut replies = vec![];
+        if !bytes.is_empty() {
+            replies.push(Reply::Data(bytes.clone()));
+        }
+        replies.push(Reply::Eof);
+        cases.push(ValidateSchedule {
+            phase: Phase::RegularFileLength(len),
+            replies,
+            available_prefix: bytes,
+            available_exit: if len >= n {
+                Exit::BoundReached
+            } else {
+                Exit::Eof
+            },
+        });
+    }
+    cases.push(ValidateSchedule {
+        phase: Phase::WrongDirection,
+        replies: vec![Reply::Error],
+        available_prefix: vec![],
+        available_exit: if n == 0 {
+            Exit::BoundReached
+        } else {
+            Exit::ReadError
+        },
+    });
+    let bytes: Vec<_> = (0..n).map(|i| ((i * 151 + 255) & 255) as u8).collect();
+    for end in [n, n / 2] {
+        let mut start = 0usize;
+        let mut chunks = vec![];
+        for size in [1, 17, 300] {
+            let k = size.min((end as usize).saturating_sub(start));
+            if k != 0 {
+                chunks.push(Reply::Data(bytes[start..start + k].to_vec()));
+                start += k;
+            }
+        }
+        if start < end as usize {
+            chunks.push(Reply::Data(bytes[start..end as usize].to_vec()));
+        }
+        for read_error in [false, true] {
+            let mut replies = chunks.clone();
+            replies.push(if read_error { Reply::Error } else { Reply::Eof });
+            cases.push(ValidateSchedule {
+                phase: Phase::Partial { end, read_error },
+                replies,
+                available_prefix: bytes[..end as usize].to_vec(),
+                available_exit: if end == n {
+                    Exit::BoundReached
+                } else if read_error {
+                    Exit::ReadError
+                } else {
+                    Exit::Eof
+                },
+            });
+        }
+    }
+    cases
+}
+
+#[cfg(feature = "own-o0-bulk-stream-validate-preflight")]
+fn collect_legacy_validate(
+    proof: &VerifiedBulkStreamLoop,
+    c: &Candidate<'_>,
+    image: &Retained,
+) -> R<LegacyValidateEvidence> {
+    let n = proof.plan().limit;
+    let schedules = legacy_validate_schedules(n);
+    let unique_lengths = [
+        0,
+        1,
+        7,
+        63,
+        64,
+        255,
+        256,
+        257,
+        n / 2,
+        n.saturating_sub(1),
+        n,
+        n + 1,
+    ]
+    .into_iter()
+    .collect::<BTreeSet<_>>()
+    .len();
+    let expected_count = 2 * (unique_lengths + 1 + 4);
+    if schedules.len() * 2 != expected_count {
+        return Err(err("bulk legacy Validate schedule inventory differs"));
+    }
+    let mut rows = vec![];
+    let mut summaries = vec![];
+    for schedule in schedules {
+        // Original CLI order is denial then available for each schedule.
+        for reserve in [ReserveOutcome::Denied, ReserveOutcome::Available] {
+            let row = evaluate_with_budget(
+                proof,
+                c,
+                image,
+                reserve,
+                &schedule.replies,
+                Budget::LegacyValidate,
+            )?;
+            let denied = reserve == ReserveOutcome::Denied && n != 0;
+            let (expected, exit) = if denied {
+                (&[][..], Exit::AllocationDenied)
+            } else {
+                (
+                    schedule.available_prefix.as_slice(),
+                    schedule.available_exit,
+                )
+            };
+            let calls = if denied || n == 0 {
+                0
+            } else if exit == Exit::BoundReached {
+                schedule.replies.len() - 1
+            } else {
+                schedule.replies.len()
+            };
+            let actual = row.actual.as_ref().map_err(|why| err(why))?;
+            let count = expected.len() as u64;
+            if row.source.completion != Completion::Returned(exit)
+                || row.source.owner_live
+                || row.source.returned_length() != Some(count)
+                || row
+                    .source
+                    .prefix
+                    .as_ref()
+                    .is_none_or(|p| p.bytes != expected)
+                || row.trace.pending.is_some()
+                || row.trace.total != count
+                || row.trace.reads.len() != calls
+                || actual.elf.exit_arg != count
+                || actual.elf.exit != count as u8
+            {
+                return Err(err(
+                    "bulk legacy Validate original full count, prefix or request inventory differs",
+                ));
+            }
+            summaries.push(OwnBulkStreamValidateObservation {
+                ordinal: summaries.len(),
+                phase: schedule.phase,
+                reserve,
+                modeled_full_return: actual.elf.exit_arg,
+                modeled_linux_status: actual.elf.exit,
+                modeled_completed_calls: row.trace.reads.len(),
+                modeled_initialized_bytes: row.trace.total,
+            });
+            rows.push(row);
+        }
+    }
+    if rows.len() != expected_count || summaries.len() != expected_count {
+        return Err(err("bulk legacy Validate ordered policy count differs"));
+    }
+    Ok(LegacyValidateEvidence { rows, summaries })
 }
