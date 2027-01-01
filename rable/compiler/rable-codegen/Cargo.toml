@@ -7,6 +7,7 @@ license.workspace = true
 default = ["legacy-cranelift"]
 legacy-cranelift = ["dep:cranelift-codegen", "dep:cranelift-frontend", "dep:cranelift-module", "dep:cranelift-object"]
 own-o0-experimental = []
+own-o0-partial-shared-slice-model = ["own-o0-experimental"]
 own-o0-nominal-source-model = ["own-o0-experimental"]
 own-o0-nominal-abi-catalog = ["own-o0-nominal-source-model"]
 own-o0-nominal-call-emit = ["own-o0-nominal-abi-catalog"]

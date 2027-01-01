@@ -85,8 +85,20 @@ impl Assembler {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "own-o0-partial-shared-slice-model"))]
 impl Assembler {
+    /// Exact original ascending backing pointer plus the already checked
+    /// runtime range offset in RAX, in units of canonical source words.
+    /// No generic destination/address/register or pointer escape.
+    pub(in super::super) fn partial_shared_array_argument(
+        &mut self,
+        owner: AscendingArray,
+    ) -> Result<(), AsmError> {
+        self.shared_array_argument(owner)?;
+        // LEA RDI, [RDI + RAX*8]
+        self.emit(&[0x48, 0x8d, 0x3c, 0xc7])
+    }
+
     /// A separate dynamic-view read capability: the actual incoming RSI
     /// length, not a backing array's fixed extent, guards the RDI cell.
     /// Only the first private shared-slice leaf's constant source index.

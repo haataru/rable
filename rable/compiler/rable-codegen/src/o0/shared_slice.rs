@@ -1,6 +1,7 @@
 //! First original dynamic shared slice over a full nonempty owned array.
 //! Exact captured range and two-word ABI; no exclusive, partial/child view,
 //! forwarding, arbitrary index/pointer, general source graph or host route.
+//! A separate opt-in admits only strict nonempty partial views.
 use super::{
     asm::{
         AscendingArray, Assembler, Condition, FrameLayout, FunctionId, Register, link_functions,
@@ -15,7 +16,7 @@ use rable_mir::{
 use rable_semantics::{
     FixedSharedArrayOp, Outcome, SharedSliceLeaf, SharedSliceObservation, SharedSliceOp,
     SharedSlicePlan, SharedSliceRead, Value, compare_model_return, execute,
-    model_closed_o0_shared_slice_elf,
+    model_closed_o0_partial_shared_slice_elf, model_closed_o0_shared_slice_elf,
 };
 use std::collections::{BTreeMap, BTreeSet};
 const FUEL: u64 = 100_000;
@@ -181,6 +182,7 @@ struct Range<'p> {
 }
 #[derive(Debug)]
 struct Plan<'p> {
+    partial: bool,
     proof: &'p VerifiedProgram,
     root: usize,
     helper: usize,
@@ -210,7 +212,7 @@ fn immutable_u64(f: &Function, e: &Expr) -> Result<usize, String> {
     }
     Ok(id)
 }
-fn plan(proof: &VerifiedProgram) -> Result<Plan<'_>, String> {
+fn plan(proof: &VerifiedProgram, partial: bool) -> Result<Plan<'_>, String> {
     let p = proof.program();
     if p.functions.len() != 2 {
         return Err(err("two original functions required"));
@@ -453,14 +455,16 @@ fn plan(proof: &VerifiedProgram) -> Result<Plan<'_>, String> {
                 if range.start != start.as_ref()
                     || range.bound != &bound
                     || previous.as_slice() != [(CheckKind::Bounds, &cap)]
-                    || known[start_id] != Some(0)
-                    || known[len_id] != Some(*n as u64)
+                    || !view_matches(partial, known[start_id], known[len_id], *n)
                 {
-                    return Err(err(
-                        "exact original full-owner range/length/cap proof; no partial windows",
-                    ));
+                    return Err(err(if partial {
+                        "exact original strict partial nonempty range/length/cap proof"
+                    } else {
+                        "exact original full-owner range/length/cap proof; no partial windows"
+                    }));
                 }
-                if matches!(leaf,SharedSliceLeaf::Index(i) if i>=*n) {
+                if matches!(leaf,SharedSliceLeaf::Index(i) if known[len_id].is_none_or(|n|i as u64>=n))
+                {
                     return Err(err("source relative leaf bound"));
                 }
                 let r = regions[*local];
@@ -498,6 +502,7 @@ fn plan(proof: &VerifiedProgram) -> Result<Plan<'_>, String> {
         return Err(err("root return/call source identity"));
     }
     Ok(Plan {
+        partial,
         proof,
         root,
         helper,
@@ -508,8 +513,20 @@ fn plan(proof: &VerifiedProgram) -> Result<Plan<'_>, String> {
         result: regions[result].slot(0)?,
     })
 }
+fn view_matches(partial: bool, start: Option<u64>, len: Option<u64>, owner_len: usize) -> bool {
+    let (Some(lo), Some(len)) = (start, len) else {
+        return false;
+    };
+    let n = owner_len as u64;
+    if partial {
+        len > 0 && len < n && lo.checked_add(len).is_some_and(|end| end <= n)
+    } else {
+        lo == 0 && len == n
+    }
+}
 #[derive(Debug, Eq, PartialEq)]
 struct Emission {
+    partial: bool,
     original: Program,
     formal: usize,
     text: Vec<u8>,
@@ -550,19 +567,45 @@ fn emit(p: &Plan<'_>) -> Result<Emission, String> {
             } => {
                 root.load(Rax, p.frame.slot(start).map_err(ae)?)
                     .map_err(ae)?;
-                root.test(Rax, Rax).map_err(ae)?;
-                root.jcc(Condition::Ne, trap).map_err(ae)?;
-                root.load(Rax, p.frame.slot(length).map_err(ae)?)
+                if p.partial {
+                    // Start < owner extent; remaining capacity is computed
+                    // without overflow. Capture a positive length strictly
+                    // smaller than the owner and at most that remainder.
+                    root.mov_imm(Rcx, owner_len as u64).map_err(ae)?;
+                    root.cmp(Rax, Rcx).map_err(ae)?;
+                    root.jcc(Condition::AboveEq, trap).map_err(ae)?;
+                    root.sub(Rcx, Rax).map_err(ae)?;
+                    root.load(Rax, p.frame.slot(length).map_err(ae)?)
+                        .map_err(ae)?;
+                    root.test(Rax, Rax).map_err(ae)?;
+                    root.jcc(Condition::Eq, trap).map_err(ae)?;
+                    root.cmp(Rax, Rcx).map_err(ae)?;
+                    root.jcc(Condition::Above, trap).map_err(ae)?;
+                    root.mov_imm(Rcx, owner_len as u64).map_err(ae)?;
+                    root.cmp(Rax, Rcx).map_err(ae)?;
+                    root.jcc(Condition::AboveEq, trap).map_err(ae)?;
+                    root.mov_reg(Rsi, Rax).map_err(ae)?;
+                    root.load(Rax, p.frame.slot(start).map_err(ae)?)
+                        .map_err(ae)?;
+                    root.partial_shared_array_argument(
+                        AscendingArray::new(p.frame, first, owner_len).map_err(ae)?,
+                    )
                     .map_err(ae)?;
-                root.mov_imm(Rcx, owner_len as u64).map_err(ae)?;
-                root.cmp(Rax, Rcx).map_err(ae)?;
-                root.jcc(Condition::Ne, trap).map_err(ae)?;
-                root.shared_array_argument(
-                    AscendingArray::new(p.frame, first, owner_len).map_err(ae)?,
-                )
-                .map_err(ae)?;
-                root.load(Rsi, p.frame.slot(length).map_err(ae)?)
+                } else {
+                    root.test(Rax, Rax).map_err(ae)?;
+                    root.jcc(Condition::Ne, trap).map_err(ae)?;
+                    root.load(Rax, p.frame.slot(length).map_err(ae)?)
+                        .map_err(ae)?;
+                    root.mov_imm(Rcx, owner_len as u64).map_err(ae)?;
+                    root.cmp(Rax, Rcx).map_err(ae)?;
+                    root.jcc(Condition::Ne, trap).map_err(ae)?;
+                    root.shared_array_argument(
+                        AscendingArray::new(p.frame, first, owner_len).map_err(ae)?,
+                    )
                     .map_err(ae)?;
+                    root.load(Rsi, p.frame.slot(length).map_err(ae)?)
+                        .map_err(ae)?;
+                }
                 calls.push(root.call_local(FunctionId::new(p.helper)).map_err(ae)?);
                 root.store(p.frame.slot(dest).map_err(ae)?, Rax)
                     .map_err(ae)?;
@@ -623,6 +666,7 @@ fn emit(p: &Plan<'_>) -> Result<Emission, String> {
         return Err(err("exact linked source call sites"));
     }
     Ok(Emission {
+        partial: p.partial,
         original: p.proof.program().clone(),
         formal: p.formal,
         text,
@@ -637,14 +681,21 @@ fn emit(p: &Plan<'_>) -> Result<Emission, String> {
         },
     })
 }
+#[cfg(test)]
 fn candidate(p: &VerifiedProgram) -> Result<(Emission, Vec<u8>), String> {
-    let e = emit(&plan(p)?)?;
+    candidate_profile(p, false)
+}
+fn candidate_profile(p: &VerifiedProgram, partial: bool) -> Result<(Emission, Vec<u8>), String> {
+    let e = emit(&plan(p, partial)?)?;
     let b = super::image(&super::Text::new(e.text.clone(), 0)?)?;
     Ok((e, b))
 }
 // Independently derive source extent and returned relative cell from original
 // MIR and Value semantics; no machine slots, emitted call plan, or metadata.
-fn independent_source(proof: &VerifiedProgram) -> Result<(Outcome, Vec<SharedSliceRead>), String> {
+fn independent_source(
+    proof: &VerifiedProgram,
+    partial: bool,
+) -> Result<(Outcome, Vec<SharedSliceRead>), String> {
     let p = proof.program();
     let root = p
         .functions
@@ -728,18 +779,35 @@ fn independent_source(proof: &VerifiedProgram) -> Result<(Outcome, Vec<SharedSli
                 let Some(Value::Array(cells)) = &values[*local] else {
                     return Err(err("source original slice owner"));
                 };
-                if start != 0 || length != cells.len() as u64 || length == 0 || length > CAP as u64
-                {
-                    return Err(err("source full-owner extent"));
+                // Separate from the emitter's admission: the actual original
+                // semantic values determine the half-open view. Do not feed
+                // the entire owner to the helper for a partial view.
+                let lo = usize::try_from(start).map_err(|_| err("source start extent"))?;
+                let count = usize::try_from(length).map_err(|_| err("source length extent"))?;
+                let hi = lo
+                    .checked_add(count)
+                    .ok_or_else(|| err("source end overflow"))?;
+                let valid = if partial {
+                    count > 0 && count < cells.len() && hi <= cells.len()
+                } else {
+                    lo == 0 && count == cells.len() && count > 0
+                };
+                if !valid || count > CAP {
+                    return Err(err("source exact view extent"));
                 }
+                let view = cells
+                    .get(lo..hi)
+                    .ok_or_else(|| err("source captured view outside owner"))?;
                 let owner_words = cells.iter().map(wire).collect::<Result<Vec<_>, _>>()?;
                 let Outcome::Returned(v) =
-                    execute(p, function, &[Value::SharedSlice(cells.clone())], FUEL)
+                    execute(p, function, &[Value::SharedSlice(view.to_vec())], FUEL)
                 else {
                     return Err(err("source original slice helper incomplete"));
                 };
                 let result = wire(&v)?;
-                if index.map_or(Some(length), |i| owner_words.get(i).copied()) != Some(result) {
+                if index.map_or(Some(length), |i| view.get(i).and_then(|v| wire(v).ok()))
+                    != Some(result)
+                {
                     return Err(err("source original relative cell/length differs"));
                 }
                 reads.push(SharedSliceRead {
@@ -770,11 +838,15 @@ fn observe(
     e: &Emission,
     b: &[u8],
 ) -> Result<SharedSliceObservation, String> {
-    if emit(&plan(proof)?)? != *e || b.get(193..) != Some(e.text.as_slice()) {
+    if emit(&plan(proof, e.partial)?)? != *e || b.get(193..) != Some(e.text.as_slice()) {
         return Err(err("exact retained source and machine identity differs"));
     }
-    let a = model_closed_o0_shared_slice_elf(b, FUEL, &e.model)?;
-    let (outcome, reads) = independent_source(proof)?;
+    let a = if e.partial {
+        model_closed_o0_partial_shared_slice_elf(b, FUEL, &e.model)?
+    } else {
+        model_closed_o0_shared_slice_elf(b, FUEL, &e.model)?
+    };
+    let (outcome, reads) = independent_source(proof, e.partial)?;
     if a.reads != reads {
         return Err(err(
             "original owner/range/relative result chronology differs",
@@ -782,6 +854,70 @@ fn observe(
     }
     compare_model_return(&outcome, &a.elf)?;
     Ok(a)
+}
+
+/// Original source-bound strict partial view data only. No path,
+/// publication, native execution or broader ABI authority.
+#[cfg(feature = "own-o0-partial-shared-slice-model")]
+pub struct OwnO0PartialSharedSliceModel<'p> {
+    proof: &'p VerifiedProgram,
+    emission: Emission,
+    bytes: Box<[u8]>,
+    observed: SharedSliceObservation,
+}
+#[cfg(feature = "own-o0-partial-shared-slice-model")]
+impl std::fmt::Debug for OwnO0PartialSharedSliceModel<'_> {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.debug_struct("OwnO0PartialSharedSliceModel")
+            .field("byte_len", &self.bytes.len())
+            .field("observation", &self.observed)
+            .finish_non_exhaustive()
+    }
+}
+#[cfg(feature = "own-o0-partial-shared-slice-model")]
+impl OwnO0PartialSharedSliceModel<'_> {
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+    pub fn observation(&self) -> &SharedSliceObservation {
+        &self.observed
+    }
+    pub fn check_binding(
+        &self,
+        proof: &VerifiedProgram,
+    ) -> Result<(), super::experimental::OwnO0Error> {
+        use super::experimental::OwnO0Error::BindingRejected;
+        if !std::ptr::eq(self.proof, proof) || !self.emission.partial {
+            return Err(BindingRejected(err(
+                "detached original strict partial view",
+            )));
+        }
+        let observed = observe(proof, &self.emission, &self.bytes).map_err(BindingRejected)?;
+        if observed != self.observed {
+            return Err(BindingRejected(err(
+                "strict partial view chronology changed",
+            )));
+        }
+        Ok(())
+    }
+}
+/// Explicit mode; never recategorizes the old full-owner route or falls
+/// back to another source graph when a partial view is inadmissible.
+#[cfg(feature = "own-o0-partial-shared-slice-model")]
+pub fn model_experimental_own_o0_partial_shared_slice(
+    proof: &VerifiedProgram,
+) -> Result<OwnO0PartialSharedSliceModel<'_>, super::experimental::OwnO0Error> {
+    use super::experimental::OwnO0Error;
+    let (emission, bytes) = candidate_profile(proof, true).map_err(OwnO0Error::RouteRejected)?;
+    let observed = observe(proof, &emission, &bytes).map_err(OwnO0Error::ModelRejected)?;
+    let model = OwnO0PartialSharedSliceModel {
+        proof,
+        emission,
+        bytes: bytes.into_boxed_slice(),
+        observed,
+    };
+    model.check_binding(proof)?;
+    Ok(model)
 }
 
 #[cfg(test)]
@@ -888,4 +1024,47 @@ mod tests {
         assert!(crate::shared_ref::validate(p.program()).is_ok());
         assert!(candidate(&p).is_err());
     }
+}
+
+#[cfg(all(test, feature = "own-o0-partial-shared-slice-model"))]
+#[test]
+fn original_partial_slice_actual_offset_bytes_guard_and_report_tampering_no_launch() {
+    let src="#[total] fn inspect(s:&[u64])->u64 requires{1<(*s).len()} ensures{result==old(*s)[1]}{return (*s)[1];}
+        #[verified] #[total] fn main()->u64 ensures{result==301}{let a:[u64;4]=[17,63,301,7];return inspect(&a[1..3]);}";
+    let lowered = rable_mir::lower(&rable_syntax::parse(src).unwrap()).unwrap();
+    let proof = rable_logic::verify(&lowered).verified.unwrap();
+    // Existing full-owner route does not silently broaden.
+    assert!(candidate(&proof).is_err());
+    let mut m = model_experimental_own_o0_partial_shared_slice(&proof).unwrap();
+    assert_eq!(m.observation().elf.exit_arg, 301);
+    let fresh = m.bytes.to_vec();
+    let lea = fresh
+        .windows(4)
+        .position(|w| w == [0x48, 0x8d, 0x3c, 0xc7])
+        .unwrap();
+    let mut bad = fresh.clone();
+    bad[lea + 3] = 0x87; // RAX*4 instead of canonical source word stride
+    assert!(model_closed_o0_partial_shared_slice_elf(&bad, FUEL, &m.emission.model).is_err());
+    let mut bad = fresh.clone();
+    let load = 193
+        + m.emission.model.helper_offset
+        + m.emission.text[m.emission.model.helper_offset..]
+            .windows(3)
+            .position(|w| w == [0x48, 0x8b, 0x87])
+            .unwrap();
+    bad[load + 3] = 16; // following cell outside view but inside backing owner
+    assert!(model_closed_o0_partial_shared_slice_elf(&bad, FUEL, &m.emission.model).is_err());
+    assert!(model_closed_o0_shared_slice_elf(&fresh, FUEL, &m.emission.model).is_err());
+    let mut catalog = m.emission.model.clone();
+    for op in &mut catalog.ops {
+        if let SharedSliceOp::Borrow { start, length, .. } = op {
+            *start = *length;
+            break;
+        }
+    }
+    assert!(model_closed_o0_partial_shared_slice_elf(&fresh, FUEL, &catalog).is_err());
+    m.observed.reads[0].start = 0;
+    assert!(m.check_binding(&proof).is_err());
+    m.observed.reads[0].start = 1;
+    m.check_binding(&proof).unwrap();
 }
