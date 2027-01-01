@@ -576,7 +576,7 @@ fn prepare(proof: &VerifiedStreamTransition) -> R<ModelCounts> {
     Candidate::link_model_only(proof)?.check_corpus()
 }
 
-/// Finite same-linked-image evidence for the original eight-state repeated
+/// Finite same-linked-image evidence for the original bounded 1..8-state repeated
 /// Stream13 profile. This is not a native-ready executable, a general stream
 /// compiler, or a proof of unbounded I/O. The original source and fuel policy
 /// determine the actual representative rows, including incomplete schedules.
@@ -658,7 +658,7 @@ pub fn validate_experimental_own_stream_report(
     Ok(report)
 }
 
-/// Immutable same-image data from the original eight-state repeated stream
+/// Immutable same-image data from the original bounded 1..8-state repeated stream
 /// proof and its exact finite source/decoded model corpus. Retains the
 /// original combined object, byte runtime support and linked binding. This
 /// is model evidence, not a pathname, NativeReady marker, publication
@@ -1309,6 +1309,102 @@ mod tests {
         held.check_bytes().unwrap();
     }
 
+    #[test]
+    fn original_register_only_stream_root_rejects_substituted_hidden_width_and_wire_extent() {
+        use rable_semantics::{
+            RepeatedStreamModelError, ReportWriteReply, Stdin, StreamFixtureScalar,
+            bounded_multi_line_reference::{ReadOutcome, WriteReply},
+            model_repeated_own_stream_copy_elf,
+        };
+        let text = include_str!("../private_stream_candidate_cases.rs")
+            .split_once("const ONE: &str = r#\"")
+            .unwrap()
+            .1
+            .split_once("\"#;")
+            .unwrap()
+            .0;
+        let lowered =
+            rable_mir::pure_stream_transition::lower_project(vec![rable_mir::RawModuleUnit {
+                path: vec![],
+                offset: 0,
+                file: rable_syntax::parse_project_module(text).unwrap(),
+            }])
+            .unwrap();
+        let p = rable_logic::verify_pure_stream_transition(&lowered).unwrap();
+        let held = Candidate::link_model_only(&p).unwrap();
+        let view = held.model_view().unwrap();
+        let manifest = view.manifest();
+        let ranges = view
+            .binding()
+            .functions
+            .iter()
+            .filter_map(|(&identity, r)| {
+                if let Identity::Local(id) = identity {
+                    Some((id, (r.start, r.end)))
+                } else {
+                    None
+                }
+            })
+            .collect::<BTreeMap<_, _>>();
+        let source = super::super::stream_source_trace::observe(
+            &p,
+            &[
+                ReadOutcome::Byte(65),
+                ReadOutcome::Byte(10),
+                ReadOutcome::Eof,
+            ],
+            &[WriteReply::Progress(1)],
+        )
+        .unwrap();
+        let (closure, stack) = super::super::conditional_copy_project::project_stream(
+            &manifest.companion,
+            &source,
+            &ranges,
+        )
+        .unwrap();
+        let descriptor = manifest.original.observer.clone();
+        let reads = [Stdin::Byte(65), Stdin::Byte(10), Stdin::Eof];
+        let writes = [ReportWriteReply::Success];
+        let run = |frame, plan: &rable_semantics::OwnFoldCopyPlan| {
+            model_repeated_own_stream_copy_elf(
+                view.bytes(),
+                manifest.original.bounds.per_case_fuel,
+                frame,
+                &reads,
+                &writes,
+                plan,
+                &stack,
+            )
+        };
+        let actual = run(descriptor.clone(), &closure).unwrap();
+        assert_eq!(actual.stream.final_state, vec![1]);
+        assert_eq!(actual.stream.writes.len(), 1);
+        assert_eq!(descriptor.state_types.len(), 1);
+        let mut bad_frame = descriptor.clone();
+        bad_frame.state_types.push(StreamFixtureScalar::U8);
+        bad_frame.slot_size = (2 * 2 + 5) * 8;
+        assert!(matches!(
+            run(bad_frame, &closure),
+            Err(RepeatedStreamModelError::Rejected(_))
+        ));
+        for (root, hidden) in [(0usize, true), (1, true), (1, false)] {
+            let mut bad = closure.clone();
+            let f = bad
+                .frames
+                .iter_mut()
+                .find(|f| f.id.observer == root)
+                .unwrap();
+            if hidden {
+                f.hidden_words = f.hidden_words.map(|n| n + 1)
+            } else {
+                f.wire_words += 1
+            }
+            assert!(
+                matches!(run(descriptor.clone(),&bad),Err(RepeatedStreamModelError::Rejected(why)) if why.contains("exact original root extent/ABI differs"))
+            );
+        }
+        held.check_bytes().unwrap();
+    }
     #[test]
     fn exact_original_repeated_stream13_linked_full_corpus() {
         let proof = super::super::stream_object::tests::proof();

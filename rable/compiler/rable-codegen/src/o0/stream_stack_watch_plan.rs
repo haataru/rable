@@ -44,14 +44,31 @@ fn pair(text: &[u8], load: usize, store: usize, end: usize, from: i32, to: i32) 
 }
 pub(super) fn prepare(e: &StreamEmission<'_>) -> R<StackedCopyPlan> {
     let p = &e.plan;
-    if p.original.caller.state.len() != 8
+    let n = p.original.caller.abi.state_words();
+    let step_words = n + 5;
+    if !(1..=8).contains(&n)
+        || p.original.caller.state.len() != n
+        || p.original.caller.abi.step_argument_words() != step_words
+        || p.original.caller.abi.step_result_words() != step_words
         || p.abi.roots[0].wire_words != 1
-        || p.abi.roots[1].wire_words != 13
+        || p.abi.roots[0].result_words.len() != n
+        || p.abi.roots[1].wire_words != step_words
+        || p.abi.roots[1].result_words.len() != step_words
+        || p.abi.roots[1]
+            .register_install
+            .iter()
+            .copied()
+            .ne(0..step_words.min(6))
+        || p.abi.roots[1]
+            .stack_install
+            .iter()
+            .copied()
+            .ne(6..step_words)
         || e.frames.len() != p.original.frames.len()
         || e.frames.len() != p.bodies.len()
         || e.frames.len() != p.abi.frames.len()
     {
-        return Err(err("original eight-state scope/wire inventory differs"));
+        return Err(err("original bounded-state scope/wire inventory differs"));
     }
     let mut incoming = vec![];
     let mut outgoing = vec![];

@@ -986,7 +986,7 @@ fn emit_mode(source: fc::Source<'_>, mode: Mode) -> R<FoldEmission<'_>> {
         formatter,
     })
 }
-/// Exact original eight-state repeated-stream callback closure. Separate
+/// Exact original bounded 1..8-state repeated-stream callback closure. Separate
 /// Stream13 policy: no wider Fold route, no ordinary proof token, no
 /// external arbitrary pointer or dynamic stack/indirect call.
 #[derive(Debug)]
@@ -1132,16 +1132,21 @@ pub(super) fn emit_stream13(
 ) -> R<StreamEmission<'_>> {
     let plan = stream::prepare(proof)?;
     let original = &plan.original;
-    // Explicit first eight-state Stack13 callback scope, including the
-    // leading hidden result word. Do not equate 13 with user argument count.
-    if !std::ptr::eq(original.caller.proof, proof)
+    // Original flat Copy state shape (one through eight lanes). Both
+    // result banks derive solely from this exact verified source ABI.
+    // The historic 13-word maximum includes the hidden result pointer;
+    // width one still has a hidden aggregate initializer and 6 step wires.
+    let n = original.caller.abi.state_words();
+    let step_words = n + 5;
+    if !(1..=8).contains(&n)
+        || original.caller.state.len() != n
+        || !std::ptr::eq(original.caller.proof, proof)
         || original
             .pending
             .iter()
             .any(|p| matches!(p, sc::Pending::UnsupportedRequires(..)))
-        || original.caller.abi.state_words() != 8
-        || original.caller.abi.step_argument_words() != 13
-        || original.caller.abi.step_result_words() != 13
+        || original.caller.abi.step_argument_words() != step_words
+        || original.caller.abi.step_result_words() != step_words
         || original.roots[0].observer != 0
         || original.roots[1].observer != 1
         || original.frames.values().any(|f| f.wire_words > 13)
@@ -1156,14 +1161,14 @@ pub(super) fn emit_stream13(
     for (i, p) in plan.abi.roots.iter().enumerate() {
         let id = original.roots[i];
         let f = &original.frames[&id.source];
-        let n = if i == 0 { 8 } else { 13 };
+        let result_words = if i == 0 { n } else { step_words };
         if p.identity != id
             || !std::ptr::eq(p.source, f.source)
             || p.shape.ty() != &f.source.ret
-            || p.shape.word_count() != n
-            || p.result_words.len() != n
-            || p.capture.len() != n
-            || p.wire_words != if i == 0 { 1 } else { 13 }
+            || p.shape.word_count() != result_words
+            || p.result_words.len() != result_words
+            || p.capture.len() != result_words
+            || p.wire_words != if i == 0 { 1 } else { step_words }
             || p.source_transfers.len() + 1 != p.wire_words
             || p.stack_install.iter().copied().ne(6..p.wire_words)
             || p.register_install
@@ -1654,7 +1659,29 @@ mod tests {
         let proof = stream_proof(original_stream_fixture(true));
         assert_stream_transport(&proof, false);
         let one = stream_proof(original_stream_fixture(false));
-        assert!(emit_stream13(&one).is_err());
+        let e = emit_stream13(&one).unwrap();
+        assert_eq!(e.plan.abi.roots[0].wire_words, 1);
+        assert_eq!(e.plan.abi.roots[0].result_words.len(), 1);
+        assert_eq!(e.plan.abi.roots[1].wire_words, 6);
+        assert_eq!(e.plan.abi.roots[1].result_words.len(), 6);
+        assert!(e.plan.abi.roots[1].stack_install.is_empty());
+        assert_eq!(
+            e.plan.abi.roots[1].register_install,
+            (0..6).collect::<Vec<_>>()
+        );
+        let init = e
+            .frames
+            .iter()
+            .find(|f| f.identity == e.plan.original.roots[0])
+            .unwrap();
+        let step = e
+            .frames
+            .iter()
+            .find(|f| f.identity == e.plan.original.roots[1])
+            .unwrap();
+        assert!(init.returns.iter().all(|r| r.stores.len() == 1));
+        assert!(step.returns.iter().all(|r| r.stores.len() == 6));
+        assert!(step.stack_ingress.is_empty());
     }
     #[test]
     fn exact_stream_ranked_conditional_closure_array_and_hidden_transport() {
