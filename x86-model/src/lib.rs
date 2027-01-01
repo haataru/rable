@@ -27,7 +27,8 @@ pub use o0_copy::{
 };
 #[doc(hidden)]
 pub use o0_shared_array::{
-    FixedSharedArrayObservation, FixedSharedArrayOp, FixedSharedArrayPlan, FixedSharedRead,
+    DynamicFixedSharedArrayPlan, FixedSharedArrayObservation, FixedSharedArrayOp,
+    FixedSharedArrayPlan, FixedSharedRead, model_closed_o0_dynamic_fixed_shared_array,
     model_closed_o0_fixed_shared_array,
 };
 #[doc(hidden)]

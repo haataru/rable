@@ -31,11 +31,20 @@ mod o0;
 ))]
 mod ordinary_text_binding;
 #[cfg(all(
+    feature = "own-o0-dynamic-fixed-shared-model",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::dynamic_fixed_shared_array::{
+    OwnO0DynamicFixedSharedModel, model_experimental_own_o0_dynamic_fixed_shared_array,
+};
+#[cfg(all(
     feature = "own-o0-experimental",
     target_os = "linux",
     target_arch = "x86_64"
 ))]
 pub use o0::experimental::{OwnO0Artifact, OwnO0Error, OwnO0Route, compile_experimental_own_o0};
+
 #[cfg(all(
     feature = "own-o0-effects-experimental",
     target_os = "linux",

@@ -133,3 +133,34 @@ impl Assembler {
         self.emit(&[0x48, 0x89, 0x8f, d[0], d[1], d[2], d[3]])
     }
 }
+
+#[cfg(feature = "own-o0-dynamic-fixed-shared-model")]
+impl Assembler {
+    /// Exact dynamic shared fixed-array leaf: original RDI owner, RSI
+    /// captured u64 index, fixed extent bound and canonical word load.
+    /// No generic raw-address or index-register parameter.
+    pub(in super::super) fn fixed_shared_array_dynamic_cell(
+        &mut self,
+        len: usize,
+        trap: super::Label,
+    ) -> Result<(), AsmError> {
+        use super::{
+            Condition,
+            Register::{Rax, Rcx, Rsi},
+        };
+        self.frame.ok_or(AsmError::MissingFrame)?;
+        if len == 0 || len > 256 {
+            return Err(AsmError::InvalidProjection {
+                offset: 0,
+                words: 1,
+                extent: len,
+            });
+        }
+        self.mov_imm(Rax, len as u64)?;
+        self.mov_reg(Rcx, Rsi)?;
+        self.cmp(Rcx, Rax)?;
+        self.jcc(Condition::AboveEq, trap)?;
+        // MOV RAX,[RDI+RSI*8], independently checked against the exact owner.
+        self.emit(&[0x48, 0x8b, 0x04, 0xf7])
+    }
+}

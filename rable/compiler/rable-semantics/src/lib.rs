@@ -436,7 +436,8 @@ pub use rable_x86_model::stream_owner_cutpoints as stream_machine;
 
 #[doc(hidden)]
 pub use rable_x86_model::{
-    FixedSharedArrayObservation, FixedSharedArrayOp, FixedSharedArrayPlan, FixedSharedRead,
+    DynamicFixedSharedArrayPlan, FixedSharedArrayObservation, FixedSharedArrayOp,
+    FixedSharedArrayPlan, FixedSharedRead, model_closed_o0_dynamic_fixed_shared_array,
     model_closed_o0_fixed_shared_array,
 };
 
