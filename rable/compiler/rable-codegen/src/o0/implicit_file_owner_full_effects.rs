@@ -14,9 +14,11 @@ use rable_mir::ownership::{
     byte_buffer::{Exit, LocalType, Op, Operand},
     cfg::Location,
 };
+#[cfg(any(test, feature = "own-o0-original-file-build-admission"))]
+use rable_semantics::OpenFailure;
 use rable_semantics::{
-    DescriptorEvent, DescriptorRole, FileClosePolicy, FileOpenObservation, FileOpenOutcome,
-    FileOpenPolicy, FileReadObservation, FileReadPolicy, OpenFailure, ResourceFixtureAllocation,
+    FileClosePolicy, FileOpenObservation, FileOpenOutcome, FileOpenPolicy, FileReadObservation,
+    FileReadPolicy, ResourceFixtureAllocation,
     byte_buffer_cfg::{
         FileOpenOutcome as SourceOpen, FileReadOutcome as SourceRead,
         implicit_file_trace::{self as s, Completion, Effect, FileSlot, History, Need, Snapshot},
@@ -739,93 +741,6 @@ fn flow(e: &FileEmission, f: m::Flow) -> R<Flow> {
         m::Flow::Return(v) => Flow::Return(typed(v, e.body.return_kind)?),
     })
 }
-fn expected_roles(open: Option<&FileOpenObservation>) -> &'static [DescriptorRole] {
-    use DescriptorRole::{Directory, Probe, Readable};
-    use OpenFailure::*;
-    match open.map(|o| o.outcome) {
-        None | Some(FileOpenOutcome::Denied(ProbeOpen)) => &[],
-        Some(FileOpenOutcome::Denied(
-            ProbeStat
-            | ProbeMissingMask
-            | ProbeNotRegular
-            | ProbeFilesystem
-            | ProbeUnsupportedFilesystem
-            | DirectoryOpen,
-        )) => &[Probe],
-        Some(FileOpenOutcome::Denied(
-            DirectoryFilesystem | DirectoryWrongFilesystem | ReadableOpen,
-        )) => &[Probe, Directory],
-        _ => &[Probe, Directory, Readable],
-    }
-}
-fn descriptor_roles(d: &m::DescriptorState) -> R<()> {
-    use DescriptorRole::{Directory, Probe, Readable};
-    use OpenFailure::*;
-    let mut acquired = vec![];
-    let mut live = vec![];
-    for e in &d.events {
-        match *e {
-            DescriptorEvent::Acquired(role) => {
-                if acquired.contains(&role) {
-                    return Err(err("duplicate File descriptor acquisition"));
-                }
-                acquired.push(role);
-                live.push(role);
-            }
-            DescriptorEvent::Released { role, success } => {
-                let pos = live
-                    .iter()
-                    .position(|&r| r == role)
-                    .ok_or_else(|| err("unacquired or duplicate File descriptor release"))?;
-                live.remove(pos);
-                let fail = matches!(
-                    (d.open.as_ref().map(|o| o.outcome), role),
-                    (Some(FileOpenOutcome::Denied(DirectoryClose)), Directory)
-                        | (Some(FileOpenOutcome::Denied(ProbeClose)), Probe)
-                ) || d.close == Some(FileClosePolicy::Error) && role == Readable;
-                if success == fail {
-                    return Err(err("actual File descriptor release status differs"));
-                }
-            }
-        }
-    }
-    let roles = [
-        live.contains(&Probe),
-        live.contains(&Directory),
-        live.contains(&Readable),
-    ];
-    if acquired != expected_roles(d.open.as_ref()) || roles != d.live {
-        return Err(err("actual File descriptor acquisition/live role differs"));
-    }
-    if matches!(
-        d.open.as_ref().map(|o| o.outcome),
-        Some(FileOpenOutcome::Opened)
-    ) {
-        let mut exact = vec![
-            DescriptorEvent::Acquired(Probe),
-            DescriptorEvent::Acquired(Directory),
-            DescriptorEvent::Acquired(Readable),
-            DescriptorEvent::Released {
-                role: Directory,
-                success: true,
-            },
-            DescriptorEvent::Released {
-                role: Probe,
-                success: true,
-            },
-        ];
-        if let Some(close) = d.close {
-            exact.push(DescriptorEvent::Released {
-                role: Readable,
-                success: close == FileClosePolicy::Closed,
-            });
-        }
-        if d.events != exact {
-            return Err(err("actual opened File descriptor chronology differs"));
-        }
-    }
-    Ok(())
-}
 fn file_snapshot(
     source: &Snapshot,
     actual: &m::Snapshot,
@@ -903,7 +818,14 @@ fn file_snapshot(
     if d.phase != phase || d.live != live {
         return Err(err("actual File descriptor phase/liveness differs"));
     }
-    descriptor_roles(d)?;
+    if !super::descriptor_contract::matches_snapshot(
+        want_open.as_ref().map(|o| o.outcome),
+        want_close,
+        &d.events,
+        d.live,
+    ) {
+        return Err(err("actual File descriptor chronology differs"));
+    }
     match &source.file {
         FileSlot::Uninitialized => {
             if raw.is_some() || actual.file.token.is_some() || actual.file.retired {
@@ -1154,6 +1076,7 @@ struct Negatives {
     byte: bool,
     token: bool,
     descriptor: bool,
+    denied_order: Vec<OpenFailure>,
     missing: bool,
 }
 #[cfg(test)]
@@ -1209,6 +1132,33 @@ impl Negatives {
             assert!(compare_history(e, h, &wrong, owners, policy).is_err());
             self.byte = true;
         }
+        // A consistent mutation of *every* decoded snapshot and terminal
+        // summary defeats continuity, counts, return, and final-live-only
+        // checks. Only the original runtime's acquisition contract differs.
+        if let Some(FileOpenPolicy::Deny(f)) = policy
+            && !self.denied_order.contains(&f)
+            && let m::Completion::Returned { file, .. } = &a.completion
+            && file.events.len() >= 4
+        {
+            let swap_cleanup = |d: &mut m::DescriptorState| {
+                if d.open.as_ref().map(|o| o.outcome) == Some(FileOpenOutcome::Denied(f)) {
+                    let end = d.events.len();
+                    d.events.swap(end - 2, end - 1);
+                }
+            };
+            let mut wrong = a.clone();
+            for event in &mut wrong.events {
+                swap_cleanup(&mut event.before.file.descriptors);
+                swap_cleanup(&mut event.after.file.descriptors);
+            }
+            let m::Completion::Returned { file, .. } = &mut wrong.completion else {
+                unreachable!()
+            };
+            swap_cleanup(file);
+            let mismatch = compare_history(e, h, &wrong, owners, policy).unwrap_err();
+            assert!(mismatch.contains("descriptor chronology"), "{mismatch}");
+            self.denied_order.push(f);
+        }
         if !self.token
             && let Some(i) = a.events.iter().position(|e| e.after.file.token.is_some())
         {
@@ -1242,6 +1192,22 @@ impl Negatives {
         }
     }
     fn finish(self) {
+        use OpenFailure::*;
+        let reorderable = [
+            DirectoryFilesystem,
+            DirectoryWrongFilesystem,
+            ReadableOpen,
+            ReadableStat,
+            ReadableMissingMask,
+            ReadableNotRegular,
+            ReadableIdentityMismatch,
+            ReadableFilesystem,
+            ReadableUnsupportedFilesystem,
+            DirectoryClose,
+            ProbeClose,
+        ];
+        assert_eq!(self.denied_order.len(), reorderable.len());
+        assert!(reorderable.iter().all(|f| self.denied_order.contains(f)));
         assert!(
             self.word && self.site && self.byte && self.token && self.descriptor && self.missing
         );

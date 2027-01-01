@@ -8,8 +8,8 @@ use rable_logic::{
 };
 use rable_mir::ownership::byte_buffer::Op;
 use rable_semantics::{
-    DescriptorEvent, DescriptorRole, ElfFileObservation, FileClosePolicy, FileOpenObservation,
-    FileOpenOutcome, FileOpenPolicy, FilePolicy, FileReadObservation, FileReadPolicy, OpenFailure,
+    DescriptorEvent, ElfFileObservation, FileClosePolicy, FileOpenObservation, FileOpenOutcome,
+    FileOpenPolicy, FilePolicy, FileReadObservation, FileReadPolicy, OpenFailure,
 };
 use std::collections::BTreeSet;
 type R<T> = Result<T, String>;
@@ -206,80 +206,13 @@ pub(super) struct Row {
 }
 impl Row {
     fn descriptor_check(&self, events: &[DescriptorEvent]) -> R<()> {
-        use DescriptorRole::{Directory, Probe, Readable};
-        use OpenFailure::*;
-        let expected: &[DescriptorRole] = if self.kernel_open.is_none() {
-            &[]
-        } else {
-            match self.policy.open {
-                FileOpenPolicy::Deny(ProbeOpen) => &[],
-                FileOpenPolicy::Deny(
-                    ProbeStat
-                    | ProbeMissingMask
-                    | ProbeNotRegular
-                    | ProbeFilesystem
-                    | ProbeUnsupportedFilesystem
-                    | DirectoryOpen,
-                ) => &[Probe],
-                FileOpenPolicy::Deny(
-                    DirectoryFilesystem | DirectoryWrongFilesystem | ReadableOpen,
-                ) => &[Probe, Directory],
-                _ => &[Probe, Directory, Readable],
-            }
-        };
-        let mut acquired = vec![];
-        let mut live = vec![];
-        for event in events {
-            match *event {
-                DescriptorEvent::Acquired(role) => {
-                    if acquired.contains(&role) {
-                        return Err(err("duplicate acquired descriptor role"));
-                    }
-                    acquired.push(role);
-                    live.push(role);
-                }
-                DescriptorEvent::Released { role, success } => {
-                    let pos = live
-                        .iter()
-                        .position(|&r| r == role)
-                        .ok_or_else(|| err("unacquired or duplicate descriptor release"))?;
-                    live.remove(pos);
-                    let fail = matches!(
-                        (self.policy.open, role),
-                        (FileOpenPolicy::Deny(DirectoryClose), Directory)
-                            | (FileOpenPolicy::Deny(ProbeClose), Probe)
-                    ) || self.kernel_close == Some(FileClosePolicy::Error)
-                        && role == Readable;
-                    if success == fail {
-                        return Err(err("descriptor release status differs"));
-                    }
-                }
-            }
-        }
-        if acquired != expected || !live.is_empty() {
-            return Err(err("exact descriptor lifecycle differs"));
-        }
-        if self.kernel_close.is_some()
-            && events
-                != [
-                    DescriptorEvent::Acquired(Probe),
-                    DescriptorEvent::Acquired(Directory),
-                    DescriptorEvent::Acquired(Readable),
-                    DescriptorEvent::Released {
-                        role: Directory,
-                        success: true,
-                    },
-                    DescriptorEvent::Released {
-                        role: Probe,
-                        success: true,
-                    },
-                    DescriptorEvent::Released {
-                        role: Readable,
-                        success: self.kernel_close == Some(FileClosePolicy::Closed),
-                    },
-                ]
-        {
-            return Err(err("ordinary descriptor release chronology differs"));
+        if !super::implicit_file_owner_threshold_link::descriptor_contract::matches_snapshot(
+            self.kernel_open.as_ref().map(|o| o.outcome),
+            self.kernel_close,
+            events,
+            [false; 3],
+        ) {
+            return Err(err("threshold File descriptor chronology differs"));
         }
         Ok(())
     }
