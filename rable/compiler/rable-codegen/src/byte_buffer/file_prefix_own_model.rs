@@ -856,9 +856,11 @@ pub fn verify_experimental_own_file_prefix_model<'p>(
         })
 }
 
-/// Immutable, finite-model-checked linked image. This is data only: it is
-/// neither a NativeReady marker nor permission to publish or execute.
-/// The actual input is not embedded in code, and the reported observations
+/// Immutable, finite-model-checked linked image. This is data only, not a
+/// NativeReady marker or executable publication authority. A separate
+/// opt-in data publication method requires the original proof and a held
+/// private directory capability. The actual input is not embedded in code,
+/// and the reported observations
 /// do not claim equivalence for all possible byte values or I/O schedules.
 #[cfg(feature = "own-o0-prefix-model")]
 pub struct OwnO0FilePrefixLinkedArtifact<'p> {
@@ -889,6 +891,22 @@ impl<'p> OwnO0FilePrefixLinkedArtifact<'p> {
     }
     pub fn report(&self) -> &OwnO0FilePrefixModelReport<'p> {
         &self.report
+    }
+    /// Install exactly this finite-model-checked original FilePrefix image
+    /// as one new mode0600 leaf in a checked held private output directory.
+    /// Fresh exact proof/caller/companion/runtime/corpus replay and staged
+    /// whole-file readback precede atomic no-clobber installation.
+    /// This is data-only publication, not Build, Run, native validation
+    /// or evidence for all possible source inputs or host read schedules.
+    #[cfg(feature = "own-o0-prefix-nonexec-publication")]
+    pub fn publish_data(
+        &self,
+        proof: &VerifiedFilePrefixComposite,
+        root: &crate::OwnO0ByteOutputDirectory,
+        leaf: &str,
+    ) -> Result<(), OwnO0Error> {
+        root.publish_prefix_data(self, proof, leaf)
+            .map_err(OwnO0Error::BindingRejected)
     }
     /// Recheck the retained source-bound caller, companion and exact linked
     /// image. No filesystem path, runtime input or detached proof is accepted.
@@ -1443,5 +1461,13 @@ mod tests {
             artifact.check_binding(&proof),
             Err(OwnO0Error::BindingRejected(_))
         ));
+        #[cfg(feature = "own-o0-prefix-nonexec-publication")]
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o700)).unwrap();
+            let root = crate::OwnO0ByteOutputDirectory::open_private(tmp.path()).unwrap();
+            assert!(artifact.publish_data(&proof, &root, "changed").is_err());
+            assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 0);
+        }
     }
 }

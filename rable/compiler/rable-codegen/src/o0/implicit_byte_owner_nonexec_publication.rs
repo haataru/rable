@@ -340,6 +340,38 @@ impl<'a, 'p> Staged<'a, 'p> {
         Ok(())
     }
 }
+// Direct FilePrefix consumes only the existing typed, exact linked
+// artifact. No byte/callback publisher, permission transition or native
+// readiness token: the finite corpus remains evidence for this data only.
+#[cfg(feature = "own-o0-prefix-nonexec-publication")]
+impl OwnO0ByteOutputDirectory {
+    pub(crate) fn publish_prefix_data(
+        &self,
+        artifact: &crate::OwnO0FilePrefixLinkedArtifact<'_>,
+        proof: &rable_logic::file_prefix_composite::VerifiedFilePrefixComposite,
+        leaf: &str,
+    ) -> R<()> {
+        artifact
+            .check_binding(proof)
+            .map_err(|why| why.to_string())?;
+        let files = StageFiles::prepare(artifact.bytes(), self, leaf)?;
+        files.check(StagedMode::Data)?;
+        artifact
+            .check_binding(proof)
+            .map_err(|why| why.to_string())?;
+        if !std::ptr::eq(files.bytes, artifact.bytes()) {
+            return Err(err("nonexecuting original FilePrefix detached stage data"));
+        }
+        files.check(StagedMode::Data)?;
+        fs::hard_link(files.path(), &files.destination).map_err(|why| {
+            err(&format!(
+                "nonexecuting original FilePrefix cannot publish: {why}"
+            ))
+        })?;
+        Ok(())
+    }
+}
+
 // Crate-internal data-only seam for the exact typed original FileBuffer
 // adapter. It cannot change mode, select another result or return a raw
 // stage. Each caller must rebind the same sealed image and its own exact
