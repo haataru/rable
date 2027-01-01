@@ -1,8 +1,8 @@
 //! Exact original own BulkStream ET_REL shape. Separate bulk-read wire role,
 //! original bound/source identity and original readback/cleanup bytes retained.
 //! No arbitrary link/host/public route.
-#[cfg(test)]
-use super::reloc_object::{IMPLICIT_FILE_RUNTIMES, IMPLICIT_RUNTIMES};
+#[cfg(any(test, feature = "own-o0-bulk-stream-linked"))]
+use super::reloc_object::IMPLICIT_RUNTIMES;
 use super::{
     asm::implicit_byte_owner::{
         self as machine, Site,
@@ -204,8 +204,8 @@ fn view(plan: &Plan<'_>, emission: &BulkEmission) -> R<View> {
 }
 /// Exact support object exports, including unused fixed functions. No target
 /// symbol names are selected by a caller or recovered from external input.
-#[cfg(test)]
-fn exports() -> BTreeSet<&'static str> {
+#[cfg(any(test, feature = "own-o0-bulk-stream-linked"))]
+pub(super) fn exports() -> BTreeSet<&'static str> {
     let mut names: BTreeSet<_> = crate::buffer_link::FUNCTIONS.map(|(n, _)| n).into();
     names.extend([
         crate::buffer_link::STREAM_READ_FUNCTION.0,
@@ -250,16 +250,16 @@ impl<'p> Candidate<'p> {
     pub(super) fn object(&self) -> &[u8] {
         self.object.bytes()
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-bulk-stream-linked"))]
     pub(super) fn emission(&self) -> &BulkEmission {
         &self.emission
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-bulk-stream-linked"))]
     pub(super) fn validate_fixed_runtime(&self, bytes: &[u8]) -> R<()> {
         self.check(self.proof)?;
         crate::buffer_link::validate_object(bytes, &BTreeSet::new(), &exports())
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "own-o0-bulk-stream-linked"))]
     pub(super) fn bind_linked_image(&self, image: &[u8]) -> R<()> {
         use object_reader::{
             Architecture, Object, ObjectKind, ObjectSection, ObjectSymbol, SectionKind, SymbolKind,
@@ -315,7 +315,8 @@ impl<'p> Candidate<'p> {
         for name in IMPLICIT_RUNTIMES
             .iter()
             .map(|r| r.signature().0)
-            .chain(IMPLICIT_FILE_RUNTIMES.iter().map(|r| r.signature().0))
+            .chain(crate::buffer_link::FILE_FUNCTIONS.iter().map(|r| r.0))
+            .chain([crate::buffer_link::PATH_VALID_FUNCTION.0])
             .chain(["rable_buffer_reserve_additional"])
         {
             if !expected.contains(name) && file.symbols().any(|s| s.name() == Ok(name)) {

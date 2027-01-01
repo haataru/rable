@@ -959,7 +959,11 @@ pub(super) fn compile_buffer_runtime_config(
     )
 }
 
-#[cfg(any(test, feature = "legacy-cranelift"))]
+#[cfg(any(
+    test,
+    feature = "legacy-cranelift",
+    feature = "own-o0-bulk-stream-linked"
+))]
 pub(super) fn compile_stream_runtime() -> Result<Vec<u8>, String> {
     let mut exports: BTreeSet<_> = FUNCTIONS.map(|(name, _)| name).into();
     exports.insert(STREAM_READ_FUNCTION.0);

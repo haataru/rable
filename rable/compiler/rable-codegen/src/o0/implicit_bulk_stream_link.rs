@@ -1,17 +1,14 @@
-//! Four original bounded bulk stream images only. Compare full completed
-//! request/count/status/bytes/exit and exact rejection kind with original
-//! source reference under fixed partition schedules. Existing observer has
-//! no partial owner-effect trace on missing or malformed response. No host.
-use super::{
-    implicit_bulk_stream_loop::{Reply, Row, reference_rows},
-    implicit_bulk_stream_reloc::Candidate,
-};
+//! Retained original bounded bulk stream image and independent finite
+//! observations over the actual linked bytes. No generated process.
+#[cfg(test)]
+use super::implicit_bulk_stream_loop::{Reply, Row, reference_rows};
+use super::implicit_bulk_stream_reloc::Candidate;
 use rable_semantics::{
     BulkResponseKind, BulkStdin, BulkStreamPolicy, ElfBulkStreamObservation,
-    bulk_stream_reference::{Completion, Fault, Incomplete, ResponseKind},
-    byte_vec::ReserveOutcome,
-    model_linux_bulk_stream_elf,
+    bulk_stream_reference::{Completion, Fault, Incomplete, Report, ResponseKind},
 };
+#[cfg(test)]
+use rable_semantics::{byte_vec::ReserveOutcome, model_linux_bulk_stream_elf};
 use std::{
     fs::{self, File, OpenOptions},
     os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt, PermissionsExt},
@@ -157,8 +154,29 @@ impl Retained {
         }
         Ok(())
     }
+    #[cfg(feature = "own-o0-bulk-stream-linked")]
+    fn readback_and_close(self) -> R<Box<[u8]>> {
+        self.check()?;
+        let mut bytes = vec![0; self.bytes.len()];
+        self.file.read_exact_at(&mut bytes, 0).map_err(io)?;
+        self.check()?;
+        if bytes != self.bytes {
+            return Err(err("final bulk stream readback differs"));
+        }
+        let Self {
+            dir,
+            held_dir,
+            file,
+            ..
+        } = self;
+        drop(file);
+        drop(held_dir);
+        dir.close().map_err(io)?;
+        Ok(bytes.into_boxed_slice())
+    }
 }
 
+#[cfg(test)]
 fn actual_reply(row: &Reply) -> BulkStdin<'_> {
     match row {
         Reply::Data(bytes) => BulkStdin::Data(bytes),
@@ -206,26 +224,33 @@ fn read_errors(image: &[u8]) -> R<(String, String)> {
         format!("malformed bulk data response (inconclusive) at {pc:#x} (Syscall)"),
     ))
 }
+#[cfg(test)]
 fn compare(
     row: &Row,
     actual: &Result<ElfBulkStreamObservation, String>,
     errors: &(String, String),
 ) -> R<()> {
-    match (&row.report.completion, actual) {
+    compare_report(&row.report, actual, errors)
+}
+fn compare_report(
+    report: &Report,
+    actual: &Result<ElfBulkStreamObservation, String>,
+    errors: &(String, String),
+) -> R<()> {
+    match (&report.completion, actual) {
         (Completion::Returned(_), Ok(observed)) => {
-            let expected = row
-                .report
+            let expected = report
                 .returned_length()
                 .ok_or_else(|| err("original full length absent"))?;
             if observed.elf.exit_arg != expected
                 || observed.elf.exit != expected as u8
-                || observed.total != row.report.total
-                || observed.reads.len() != row.report.reads.len()
+                || observed.total != report.total
+                || observed.reads.len() != report.reads.len()
             {
                 return Err(err("bulk full result/total/read count differs"));
             }
             let mut prefix = vec![];
-            for (s, m) in row.report.reads.iter().zip(&observed.reads) {
+            for (s, m) in report.reads.iter().zip(&observed.reads) {
                 let kind = match s.response {
                     ResponseKind::Data => BulkResponseKind::Data,
                     ResponseKind::Eof => BulkResponseKind::Eof,
@@ -246,7 +271,7 @@ fn compare(
                 }
                 prefix.extend_from_slice(&m.bytes);
             }
-            if row.report.prefix.as_ref().is_none_or(|p| p.bytes != prefix) {
+            if report.prefix.as_ref().is_none_or(|p| p.bytes != prefix) {
                 return Err(err("bulk completed transferred prefix differs"));
             }
             // Old unchanged model validates the original exact mapped extent
@@ -362,8 +387,13 @@ fn actual_own_o0_original_bulk_stream_fixed_rows_no_launch() {
     assert_eq!(total, (28, 9, 6));
 }
 
+#[cfg(test)]
 #[path = "implicit_bulk_stream_fixed_smoke.rs"]
 mod fixed_smoke;
 
 #[path = "implicit_bulk_owner_cutpoints.rs"]
 mod owner_cutpoints;
+#[cfg(feature = "own-o0-bulk-stream-nonexec")]
+pub use owner_cutpoints::OwnBulkStreamOutputDirectory;
+#[cfg(feature = "own-o0-bulk-stream-linked")]
+pub use owner_cutpoints::{OwnBulkStreamLinkedModel, model_experimental_own_bulk_stream_linked};

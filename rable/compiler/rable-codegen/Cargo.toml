@@ -39,6 +39,8 @@ own-o0-prefix-model = ["own-o0-effects-experimental", "object-reader/write", "de
 own-o0-scalar-stream-model = ["own-o0-effects-experimental"]
 # Shares the byte-frame emitter and microstep catalog. No legacy dependency.
 own-o0-bulk-stream-object = ["own-o0-scalar-stream-model"]
+own-o0-bulk-stream-linked = ["own-o0-bulk-stream-object"]
+own-o0-bulk-stream-nonexec = ["own-o0-bulk-stream-linked"]
 own-o0-file-buffer-model = ["own-o0-effects-experimental"]
 own-o0-typed-vector-model = ["own-o0-effects-experimental"]
 own-o0-resource-model = ["own-o0-typed-vector-model"]
@@ -253,3 +255,11 @@ required-features = ["own-o0-original-byte-build"]
 [[test]]
 name = "own_o0_bulk_stream_object"
 required-features = ["own-o0-bulk-stream-object"]
+
+[[test]]
+name = "own_o0_bulk_stream_linked"
+required-features = ["own-o0-bulk-stream-linked"]
+
+[[test]]
+name = "own_o0_bulk_stream_nonexec"
+required-features = ["own-o0-bulk-stream-nonexec"]

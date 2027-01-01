@@ -1,6 +1,7 @@
 //! Explicit bounded ordinary bulk-read responses for trusted modeled ELF.
 //! No host descriptors, pointers or actual reads are used.
 use crate::{ElfObservation, byte_memory::Memory};
+use std::cell::RefCell;
 
 pub const MAX_BULK_BYTES: u64 = 4096;
 const EBADF: u64 = (-9i64) as u64;
@@ -44,11 +45,36 @@ pub struct ElfBulkStreamObservation {
     pub total: u64,
 }
 
+/// A decoded pre-transfer stop at the actual requested destination.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BulkPendingStop {
+    Missing {
+        index: u64,
+        requested: u64,
+    },
+    Malformed {
+        index: u64,
+        requested: u64,
+        actual: u64,
+    },
+}
+
+/// Only records committed syscalls and exact pre-transfer schedule stops.
+/// This survives the decoder returning an error, without inventing a
+/// completed response or interpreting diagnostic strings.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct BulkTrace {
+    pub reads: Vec<BulkReadObservation>,
+    pub total: u64,
+    pub pending: Option<BulkPendingStop>,
+}
+
 pub(super) struct Environment<'a> {
     policy: BulkStreamPolicy<'a>,
     pub(super) reads: Vec<BulkReadObservation>,
     pub(super) total: u64,
     base: Option<u64>,
+    progress: Option<&'a RefCell<BulkTrace>>,
 }
 
 impl<'a> Environment<'a> {
@@ -61,7 +87,26 @@ impl<'a> Environment<'a> {
             reads: Vec::new(),
             total: 0,
             base: None,
+            progress: None,
         })
+    }
+
+    pub(super) fn observed(
+        policy: BulkStreamPolicy<'a>,
+        progress: &'a RefCell<BulkTrace>,
+    ) -> Result<Self, String> {
+        if *progress.borrow() != BulkTrace::default() {
+            return Err("bulk trace must start empty".into());
+        }
+        let mut env = Self::new(policy)?;
+        env.progress = Some(progress);
+        Ok(env)
+    }
+
+    fn note_stop(&self, stop: BulkPendingStop) {
+        if let Some(trace) = self.progress {
+            trace.borrow_mut().pending = Some(stop);
+        }
     }
 
     pub(super) fn read(
@@ -71,6 +116,9 @@ impl<'a> Environment<'a> {
         addr: u64,
         requested: u64,
     ) -> Result<u64, String> {
+        if self.progress.is_some_and(|p| p.borrow().pending.is_some()) {
+            return Err("bulk read retried after pre-transfer stop".into());
+        }
         if fd != 0 {
             return Err("unsupported bulk read descriptor".into());
         }
@@ -97,12 +145,11 @@ impl<'a> Environment<'a> {
         if self.base.is_some_and(|old| old != base) {
             return Err("bulk stream owner mapping changed across reads".into());
         }
-        let response = self
-            .policy
-            .reads
-            .get(self.reads.len())
-            .copied()
-            .ok_or("bulk stream read schedule exhausted (inconclusive)")?;
+        let index = self.reads.len() as u64;
+        let Some(response) = self.policy.reads.get(self.reads.len()).copied() else {
+            self.note_stop(BulkPendingStop::Missing { index, requested });
+            return Err("bulk stream read schedule exhausted (inconclusive)".into());
+        };
         self.reads
             .try_reserve(1)
             .map_err(|_| "bulk trace budget exhausted (inconclusive)")?;
@@ -110,6 +157,11 @@ impl<'a> Environment<'a> {
             BulkStdin::Data(bytes) => {
                 let actual = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
                 if actual == 0 || actual > requested {
+                    self.note_stop(BulkPendingStop::Malformed {
+                        index,
+                        requested,
+                        actual,
+                    });
                     return Err("malformed bulk data response (inconclusive)".into());
                 }
                 // Validate full requested extent before committing only the
@@ -154,6 +206,11 @@ impl<'a> Environment<'a> {
         };
         self.total += observation.actual;
         self.base = Some(base);
+        if let Some(progress) = self.progress {
+            let mut trace = progress.borrow_mut();
+            trace.reads.push(observation.clone());
+            trace.total = self.total;
+        }
         self.reads.push(observation);
         Ok(value)
     }
@@ -265,6 +322,57 @@ mod tests {
             let mut raw = [0; 8];
             assert!(m.read(base, &mut raw));
             assert_eq!(raw, [11, 77, 77, 77, 77, 77, 77, 77]);
+        }
+    }
+
+    #[test]
+    fn actual_trace_preserves_completed_transfers_before_typed_missing_or_malformed_stop() {
+        for malformed in [false, true] {
+            let reads = [BulkStdin::Data(&[11, 0]), BulkStdin::Data(&[44; 4])];
+            let progress = RefCell::new(BulkTrace::default());
+            let mut env = Environment::observed(
+                BulkStreamPolicy {
+                    reads: if malformed { &reads } else { &reads[..1] },
+                    max_bytes: 5,
+                    allow_mmap_at_most: 5,
+                },
+                &progress,
+            )
+            .unwrap();
+            let mut memory = Memory::new(5).unwrap();
+            let base = map(&mut memory, 5);
+            assert!(memory.write(base, &[77; 5]));
+            // Invalid actual descriptor or extent must not masquerade as
+            // schedule exhaustion or as a completed response.
+            assert!(env.read(&mut memory, 1, base, 5).is_err());
+            assert!(env.read(&mut memory, 0, base + 1, 5).is_err());
+            assert_eq!(*progress.borrow(), BulkTrace::default());
+            assert_eq!(env.read(&mut memory, 0, base, 5), Ok(2));
+            assert!(env.read(&mut memory, 0, base + 2, 3).is_err());
+            let observed = progress.borrow().clone();
+            assert_eq!(observed.reads, env.reads);
+            assert_eq!(observed.total, 2);
+            assert_eq!(observed.reads[0].bytes, [11, 0]);
+            assert_eq!(
+                observed.pending,
+                Some(if malformed {
+                    BulkPendingStop::Malformed {
+                        index: 1,
+                        requested: 3,
+                        actual: 4,
+                    }
+                } else {
+                    BulkPendingStop::Missing {
+                        index: 1,
+                        requested: 3,
+                    }
+                })
+            );
+            assert!(env.read(&mut memory, 0, base + 2, 3).is_err());
+            assert_eq!(*progress.borrow(), observed);
+            let mut raw = [0; 5];
+            assert!(memory.read(base, &mut raw));
+            assert_eq!(raw, [11, 0, 77, 77, 77]);
         }
     }
 
