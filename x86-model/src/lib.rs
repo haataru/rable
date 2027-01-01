@@ -38,7 +38,7 @@ pub use o0_shared_array::{
 #[doc(hidden)]
 pub use o0_shared_slice::{
     SharedSliceLeaf, SharedSliceObservation, SharedSliceOp, SharedSlicePlan, SharedSliceRead,
-    model_closed_o0_shared_slice_elf,
+    model_closed_o0_partial_shared_slice_elf, model_closed_o0_shared_slice_elf,
 };
 mod o0_calls;
 mod o0_ordinary_copy;

@@ -160,6 +160,14 @@ pub use o0::experimental_scoped::{
     compile_experimental_own_scoped_object,
 };
 #[cfg(all(
+    feature = "own-o0-partial-shared-slice-model",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub use o0::shared_slice::{
+    OwnO0PartialSharedSliceModel, model_experimental_own_o0_partial_shared_slice,
+};
+#[cfg(all(
     feature = "own-o0-original-byte-model",
     target_os = "linux",
     target_arch = "x86_64"

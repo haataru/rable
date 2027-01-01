@@ -1,6 +1,7 @@
 //! First exact full-owner dynamic shared slice. This separate data model
 //! retains pointer+length chronology with a guarded constant relative read
-//! (or length result); no pointer escapes, windows, host or external inputs.
+//! (or length result); full-owner entry still forbids windows. Separate
+//! strict bounded partial entry independently decodes its offset/length.
 use super::o0_shared_array::{Watch, disp, frame_word, slot_addr, snapshot};
 use super::{Cpu, ElfObservation, Flags, Image, R, Reg, STACK_TOP, err};
 use std::collections::{BTreeMap, BTreeSet};
@@ -90,6 +91,89 @@ pub fn model_closed_o0_shared_slice_elf(
     fuel: u64,
     p: &SharedSlicePlan,
 ) -> Result<SharedSliceObservation, String> {
+    model_view(bytes, fuel, p, false)
+}
+/// Separate bounded original partial-view evidence. The same private
+/// caller/leaf layout is required, with exact additional offset guards and
+/// a physically decoded pointer computed from the captured runtime start.
+#[doc(hidden)]
+pub fn model_closed_o0_partial_shared_slice_elf(
+    bytes: &[u8],
+    fuel: u64,
+    p: &SharedSlicePlan,
+) -> Result<SharedSliceObservation, String> {
+    model_view(bytes, fuel, p, true)
+}
+fn partial_owner_regions(p: &SharedSlicePlan) -> Result<(), String> {
+    let mut owners = BTreeMap::<usize, (usize, usize)>::new();
+    for op in &p.ops {
+        let SharedSliceOp::Borrow {
+            owner,
+            first,
+            owner_len,
+            ..
+        } = *op
+        else {
+            continue;
+        };
+        let end = first
+            .checked_add(owner_len)
+            .filter(|&n| n <= p.frame_words)
+            .ok_or("partial view owner extent")?;
+        if !(2..=CAP).contains(&owner_len) {
+            return err("partial view owner extent");
+        }
+        if let Some(region) = owners.get(&owner) {
+            if *region != (first, end) {
+                return err("partial view logical owner region changed");
+            }
+        } else {
+            if owners.values().any(|&(from, to)| first < to && from < end) {
+                return err("partial view distinct owner regions overlap");
+            }
+            owners.insert(owner, (first, end));
+        }
+    }
+    for op in &p.ops {
+        if let SharedSliceOp::Borrow {
+            start,
+            length,
+            dest,
+            ..
+        } = *op
+        {
+            if [start, length, dest].iter().any(|&slot| {
+                slot >= p.frame_words
+                    || owners
+                        .values()
+                        .any(|&(from, to)| (from..to).contains(&slot))
+            }) {
+                return err("partial view scalar capture or result aliases an owner");
+            }
+        }
+    }
+    Ok(())
+}
+fn strict_partial(lo: u64, len: u64, extent: usize) -> Result<(usize, usize), String> {
+    let n = extent as u64;
+    let hi = lo
+        .checked_add(len)
+        .filter(|&hi| hi <= n)
+        .ok_or("partial view end exceeds backing")?;
+    if len == 0 || len >= n {
+        return err("partial view must be nonempty and strict");
+    }
+    Ok((
+        usize::try_from(lo).map_err(|_| "partial view start")?,
+        usize::try_from(hi).map_err(|_| "partial view end")?,
+    ))
+}
+fn model_view(
+    bytes: &[u8],
+    fuel: u64,
+    p: &SharedSlicePlan,
+    partial: bool,
+) -> Result<SharedSliceObservation, String> {
     if !(1..=256).contains(&p.frame_words)
         || p.original_root >= 2
         || p.original_helper >= 2
@@ -102,6 +186,9 @@ pub fn model_closed_o0_shared_slice_elf(
         || p.helper_offset >= bytes.len() - 193
     {
         return err("shared slice bounded source catalog");
+    }
+    if partial {
+        partial_owner_regions(p)?;
     }
     let mut h = [0; 176];
     let mut put = |at: usize, data: &[u8]| h[at..at + data.len()].copy_from_slice(data);
@@ -261,27 +348,76 @@ pub fn model_closed_o0_shared_slice_elf(
                 }
                 let lo = frame_word(&w.cpu, base, start)?;
                 let len = frame_word(&w.cpu, base, length)?;
-                // Full original owner only. No child/window or unbounded pointer.
-                if lo != 0 || len != owner_len as u64 {
-                    return err("shared slice direct full-owner source extent differs");
-                }
+                let (view_start, view_end) = if partial {
+                    strict_partial(lo, len, owner_len)?
+                } else {
+                    if lo != 0 || len != owner_len as u64 {
+                        return err("shared slice direct full-owner source extent differs");
+                    }
+                    (0, owner_len)
+                };
                 let cells = (first..end)
                     .rev()
                     .map(|s| frame_word(&w.cpu, base, s))
                     .collect::<Result<Vec<_>, _>>()?;
                 let snapshot_before = snapshot(&w.cpu, sp, STACK_TOP)?;
-                w.load(start, p.frame_words)?;
-                w.one(&[0x48, 0x85, 0xc0])?;
-                guard(&mut w, 0x85, root_trap)?;
-                w.load(length, p.frame_words)?;
-                imm(&mut w, 1, owner_len as u64)?;
-                w.one(&[0x48, 0x39, 0xc8])?;
-                guard(&mut w, 0x85, root_trap)?;
-                let ptr = slot_addr(base, end - 1)?;
+                let backing = slot_addr(base, end - 1)?;
+                // Independently computed address must lie within the complete
+                // original owner; every observed peer remains unchanged.
+                let ptr = backing
+                    .checked_add((view_start * 8) as u64)
+                    .ok_or("partial view physical start overflow")?;
+                let limit = backing
+                    .checked_add((view_end * 8) as u64)
+                    .ok_or("partial view physical end overflow")?;
+                if limit
+                    > backing
+                        .checked_add((owner_len * 8) as u64)
+                        .ok_or("owner physical extent overflow")?
+                    || ptr >= limit
+                {
+                    return err("shared slice physical view extent");
+                }
                 let mut lea = [0x48, 0x8d, 0xbd, 0, 0, 0, 0];
                 lea[3..].copy_from_slice(&disp(end - 1, p.frame_words)?);
-                w.one(&lea)?;
-                load_to(&mut w, 6, length, p.frame_words)?;
+                w.load(start, p.frame_words)?;
+                if partial {
+                    imm(&mut w, 1, owner_len as u64)?;
+                    w.one(&[0x48, 0x39, 0xc8])?;
+                    guard(&mut w, 0x83, root_trap)?;
+                    w.one(&[0x48, 0x29, 0xc1])?;
+                    if w.cpu.reg(R::RCX)? != owner_len as u64 - lo {
+                        return err("partial owner remainder differs");
+                    }
+                    w.load(length, p.frame_words)?;
+                    w.one(&[0x48, 0x85, 0xc0])?;
+                    guard(&mut w, 0x84, root_trap)?;
+                    w.one(&[0x48, 0x39, 0xc8])?;
+                    guard(&mut w, 0x87, root_trap)?;
+                    imm(&mut w, 1, owner_len as u64)?;
+                    w.one(&[0x48, 0x39, 0xc8])?;
+                    guard(&mut w, 0x83, root_trap)?;
+                    w.one(&[0x48, 0x89, 0xc6])?;
+                    w.load(start, p.frame_words)?;
+                    w.one(&lea)?;
+                    if w.cpu.reg(R::RDI)? != backing {
+                        return err("partial owner actual base differs");
+                    }
+                    let ins = w.cpu.image.instr(w.cpu.ip)?;
+                    if w.cpu.addr(&ins)? != ptr {
+                        return err("partial actual indexed pointer offset differs");
+                    }
+                    w.one(&[0x48, 0x8d, 0x3c, 0xc7])?;
+                } else {
+                    w.one(&[0x48, 0x85, 0xc0])?;
+                    guard(&mut w, 0x85, root_trap)?;
+                    w.load(length, p.frame_words)?;
+                    imm(&mut w, 1, owner_len as u64)?;
+                    w.one(&[0x48, 0x39, 0xc8])?;
+                    guard(&mut w, 0x85, root_trap)?;
+                    w.one(&lea)?;
+                    load_to(&mut w, 6, length, p.frame_words)?;
+                }
                 if w.cpu.reg(R::RDI)? != ptr || w.cpu.reg(R::RSI)? != len {
                     return err("shared slice actual ordered pointer/length pair");
                 }
@@ -315,7 +451,7 @@ pub fn model_closed_o0_shared_slice_elf(
                         (None, len)
                     }
                     SharedSliceLeaf::Index(i) => {
-                        if i >= owner_len {
+                        if i >= view_end - view_start {
                             return err("shared slice relative logical bound");
                         }
                         w.one(&[0x48, 0x89, 0xf1])?;
@@ -325,11 +461,16 @@ pub fn model_closed_o0_shared_slice_elf(
                         let mut read = [0x48, 0x8b, 0x87, 0, 0, 0, 0];
                         read[3..].copy_from_slice(&((i * 8) as i32).to_le_bytes());
                         let ins = w.cpu.image.instr(w.cpu.ip)?;
-                        if w.cpu.addr(&ins)? != ptr + (i * 8) as u64 {
+                        let address = ptr
+                            .checked_add((i * 8) as u64)
+                            .ok_or("slice indexed address overflow")?;
+                        if address.checked_add(8).is_none_or(|end| end > limit)
+                            || w.cpu.addr(&ins)? != address
+                        {
                             return err("shared slice actual indexed address differs");
                         }
                         w.one(&read)?;
-                        (Some(i), cells[i])
+                        (Some(i), cells[view_start + i])
                     }
                 };
                 if w.cpu.reg(R::RAX)? != expected || w.cpu.ip + 5 != leaf_trap {
@@ -403,4 +544,55 @@ pub fn model_closed_o0_shared_slice_elf(
         },
         reads,
     })
+}
+
+#[cfg(test)]
+mod partial_tests {
+    use super::*;
+    #[test]
+    fn exact_partial_view_bounds_and_owner_catalog_refuse_overflow_full_empty_peer_alias() {
+        assert_eq!(strict_partial(1, 2, 4), Ok((1, 3)));
+        assert_eq!(strict_partial(0, 3, 4), Ok((0, 3)));
+        assert_eq!(strict_partial(3, 1, 4), Ok((3, 4)));
+        for (lo, len, n) in [
+            (0, 4, 4),
+            (2, 0, 4),
+            (3, 2, 4),
+            (u64::MAX, 1, 4),
+            (1, u64::MAX, 4),
+        ] {
+            assert!(strict_partial(lo, len, n).is_err());
+        }
+        let borrow = |statement, owner, first| SharedSliceOp::Borrow {
+            statement,
+            owner,
+            first,
+            owner_len: 2,
+            start: 4,
+            length: 5,
+            dest: 6,
+        };
+        let p = SharedSlicePlan {
+            frame_words: 8,
+            original_root: 0,
+            original_helper: 1,
+            helper_offset: 32,
+            leaf: SharedSliceLeaf::Length,
+            ops: vec![borrow(0, 0, 0), borrow(1, 1, 2), borrow(2, 0, 0)],
+            result_slot: 6,
+        };
+        partial_owner_regions(&p).unwrap();
+        let mut bad = p.clone();
+        bad.ops[2] = borrow(2, 0, 2);
+        assert!(partial_owner_regions(&bad).is_err());
+        let mut bad = p.clone();
+        bad.ops[1] = borrow(1, 1, 1);
+        assert!(partial_owner_regions(&bad).is_err());
+        let mut bad = p.clone();
+        let SharedSliceOp::Borrow { dest, .. } = &mut bad.ops[0] else {
+            panic!()
+        };
+        *dest = 3;
+        assert!(partial_owner_regions(&bad).is_err());
+    }
 }
