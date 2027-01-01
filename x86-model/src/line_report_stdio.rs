@@ -48,6 +48,24 @@ impl ElfPureLineReportObservation {
     }
 }
 
+/// Prefix at an *unanswered* syscall, not a process exit or a delivered byte.
+/// Constructed by this decoder only when the actual response lookup failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LineReportMissing {
+    Read {
+        ip: u64,
+        reads: Vec<Stdin>,
+    },
+    Write {
+        ip: u64,
+        reads: Vec<Stdin>,
+        helper_entry: u64,
+        calls: Box<[ReportHelperCallObservation; 8]>,
+        writes: Vec<ReportWriteObservation>,
+        attempted: u8,
+    },
+}
+
 struct Pending {
     words: [u64; 6],
     return_ip: u64,
@@ -59,6 +77,11 @@ pub(super) struct ReportCallWatch {
     pending: Option<Pending>,
     calls: Vec<ReportHelperCallObservation>,
     read_count: Option<usize>,
+    // Set only by the missing-response observer. No public terminal model
+    // is reclassified; the captured request is not evidence until the
+    // architectural step reaches the real response lookup.
+    limits: Option<(usize, usize)>,
+    request: Option<LineReportMissing>,
 }
 
 impl ReportCallWatch {
@@ -68,6 +91,8 @@ impl ReportCallWatch {
             pending: None,
             calls: Vec::new(),
             read_count: None,
+            limits: None,
+            request: None,
         }
     }
 
@@ -88,7 +113,7 @@ impl ReportCallWatch {
         Ok((bytes, used, status))
     }
 
-    pub(super) fn before(&self, cpu: &Cpu<'_>, i: &Instruction) -> Result<(), String> {
+    pub(super) fn before(&mut self, cpu: &Cpu<'_>, i: &Instruction) -> Result<(), String> {
         if i.mnemonic() != M::Syscall {
             return Ok(());
         }
@@ -101,6 +126,25 @@ impl ReportCallWatch {
                     .reads;
                 if self.read_count.is_some() || terminal_kind(reads).is_some() {
                     return err("report read after completed line");
+                }
+                if self
+                    .limits
+                    .is_some_and(|(available, _)| available == reads.len())
+                {
+                    if self.pending.is_some()
+                        || !self.calls.is_empty()
+                        || !cpu
+                            .stream
+                            .as_ref()
+                            .and_then(|s| s.report.as_ref())
+                            .is_some_and(|r| r.events.is_empty())
+                    {
+                        return err("missing line read after report activity");
+                    }
+                    self.request = Some(LineReportMissing::Read {
+                        ip: i.ip(),
+                        reads: reads.clone(),
+                    });
                 }
                 return Ok(());
             }
@@ -132,6 +176,32 @@ impl ReportCallWatch {
             .ok_or("missing report scratch")?;
         if cpu.stack.get(&scratch).copied() != Some(bytes[writes.len()]) {
             return err("report write byte differs from returned active prefix");
+        }
+        if self
+            .limits
+            .is_some_and(|(_, available)| available == writes.len())
+        {
+            self.request = Some(LineReportMissing::Write {
+                ip: i.ip(),
+                reads: cpu
+                    .stream
+                    .as_ref()
+                    .ok_or("missing line reads")?
+                    .reads
+                    .clone(),
+                helper_entry: self.entry,
+                calls: Box::new(
+                    self.calls
+                        .as_slice()
+                        .try_into()
+                        .map_err(|_| "missing original field calls")?,
+                ),
+                writes: writes.clone(),
+                attempted: *cpu
+                    .stack
+                    .get(&scratch)
+                    .ok_or("missing attempted report byte")?,
+            });
         }
         Ok(())
     }
@@ -250,6 +320,73 @@ impl ReportCallWatch {
             return err("report exited before active prefix completed");
         }
         Ok((completion, source_status))
+    }
+}
+
+/// Observe an incomplete, finite schedule only. A matching error message is
+/// insufficient: the real one-byte syscall must reach its response ledger
+/// after descriptor/length/address checks and the source-phase watch. Eof,
+/// zero progress, errors and budget exhaustion are not missing replies.
+pub fn model_missing_line_report_reply(
+    bytes: &[u8],
+    fuel: u64,
+    reads: &[Stdin],
+    replies: &[ReportWriteReply],
+) -> Result<LineReportMissing, String> {
+    if bytes.len() > 16 * 1024 * 1024 || fuel > 5_000_000 {
+        return err("pure line report model budget exceeded (inconclusive)");
+    }
+    let progress = byte_stdio::ScheduleProgress::default();
+    let mut watch = ReportCallWatch::new(pure_byte_helper_entry(bytes)?);
+    watch.limits = Some((reads.len(), replies.len()));
+    let result = model_observed(
+        bytes,
+        fuel,
+        Some(byte_memory::Memory::new(0)?),
+        None,
+        Some(byte_stdio::StreamEnvironment::new_line_report_observed(
+            reads, replies, &progress,
+        )?),
+        None,
+        None,
+        Some(CallWatch::Report(&mut watch)),
+    );
+    let Err(why) = result else {
+        return err("line report terminated without a missing response");
+    };
+    watch.finish_missing(&progress, why)
+}
+
+impl ReportCallWatch {
+    fn finish_missing(
+        &mut self,
+        progress: &byte_stdio::ScheduleProgress,
+        why: String,
+    ) -> Result<LineReportMissing, String> {
+        use byte_stdio::ScheduleEnd;
+        let Some(request) = self.request.take() else {
+            return Err(why);
+        };
+        let (end, read_count, write_count, ip, prefix) = match &request {
+            LineReportMissing::Read { ip, reads } => {
+                (ScheduleEnd::Read, reads.len(), 0, *ip, "stream read")
+            }
+            LineReportMissing::Write {
+                ip, reads, writes, ..
+            } => (
+                ScheduleEnd::Write,
+                reads.len(),
+                writes.len(),
+                *ip,
+                "report write",
+            ),
+        };
+        if progress.exhaustion() != Some((end, read_count, write_count))
+            || why != format!("{prefix} schedule exhausted (inconclusive) at {ip:#x} (Syscall)")
+        {
+            return Err(why);
+        }
+        Ok(request)
     }
 }
 
@@ -437,6 +574,42 @@ mod tests {
     }
     fn writes(cpu: &Cpu<'_>) -> Vec<ReportWriteObservation> {
         stream(cpu).report.as_ref().unwrap().events.clone()
+    }
+
+    #[test]
+    fn missing_line_report_needs_actual_lookup_not_error_text_or_pre_step_request() {
+        let progress = byte_stdio::ScheduleProgress::default();
+        let mut cpu = fixture_cpu(&[], &[]);
+        cpu.stream = Some(
+            byte_stdio::StreamEnvironment::new_line_report_observed(&[], &[], &progress).unwrap(),
+        );
+        let mut watch = ReportCallWatch::new(ENTRY);
+        watch.limits = Some((0, 0));
+        let op = instruction(&[0x0f, 0x05], CALLER);
+        let scratch = cpu.reg(R::RSP).unwrap() - 1;
+        for (reg, value) in [(R::RAX, 0), (R::RDI, 2), (R::RSI, scratch), (R::RDX, 1)] {
+            cpu.setreg(reg, value).unwrap();
+        }
+        cpu.setmem(scratch, 1, 0).unwrap();
+        let diagnostic =
+            format!("stream read schedule exhausted (inconclusive) at {CALLER:#x} (Syscall)");
+        // The pre-step hook can see a request, but the wrong descriptor
+        // rejects it before response lookup. Even exact text cannot promote it.
+        watch.before(&cpu, &op).unwrap();
+        assert!(cpu.step(&op).is_err());
+        assert_eq!(progress.exhaustion(), None);
+        assert!(watch.finish_missing(&progress, diagnostic.clone()).is_err());
+        cpu.setreg(R::RDI, 0).unwrap();
+        watch.before(&cpu, &op).unwrap();
+        let why = cpu.step(&op).unwrap_err();
+        assert_eq!(format!("{why} at {CALLER:#x} (Syscall)"), diagnostic);
+        assert_eq!(
+            watch.finish_missing(&progress, diagnostic).unwrap(),
+            LineReportMissing::Read {
+                ip: CALLER,
+                reads: vec![]
+            }
+        );
     }
 
     #[test]

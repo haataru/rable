@@ -10,7 +10,7 @@ use super::{
     checked_copy_companion::Companion,
     io_abi::{LineProfile, SourceWord, checked_query, plan_line, report_byte},
     line_callback_plan::{Plan, Source, prepare},
-    line_exit_linked::{framed_line, incomplete_stdio, schedule},
+    line_exit_linked::{framed_line, schedule},
     reloc_object::{
         CHECKED_COMPANION_IMPORT, CallSite, Definition, Flavor, Import, RelocObject, RelocText,
         STDIO_READ_IMPORT, STDIO_WRITE_IMPORT, Signature, Word, line_report_import,
@@ -28,6 +28,8 @@ use rable_semantics::{
     model_linux_pure_line_report_elf,
 };
 use std::collections::BTreeMap;
+#[path = "line_report_prefix.rs"]
+mod prefix;
 type R<T> = Result<T, String>;
 const MAIN: &str = "rable_main";
 const FUEL: u64 = 5_000_000;
@@ -444,46 +446,22 @@ pub(super) fn compare_linked_data(
         failures: 0,
         incomplete: 0,
     };
-    for reads in [&[][..], &[Stdin::Byte(88)][..]] {
-        match model_linux_pure_line_report_elf(image, FUEL, reads, &[]) {
-            Err(why) => incomplete_stdio(
-                image,
-                &why,
-                "rable_io_read_byte",
-                "stream read schedule exhausted (inconclusive) at 0x",
-            )?,
-            Ok(_) => return Err(err("incomplete original report read fabricated terminal")),
-        }
+    for reads in [&[][..], &[ReadOutcome::Byte(88)][..]] {
+        prefix::observe(image, &plan, &abi, reads, &[])?;
     }
     for case in cases {
         let expected = plan.observe(&case.reads)?;
-        let reads = case
-            .reads
-            .iter()
-            .map(|r| match r {
-                ReadOutcome::Byte(n) => Stdin::Byte(*n),
-                ReadOutcome::Eof => Stdin::Eof,
-                ReadOutcome::Error => Stdin::Error,
-            })
-            .collect::<Vec<_>>();
         let responses = write_responses(&case.writes);
         let observed = abstract_write::observe(&expected.target, &responses)
             .map_err(|_| err("original abstract report extent differs"))?;
-        let actual = model_linux_pure_line_report_elf(image, FUEL, &reads, &case.writes);
         if observed.completion == Completion::Incomplete {
-            match actual {
-                Err(why) => incomplete_stdio(
-                    image,
-                    &why,
-                    "rable_io_write_byte",
-                    "report write schedule exhausted (inconclusive) at 0x",
-                )?,
-                Ok(_) => return Err(err("incomplete report write fabricated normal terminal")),
-            }
+            prefix::observe(image, &plan, &abi, &case.reads, &case.writes)?;
             count.incomplete += 1;
             continue;
         }
-        let actual = actual.map_err(|why| format!("actual linked report model: {why}"))?;
+        let reads = prefix::model_reads(&case.reads);
+        let actual = model_linux_pure_line_report_elf(image, FUEL, &reads, &case.writes)
+            .map_err(|why| format!("actual linked report model: {why}"))?;
         let completion = match observed.completion {
             Completion::Complete => {
                 count.complete += 1;
@@ -520,20 +498,7 @@ pub(super) fn compare_linked_data(
         {
             return Err(err("actual report observation differs from original"));
         }
-        for (i, c) in actual.calls.iter().enumerate() {
-            let words = [c.lo, c.hi, c.used, c.kind, c.selector, c.inspect];
-            let (want, value) = &expected.calls[i];
-            if want.as_slice() != words || c.status != 0 || c.value != *value {
-                return Err(err("actual report original field query/value differs"));
-            }
-            let site = &abi.calls[i];
-            site.check_args(&words)?;
-            if i % 2 == 0 {
-                checked_query(site, c.status, c.value)?;
-            } else {
-                site.check_result(c.status, c.value)?;
-            }
-        }
+        prefix::check_calls(&expected, &abi, &actual.calls)?;
         for (i, (a, e)) in actual.writes.iter().zip(&observed.events).enumerate() {
             let bytes = expected
                 .target
@@ -680,6 +645,26 @@ impl OwnO0LineReportLinkedArtifact<'_> {
         &self.report
     }
 
+    /// Rebind the retained image, then compare a caller-supplied finite
+    /// *incomplete* schedule to actual machine progress and the original
+    /// source. No host I/O, synthesized EOF, terminal status, or launch.
+    /// Input fixture limits bound replay memory, not the language profile.
+    pub fn observe_missing_reply(
+        &self,
+        proof: &LineReportStatusProof,
+        reads: &[ReadOutcome],
+        writes: &[ReportWriteReply],
+    ) -> Result<rable_semantics::LineReportMissing, super::experimental::OwnO0Error> {
+        use super::experimental::OwnO0Error;
+        self.check_binding(proof)?;
+        let check = || -> R<_> {
+            let plan = prepare(Source::Report(proof))?;
+            let abi = plan_line(LineProfile::Report(proof))?;
+            prefix::observe(&self.bytes, &plan, &abi, reads, writes)
+        };
+        check().map_err(OwnO0Error::ModelRejected)
+    }
+
     /// Recheck the exact retained source proof/aggregate call closure, caller,
     /// actual linked relocations and runtime/startup bytes against the whole
     /// readback and modeled report. This grants no new execution authority.
@@ -747,7 +732,7 @@ mod tests {
     use super::*;
     use rable_mir::RawModuleUnit;
     const SOURCE: &str = include_str!("../../../../examples/line-report/raw_echo.rb");
-    fn proof() -> LineReportStatusProof {
+    pub(super) fn proof() -> LineReportStatusProof {
         let p = rable_mir::pure_line_output::lower_project(vec![RawModuleUnit {
             path: vec![],
             offset: 0,

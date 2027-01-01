@@ -415,9 +415,6 @@ fn incomplete_read(image: &[u8], diagnostic: &str) -> R<()> {
 }
 
 pub(super) fn incomplete_stdio(image: &[u8], diagnostic: &str, name: &str, prefix: &str) -> R<()> {
-    let linked =
-        ElfFile64::<object_reader::Endianness>::parse(image).map_err(|why| why.to_string())?;
-    let (base, body) = symbol(&linked, name)?;
     let Some(address) = diagnostic
         .strip_prefix(prefix)
         .and_then(|tail| tail.strip_suffix(" (Syscall)"))
@@ -426,6 +423,13 @@ pub(super) fn incomplete_stdio(image: &[u8], diagnostic: &str, name: &str, prefi
     };
     let pc =
         u64::from_str_radix(address, 16).map_err(|_| err("invalid missing-response syscall PC"))?;
+    incomplete_stdio_site(image, name, pc)
+}
+
+pub(super) fn incomplete_stdio_site(image: &[u8], name: &str, pc: u64) -> R<()> {
+    let linked =
+        ElfFile64::<object_reader::Endianness>::parse(image).map_err(|why| why.to_string())?;
+    let (base, body) = symbol(&linked, name)?;
     let mut sites = body
         .windows(2)
         .enumerate()

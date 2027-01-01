@@ -228,8 +228,8 @@ pub use byte_stdio::{
     ReportWriteReply, Stdin, StdioPolicy, Stdout, StreamPolicy, WriteObservation,
 };
 pub use line_report_stdio::{
-    ElfPureLineReportObservation, ReportHelperCallObservation, ReportWriteCompletion,
-    model_linux_pure_line_report_elf,
+    ElfPureLineReportObservation, LineReportMissing, ReportHelperCallObservation,
+    ReportWriteCompletion, model_linux_pure_line_report_elf, model_missing_line_report_reply,
 };
 pub use line_stdio::{
     ElfPureLineStdioObservation, LineHelperCallObservation, model_linux_pure_line_stdio_elf,
