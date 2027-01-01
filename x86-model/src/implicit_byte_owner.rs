@@ -123,6 +123,17 @@ pub enum Need {
     Read,
     Write,
 }
+/// Actual virtual stdio registers and initialized scratch byte immediately
+/// before a missing response. Not a completed read/write or host IO.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PendingStdioAttempt {
+    pub descriptor: u64,
+    pub stack_pointer: u64,
+    pub scratch_address: u64,
+    pub count: u64,
+    pub scratch_byte: u8,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PendingObservation {
     pub packet: u16,
@@ -131,6 +142,7 @@ pub struct PendingObservation {
     pub storage: Vec<StorageEvent>,
     pub calls: Vec<RuntimeCall>,
     pub pending_call: RuntimeCallEntry,
+    pub stdio_attempt: Option<PendingStdioAttempt>,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RuntimeCallEntry {
@@ -507,7 +519,12 @@ impl Watch {
         }
         Ok(())
     }
-    fn missing_response(&mut self, cpu: &Cpu<'_>, need: Need) -> ResultOf<()> {
+    fn missing_response(
+        &mut self,
+        cpu: &Cpu<'_>,
+        need: Need,
+        stdio_attempt: Option<PendingStdioAttempt>,
+    ) -> ResultOf<()> {
         let p = self
             .pending
             .as_ref()
@@ -539,6 +556,7 @@ impl Watch {
             storage,
             calls: active.calls.clone(),
             pending_call: p.entry.clone(),
+            stdio_attempt,
         });
         Err(MISSING.into())
     }
@@ -573,7 +591,7 @@ impl Watch {
                     return err("implicit actual mapping request differs");
                 }
                 if mem(cpu)?.implicit_remaining()? == 0 {
-                    return self.missing_response(cpu, Need::Allocation(len));
+                    return self.missing_response(cpu, Need::Allocation(len), None);
                 }
             }
             11 => {
@@ -604,8 +622,39 @@ impl Watch {
                 if (n == 0 && self.replies.read.is_none())
                     || (n == 1 && self.replies.write.is_none())
                 {
-                    return self
-                        .missing_response(cpu, if n == 0 { Need::Read } else { Need::Write });
+                    // The early typed stop bypasses the common syscall
+                    // implementation. Apply its precise scratch-address and
+                    // initialized-byte preconditions *before* stopping,
+                    // also checking the exact original stdio input word.
+                    let scratch_address = cpu.reg(R::RSI)?;
+                    let stack_pointer = cpu.reg(R::RSP)?;
+                    if stack_pointer.checked_sub(1) != Some(scratch_address) {
+                        return err("implicit missing stdio scratch is not rsp-1");
+                    }
+                    let scratch_byte = *cpu
+                        .stack
+                        .get(&scratch_address)
+                        .ok_or("implicit missing stdio scratch byte is unspecified")?;
+                    let exact = if n == 0 {
+                        pending.entry.args.is_empty() && scratch_byte == 0
+                    } else {
+                        pending.entry.args.as_slice() == [u64::from(scratch_byte)]
+                    };
+                    if !exact {
+                        return err("implicit missing stdio scratch byte differs");
+                    }
+                    let attempt = PendingStdioAttempt {
+                        descriptor: cpu.reg(R::RDI)?,
+                        stack_pointer,
+                        scratch_address,
+                        count: cpu.reg(R::RDX)?,
+                        scratch_byte,
+                    };
+                    return self.missing_response(
+                        cpu,
+                        if n == 0 { Need::Read } else { Need::Write },
+                        Some(attempt),
+                    );
                 }
             }
             _ => return err("implicit unexpected runtime syscall"),

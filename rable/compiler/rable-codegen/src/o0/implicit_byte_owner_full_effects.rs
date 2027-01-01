@@ -523,6 +523,48 @@ fn check_call(
     }
     Ok(())
 }
+// Independent source-call oracle for the raw initialized byte at a
+// missing stdio reply. Neither a correct outer runtime argument nor a
+// correctly typed missing marker proves that byte reached the syscall.
+fn compare_pending_stdio(
+    need: Need,
+    raw: &m::PendingObservation,
+    expected: &ExpectedCall,
+) -> R<()> {
+    let want = match need {
+        Need::Allocation { .. } => {
+            if raw.stdio_attempt.is_some() {
+                return Err(err("pending stdio attached to allocation"));
+            }
+            return Ok(());
+        }
+        Need::Read if expected.runtime == SourceRuntime::ReadStdin && expected.words.is_empty() => {
+            (0, 0)
+        }
+        Need::Write if expected.runtime == SourceRuntime::WriteStdout => {
+            let [byte] = expected.words.as_slice() else {
+                return Err(err("pending stdout source byte argument differs"));
+            };
+            (
+                1,
+                u8::try_from(*byte).map_err(|_| err("pending stdout source byte is not u8"))?,
+            )
+        }
+        _ => return Err(err("pending stdio source runtime differs")),
+    };
+    let attempt = raw
+        .stdio_attempt
+        .ok_or_else(|| err("pending stdio syscall evidence absent"))?;
+    if attempt.descriptor != want.0
+        || attempt.scratch_byte != want.1
+        || attempt.count != 1
+        || attempt.stack_pointer.checked_sub(1) != Some(attempt.scratch_address)
+    {
+        return Err(err("pending stdio exact decoded scratch/byte differs"));
+    }
+    Ok(())
+}
+
 fn compare_calls(
     proof: &VerifiedByteBuffer,
     e: &Emission,
@@ -594,15 +636,11 @@ fn compare_calls(
             )?;
         }
         let p = &raw.pending_call;
-        check_call(
-            e,
-            raw.packet,
-            want.last().unwrap(),
-            p.offset,
-            p.runtime,
-            &p.args,
-            None,
-        )?;
+        let expected = want
+            .last()
+            .ok_or_else(|| err("pending exact source runtime absent"))?;
+        compare_pending_stdio(*need, raw, expected)?;
+        check_call(e, raw.packet, expected, p.offset, p.runtime, &p.args, None)?;
     }
     Ok(())
 }
@@ -669,6 +707,7 @@ struct Negatives {
     order: bool,
     owner: bool,
     missing: bool,
+    stdio_missing: [bool; 2],
 }
 #[cfg(test)]
 impl Negatives {
@@ -742,6 +781,39 @@ impl Negatives {
             wrong.events[i].after.mappings[0].token ^= 1 << 56;
             assert!(c::compare(h, &wrong, locals).is_err());
             self.owner = true;
+        }
+        if let m::Completion::Missing(p) = &actual.completion
+            && let Some(index) = match p.need {
+                m::Need::Read => Some(0),
+                m::Need::Write => Some(1),
+                m::Need::Allocation(_) => None,
+            }
+            && !self.stdio_missing[index]
+        {
+            // Preserve all state, completed effects and outer call args;
+            // independently mutate every raw missing stdio attempt field.
+            for field in 0..6 {
+                let mut wrong = actual.clone();
+                let m::Completion::Missing(p) = &mut wrong.completion else {
+                    unreachable!()
+                };
+                if field == 5 {
+                    p.stdio_attempt = None;
+                } else {
+                    let attempt = p.stdio_attempt.as_mut().unwrap();
+                    match field {
+                        0 => attempt.descriptor ^= 1,
+                        1 => attempt.stack_pointer ^= 1,
+                        2 => attempt.scratch_address ^= 1,
+                        3 => attempt.count ^= 1,
+                        4 => attempt.scratch_byte ^= 1,
+                        _ => unreachable!(),
+                    }
+                }
+                let why = compare_calls(proof, e, h, &wrong, d).unwrap_err();
+                assert!(why.contains("pending stdio"), "{why}");
+            }
+            self.stdio_missing[index] = true;
         }
         if !self.missing
             && let m::Completion::Missing(_) = &actual.completion
@@ -845,6 +917,7 @@ fn actual_own_implicit_all_independent_source_effect_histories_without_launch() 
     }
     assert!(total > 800);
     assert!(complete > 500);
+    assert_eq!(negatives.stdio_missing, [true; 2]);
     negatives.finish();
 }
 
