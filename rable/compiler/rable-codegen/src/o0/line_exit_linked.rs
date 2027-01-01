@@ -29,6 +29,15 @@ use std::{
     os::unix::fs::{FileExt, MetadataExt, PermissionsExt},
     path::PathBuf,
 };
+#[cfg(any(test, feature = "own-o0-original-line-build"))]
+#[path = "line_exit_held.rs"]
+mod held_native;
+#[cfg(feature = "own-o0-original-line-build")]
+#[path = "line_exit_build.rs"]
+mod original_build;
+#[cfg(feature = "own-o0-original-line-build")]
+pub use original_build::{OwnO0LineStdioBuildReport, build_experimental_own_line_stdio_elf};
+
 type R<T> = Result<T, String>;
 const MAIN: &str = "rable_main";
 const FUEL: u64 = 5_000_000;

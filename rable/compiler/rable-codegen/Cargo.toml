@@ -32,6 +32,7 @@ own-o0-nominal-nonexec-publication = ["own-o0-nominal-unified-held-model", "dep:
 own-o0-nominal-build-output = ["own-o0-nominal-nonexec-publication"]
 own-o0-effects-experimental = ["own-o0-experimental"]
 own-o0-line-model = ["own-o0-effects-experimental"]
+own-o0-original-line-build = ["own-o0-line-model"]
 own-o0-line-report-model = ["own-o0-line-model"]
 own-o0-stream-report-model = ["own-o0-line-report-model"]
 own-o0-file-fold-model = ["own-o0-stream-report-model", "object-reader/write"]
