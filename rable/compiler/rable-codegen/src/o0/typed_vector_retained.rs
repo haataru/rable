@@ -32,6 +32,7 @@ pub(super) struct Retained {
 /// Closed immutable model bytes, never a path or execution handle.
 #[cfg(any(
     feature = "own-o0-typed-mutation-model",
+    feature = "own-o0-composed-ordinary-held-preflight",
     feature = "own-o0-typed-text-model"
 ))]
 pub(super) struct ClosedTypedReadback {
@@ -73,7 +74,8 @@ impl Retained {
     }
     #[cfg(any(
         feature = "own-o0-single-mutation-held-preflight",
-        feature = "own-o0-single-ordinary-held-preflight"
+        feature = "own-o0-single-ordinary-held-preflight",
+        feature = "own-o0-composed-ordinary-held-preflight"
     ))]
     pub(super) fn initial_mutation_descriptor_dir(&self) -> R<tempfile::TempDir> {
         self.check()?;
@@ -83,6 +85,31 @@ impl Retained {
             .map_err(|why| why.to_string())?;
         self.check()?;
         Ok(dir)
+    }
+    /// Do not accept a structurally identical descriptor fixture belonging to
+    /// another candidate. The named parent must be this held private directory.
+    #[cfg(feature = "own-o0-composed-ordinary-held-preflight")]
+    pub(super) fn check_descriptor_parent(&self, child: &tempfile::TempDir) -> R<()> {
+        let parent = child
+            .path()
+            .parent()
+            .ok_or_else(|| err("descriptor parent absent"))?;
+        let named = fs::symlink_metadata(parent).map_err(|why| why.to_string())?;
+        let held = self
+            .directory_file
+            .metadata()
+            .map_err(|why| why.to_string())?;
+        if !named.is_dir()
+            || !held.is_dir()
+            || named.dev() != held.dev()
+            || named.ino() != held.ino()
+            || named.mode() & 0o7777 != 0o700
+        {
+            return Err(err(
+                "descriptor fixture is not under original held directory",
+            ));
+        }
+        Ok(())
     }
     pub(super) fn check(&self) -> R<()> {
         self.readback().map(|_| ())
@@ -124,6 +151,7 @@ impl Retained {
     /// after final independent whole-image readback and checked cleanup.
     #[cfg(any(
         feature = "own-o0-typed-mutation-model",
+        feature = "own-o0-composed-ordinary-held-preflight",
         feature = "own-o0-typed-text-model"
     ))]
     pub(super) fn readback_and_close(self) -> R<ClosedTypedReadback> {
