@@ -108,7 +108,7 @@ user-facing results and reproducibility evidence for one exact revision.
 1. **Freeze the supported subset.** List the exact executable versus
    proof-only entry points, resource ceilings and unsupported forms in the
    language guide, CLI help and release notes. Keep the existing research
-   warning and [security boundary](../../SECURITY.md). Do not advertise
+   warning and [security boundary](../../.github/SECURITY.md). Do not advertise
    unsupported syntax, target capabilities or universal correctness.
 2. **Demonstrate a coherent executable application.** Reuse the one-line
    measurement executable, bounded multi-line temperature report, fixed-batch

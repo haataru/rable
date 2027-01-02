@@ -58,6 +58,10 @@ class PackageTests(unittest.TestCase):
             license_blob = subprocess.check_output(["git", "-C", str(ROOT), "cat-file",
                                                      "blob", f"{self.sha}:LICENSE"])
             self.assertEqual(t.extractfile(members["LICENSE"]).read(), license_blob)
+            self.assertNotIn("NOTICE", members)
+            security_blob = subprocess.check_output(["git", "-C", str(ROOT), "cat-file",
+                                                      "blob", f"{self.sha}:.github/SECURITY.md"])
+            self.assertEqual(t.extractfile(members["SECURITY.md"]).read(), security_blob)
 
     def test_changed_binary_does_not_match(self):
         self.cli("create")

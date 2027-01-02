@@ -58,7 +58,7 @@ See the [language guide](rable/docs/guide.md) and [compiler documentation](rable
 
 ## Security
 
-Verification applies to the stated contracts and modeled environment. Rable has not undergone a comprehensive independent security audit and is intended for trusted inputs. See [SECURITY.md](SECURITY.md) for the trust boundary.
+Verification applies to the stated contracts and modeled environment. Rable has not undergone a comprehensive independent security audit and is intended for trusted inputs. See [SECURITY.md](.github/SECURITY.md) for the trust boundary.
 
 ## Acknowledgments
 
@@ -66,4 +66,4 @@ Verification applies to the stated contracts and modeled environment. Rable has 
 
 ## License
 
-Copyright 2026 haataru. Distributed under the [Apache License 2.0](LICENSE). See [NOTICE](NOTICE).
+Copyright 2026 haataru. Distributed under the [Apache License 2.0](LICENSE). Third-party dependencies retain their respective licenses.

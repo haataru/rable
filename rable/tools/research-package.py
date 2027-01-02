@@ -19,8 +19,7 @@ PREFIX = "rable-linux-x86_64/"
 # Repository paths and their package names; all text comes from the Git objects.
 SOURCES = {
     "LICENSE": "LICENSE",
-    "NOTICE": "NOTICE",
-    "SECURITY.md": "SECURITY.md",
+    ".github/SECURITY.md": "SECURITY.md",
     "rable/Cargo.lock": "lockfiles/rable.lock",
     "tessera/Cargo.lock": "lockfiles/tessera.lock",
     "rable/examples/answer.rb": "examples/answer.rb",
