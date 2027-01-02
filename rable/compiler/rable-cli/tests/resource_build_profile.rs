@@ -396,7 +396,7 @@ fn own_resource_profile_syntax_is_explicit_and_never_uses_an_ordinary_route() {
         assert!(result.stdout.is_empty());
         assert!(!output.exists());
     }
-    for unsupported in ["typed-sequence", "file-prefix", "file-fold", "file-report"] {
+    for unsupported in ["file-prefix", "file-fold", "file-report"] {
         let result = run(
             "build",
             &source,
@@ -409,7 +409,7 @@ fn own_resource_profile_syntax_is_explicit_and_never_uses_an_ordinary_route() {
     // These are distinct explicit own profiles. Their malformed source must
     // reach the original parser (not an ordinary-route usage error), even
     // when the particular producer feature is disabled.
-    for profile in ["text", "scoped-loan", "heap-map"] {
+    for profile in ["text", "scoped-loan", "heap-map", "typed-sequence"] {
         let result = run(
             "build",
             &source,
