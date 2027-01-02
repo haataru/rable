@@ -141,15 +141,14 @@ fn partial_owner_regions(p: &SharedSlicePlan) -> Result<(), String> {
             dest,
             ..
         } = *op
-        {
-            if [start, length, dest].iter().any(|&slot| {
+            && [start, length, dest].iter().any(|&slot| {
                 slot >= p.frame_words
                     || owners
                         .values()
                         .any(|&(from, to)| (from..to).contains(&slot))
-            }) {
-                return err("partial view scalar capture or result aliases an owner");
-            }
+            })
+        {
+            return err("partial view scalar capture or result aliases an owner");
         }
     }
     Ok(())
