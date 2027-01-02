@@ -194,7 +194,7 @@ pub enum Completion {
         elf: ElfObservation,
         file: DescriptorState,
     },
-    Missing(PendingObservation),
+    Missing(Box<PendingObservation>),
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Observation {
@@ -1247,12 +1247,12 @@ fn model_implicit_file_owner_inner(
                     .implicit_state()?,
             }
         }
-        Err(why) if why == MISSING => Completion::Missing(
+        Err(why) if why == MISSING => Completion::Missing(Box::new(
             watch
                 .missing
                 .take()
                 .ok_or("implicit exact missing record absent")?,
-        ),
+        )),
         Err(why) => return Err(why),
     };
     Ok(Observation {
