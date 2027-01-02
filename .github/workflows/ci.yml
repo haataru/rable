@@ -953,7 +953,8 @@ jobs:
 
           run_cases own-o0-stream-report-model own_o0_stream_report_model \
             'normal_library_models_distinct_eight_state_ranked_stream_report_without_launch' \
-            'normal_library_refuses_proved_smaller_stream_shape_without_fallback' \
+            'normal_library_models_all_seven_new_original_copy_state_widths_without_launch' \
+            'original_state_width_above_eight_still_rejects_without_fallback' \
             'normal_library_stream_report_retains_distinct_linked_images_for_equal_semantics'
           run_cases own-o0-stream-report-model lib \
             'o0::stream_model_link::tests::exact_original_repeated_stream13_linked_full_corpus' \
@@ -1195,7 +1196,8 @@ jobs:
             'normal_library_standalone_utf8_file_linked_artifact_preserves_exact_source_and_typed_pending'
           run_exact own_o0_stream_report_model \
             'normal_library_models_distinct_eight_state_ranked_stream_report_without_launch' \
-            'normal_library_refuses_proved_smaller_stream_shape_without_fallback' \
+            'normal_library_models_all_seven_new_original_copy_state_widths_without_launch' \
+            'original_state_width_above_eight_still_rejects_without_fallback' \
             'normal_library_stream_report_retains_distinct_linked_images_for_equal_semantics'
           run_exact own_o0_typed_mutation_model \
             'normal_library_models_nonfixture_typed_mutation_nominal_peer_and_full_histories' \
@@ -3030,7 +3032,7 @@ jobs:
           done
           run_normal_exact "$joint" own_o0_line_model normal_library_line_models_original_nonfixture_sources_without_launch normal_library_rejects_proved_but_unsupported_aggregate_line_shape normal_library_retains_distinct_linked_images_for_equal_line_semantics
           run_normal_exact "$joint" own_o0_line_report_model normal_library_report_observes_partial_failures_and_exact_incomplete_schedule normal_library_report_uses_original_aggregate_source_and_varying_extent normal_library_report_retains_distinct_linked_images_for_equal_line_semantics
-          run_normal_exact "$joint" own_o0_stream_report_model normal_library_models_distinct_eight_state_ranked_stream_report_without_launch normal_library_refuses_proved_smaller_stream_shape_without_fallback normal_library_stream_report_retains_distinct_linked_images_for_equal_semantics
+          run_normal_exact "$joint" own_o0_stream_report_model normal_library_models_distinct_eight_state_ranked_stream_report_without_launch normal_library_models_all_seven_new_original_copy_state_widths_without_launch original_state_width_above_eight_still_rejects_without_fallback normal_library_stream_report_retains_distinct_linked_images_for_equal_semantics
           # Preserve the accepted preexisting selected-copy, FileFold and
           # Stream13 controls in the combined ordinary feature set.
           controls=(
@@ -3346,7 +3348,7 @@ jobs:
       - uses: actions/checkout@v4
       - *install_host
       - *install_z3
-      - name: Require 57 exact original sampled Fold and Report model controls without generated launch
+      - name: Require 58 exact original sampled Fold and Report model controls without generated launch
         run: |
           set -euo pipefail
           export LC_ALL=C
@@ -3443,7 +3445,8 @@ jobs:
           )
           for case in "${static[@]}"; do exact own "$joint" lib "$case"; done
           exact own "$joint" own_o0_stream_report_model normal_library_models_distinct_eight_state_ranked_stream_report_without_launch
-          exact own "$joint" own_o0_stream_report_model normal_library_refuses_proved_smaller_stream_shape_without_fallback
+          exact own "$joint" own_o0_stream_report_model normal_library_models_all_seven_new_original_copy_state_widths_without_launch
+          exact own "$joint" own_o0_stream_report_model original_state_width_above_eight_still_rejects_without_fallback
           exact own "$joint" own_o0_stream_report_model normal_library_stream_report_retains_distinct_linked_images_for_equal_semantics
           exact own "$joint" own_o0_line_report_model normal_library_report_observes_partial_failures_and_exact_incomplete_schedule
           exact own "$joint" own_o0_prefix_model normal_library_rejects_proved_but_unsupported_conditional_shape
@@ -3459,8 +3462,8 @@ jobs:
           "${c[@]}" build "${p[@]}" --no-default-features --features "$own" --release --lib
           "${c[@]}" build "${p[@]}" --no-default-features --features "$joint" --release --lib
           "${c[@]}" fmt --all -- --check
-          [[ "$ran" == 57 ]]
-          echo EXACT_FOLD_NORMAL_REPORT_57_MODEL_ONLY_ACCEPTED
+          [[ "$ran" == 58 ]]
+          echo EXACT_FOLD_NORMAL_REPORT_58_MODEL_ONLY_ACCEPTED
 
   compiler_own_scoped_original_model:
     runs-on: ubuntu-24.04
