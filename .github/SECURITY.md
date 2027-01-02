@@ -5,7 +5,7 @@ The distinct explicit `build --profile file-report` path verifies standalone pur
 
 ## Audit status
 
-No comprehensive security audit or production safety certification has been completed. The project includes focused internal reviews and regression tests of selected components, including the [dependent proof kernel](rable/docs/kernel-audit.md) and [named proof modules](rable/docs/named-module-audit.md). These are not a project-wide independent security audit.
+No comprehensive security audit or production safety certification has been completed. The project includes focused internal reviews and regression tests of selected components, including the [dependent proof kernel](../rable/docs/kernel-audit.md) and [named proof modules](../rable/docs/named-module-audit.md). These are not a project-wide independent security audit.
 
 ## What verification covers
 

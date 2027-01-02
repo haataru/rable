@@ -246,6 +246,6 @@ Use trusted code, proof artifacts, tooling, binaries and working
 directories. Rable has no comprehensive independent security audit; it is
 not an adversarial sandbox, production certification, universal machine
 correctness theorem or guarantee that a program meets unstated intent.
-See [security policy](../../SECURITY.md). Profile-specific sampled
+See [security policy](../../.github/SECURITY.md). Profile-specific sampled
 comparison and fixed physical observations are intentionally described
 separately throughout this matrix.

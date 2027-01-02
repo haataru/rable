@@ -131,7 +131,8 @@ not evidence of unrestricted I/O or native ownership.
 - [ ] Test installation and the smoke workflow using the packaged artifact,
   outside the developer checkout. Specify which tools/libraries are needed
   by the compiler and which are needed by its output. Include the
-  [license](../../LICENSE), [notice](../../NOTICE) and [limitations](../../SECURITY.md).
+  [license](../../LICENSE) and [limitations](../../.github/SECURITY.md).
+  Include any notices and license texts required by distributed third-party dependencies.
 - [ ] Record open correctness issues, unsupported profiles, skipped checks
   and the owner's release decision. A research release does not certify
   the full [systems-language MVP](mvp-acceptance.md).
@@ -156,7 +157,7 @@ python3 "$tool" check /tmp/rable-candidate.tar --candidate-sha "$candidate" \
   --rable /path/to/build-B/rable --tessera /path/to/build-B/tessera
 ```
 
-The uncompressed tar contains `bin/{rable,tessera}`, the license, notice,
+The uncompressed tar contains `bin/{rable,tessera}`, the license,
 security limitations, both Cargo lockfiles, four smoke fixtures, and a
 JSON manifest under `rable-linux-x86_64/`. Candidate text and package
 versions come from the specified Git commit, not local file changes.
